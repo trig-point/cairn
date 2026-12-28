@@ -70,6 +70,8 @@ function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<Dir
 function spawnFacts(spawned: AgentSpawnedMessage) {
   return { relay: 1 as const, nodeId: spawned.nodeId, agentId: spawned.cairnAgentId ?? spawned.agentId, paneId: spawned.paneId, occurrenceId: spawned.occurrenceId, ...(spawned.trustSeeded === undefined ? {} : { trustSeeded: spawned.trustSeeded }),
     ...(spawned.route === undefined ? {} : { route: spawned.route }),
+    ...(spawned.ownCopy === undefined ? {} : { ownCopy: spawned.ownCopy }),
+    ...(spawned.ownCopyLine === undefined ? {} : { ownCopyLine: spawned.ownCopyLine }),
     ...(spawned.groupingStatus === undefined ? {} : { groupingStatus: spawned.groupingStatus }),
     ...(spawned.groupingReason === undefined ? {} : { groupingReason: spawned.groupingReason }),
     ...(spawned.model === undefined ? {} : { model: spawned.model }), ...(spawned.effort === undefined ? {} : { effort: spawned.effort }) };
@@ -85,6 +87,10 @@ function parentLine(name: string, machine: string): string {
 function laneFilesLine(name: string): string | undefined {
   if (!isValidAgentName(name)) return undefined;
   return `Put helper files in %LOCALAPPDATA%\\Temp\\agent-${name} (WSL: /var/tmp/agent-${name}) and label Docker objects cairn-lane=${name}. Remove all of it before your final report.`;
+}
+
+function ownCopyText({ ownCopy }: AgentSpawnedMessage): string[] {
+  return ownCopy === undefined ? [] : [`You work in your own copy on branch ${ownCopy.branch}. .env files and dependencies are not in it. The main checkout is at ${ownCopy.mainCheckout}.`];
 }
 
 function kickoffBytes(firstPrompt: string, fleet: FleetBrief): NonNullable<SpawnRequester["kickoffBytes"]> {
@@ -321,7 +327,7 @@ export class SpawnRelay {
       ? await this.startManaged(source, request, ownerId, fleet, signal, host)
       : await this.startForRelay(source, request, ownerId, fleet, signal);
     if (!("type" in spawned)) return spawned;
-    const fleetLines = fleet.lines(spawned.nodeId);
+    const fleetLines = [...ownCopyText(spawned), ...fleet.lines(spawned.nodeId)];
     const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: [request.firstPrompt, ...fleetLines, kickoffLine(request, spawned)].join("\n") };
     const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
     // Written before the brief, so the new agent has its role when it first acts.

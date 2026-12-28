@@ -76,6 +76,11 @@ export class LaneCopies {
     return await turn;
   }
 
+  /** Where the other copies made for this copy's ticket are started. */
+  public others({ attemptId, ticket }: LaneCopy): readonly string[] {
+    return this.options.store.list().filter(copy => copy.ticket === ticket && copy.attemptId !== attemptId).map(copy => copy.startFolder);
+  }
+
   public async make(request: MakeCopyRequest, signal: AbortSignal, inUse: InUse): Promise<MakeCopyResult> {
     return await this.queued(`attempt ${request.attemptId}`, () => this.makeNow(request, signal, inUse));
   }

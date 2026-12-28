@@ -31,7 +31,7 @@ export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyAct
       if (cleared) throw new LaneCopyRefusal(line);
       return { kind: "refused", line };
     }
-    return { kind: "copy", root, startFolder, mainCheckout, branch };
+    return { kind: "copy", root, startFolder, mainCheckout, branch, others: copies.others(made.copy) };
   } catch (error) {
     const failed = payload.op === "remove" ? "Could not take the copy away." : "Could not make the lane's own copy.";
     const line = error instanceof LaneCopyRefusal ? error.message : failed;

@@ -2723,7 +2723,7 @@ void test("a lane copy request and its answers cross the wire, and a bad one is 
   }
   const reply = { type: "connector.action.reply", requestId: "copy-1", action: "lane.copy", outcome: "ok" };
   for (const result of [{ kind: "removed" }, { kind: "kept", line: "It holds changes or files." },
-    { kind: "copy", root: "/r", startFolder: "/r/s", mainCheckout: "/m", branch: "agent/x" }]) {
+    { kind: "copy", root: "/r", startFolder: "/r/s", mainCheckout: "/m", branch: "agent/x", others: ["/r2/s"] }]) {
     assert.deepEqual((parseConnectorFrame(JSON.stringify({ ...reply, result })) as { result: unknown }).result, result);
   }
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...reply, result: { kind: "copy", root: "/r" } })), UplinkWireError);

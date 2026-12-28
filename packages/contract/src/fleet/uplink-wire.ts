@@ -684,7 +684,7 @@ export type LaneCopyActionPayload = Readonly<{ op: "make"; attemptId: string; la
   | Readonly<{ op: "remove"; attemptId: string }>;
 /** `line` is one sentence for the person who started the lane; it never carries Git's text. */
 export type LaneCopyActionResult =
-  | Readonly<{ kind: "copy"; root: string; startFolder: string; mainCheckout: string; branch: string }>
+  | Readonly<{ kind: "copy"; root: string; startFolder: string; mainCheckout: string; branch: string; others: readonly string[] }>
   | Readonly<{ kind: "as-today" | "refused" | "kept"; line: string }>
   | Readonly<{ kind: "removed" }>;
 
@@ -3023,8 +3023,12 @@ function parseLaneCopyResult(value: unknown): LaneCopyActionResult {
   switch (result.kind) {
     case "removed": return { kind: "removed" };
     case "as-today": case "refused": case "kept": return { kind: result.kind, line: requiredString(result, "line") };
-    case "copy": return { kind: "copy", root: requiredString(result, "root"), startFolder: requiredString(result, "startFolder"),
-      mainCheckout: requiredString(result, "mainCheckout"), branch: requiredString(result, "branch") };
+    case "copy": {
+      const { others } = result;
+      if (!Array.isArray(others) || !others.every(folder => typeof folder === "string")) throw new UplinkWireError("Invalid lane copy result");
+      return { kind: "copy", root: requiredString(result, "root"), startFolder: requiredString(result, "startFolder"),
+        mainCheckout: requiredString(result, "mainCheckout"), branch: requiredString(result, "branch"), others };
+    }
     default: throw new UplinkWireError("Invalid lane copy result");
   }
 }

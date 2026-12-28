@@ -1049,6 +1049,12 @@ const spawnedFields = {
   },
   // Gemini only: the route the lane was really started on.
   route: { kind: "enum", values: ["gateway", "own-login"], optional: true },
+  // The lane's own Git worktree, or the line that says why it has none.
+  ownCopy: { kind: "object", optional: true, fields: {
+    folder: nonEmptyStringField, branch: nonEmptyStringField, mainCheckout: nonEmptyStringField,
+    others: { kind: "array", items: nonEmptyStringField },
+  } },
+  ownCopyLine: { kind: "string", minLength: 1, optional: true },
   occurrenceId: occurrenceIdField,
   // The Cairn agent ID minted for this spawn, carried at once whatever the record outcome;
   // agent.state carries it only once a complete list binds it (CAI-2034).

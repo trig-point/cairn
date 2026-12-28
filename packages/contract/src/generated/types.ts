@@ -1852,6 +1852,13 @@ export type AgentSpawnPlacementMessage = {
     groupingReason?: string | undefined;
     trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
     route?: "gateway" | "own-login" | undefined;
+    ownCopy?: {
+      folder: string;
+      branch: string;
+      mainCheckout: string;
+      others: Array<string>;
+    } | undefined;
+    ownCopyLine?: string | undefined;
     occurrenceId: string;
     cairnAgentId?: string | undefined;
     cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
@@ -3118,6 +3125,13 @@ export type AgentSpawnedMessage = {
   groupingReason?: string | undefined;
   trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
   route?: "gateway" | "own-login" | undefined;
+  ownCopy?: {
+    folder: string;
+    branch: string;
+    mainCheckout: string;
+    others: Array<string>;
+  } | undefined;
+  ownCopyLine?: string | undefined;
   occurrenceId: string;
   cairnAgentId?: string | undefined;
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;

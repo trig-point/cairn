@@ -52,13 +52,20 @@ async function made(copies: LaneCopies, folder: string, attemptId?: string) {
 
 void describe("a lane's own copy", () => {
   void test("is a new branch at the fetched commit, in the same subfolder, and a repeat gives it again", async context => {
-    const { main, commit, copies } = await fixture(context);
+    const { base, main, commit, store, copies } = await fixture(context);
+    assert.deepEqual(store.list(), []);
+    assert.equal(existsSync(join(base, "copies.sqlite")), false);
     const copy = await made(copies(), join(main, "sub"));
     assert.equal(git(copy.startFolder, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"), `${commit}\n${copy.branch}`);
     assert.equal(copy.startFolder, join(copy.root, "sub"));
     assert.match(copy.branch, /^agent\/lane-abc-12-[0-9a-f]{6}$/u);
     assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
     assert.deepEqual(await made(copies(), join(main, "sub")), copy);
+    const second = await made(copies(), main, "attempt-2");
+    assert.deepEqual(copies().others(copy), [second.startFolder]);
+    assert.deepEqual(copies().others(second), [copy.startFolder]);
+    await copies().remove("attempt-2", free, running());
+    assert.deepEqual(store.list(), [copy]);
   });
 
   void test("is not made outside a main checkout of GitHub, or under a checkout", async context => {

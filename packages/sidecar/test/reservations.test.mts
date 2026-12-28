@@ -1984,3 +1984,21 @@ void test("a list from a machine that cannot tell leaves the lane held", async (
   rig.pool.observe(nodeId, { position: { sessionId: "feed-later", sequence: 1 }, agents: [], panes: new Set(), deferred: undefined });
   assert.equal(rig.readFields("req-switch").phase, "live");
 });
+
+void test("a start cut off while its copy was made keeps its ID after a restart, so the machine gives the same copy", async (context) => {
+  const { reopen, edit } = await ticketPool(context);
+  const startId = "0b4c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3";
+  const hold = (pool: LaneReservations) => {
+    const claimed = pool.claim({ requestId: startId, name: "lane", kind: "codex" }, caller, true);
+    assert.ok("reserve" in claimed);
+    return claimed.reserve(nodeId, managedRoute);
+  };
+  const first = hold(reopen());
+  first.beforeCopy();
+  assert.equal(first.dispatched(), false);
+  const again = hold(reopen());
+  assert.equal(again.id, first.id);
+  again.beforeCopy();
+  again.finish();
+  assert.deepEqual(edit("SELECT request_id FROM lane_attempts"), []);
+});

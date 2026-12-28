@@ -66,7 +66,8 @@ type Row = {
   principal: string;
   digest: string;
   id: string;
-  phase: "held" | "create" | "start" | "live" | "done";
+  /** `copy`: the machine is making the start's own worktree; nothing was opened. */
+  phase: "held" | "copy" | "create" | "start" | "live" | "done";
   binding?: WorkspaceCreateActionResult;
   start?: StartEvidence;
   position?: InventoryPosition;
@@ -105,6 +106,8 @@ export type RecoveredAttempt = Readonly<{
   startRevokedAndPaneEmpty?: true;
   paneGone?: true;
 }>;
+
+const undispatched = (phase: Row["phase"] | undefined): boolean => phase === "held" || phase === "copy";
 
 export class ReservationRefused extends Error {}
 export class StartIdUsed extends ReservationRefused {}
@@ -221,6 +224,7 @@ function matchesReplayOccurrence(row: ReplayRecord, occurrence: AgentStateMessag
 export type LaneReservation = Readonly<{
   id: string;
   dispatched(): boolean;
+  beforeCopy(): void;
   beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, oneShot?: boolean,
     launch?: { target: LaunchTarget; record: AgentLaunchRecord }): void;
   createNotSent(): void;
@@ -255,6 +259,8 @@ export class LaneReservations {
   public readonly launches: Launches;
   #launchGeneration: ((nodeId: string) => number | undefined) | undefined;
   readonly #rows = new Map<string, Row>();
+  /** Starts a restart cut off while the machine was making their copy, by start ID. */
+  readonly #copying = new Map<string, Row>();
   readonly #active = new Map<string, Pick<Row, "principal" | "digest" | "ticket"> & { name: string; machine: string | undefined; since: string }>();
   #liveFleet: ((nodeId: string) => LiveFleetInventory) | undefined;
   readonly #charged = new Map<string, Set<string>>();
@@ -290,7 +296,7 @@ export class LaneReservations {
     const records = database.prepare("SELECT request_id, state FROM lane_attempts ORDER BY rowid ASC").all();
     for (const record of records) {
       const row = JSON.parse(String(record.state)) as Row;
-      if (record.request_id !== row.request.requestId || !["held", "create", "start", "live", "done"].includes(row.phase)
+      if (record.request_id !== row.request.requestId || !["held", "copy", "create", "start", "live", "done"].includes(row.phase)
         || typeof row.id !== "string" || typeof row.digest !== "string" || typeof row.principal !== "string"
         || (row.ticketOnly !== undefined && (row.ticketOnly !== true || row.placement !== undefined))
         || (row.placement !== undefined && (!isResumeSessionId(row.placement?.startId) || row.request.requestId !== row.id))
@@ -302,7 +308,8 @@ export class LaneReservations {
       if (row.phase === "live" && row.live?.confirmed !== true && row.reply === undefined
         && (row.placement === undefined || row.replyFields === undefined)) {
         this.index({ ...row, phase: "start" });
-      } else if (row.phase !== "held") this.index(row);
+      } else if (row.phase === "copy") this.#copying.set(row.placement!.startId, row);
+      else if (row.phase !== "held") this.index(row);
     }
     // Only the fleet-state lock holder can revoke holds left before any dispatch intent.
     database.prepare("DELETE FROM lane_attempts WHERE json_extract(state, '$.phase') = 'held'").run();
@@ -385,7 +392,7 @@ export class LaneReservations {
     const existing = this.#rows.get(key);
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);
-      if (existing.phase !== "held") return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
+      if (!undispatched(existing.phase)) return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
     }
     this.checkActive(key, requester, request);
     this.requireStorage();
@@ -418,7 +425,7 @@ export class LaneReservations {
     const { requestId, name, kind } = request;
     const key = rowKey(requestId, managed);
     const existing = this.#rows.get(key);
-    if (managed && (existing === undefined || existing.phase === "held")) this.checkActive(key, requester, request);
+    if (managed && (existing === undefined || undispatched(existing.phase))) this.checkActive(key, requester, request);
     if (!managed || existing === undefined) this.requireStorage();
     if (!managed && this.policy === undefined && existing === undefined) {
       this.checkUnmanagedStartWithoutPolicy(request.nodeId);
@@ -427,7 +434,7 @@ export class LaneReservations {
     }
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);
-      if (managed && existing.phase !== "held") return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
+      if (managed && !undispatched(existing.phase)) return { replay: async (read, browser) => await this.replay(key, existing, read, browser) };
       if (existing.reply !== undefined) return { reply: existing.reply };
       throw this.repeatRefusal(existing);
     }
@@ -445,6 +452,9 @@ export class LaneReservations {
       return row.request.nodeId;
     };
     let launchRequired = false;
+    // A host that restarted during the copy takes the same ID again, so the machine gives the same copy.
+    const resumed = managed ? this.#copying.get(requestId) : undefined;
+    const earlier = resumed?.principal === principal && resumed.digest === digest ? resumed : undefined;
     const transition = (update: Partial<Row>, saveLaunch?: () => void): void => {
       if (row === undefined) throw new ReservationRefused("Reservation unavailable");
       const current = this.#rows.get(key);
@@ -468,11 +478,12 @@ export class LaneReservations {
       }
     };
     const reservation: LaneReservation = {
-      id: randomUUID(),
-      dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
+      id: earlier?.id ?? randomUUID(),
+      dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && !undispatched(phase); },
+      beforeCopy: () => { transition({ phase: "copy" }); },
       beforeCreate: (replyFields, workingDirectory, oneShot, launch) => {
         launchRequired = launch?.target.management === true;
-        if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Create already attempted");
+        if (!undispatched(this.#rows.get(key)?.phase)) throw new ReservationRefused("Create already attempted");
         this.checkCapacity(selectedNode(), 0);
         transition({
           phase: "create",
@@ -532,7 +543,7 @@ export class LaneReservations {
         try {
           const current = this.#rows.get(key);
           if (current?.operatorRelease !== undefined) return current.reply === undefined ? "released" : undefined;
-          if (current?.phase === "held" && current.id === row?.id) {
+          if (current !== undefined && undispatched(current.phase) && current.id === row?.id) {
             this.write(() => this.database.prepare("DELETE FROM lane_attempts WHERE request_id = ?").run(current.request.requestId));
             this.#charged.get(current.request.nodeId)?.delete(key);
             this.#rows.delete(key);
@@ -557,7 +568,7 @@ export class LaneReservations {
       reserve: (nodeId = request.nodeId, route, numberTakenName) => {
         if (finished || nodeId === undefined || managed !== (route !== undefined) || !this.#active.has(key) || requester.isCurrent?.() === false) throw new ReservationRefused("Reservation changed");
         if (row !== undefined) {
-          if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Reservation changed");
+          if (!undispatched(this.#rows.get(key)?.phase)) throw new ReservationRefused("Reservation changed");
           return reservation;
         }
         const { onboarding } = requester;
@@ -565,7 +576,7 @@ export class LaneReservations {
         this.checkCapacity(nodeId, 1);
         if (this.#rows.size >= MAX_ATTEMPTS) throw new ReservationRefused("Start history is full");
         const storageId = managed ? reservation.id : requestId;
-        if (this.database.prepare("SELECT 1 FROM lane_attempts WHERE request_id = ?").get(storageId) !== undefined) {
+        if (storageId !== earlier?.id && this.database.prepare("SELECT 1 FROM lane_attempts WHERE request_id = ?").get(storageId) !== undefined) {
           throw new StartIdUsed("Start ID already used");
         }
         // No await between this choice and the store, so two starts cannot both take one name.
@@ -576,6 +587,7 @@ export class LaneReservations {
           ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
           ...(onboarding === undefined ? {} : { onboarding }) };
         this.store(row);
+        this.#copying.delete(requestId);
         return reservation;
       },
       finish: reservation.finish,
@@ -887,7 +899,7 @@ export class LaneReservations {
     for (const requestId of this.#charged.get(nodeId) ?? []) {
       let row = this.#rows.get(requestId)!;
       const { binding, phase } = row;
-      if (binding === undefined || phase === "held") continue;
+      if (binding === undefined || undispatched(phase)) continue;
       const held = row.switch;
       row = this.followSwitch(row, observation);
       const matches = laneAgents(row, observation, row.switch?.sessionId ?? held?.sessionId);

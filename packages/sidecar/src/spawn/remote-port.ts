@@ -1,6 +1,7 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
-import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
+import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
+import type { LaneCopyAnswer } from "./own-copy.ts";
 import { MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
@@ -205,6 +206,18 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     this.#markerFactory = options.markerFactory
       ?? (() => `cairn-spawn ${randomBytes(16).toString("hex")}`);
     this.#onDiagnostic = options.onDiagnostic;
+  }
+
+  public async laneCopy(nodeId: string, payload: LaneCopyActionPayload, requester: SpawnRequester,
+    budgetMs: number): Promise<LaneCopyAnswer> {
+    if (!this.#capabilitiesFor(nodeId).includes("lane.copy")) return "unoffered";
+    const deadline = Deadline.after(budgetMs, this.#clock);
+    const outcome = await this.whenFenceReady(nodeId, deadline,
+      () => this.#authority.dispatch(nodeId, spawnCaller(nodeId, requester), "lane.copy", payload, { deadline, mutation: true }));
+    // Nothing was sent, so a make has changed nothing and a removal has left the copy where it is.
+    if (outcome === undefined || outcome.kind === "refused") return { kind: "refused", line: "The machine could not be asked for the lane's own copy." };
+    const { settlement } = await outcome.settled;
+    return settlement.outcome === "ok" ? settlement.result : "unanswered";
   }
 
   public async createPane(
