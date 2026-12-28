@@ -239,7 +239,7 @@ export function SpawnPage(): React.JSX.Element {
           onGroupToggle={(groupId) => toggleGroup(groupId)}
           rows={visibleSnapshot.agents}
           renderStuckActions={stuckRailActions(visibleSnapshot.feeds)}
-          renderRowShell={railRowShell(visibleSnapshot.feeds)}
+          renderRowShell={railRowShell(visibleSnapshot.feeds, visibleSnapshot.agents)}
           terminals={<TerminalGroup feeds={visibleSnapshot.feeds} />}
           railNotices={<RestartNotices rows={visibleSnapshot.agents} />}
           railGroups={railGroups}

@@ -2560,6 +2560,7 @@ export type AgentStateMessage = {
   parentLinksUnavailable?: boolean | undefined;
   parentLabel?: string | undefined;
   role?: "orchestrator" | "lane" | "director" | undefined;
+  startedRole?: "orchestrator" | "lane" | "director" | undefined;
   agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
   harness?: string | undefined;
   model?: string | undefined;
