@@ -51,6 +51,8 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "operator-asks", root: "fleet", path: ".operator-asks", kind: "sqlite", after: "refuses" },
   { name: "operator-rulings", root: "fleet", path: ".operator-rulings", kind: "sqlite", after: "refuses" },
   { name: "director-inbox", root: "fleet", path: ".director-inbox.sqlite", kind: "sqlite", after: "refuses" },
+  // The agent still has the text and can hand it in again, and a hand-in must not stop a way back.
+  { name: "workflow-changes", root: "fleet", path: ".workflow-changes.sqlite", kind: "sqlite", after: "stays" },
   { name: "lane-attempts", root: "fleet", path: ".lane-attempts.sqlite", kind: "sqlite", after: "refuses" },
   { name: "ask-output", root: "fleet", path: ".operator-ask-output", kind: "sqlite", after: "stays" },
   { name: "sender-identity", root: "fleet", path: ".sender-identity.sqlite", kind: "sqlite", after: "stays" },
