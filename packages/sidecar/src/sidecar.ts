@@ -227,12 +227,12 @@ export async function startSidecar(
     const accessEmail = readAccessEmail(request);
     const { [SETUP_HOST_PROPERTY]: setupHostCurrent, [OPERATOR_ACCESS_PROPERTY]: operatorAccess,
       [AUTOMATION_EXPIRY_PROPERTY]: automationExpiresAt } = request as AccessTaggedRequest;
-    // Pinged here, not in serveBrowserSocket, because lane sockets reuse that function and are not pinged.
     // Before the keepalive and the hello, so every close they make is seen.
     if (setupHostCurrent === undefined) {
       logPageConnectionEnd(webSocket, request.headers["user-agent"], automationExpiresAt !== undefined ? "automation"
         : accessEmail !== undefined ? "access" : configuredToken !== undefined ? "token" : "local");
     }
+    // Pinged here, not in serveBrowserSocket, because lane sockets reuse that function and are not pinged.
     keepBrowserSocketAlive(webSocket);
     serveBrowserSocket(webSocket, {
       helloTimeoutMilliseconds: validatedConfig.helloTimeoutMilliseconds,

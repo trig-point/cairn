@@ -167,7 +167,7 @@ void test("a lane socket served through serveBrowserSocket is not pinged", async
 
 const CHROME_ON_ANDROID = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36";
 
-async function servedPage(context: TestContext, autoPong: boolean) {
+async function servedPage(context: TestContext, autoPong: boolean, userAgent: string | null = CHROME_ON_ANDROID) {
   const lines: string[] = [];
   const write = process.stderr.write.bind(process.stderr);
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
@@ -180,7 +180,7 @@ async function servedPage(context: TestContext, autoPong: boolean) {
   });
   const page = await openBrowserClient(handle, served.promise, {
     autoPong,
-    headers: { "user-agent": CHROME_ON_ANDROID },
+    ...(userAgent === null ? {} : { headers: { "user-agent": userAgent } }),
   });
   const ended = withTestDeadline(once(page.served, "close"), "page connection close");
   return { handle, ...page, ended, lines };
@@ -223,4 +223,31 @@ void test("a host restart leaves one line for an open page naming the restart", 
   await closeTestSidecar(page.handle);
   await page.ended;
   assertOneLine(page.lines, `code 1012, reason "service-restart", closed by host`);
+});
+
+void test("a host close the page never answers leaves one line with the host's code and reason", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const page = await servedPage(context, false);
+  try {
+    page.client.pause();
+    page.served.close(1012, "service-restart");
+    context.mock.timers.tick(BROWSER_SOCKET_PING_INTERVAL_MILLISECONDS);
+    context.mock.timers.tick(BROWSER_SOCKET_PING_INTERVAL_MILLISECONDS);
+    await page.ended;
+    assertOneLine(page.lines, `code 1012, reason "service-restart", closed by host`);
+  } finally {
+    page.client.terminate();
+    await closeTestSidecar(page.handle);
+  }
+});
+
+void test("a client without a browser's user agent leaves no line", async (context) => {
+  const page = await servedPage(context, true, null);
+  try {
+    page.client.close(1000);
+    await page.ended;
+    assert.deepEqual(page.lines, []);
+  } finally {
+    await closeTestSidecar(page.handle);
+  }
 });

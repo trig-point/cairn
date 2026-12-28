@@ -13,7 +13,8 @@ const SYSTEMS = [
 function shortBrowser(userAgent: string): string {
   const browser = BROWSERS.find(([pattern]) => pattern.test(userAgent))?.[1];
   const system = SYSTEMS.find(([pattern]) => pattern.test(userAgent))?.[1];
-  return browser === undefined || system === undefined ? "unknown browser" : `${browser} on ${system}`;
+  const name = browser ?? "unknown browser";
+  return system === undefined ? name : `${name} on ${system}`;
 }
 
 export type PageConnectionKind = "access" | "token" | "local" | "automation" | "refused sign-in";
@@ -23,23 +24,25 @@ export function logPageConnectionEnd(webSocket: WebSocket, userAgent: string | u
   // Chromium sends no Sec-Fetch header on a WebSocket, and connectors and command-line clients send no Mozilla agent.
   if (userAgent?.startsWith("Mozilla/") !== true) return;
   const openedAt = performance.now();
-  let closedBy = "other side";
+  let hostClose: Readonly<{ code: number | undefined; reason: string }> | "terminated" | undefined;
   // ws answers a peer's close frame by calling close() itself, which is not the host closing.
-  const noteHostClose = (): void => {
+  const noteHostClose = (close: NonNullable<typeof hostClose>): void => {
     if (webSocket.readyState === webSocket.OPEN && !(webSocket as unknown as { _closeFrameReceived: boolean })._closeFrameReceived) {
-      closedBy = "host";
+      hostClose = close;
     }
   };
   const close = webSocket.close.bind(webSocket);
-  webSocket.close = (code, data) => { noteHostClose(); close(code, data); };
+  webSocket.close = (code, data) => { noteHostClose({ code, reason: String(data ?? "") }); close(code, data); };
   const terminate = webSocket.terminate.bind(webSocket);
-  webSocket.terminate = () => { noteHostClose(); terminate(); };
+  webSocket.terminate = () => { noteHostClose("terminated"); terminate(); };
   webSocket.once("close", (code: number, data: Buffer) => {
-    const reason = data.toString("utf8");
+    // A page that never answers leaves ws reporting 1006, so a close the host started prints what the host sent.
+    const sent = typeof hostClose === "object" ? hostClose : undefined;
+    const reason = sent?.reason ?? data.toString("utf8");
     const printed = (TRANSPORT_DROP_CLOSE_REASONS as readonly string[]).includes(reason) ? reason : "other";
     const signedIn = kind === "local" || kind === "refused sign-in" ? "not signed in" : "signed in";
-    process.stderr.write(`cairn-sidecar: ${new Date().toISOString()} page connection ended: code ${code}, reason "${printed}", `
-      + `closed by ${closedBy}, open ${((performance.now() - openedAt) / 1_000).toFixed(1)}s, `
+    process.stderr.write(`cairn-sidecar: ${new Date().toISOString()} page connection ended: code ${sent === undefined ? code : sent.code ?? 1005}, reason "${printed}", `
+      + `closed by ${hostClose === undefined ? "other side" : "host"}, open ${((performance.now() - openedAt) / 1_000).toFixed(1)}s, `
       + `${shortBrowser(userAgent)}, ${signedIn}, ${kind}\n`);
   });
 }
