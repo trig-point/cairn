@@ -22,7 +22,7 @@ Each task is one pull request and one Linear ticket, named at the start of the t
     { "task": "1.1", "ticket": "CAI-7351", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.2", "ticket": "CAI-7454", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.3", "ticket": "CAI-7350", "noPr": "SPIKE", "dependsOn": ["1.1", "1.2"], "waitsFor": "The operator's word on the version that is on the development site.", "complexity": "standard", "gate": "none" },
-    { "task": "2.1", "ticket": "CAI-7347", "noPr": null, "dependsOn": [], "waitsFor": "The app, the commands and the downloads carry the new name, and the app's new pictures are taken.", "complexity": "standard", "gate": "none" },
+    { "task": "2.1", "ticket": "CAI-7347", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 does everything that the README says; the list of open claims is on the ticket.", "complexity": "standard", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-7355", "noPr": null, "dependsOn": [], "waitsFor": "CAI-4138: the first slice of the readiness gate is in the product.", "complexity": "standard", "gate": "none" }
   ]
 }
