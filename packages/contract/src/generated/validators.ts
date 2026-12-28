@@ -677,6 +677,8 @@ export const designDecisionResultSchema = zod.object({
       "words": zod.string(),
       "chose": zod.string().min(1).optional(),
       "proposal": zod.string().min(1).optional(),
+      "replaces": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      "question": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
       "saidAt": zod.string().min(1),
       "receipt": zod.discriminatedUnion("kind", [zod.object({
         "kind": zod.literal("message"),
@@ -712,6 +714,8 @@ export const designDecisionResultSchema = zod.object({
       "words": zod.string(),
       "chose": zod.string().min(1).optional(),
       "proposal": zod.string().min(1).optional(),
+      "replaces": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      "question": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
       "saidAt": zod.string().min(1),
       "receipt": zod.discriminatedUnion("kind", [zod.object({
         "kind": zod.literal("message"),
@@ -751,6 +755,8 @@ export const designDecisionResultSchema = zod.object({
       "words": zod.string(),
       "chose": zod.string().min(1).optional(),
       "proposal": zod.string().min(1).optional(),
+      "replaces": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      "question": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
       "saidAt": zod.string().min(1),
       "receipt": zod.discriminatedUnion("kind", [zod.object({
         "kind": zod.literal("message"),
@@ -1403,8 +1409,11 @@ export const operatorAskResultSchema = zod.object({
       "writtenBy": zod.string().min(1).optional(),
       "node": zod.string().min(1),
       "openAsk": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      "replaces": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      "question": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
       "ended": zod.object({
         "at": zod.string().min(1),
+        "question": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
         "replacedBy": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
       }).strip().optional(),
     }).strip()),

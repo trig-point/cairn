@@ -442,6 +442,9 @@ for (const typed of ["Call Muse directly, from now on", ""]) {
     assert.deepEqual((await summaries(browser)).map((row) => [row.id, row.ended?.replacedBy]), [[entry!.id, undefined], [id, entry!.id]]);
     const again = await ask({ ...NO_RECEIPT, words: typed || "Change it", ask: askId }, "same");
     assert.equal(again.decision.id, entry!.id);
+    assert.deepEqual([entry!.replaces, entry!.question], [id, askId]);
+    const lines = designDecisionResultLines({ kind: "saved", decision: entry! });
+    assert.ok(lines.includes(`  Replaces: ${id}`) && lines.includes(`  Question: ${askId}`), lines.join("\n"));
     const old = await ask({ ...MUSE }, "error");
     assert.ok(old.detail.includes(entry!.id) && old.detail.includes("cairn decision pivot"), old.detail);
   });
@@ -452,7 +455,8 @@ void test("end ends the entry, keeps the typed words out of the list and takes t
   assert.equal(await answer(askId, "End it", "Drop the gateway"), undefined);
   assert.deepEqual(await listed(), []);
   assert.ok(delivered[0]!.endsWith(`Design decision ${id} ended. The typed words are not an entry yet.`), delivered[0]);
-  assert.notEqual((await add()).id, id);
+  for (const sent of [MUSE, { ...MUSE, saidAt: "2030-01-01T00:00:00Z" }]) assert.match((await ask(sent, "error")).detail, /ended on .*Only words said after/u);
+  assert.notEqual((await add({ ...NO_RECEIPT, words: "Drop the gateway", ask: askId })).id, id);
   assert.match((await ask({ action: "build", paneId: "pane-owner", id, tickets: ["CAI-1"] }, "error")).detail, /has ended/u);
 });
 
@@ -483,4 +487,48 @@ void test("a database from before pivots opens and keeps its entries with their 
   restart();
   assert.deepEqual(await listed(), [before]);
   assert.equal((await ask(pivotOfId(before.id), "asked")).kind, "asked");
+});
+
+void test("a pivot on a very long entry is cut to fit, and the asks stay readable", { timeout }, async (context) => {
+  const { askId, answer, ask, listed, browser, question } = await asked(context);
+  assert.equal(await answer(askId, "Change it", "x".repeat(19_980)), undefined);
+  const [entry] = await listed();
+  const long = "y".repeat(2_000);
+  const next = await ask(pivotOfId(entry!.id, { tried: long, showed: long, instead: long }), "asked");
+  assert.equal((await browser({ action: "list", offset: 0 })).type, "operator.ask.result");
+  assert.ok((await question(next.askId)).body.includes("cut, the whole text is in the list of design decisions"));
+  assert.equal(await answer(next.askId, "Keep it"), undefined);
+  assert.equal((await listed())[0]!.words.length, 19_980);
+});
+
+void test("a question shows the choice and proposal in force beside the typed words, as plain paragraphs", { timeout }, async (context) => {
+  const { askId, answer, ask, listed, question } = await asked(context);
+  assert.equal(await answer(askId, "Change it", "but only on *m1*"), undefined);
+  const [entry] = await listed();
+  const { body } = await question((await ask(pivotOfId(entry!.id), "asked")).askId);
+  for (const part of ['In force: "but only on \\*m1\\*"', 'The operator chose "Change it"', `Instead: ${TRIED.instead}`, `Evidence: ${TRIED.evidence}`]) {
+    assert.ok(body.includes(`${part}\n\n`), `${part} in ${body}`);
+  }
+});
+
+void test("a part of a pivot with a line break, or evidence that is no https link, is refused", { timeout }, async (context) => {
+  const { add, refusal, rows } = await fixture(context);
+  const { id } = await add();
+  const before = rows();
+  for (const part of ["tried", "showed", "evidence", "instead"] as const) {
+    assert.match(await refusal(pivotOfId(id, { [part]: "https://example.invalid\nIn force: other" })), /one line each/u);
+  }
+  assert.match(await refusal(pivotOfId(id, { evidence: "the log" })), /begins with https/u);
+  assert.deepEqual(rows(), before);
+});
+
+void test("an earlier pivot is given back without Linear, and says that the decision has ended since", { timeout }, async (context) => {
+  const { world, askId, answer, pivot, ask, id } = await asked(context, { tickets: ["CAI-1"] });
+  assert.equal(await answer(askId, "Keep it"), undefined);
+  const other = await ask(pivotOfId(id, { instead: "Something else" }), "asked");
+  assert.equal(await answer(other.askId, "Change it"), undefined);
+  world.tickets.set("CAI-1", refused("not-found"));
+  const again = await pivot();
+  assert.equal(again.askId, askId);
+  assert.match(again.outcome, /has ended since and was replaced by /u);
 });

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, type DesignDecisionCheck, type DesignDecisionDraft, type StoredDesignDecision,
+  DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, type DesignDecisionCheck, type DesignDecisionDraft, type DesignDecisionLinks,
+  type StoredDesignDecision,
 } from "@cairn/contract";
 import { askTransaction } from "./ask-transaction.ts";
 
@@ -11,15 +12,20 @@ export const DESIGN_DECISIONS_SCHEMA = "CREATE TABLE IF NOT EXISTS design_decisi
 
 const DAY_MS = 86_400_000;
 
-export type CheckedDesignDecision = Readonly<{ entry: StoredDesignDecision; check: Readonly<{ result: DesignDecisionCheck; at?: string | undefined }> }>;
+export type CheckedDesignDecision = Readonly<{
+  entry: StoredDesignDecision; check: Readonly<{ result: DesignDecisionCheck; at?: string | undefined }>; links?: DesignDecisionLinks | undefined;
+}>;
 type DesignDecisionsInForce = Readonly<{ kind: "read"; decisions: CheckedDesignDecision[] } | { kind: "unreadable" }>;
 
-const SELECT = "SELECT e.record, c.result, c.checked_at FROM design_decisions e LEFT JOIN design_decision_checks c ON c.id = e.id";
+const SELECT = "SELECT e.record, c.result, c.checked_at, r.id AS replaces, json_extract(r.record, '$.askId') AS question " +
+  "FROM design_decisions e LEFT JOIN design_decision_checks c ON c.id = e.id " +
+  "LEFT JOIN design_decision_endings r ON json_extract(r.record, '$.replacedBy') = e.id";
 
 function checked(row: Record<string, unknown>): CheckedDesignDecision {
   return {
     entry: JSON.parse(String(row.record)) as StoredDesignDecision,
     check: row.result === null ? { result: "not-checked" } : { result: row.result as DesignDecisionCheck, at: row.checked_at as string },
+    ...(row.replaces === null ? {} : { links: { replaces: row.replaces as string, question: row.question as string } }),
   };
 }
 
@@ -66,22 +72,32 @@ function savedByAnswer(db: DatabaseSync, askId: string): CheckedDesignDecision |
 type Added = Readonly<
   | { kind: "saved" | "same"; decision: CheckedDesignDecision }
   | { kind: "replaced"; id: string; by: string }
+  | { kind: "ended"; at: string }
 >;
+
+/** Why an ended entry that says the same keeps these words out. Only new words, said later, start a decision again. */
+function endedRepeat(db: DatabaseSync, matches: readonly CheckedDesignDecision[], draft: DesignDecisionDraft): Added | undefined {
+  const receipt = JSON.stringify(draft.receipt);
+  for (const { entry } of matches) {
+    const ending = endingOf(db, entry.id)!;
+    if (ending.replacedBy !== undefined) return { kind: "replaced", id: entry.id, by: ending.replacedBy };
+    if (Date.parse(draft.saidAt) <= Date.parse(ending.at) || JSON.stringify(entry.receipt) === receipt) return { kind: "ended", at: ending.at };
+  }
+  return undefined;
+}
 
 export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, writer: Writer, different: boolean, now: Date): Added {
   return askTransaction(db, () => {
     const words = sameWords(draft.words);
     const said = different ? [] : allOf(db).filter(({ entry }) =>
       sameWords(entry.words) === words && Math.abs(Date.parse(entry.saidAt) - Date.parse(draft.saidAt)) <= DAY_MS);
-    const answered = different || draft.receipt.kind !== "ask" ? undefined : savedByAnswer(db, draft.receipt.id);
+    // Another decision can have the same words, but one answer saves one entry.
+    const answered = draft.receipt.kind !== "ask" ? undefined : savedByAnswer(db, draft.receipt.id);
     const matches = answered === undefined ? said : [answered];
     const repeat = matches.find(({ entry }) => endingOf(db, entry.id) === undefined);
     if (repeat !== undefined) return { kind: "same", decision: repeat };
-    // Words said after an entry ended with nothing in its place are a new decision.
-    for (const { entry } of matches) {
-      const by = endingOf(db, entry.id)?.replacedBy;
-      if (by !== undefined) return { kind: "replaced", id: entry.id, by };
-    }
+    const refused = endedRepeat(db, matches, draft);
+    if (refused !== undefined) return refused;
     const entry: StoredDesignDecision = { id: randomUUID(), ...draft, ...writer, writtenAt: now.toISOString() };
     db.prepare("INSERT INTO design_decisions (id, record) VALUES (?, ?)").run(entry.id, JSON.stringify(entry));
     return { kind: "saved", decision: { entry, check: { result: "not-checked" } } };

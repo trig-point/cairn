@@ -55,17 +55,29 @@ const UNREADABLE = refuse("unreadable", "The design decisions could not be read"
 const link = (askId: string) => `${OPERATOR_ASKS_PATH}/${askId}`;
 
 /** The agent's side of a question, which the new entry keeps beside the operator's words. */
-function proposalText({ basis, change }: DesignDecisionPivot): string {
+function proposalLines({ basis, change }: DesignDecisionPivot): string[] {
   const lines = basis.kind === "evidence"
     ? [`Tried: ${basis.tried}`, `It showed: ${basis.showed}`, `Evidence: ${basis.evidence}`, `Instead: ${basis.instead}`]
     : [`New words, as the agent recorded them, said ${basis.saidAt}: ${quoted(basis.words)}`, `Receipt: ${JSON.stringify(basis.receipt)}`];
   const next = change === undefined ? ["The decision would end."]
     : [`Would cover: ${change.covers}`, `Proof: ${change.proof}`, ...change.tickets.map((key) => `Ticket: ${key}`)];
-  return [...lines, ...next].join("\n");
+  return [...lines, ...next];
 }
 
-const inForceWords = ({ words, chose, proposal }: StoredDesignDecision) =>
-  words !== "" ? quoted(words) : `no typed words; the operator chose ${quoted(chose!)} on ${quoted(proposal!)}`;
+const IN_FORCE_MAX_CHARS = 6_000;
+/** The page reads the question as Markdown. A link and a ticket key stay as they are, so that they still link. */
+const shown = (line: string) => /^(?:Evidence: https:|Ticket: )/u.test(line) ? line : line.replace(/[\\`*_[\]<>()#+\-.!|~=&]/gu, "\\$&");
+const paragraphs = (lines: readonly string[]) => lines.map(shown).join("\n\n");
+
+function inForceText({ words, chose, proposal }: StoredDesignDecision): string {
+  const text = paragraphs([
+    `In force: ${words === "" ? "no typed words" : quoted(words)}`,
+    ...(chose === undefined ? [] : [`The operator chose ${quoted(chose)}`]),
+    ...(proposal === undefined ? [] : ["The agent's proposal:", ...proposal.split("\n")]),
+  ]);
+  return text.length <= IN_FORCE_MAX_CHARS ? text
+    : `${text.slice(0, IN_FORCE_MAX_CHARS)}\n\n... cut, the whole text is in the list of design decisions`;
+}
 
 /** Why no new question is asked, or the answer of the same one. */
 function withoutAsking(standing: Exclude<PivotStanding, { kind: "free" }>, decisionId: string): Result {
@@ -77,9 +89,11 @@ function withoutAsking(standing: Exclude<PivotStanding, { kind: "free" }>, decis
   if (standing.kind === "other-open") {
     return refuse("invalid", `A question about ${decisionId} is already open: ${link(standing.askId)}`);
   }
-  const { askId, answer } = standing;
-  return { kind: "asked", askId, outcome: answer === undefined ? `The operator is already asked: ${link(askId)}`
-    : `The operator already answered ${quoted(answer.choice)}: ${link(askId)}${answer.saved === undefined ? "" : `. Saved as ${answer.saved}`}` };
+  const { askId, answer, endedSince } = standing;
+  if (answer === undefined) return { kind: "asked", askId, outcome: `The operator is already asked: ${link(askId)}` };
+  const saved = answer.saved === undefined ? "" : `. Saved as ${answer.saved}`;
+  const since = endedSince === undefined ? "" : `. The decision has ended since${endedSince.replacedBy === undefined ? "" : ` and was replaced by ${endedSince.replacedBy}`}`;
+  return { kind: "asked", askId, outcome: `The operator already answered ${quoted(answer.choice)}: ${link(askId)}${saved}${since}` };
 }
 
 export function designDecisionDisposition(options: Options): Handler {
@@ -126,9 +140,9 @@ export function designDecisionDisposition(options: Options): Handler {
   }
   type ReadTickets = ReturnType<typeof ticketReader>["read"];
 
-  function view({ entry, check }: CheckedDesignDecision, read: ReadonlyMap<string, Ticket>): DesignDecisionView {
+  function view({ entry, check, links }: CheckedDesignDecision, read: ReadonlyMap<string, Ticket>): DesignDecisionView {
     const tickets = entry.tickets.map((key) => ({ key, state: read.get(key)?.state ?? "unread" }));
-    return { ...entry, check, tickets, nobodyBuilds: tickets.every(({ state }) => state === "canceled" || state === "not-found") };
+    return { ...entry, ...links, check, tickets, nobodyBuilds: tickets.every(({ state }) => state === "canceled" || state === "not-found") };
   }
 
   async function list(offset: number, readTickets: ReadTickets): Promise<Result> {
@@ -189,6 +203,7 @@ export function designDecisionDisposition(options: Options): Handler {
     const db = options.database();
     if (db === undefined) return UNREADABLE;
     const added = addDesignDecision(db, given.draft, writer, request.different === true, now());
+    if (added.kind === "ended") return refuse("invalid", `That decision ended on ${added.at}. Only words said after that are a new decision.`);
     if (added.kind === "replaced") {
       return refuse("invalid", `${added.id} said this and was replaced by ${added.by}. To change that one, use cairn decision pivot ${added.by}.`);
     }
@@ -199,6 +214,11 @@ export function designDecisionDisposition(options: Options): Handler {
     context: RouterHandlerContext, readChecked: (keys: readonly string[]) => Promise<Refusal | ReadonlyMap<string, Ticket>>): Promise<Result> {
     const given = readDesignDecisionPivot(request);
     if ("problem" in given) return refuse("invalid", given.problem);
+    // A repeat is answered before Linear is asked, so a ticket deleted since cannot hide it.
+    const earlier = options.database();
+    if (earlier === undefined) return UNREADABLE;
+    const before = pivotStanding(earlier, given.pivot);
+    if (before.kind === "repeat") return withoutAsking(before, given.pivot.decisionId);
     const read = await readChecked(given.pivot.change?.tickets ?? []);
     if ("kind" in read) return read;
     const db = options.database();
@@ -207,12 +227,13 @@ export function designDecisionDisposition(options: Options): Handler {
     const standing = pivotStanding(db, given.pivot);
     if (standing.kind !== "free") return withoutAsking(standing, decisionId);
     const askId = randomUUID();
-    const proposal = proposalText(given.pivot);
+    const lines = proposalLines(given.pivot);
+    const proposal = lines.join("\n");
     const heading = basis.kind === "evidence" ? "The agent reports" : "The agent reports new words";
     const problem = options.postQuestion(writer.node, context.laneAskOwner!, decisionId, {
       action: "post", id: askId, pane: paneId, crew: UNNAMED_CREW,
       title: `${change === undefined ? "End" : "Change"} design decision ${decisionId}?`,
-      body: `Design decision ${decisionId}\n\nIn force: ${inForceWords(standing.entry)}\n\n${heading}:\n\n${proposal}`,
+      body: `Design decision ${decisionId}\n\n${inForceText(standing.entry)}\n\n${heading}:\n\n${paragraphs(lines)}`,
       options: [DESIGN_DECISION_KEEP, change === undefined ? DESIGN_DECISION_END : DESIGN_DECISION_CHANGE],
     }, (database) => tiePivot(database, askId, { pivot: given.pivot, proposal, writer }));
     return problem === undefined ? { kind: "asked", askId, outcome: `Asked the operator: ${link(askId)}` } : refuse("invalid", problem);

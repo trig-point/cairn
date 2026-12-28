@@ -1080,5 +1080,7 @@ function postAsk(db: DatabaseSync, operation: Extract<AskOperation, { action: "p
     ...(verified === undefined ? {} : { reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest }),
     status: "open", createdAt: now, updatedAt: now, answer: null, target,
     deliveryPane: target?.paneId, deliveryAgent: target?.name };
+  // A saved record that cannot be read back would fail every later read of the asks.
+  if (decision !== undefined && !storedAskSchema.safeParse(ask).success) return { code: "validation-failed", message: "The question is too long" };
   return { ask, changed: true };
 }

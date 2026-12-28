@@ -6,22 +6,32 @@ import type { OperatorAskClient } from "../../features/transport/index.ts";
 import { easternTime } from "../../shared/easternTime.ts";
 import { ASK_POLL_MILLISECONDS, askQueryKey } from "../operator-asks.tsx";
 
-function DecisionRow({ decision }: { decision: DesignDecisionSummary }): React.JSX.Element {
-  const { id, words, chose, proposal, saidAt, tickets, writtenBy, node, openAsk, ended } = decision;
-  return <li className="min-w-0 rounded border border-border p-4" id={`decision-${id}`}>
+function QuestionLink({ askId, label }: { askId: string; label: string }): React.JSX.Element {
+  return <Link className="mr-3 underline" to={`${OPERATOR_ASKS_PATH}/$askId`} params={{ askId }}>{label}</Link>;
+}
+
+function DecisionRow({ decision, wanted, show }: { decision: DesignDecisionSummary; wanted: boolean; show: (id: string) => void }): React.JSX.Element {
+  const { id, words, chose, proposal, saidAt, tickets, writtenBy, node, openAsk, ended, replaces, question } = decision;
+  return <li className="min-w-0 rounded border border-border p-4" ref={wanted ? element => element?.scrollIntoView() : undefined}>
     <p className="m-0 whitespace-pre-wrap break-words">{words === "" ? `Chose ${chose}` : words}</p>
     {proposal !== undefined && <p className="m-0 whitespace-pre-wrap break-words text-ink-2">Agent: {proposal}</p>}
     <p className="m-0 break-words text-ink-2">
       <time dateTime={saidAt}>{easternTime.format(new Date(saidAt))} ET</time> · {ended === undefined ? "In force"
-        : ended.replacedBy === undefined ? "Ended" : <a className="underline" href={`#decision-${ended.replacedBy}`}>Replaced</a>}
+        : ended.replacedBy === undefined ? "Ended" : <button type="button" className="underline" onClick={() => show(ended.replacedBy!)}>Replaced</button>}
       {tickets.length > 0 && ` · ${tickets.join(", ")}`} · {writtenBy ?? "Unnamed agent"} ({node})
     </p>
-    {openAsk !== undefined && <Link className="underline" to={`${OPERATOR_ASKS_PATH}/$askId`} params={{ askId: openAsk }}>Open question</Link>}
+    {replaces !== undefined && <button type="button" className="mr-3 underline" onClick={() => show(replaces)}>Replaces</button>}
+    {question !== undefined && <QuestionLink askId={question} label="Question" />}
+    {ended !== undefined && <QuestionLink askId={ended.question} label="Ended by" />}
+    {openAsk !== undefined && <QuestionLink askId={openAsk} label="Open question" />}
   </li>;
 }
 
 export function DesignDecisionList({ client, connection }: { client: OperatorAskClient; connection: number }): React.JSX.Element {
   const [ended, setEnded] = useState(false);
+  const [wanted, setWanted] = useState<string>();
+  // The other entry can be an ended one, so those are shown too.
+  const show = (id: string) => { setEnded(true); setWanted(id); };
   // Under the list key, so a saved answer reads it again.
   const read = useQuery({ queryKey: [...askQueryKey(connection), "list", "decisions", ended], retry: false, refetchInterval: ASK_POLL_MILLISECONDS,
     queryFn: async () => {
@@ -37,6 +47,6 @@ export function DesignDecisionList({ client, connection }: { client: OperatorAsk
     </label>
     {read.isError ? <p role="alert">{read.error.message}</p> : read.data === undefined ? <p role="status">Loading decisions</p>
       : read.data.length === 0 ? <p>No design decisions</p>
-        : <ul className="m-0 grid list-none gap-3 p-0">{read.data.map(decision => <DecisionRow key={decision.id} decision={decision} />)}</ul>}
+        : <ul className="m-0 grid list-none gap-3 p-0">{read.data.map(decision => <DecisionRow key={decision.id} decision={decision} wanted={decision.id === wanted} show={show} />)}</ul>}
   </section>;
 }

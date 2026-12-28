@@ -516,6 +516,8 @@ export type DesignDecisionResultMessage = {
       words: string;
       chose?: string | undefined;
       proposal?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       saidAt: string;
       receipt: ({
         kind: "message";
@@ -551,6 +553,8 @@ export type DesignDecisionResultMessage = {
       words: string;
       chose?: string | undefined;
       proposal?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       saidAt: string;
       receipt: ({
         kind: "message";
@@ -590,6 +594,8 @@ export type DesignDecisionResultMessage = {
       words: string;
       chose?: string | undefined;
       proposal?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       saidAt: string;
       receipt: ({
         kind: "message";
@@ -1256,8 +1262,11 @@ export type OperatorAskResultMessage = {
       writtenBy?: string | undefined;
       node: string;
       openAsk?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       ended?: {
         at: string;
+        question: string;
         replacedBy?: string | undefined;
       } | undefined;
     }>;

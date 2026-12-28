@@ -29,7 +29,7 @@ export type PivotStanding = Readonly<
   | { kind: "ended"; replacedBy?: string | undefined }
   | { kind: "other-open"; askId: string }
   /** The same pivot was sent before; `answer` is absent while its question is open. */
-  | { kind: "repeat"; askId: string; answer?: PivotRecord["answer"] }
+  | { kind: "repeat"; askId: string; answer?: PivotRecord["answer"]; endedSince?: Ending | undefined }
   | { kind: "free"; entry: StoredDesignDecision }
 >;
 
@@ -40,8 +40,10 @@ export function pivotStanding(db: DatabaseSync, pivot: DesignDecisionPivot): Piv
   const same = JSON.stringify(pivot);
   const asked = pivotsOf(db, pivot.decisionId).filter(({ status }) => status !== "withdrawn");
   const repeat = asked.findLast((earlier) => JSON.stringify(earlier.pivot) === same);
-  if (repeat !== undefined) return { kind: "repeat", askId: repeat.askId, answer: repeat.answer };
   const ending = endingOf(db, pivot.decisionId);
+  if (repeat !== undefined) {
+    return { kind: "repeat", askId: repeat.askId, answer: repeat.answer, endedSince: ending?.askId === repeat.askId ? undefined : ending };
+  }
   if (ending !== undefined) return { kind: "ended", replacedBy: ending.replacedBy };
   const open = asked.find(({ status }) => status === "open");
   return open === undefined ? { kind: "free", entry: found.entry } : { kind: "other-open", askId: open.askId };
@@ -81,11 +83,11 @@ export function applyPivotAnswer(db: DatabaseSync, askId: string, answer: Readon
 
 /** The entries for the operator's list: in force first, then the ended ones if they are asked for. */
 export function listDesignDecisionSummaries(db: DatabaseSync, ended: boolean): DesignDecisionSummary[] {
-  const summaries = allOf(db).map(({ entry: { id, words, chose, proposal, saidAt, tickets, writtenBy, node } }) => {
+  const summaries = allOf(db).map(({ entry: { id, words, chose, proposal, saidAt, tickets, writtenBy, node }, links }) => {
     const ending = endingOf(db, id);
-    return { id, words, chose, proposal, saidAt, tickets: [...tickets], writtenBy, node,
+    return { id, words, chose, proposal, saidAt, tickets: [...tickets], writtenBy, node, ...links,
       openAsk: pivotsOf(db, id).find(({ status }) => status === "open")?.askId,
-      ended: ending && { at: ending.at, replacedBy: ending.replacedBy } };
+      ended: ending && { at: ending.at, question: ending.askId, replacedBy: ending.replacedBy } };
   });
   return [...summaries.filter((summary) => summary.ended === undefined), ...ended ? summaries.filter((summary) => summary.ended !== undefined) : []];
 }

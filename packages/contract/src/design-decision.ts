@@ -41,12 +41,16 @@ export type StoredDesignDecision = DesignDecisionDraft & Readonly<{
   chose?: string | undefined; proposal?: string | undefined;
 }>;
 
+/** The entry this one took the place of, and the question whose answer did it. */
+export type DesignDecisionLinks = Readonly<{ replaces?: string | undefined; question?: string | undefined }>;
+
 export type DesignDecisionSummary = Readonly<
   Pick<StoredDesignDecision, "id" | "words" | "chose" | "proposal" | "saidAt" | "writtenBy" | "node">
-  & { tickets: string[]; openAsk?: string | undefined; ended?: Readonly<{ at: string; replacedBy?: string | undefined }> | undefined }
+  & DesignDecisionLinks
+  & { tickets: string[]; openAsk?: string | undefined; ended?: Readonly<{ at: string; question: string; replacedBy?: string | undefined }> | undefined }
 >;
 
-export type DesignDecisionView = Omit<StoredDesignDecision, "tickets"> & Readonly<{
+export type DesignDecisionView = Omit<StoredDesignDecision, "tickets"> & DesignDecisionLinks & Readonly<{
   tickets: Readonly<{ key: string; state: DesignDecisionTicketState }>[];
   check: Readonly<{ result: DesignDecisionCheck; at?: string | undefined }>;
   nobodyBuilds: boolean;
@@ -129,6 +133,8 @@ function evidenceOf(fields: DesignDecisionPivotFields): DesignDecisionPivot["bas
   const absent = Object.entries(PIVOT_PARTS).find(([name]) => missing(fields[name as keyof typeof PIVOT_PARTS], DESIGN_DECISION_MAX_WORDS_CHARS));
   if (absent !== undefined) return `Give ${absent[1]} (${absent[0]}), at most ${DESIGN_DECISION_MAX_WORDS_CHARS} characters`;
   const { tried, showed, evidence, instead } = fields;
+  if ([tried, showed, evidence, instead].some((value) => LINE_BREAKERS.test(value!))) return "What was tried, showed, the evidence and instead are one line each";
+  if (!/^https:\/\/\S+$/u.test(evidence!)) return "The evidence is a link that begins with https://";
   return { kind: "evidence", tried: tried!, showed: showed!, evidence: evidence!, instead: instead! };
 }
 
@@ -189,6 +195,8 @@ export function designDecisionLines(entry: DesignDecisionView): string[] {
     `  Words: ${entry.words === "" ? "none typed" : quoted(entry.words)}`,
     ...(entry.chose === undefined ? [] : [`  The operator chose ${quoted(entry.chose)}`]),
     ...(entry.proposal === undefined ? [] : [`  The agent's proposal: ${quoted(entry.proposal)}`]),
+    ...(entry.replaces === undefined ? [] : [`  Replaces: ${entry.replaces}`]),
+    ...(entry.question === undefined ? [] : [`  Question: ${entry.question}`]),
     `  Said: ${entry.saidAt}`,
     `  Receipt: ${receiptWords(entry.receipt)}: ${CHECK_WORDS[entry.check.result]}${checkedAt}`,
     `  Covers: ${entry.covers}`,

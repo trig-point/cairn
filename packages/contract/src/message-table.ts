@@ -227,6 +227,8 @@ const designDecisionViewFields: FieldTable = {
   words: { kind: "string" },
   chose: { ...nonEmptyStringField, optional: true },
   proposal: { ...nonEmptyStringField, optional: true },
+  replaces: { ...askIdField, optional: true },
+  question: { ...askIdField, optional: true },
   saidAt: nonEmptyStringField,
   receipt: { kind: "union", discriminator: "kind", variants: {
     message: { id: nonEmptyStringField, machine: nonEmptyStringField },
@@ -1871,7 +1873,8 @@ export const wireMessageTable = {
             proposal: { ...nonEmptyStringField, optional: true }, saidAt: nonEmptyStringField,
             tickets: { kind: "array", items: nonEmptyStringField }, writtenBy: { ...nonEmptyStringField, optional: true },
             node: nonEmptyStringField, openAsk: { ...askIdField, optional: true },
-            ended: { kind: "object", optional: true, fields: { at: nonEmptyStringField, replacedBy: { ...askIdField, optional: true } } },
+            replaces: { ...askIdField, optional: true }, question: { ...askIdField, optional: true },
+            ended: { kind: "object", optional: true, fields: { at: nonEmptyStringField, question: askIdField, replacedBy: { ...askIdField, optional: true } } },
           } } },
         },
         run: { askId: askIdField, run: { kind: "object", fields: askRunFields } },
