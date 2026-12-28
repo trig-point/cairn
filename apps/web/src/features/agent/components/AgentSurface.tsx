@@ -191,7 +191,6 @@ function useAgentViewState(chat: TerminalChat | null | undefined): AgentViewStat
 interface SurfaceTopBarProps {
   agent: AgentRow;
   machineNames: AgentSurfaceBaseProps["machineNames"];
-  hasEffortControls?: boolean;
   nameHeading?: React.ReactNode;
   currentUser: string;
   leaseOwner: string | null;
@@ -624,7 +623,6 @@ function StatusReadings({ agent, quietLabel }: { agent: AgentRow; quietLabel: st
 function SurfaceTopBar({
   agent,
   machineNames,
-  hasEffortControls,
   nameHeading,
   currentUser,
   leaseOwner,
@@ -659,7 +657,7 @@ function SurfaceTopBar({
       name={nameHeading ?? <h1 className="m-0 font-semibold text-ink">{agent.name}</h1>}
       nameTitle={agent.name}
       status={<StatusReadings agent={agent} quietLabel={quietLabel} />}
-      launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
+      launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortSource: true })}`}
       launchTitle={launchTitleForRow(agent)}
       role={markedRole(agent.role)}
       lineage={lineageLabel(agent, machineNames)}
@@ -1550,7 +1548,6 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const identity: SurfaceTopBarProps = {
     agent,
     machineNames: props.machineNames,
-    hasEffortControls,
     nameHeading: props.nameHeading,
     currentUser,
     leaseOwner,
