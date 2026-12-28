@@ -395,6 +395,9 @@ function EchoRow({ echo }: { echo: ChatSentPrompt }): React.JSX.Element {
         </div>
         <EchoContent pictures={pictures} text={echo.text} />
         {pictures.length === 0 ? <span className="text-right text-step--1 text-ink-2" data-chat-echo-status>{status}</span> : null}
+        {echo.cancel === undefined ? null : (
+          <button className="self-end border border-border-strong px-3 py-1 text-step--1 text-ink" data-chat-echo-cancel onClick={echo.cancel.press} type="button">{echo.cancel.label}</button>
+        )}
       </div>
     </article>
   );

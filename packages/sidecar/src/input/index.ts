@@ -48,6 +48,7 @@ import {
   supportedAgentKindFor,
   type SupportedAgentKind,
   type InputLineRows,
+  type CancelOutcome,
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
@@ -154,10 +155,14 @@ export const STOP_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
   ["stop-menu-open", "A menu is open"],
 ]);
 
+export type CancelReceipt = Readonly<{ cancel: CancelOutcome; inputLine: InputLineRows }>;
+
 export type InputAdmissionValidator = Readonly<{
   guardedStop?: true;
   /** The rows the operator was shown; marks the pane.keys write as his Clear line. */
   clearLineRows?: readonly string[];
+  /** The waiting sends the operator canceled; marks the pane.keys write as their Cancel. */
+  cancelSendIds?: readonly string[];
   admit(): InputAdmissionVerdict;
   beforeDispatch?(): void;
   expectedTerminalId?: string;
@@ -180,7 +185,7 @@ export interface DaemonInputPort {
     paneId: string,
     keys: readonly string[],
     admission: InputAdmissionValidator,
-  ): Promise<void | string | InputLineRows>;
+  ): Promise<void | string | InputLineRows | CancelReceipt>;
   /**
    * With attachments, resolves only once the machine reports a path for every image. composerGuard
    * asks the machine to type into a Claude pane only over a ready composer with no menu on screen.
@@ -917,6 +922,10 @@ function createError(
 
 /** Stop and Clear line are the operator's own, and each is exactly one key. */
 function refusesMarkedKeys(message: SessionKeysMessage, origin: InputOrigin): boolean {
+  if (message.cancelWaiting !== undefined) {
+    return origin !== "operator" || message.effort === true || message.guardedStop === true || message.clearLine !== undefined
+      || message.data !== "\x1b[A" || message.occurrenceId === undefined;
+  }
   if (message.guardedStop !== true && message.clearLine === undefined) return false;
   if (origin !== "operator" || message.effort === true) return true;
   if (message.clearLine === undefined) return message.data !== "\x1b";
@@ -1237,8 +1246,8 @@ export class SessionInputHandler {
         ? Promise.resolve(outcome.refused)
         : this.#deliverKeys(outcome.deliver, ownerId, sequence, origin, current);
     };
-    // A clear takes the agent's whole order, so no message is typed between its read and its keys.
-    return message.clearLine !== undefined && message.occurrenceId !== undefined
+    // A clear or a cancel takes the agent's whole order, so no message is typed between its read and its keys.
+    return (message.clearLine !== undefined || message.cancelWaiting !== undefined) && message.occurrenceId !== undefined
       ? this.runInAgentOrder(message.nodeId, message.sessionId, message.occurrenceId, deliver)
       : this.#enqueueSessionFrame(sessionChainKey, message.requestId, deliver);
   }
@@ -1466,6 +1475,9 @@ export class SessionInputHandler {
   /** Stop and Clear line leave by their own path; undefined for every other keys write. */
   #deliverMarkedKeys(message: SessionKeysMessage, validator: InputAdmissionValidator, terminalId: string | undefined): Promise<ServerMessage> | undefined {
     if (message.guardedStop === true) return this.#deliverStop(message.requestId, validator);
+    if (message.cancelWaiting !== undefined) {
+      return this.#deliverCancel(message.requestId, message.cancelWaiting.sendIds, { ...validator, ...(terminalId === undefined ? {} : { expectedTerminalId: terminalId }) });
+    }
     if (message.clearLine === undefined) return undefined;
     const held = terminalId === undefined ? validator : { ...validator, expectedTerminalId: terminalId };
     return this.#deliverClearLine(message.requestId, message.clearLine.rows, held);
@@ -1488,12 +1500,26 @@ export class SessionInputHandler {
     }
   }
 
+  async #deliverCancel(requestId: string, sendIds: readonly string[], validator: InputAdmissionValidator): Promise<ServerMessage> {
+    const { nodeId, paneId, sessionId } = validator.inputAdmission;
+    try {
+      const receipt = await this.#port.sendKeys(nodeId, paneId, ["up"], { ...validator, cancelSendIds: sendIds });
+      if (typeof receipt !== "object" || !("cancel" in receipt)) return createError(requestId, "delivery-unconfirmed", "Cancel unconfirmed");
+      return keysAcceptedSchema.parse({ type: "keys.accepted", requestId, nodeId, sessionId, ...receipt });
+    } catch (failure: unknown) {
+      const rejectedAdmission = admissionVerdictFromFailure(failure);
+      if (rejectedAdmission !== undefined) return createAdmissionError(requestId, validator.inputAdmission, rejectedAdmission);
+      const code = routerCodeFromFailure(failure);
+      return createError(requestId, code ?? "internal", provesNothingTyped(failure) && failure instanceof Error ? failure.message : "Cancel unconfirmed");
+    }
+  }
+
   async #deliverClearLine(requestId: string, rows: readonly string[], validator: InputAdmissionValidator): Promise<ServerMessage> {
     const { nodeId, paneId, sessionId } = validator.inputAdmission;
     try {
       const inputLine = await this.#port.sendKeys(nodeId, paneId, ["ctrl+u"], { ...validator, clearLineRows: rows });
       // A receipt with no reading says nothing about the line.
-      if (typeof inputLine !== "object") return createError(requestId, "delivery-unconfirmed", "Clear unconfirmed");
+      if (typeof inputLine !== "object" || "cancel" in inputLine) return createError(requestId, "delivery-unconfirmed", "Clear unconfirmed");
       return keysAcceptedSchema.parse({ type: "keys.accepted", requestId, nodeId, sessionId, inputLine });
     } catch (failure: unknown) {
       const rejectedAdmission = admissionVerdictFromFailure(failure);

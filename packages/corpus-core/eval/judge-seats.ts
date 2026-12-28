@@ -15,6 +15,7 @@ import {mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile} from "node:f
 import {homedir, tmpdir} from "node:os";
 import path, {join} from "node:path";
 import {promisify} from "node:util";
+import {cairnFolder} from "@cairn/contract/config";
 
 import {EvalError} from "./errors.ts";
 import {retryDelayMs, SeatCallError, type PlanUtilization, type Seat, type SeatAnswer, type SeatName, type TokenUsage} from "./judge.ts";
@@ -459,7 +460,7 @@ export function defaultSeatHomes(codexProvider: string, museEndpoint: string | n
 		codexHome: process.env.CODEX_HOME ?? join(homedir(), ".codex"),
 		grokHome: process.env.GROK_HOME ?? join(homedir(), ".grok"),
 		codexProvider,
-		metaKeyFile: join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "cairn", "panel.env"),
+		metaKeyFile: join(cairnFolder(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config")), "panel.env"),
 	};
 }
 
