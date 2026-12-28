@@ -670,6 +670,6 @@ void test("prepareClaudeProfileLaunch passes skillOverrides into the route setti
       return { accepted: false, reason: "captured-route" };
     },
     // The real reader judges the machine it runs on: a managed Mac would refuse before the route.
-  }, async () => ["fixed-policy"]), /captured-route/);
+  }, () => Promise.resolve(["fixed-policy"])), /captured-route/);
   assert.deepEqual(capturedSettings?.skillOverrides, { "alpha-skill": "off" });
 });
