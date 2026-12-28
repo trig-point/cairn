@@ -37,8 +37,9 @@ void test("a Settings row names each account state under the label and nothing f
 });
 
 const observedAt = "2026-11-22T06:00:00.000Z";
+const weekly = { status: "unavailable" } as const;
 const account = (displayLabel: string, accountState: "active" | "refused") => ({
-  provider: "claude" as const, displayLabel, observedAt, accountState });
+  provider: "claude" as const, displayLabel, observedAt, accountState, fiveHour: weekly, weekly });
 
 function settingsMarkup(reading: UsageReading, codexList?: ProviderAccountsResult, client = new QueryClient(), accessSession = true): string {
   if (codexList !== undefined) client.setQueryData(["settings", "provider-accounts", "codex"], codexList);
@@ -229,9 +230,9 @@ void test("each Settings setup link points at a heading of its page", () => {
 });
 
 void test("a Settings row keeps each account's state and sign-in, shows no numbers and links its balancer's page", () => {
-  const listed = { status: "available", observedAt, accounts: [
+  const listed: ProviderAccountsResult = { status: "available", observedAt, accounts: [
     { handle: "aaaa1", accountState: "sign-in-required", displayLabel: "Work" },
-  ] } as const;
+  ] };
   const machine = { machine: "gateway-box" };
   const reading: UsageReading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
     balancers: { claude: machine, codex: machine, gemini: machine } };

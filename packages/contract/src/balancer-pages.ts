@@ -17,4 +17,4 @@ export const BALANCER_PAGES: Readonly<Record<ModelBalancerId, BalancerPage>> = {
 };
 
 /** An entry means the balancer is installed; `machine` is the name of the machine that runs it, where it has one. */
-export type BalancerMachines = Readonly<Partial<Record<ModelBalancerId, Readonly<{ machine?: string | undefined }>>>>;
+export type BalancerMachines = Readonly<Partial<Record<ModelBalancerId, Readonly<{ machine?: string | undefined }> | undefined>>>;
