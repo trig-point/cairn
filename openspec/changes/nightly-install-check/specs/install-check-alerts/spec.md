@@ -12,7 +12,7 @@ A watcher on a fleet machine, outside GitHub Actions, SHALL be the only thing th
 - **THEN** the second run ends as a duplicate before any machine starts, and the watcher keeps the first
 
 ### Requirement: The watcher starts the proof of a night that passed
-GitHub starts the hourly build proof hours late. When both platforms' final outcomes are "passed" and the night's start and update run passed for the same build, the watcher SHALL start the build proof with that build's commit once its CI on main has passed. It SHALL start none after 8:00 AM Eastern time. A proof that ended without its proof file SHALL be started again on the next tick, at most three times. The night is settled when the proof file is public or 8:00 AM has passed. A list that cannot be read is never taken for a missing or a passed run. The build proof still reads every run itself; the watcher only decides when it starts.
+GitHub starts the hourly build proof hours late. When both platforms' final outcomes are "passed" and the night's start and update run passed for the same build, the watcher SHALL start the build proof with that build's commit once its CI on main has passed. It SHALL start none after 8:00 AM Eastern time. A proof that ended without its proof file SHALL be started again on the next tick, at most three times, while CI still reads as passed. The night is settled when the proof file is public and no proof runs any more, or when 8:00 AM has passed. A list that cannot be read is never taken for a missing or a passed run. The build proof still reads every run itself; the watcher only decides when it starts.
 
 #### Scenario: The build's CI has not passed yet
 - **WHEN** the build's CI still runs after its install, start and update runs passed
@@ -23,8 +23,12 @@ GitHub starts the hourly build proof hours late. When both platforms' final outc
 - **THEN** no proof starts, and the watcher's log names the run and how it ended
 
 #### Scenario: The proof does not start
-- **WHEN** GitHub refuses the start, or its answer is lost
+- **WHEN** GitHub refuses the start
 - **THEN** the tick fails with `PROOF_NOT_STARTED`, the start does not count, and the next tick tries again
+
+#### Scenario: GitHub's answer to the start is lost
+- **WHEN** the watcher cannot tell whether GitHub made the start
+- **THEN** the tick fails with `PROOF_NOT_STARTED` and the start counts while GitHub may still list its run. When GitHub lists none five minutes later, the start does not count and the proof is started again
 
 ### Requirement: Each platform gets exactly one final outcome per night
 For each night and platform the watcher SHALL record exactly one final outcome, decided in this order: "not tested" when no commit within that limit has a published build by 2:30 AM Eastern time; "missing" when a build was selected and no run exists for the slot at 2:45 AM; "missing" when the run has no final result for the platform at 5:00 AM, naming the last stage that wrote a receipt, or "before the first stage" when none did; otherwise the result the run computed. The watcher SHALL write a final outcome and its queued alert in one durable write, so an outcome that needs an alert is never recorded without one. The three times are stored in one place and tuned from measured runs. A record without a final outcome for every platform is not a complete record.

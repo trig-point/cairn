@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, sha, startAndUpdate, workflow as INSTALL_WORKFLOW, type PrivateWorkflow, type Run } from "../ci/install-watch-evidence.mts";
+import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, seconds, sha, startAndUpdate, workflow as INSTALL_WORKFLOW, type PrivateWorkflow, type Run } from "../ci/install-watch-evidence.mts";
 import { completeList, idNumber, outside, record, type Command } from "../ci/outside-read.mts";
 import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds, type BuildProof, type UpdatedFrom } from "../packages/contract/src/build-proof.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
@@ -35,7 +35,7 @@ export type ProofSources = Readonly<{
 
 /** The private runs on main that passed in their first attempt, newest first, whatever started them. A list that cannot be read throws. */
 async function passedRuns({ command, now, report }: ProofSources, { file }: PrivateWorkflow): Promise<PrivateRun[]> {
-  const created = `>=${new Date(now() - RUN_DAYS * DAY_MS).toISOString().slice(0, 19)}Z`;
+  const created = `>=${seconds(now() - RUN_DAYS * DAY_MS)}`;
   const query = new URLSearchParams({ branch: "main", created, per_page: "100" });
   const passed: PrivateRun[] = [];
   for (const row of await completeList(command, `repos/${runRepository}/actions/workflows/${file}/runs?${query}`, "workflow_runs")) {

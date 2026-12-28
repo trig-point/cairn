@@ -85,15 +85,19 @@ export async function readCi(command: Command, filter: { created: string } | { h
   };
 }
 
-/** How the proofs started since `since` stand: the newest one's ending, or "going" while one runs or fewer than `starts` are listed. */
-export async function readProofRuns(command: Command, file: string, since: number, starts: number): Promise<"going" | { run: string; conclusion: string }> {
-  const query = new URLSearchParams({ branch: "main", event: "workflow_dispatch", created: `>=${seconds(since)}`, per_page: "100" });
+/** `last` is the newest run started by the watcher or by hand, once it has ended. GitHub's list does not name a run's build. */
+export type ProofRuns = { open: boolean; started: number; last?: { run: string; conclusion: string } };
+
+/** The proof runs since `since`. The hourly ones count only as open: they can write the file too. */
+export async function readProofRuns(command: Command, file: string, since: number): Promise<ProofRuns> {
+  const query = new URLSearchParams({ branch: "main", created: `>=${seconds(since)}`, per_page: "100" });
   const rows = await completeList(command, `repos/${buildRepository}/actions/workflows/${file}/runs?${query}`, "workflow_runs");
-  if (rows.some(({ status }) => !runStatuses.has(status))) throw new Error("GITHUB_RUN_INVALID");
-  if (rows.length < starts || rows.some(({ status }) => status !== "completed")) return "going";
-  const { id, conclusion } = rows.toSorted((left, right) => Number(right.id) - Number(left.id))[0]!;
-  if (typeof conclusion !== "string") throw new Error("GITHUB_RUN_INVALID");
-  return { run: String(id), conclusion };
+  if (rows.some(({ status, event, conclusion }) => !runStatuses.has(status) || typeof event !== "string" || (status === "completed" && typeof conclusion !== "string")))
+    throw new Error("GITHUB_RUN_INVALID");
+  const started = rows.filter(({ event }) => event === "workflow_dispatch").toSorted((left, right) => Number(right.id) - Number(left.id));
+  const [newest] = started;
+  return { open: rows.some(({ status }) => status !== "completed"), started: started.length,
+    ...(newest?.status === "completed" && { last: { run: String(newest.id), conclusion: String(newest.conclusion) } }) };
 }
 
 export async function readPublisherListing(command: Command, endpoint: URL | string, deadline: number): Promise<unknown> {
