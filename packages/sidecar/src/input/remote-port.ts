@@ -34,7 +34,7 @@ import type {
   InputTimer,
 } from "./index.ts";
 import { STOP_REFUSAL_NOTICES, admissionErrorCode } from "./index.ts";
-import {
+import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT,
   ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT,
   ATTACHMENT_PASTE_FAILED_TEXT,
   ATTACHMENT_REFUSED_TEXT,
@@ -198,7 +198,7 @@ export class RemoteInputPort implements DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{
-      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; delivery?: PromptDeliveryWay;
+      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean; delivery?: PromptDeliveryWay;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
     }>,
@@ -221,7 +221,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const confirmationMissing = (result: unknown) => requireImageSubmission && submissionOf(result) !== "confirmed";
     const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined
       && !confirmationMissing(result);
-    const verify = (options?.delivery !== "queue" && requireImageSubmission)
+    const verify = (options?.delivery !== "queue" && (requireImageSubmission || options?.requireSubmissionProof === true))
       || verifiesTextPrompt(attachments, options?.composerGuard, prompt);
     const deliveryDeadlineMs = options?.delivery === undefined ? undefined : PROMPT_DELIVERY_DEADLINE_MILLISECONDS;
     let result: unknown;
@@ -705,8 +705,8 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["prompt-composer-unconfirmed", NO_CLAUDE_COMPOSER_TEXT],
   ["prompt-pane-unread", PANE_UNREAD_TEXT],
   ["prompt-image-proof-unavailable", "Image submission proof unavailable"],
-  ["prompt-delivery-not-proven", "this delivery way is not proven for this agent on this machine"],
-  ["prompt-delivery-setting-changed", "Gemini Queued Messages setting is not Queue or could not be read"],
+  ["prompt-delivery-not-proven", DELIVERY_NOT_PROVEN_TEXT],
+  ["prompt-delivery-setting-changed", DELIVERY_SETTING_CHANGED_TEXT],
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
 

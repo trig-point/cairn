@@ -1,5 +1,6 @@
 import { shownSwitch, switchInEffect } from "./agent-identities.ts";
 import { TERMINAL_NOT_RESET } from "./shell-prompt.ts";
+import { REFUSALS_BEFORE_STOPPING } from "./restart-sweep-switch.ts";
 import type { MissingCancel } from "./agent-switch-action.ts";
 import { isDeepStrictEqual } from "node:util";
 
@@ -20,7 +21,7 @@ import { LocalResumeRefusal, type LocalResume, withoutClosingSeparator } from ".
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
 import { geminiCommandLineHolder, geminiRefusalVerdict } from "./gemini-restart.ts";
-import { REFUSALS_BEFORE_STOPPING, SwitchStarts, type RestartLists, type SwitchStartOptions } from "./restart-sweep-switch.ts";
+import { SwitchStarts, type RestartLists, type SwitchStartOptions } from "./restart-sweep-switch.ts";
 import type { ProcessTableRead } from "./process-table.ts";
 
 /** One agent that was running and is not back. */
