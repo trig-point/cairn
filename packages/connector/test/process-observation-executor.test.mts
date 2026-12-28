@@ -291,13 +291,14 @@ async function switchEndFixture(context: test.TestContext, options: {
     if (frame.type === "connector.action.reply") reply.resolve(frame);
   } };
   let claudePid = 11;
+  let wallAheadMs = 0;
   const calls: number[][] = [];
   const reads: string[] = [];
   const keys: string[] = [];
   const diagnostics: string[] = [];
   const executor = new ActionExecutor({
     platform: options.platform ?? "win32", nodeId: NODE_ID, maxBudgetMilliseconds: 60_000, maxOutstandingActions: 1,
-    isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs),
+    isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs + wallAheadMs),
     processAlive: () => {
       if (options.agy !== undefined) return options.agy.stays === true || !keys.includes("enter");
       if (options.leaves === true) return keys.length < 2;
@@ -317,7 +318,8 @@ async function switchEndFixture(context: test.TestContext, options: {
         sent.push((params as { text: string }).text);
         return Promise.resolve({});
       }
-      if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) clock.advance(SWITCH_STOP_DEADLINE_MS);
+      // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
+      if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
       if (method === "pane.read" && options.agy !== undefined) return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys) } });
       if (method === "pane.read") {
         clock.advance(2_000);
