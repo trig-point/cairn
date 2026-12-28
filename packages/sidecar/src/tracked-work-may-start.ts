@@ -3,11 +3,13 @@ import { MAY_START_LIMIT_MS, mayStartNotRead, type LinearTicketRefusal, type May
 import { earlierTasks, planKeelTasks, type KeelMember } from "@cairn/contract/keel";
 import { KEEL_NOT_FOUND, scopeKey, type KeelSource, type RefreshResult, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { LeaseScheduler } from "./lease/index.ts";
-import type { chooseTicketConnection, KeelLink, ProjectLinkReads, TicketProject } from "./linear-ticket-lookup.ts";
+import type { chooseTicketConnection, KeelLink, ProjectLinkReads, TicketProject, TicketRead } from "./linear-ticket-lookup.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { keelFilePath, type GitHubMergeReader } from "./tracked-work-github.ts";
+import { keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
+import { descriptionWaitOf, judgeReadiness, type ReadinessFacts, type ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { newestConfirmed } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
@@ -56,14 +58,17 @@ export function createMayStart(options: MayStartOptions): MayStart {
     const cancel = options.schedule(MAY_START_LIMIT_MS, () => limit.abort());
     running += 1;
     asked += 1;
+    const known: Known = {};
+    // Every way out that could not read something answers with the ticket's own hold instead, once that is known.
+    const settle = (found: MayStartAnswer) => found.kind === "not-read" ? known.hold ?? found : found;
     try {
       // The count is part of the key, so a question never joins a read that began before it was asked.
-      const read = await options.reads.read(chosen.scope, `${key} ${asked}`, async (signal) => ({ value: await answer(options, key, chosen, meter, signal), keep: false }), AbortSignal.any([options.shutdown, limit.signal]));
-      if (read !== undefined) return read.value;
-      return mayStartNotRead(limit.signal.aborted ? "Host ran out of time" : "Host stopped the read");
+      const read = await options.reads.read(chosen.scope, `${key} ${asked}`, async (signal) => ({ value: await answer(options, key, chosen, meter, signal, known), keep: false }), AbortSignal.any([options.shutdown, limit.signal]));
+      if (read !== undefined) return settle(read.value);
+      return limit.signal.aborted ? settle(mayStartNotRead("Host ran out of time")) : mayStartNotRead("Host stopped the read");
     } catch (error) {
       options.diagnostics(`Whether a lane may start on ${key} could not be read: ${error instanceof Error ? error.message : String(error)}`);
-      return mayStartNotRead("Read failed on the host");
+      return settle(mayStartNotRead("Read failed on the host"));
     } finally {
       // Freed with the answer, not when the aborted read ends, so a source that never settles cannot keep the slot.
       running -= 1;
@@ -72,55 +77,109 @@ export function createMayStart(options: MayStartOptions): MayStart {
   };
 }
 
-async function answer({ store, github }: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer> {
-  const read = await reader.readTicket(key, signal);
+async function answer(options: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, meter: Meter, signal: AbortSignal, known: Known): Promise<MayStartAnswer> {
+  const read = await reader.readTicket(key, signal, true);
   if (read.kind !== "read") return mayStartNotRead(REFUSED[read.kind]);
   const { category } = read.ticket.status;
   if (category === "completed" || category === "canceled") return { kind: "finished" };
   if (category === "started") return { kind: "already-started" };
-  if (github === undefined || !readsOutsideTickets(reader) || !readsProjectLinks(reader)) return mayStartNotRead("Plans are not read on this host");
+  // A ticket in triage is judged by its plan alone, though the page also weighs its own holds on a plan row.
+  const own = category === "triage" ? undefined : { descriptionWait: descriptionWaitOf(read.start?.descriptionWait), blockers: read.start?.blockers };
+  return answerFromPlans(options, key, { scope, reader }, read, own, meter, signal, known);
+}
+
+/** What the ticket itself says it waits for; undefined for a ticket that is not judged. */
+type OwnFacts = Pick<ReadinessFacts, "descriptionWait" | "blockers"> | undefined;
+type ReadTicket = Extract<TicketRead, { kind: "read" }>;
+type Known = { hold?: MayStartAnswer };
+
+async function answerFromPlans({ store, github }: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, read: ReadTicket, facts: OwnFacts, meter: Meter, signal: AbortSignal, known: Known): Promise<MayStartAnswer> {
+  const { category } = read.ticket.status;
   const board = meter(() => boardOf(store(), scope.holder, read.project));
   if (board === undefined) return mayStartNotRead("Tracked work is not available");
-  const { own, others } = board;
+  const { own, ownItem, others } = board;
+  // The board judges a ticket without a row only when its project is on the board.
+  const judgedAlone = own === "not-on-board" ? undefined : facts;
+  if (judgedAlone !== undefined) keepHold(known, judgedAlone);
+  if (github === undefined || !readsOutsideTickets(reader) || !readsProjectLinks(reader)) return mayStartNotRead("Plans are not read on this host");
   if (own === "unknown") return mayStartNotRead("The project's Keel link names no plan");
   const keys = new Set([key, read.ticket.key, ...read.earlierKeys]);
   const judge: Judge = (plan) => {
     const [held, second] = plan.tasks.filter(({ ticket }) => ticket !== null && keys.has(ticket));
     if (second !== undefined) return Promise.resolve(mayStartNotRead(`Tasks ${held!.task} and ${second.task} both name this ticket`));
-    return held === undefined ? undefined : judgeTask(plan, held, { identifier: held.ticket!, category }, reader, meter, signal);
+    // A plan row is judged in a project off the board too.
+    if (held !== undefined && facts !== undefined) keepHold(known, facts);
+    return held === undefined ? undefined : judgeTask(plan, held, { identifier: held.ticket!, category }, facts, reader, meter, signal);
   };
-  const readPlans = (plans: readonly PlacedPlan[]) => judgePlans(plans, github, judge, meter, signal);
-  const ownPlans = typeof own === "object" ? [{ project: read.ticket.project ?? "", plan: own }] : [];
-  const judged = await readPlans(ownPlans);
-  if (judged !== undefined) return judged;
+  const readPlans = (plans: readonly PlacedPlan[], found?: MayStartAnswer) => judgePlans(plans, github, judge, meter, signal, found);
+  const ownPlans = typeof own === "object" ? [{ project: read.ticket.project ?? "", plan: own, item: ownItem }] : [];
+  const first = await readPlans(ownPlans);
+  if (first.found !== undefined && isHold(first.found)) return first.found;
   const placed = await placeOthers(others, own, reader, signal);
-  const elsewhere = await readPlans(placed.filter(isPlaced));
-  if (elsewhere !== undefined) return elsewhere;
-  const unplaced = placed.find(({ plan }) => plan === "unknown");
+  const { found, unread } = await readPlans(placed.filter(isPlaced), first.found);
+  // The board keeps a deleted project's last plan, so it casts doubt like an unread one, but only on a ticket it named.
+  const deleted = meter(() => placed.filter(({ plan, item }) => plan === "deleted" && item !== undefined && namedBefore(store(), item, keys)))
+    .map(({ project, item }) => ({ reason: `Plan of ${project}: the project is deleted in Linear`, item }));
+  const unreadPlans = [...first.unread, ...unread, ...deleted];
+  const unplaced = placed.filter(({ plan }) => plan === "unknown")
+    .map(({ project, item }) => ({ reason: `Plan of ${project}: its Keel link is not read or names no plan`, item }));
+  if (found !== undefined) {
+    // As on the board, an unread plan can hide a hold only when its last good read named the ticket.
+    const hiding = found.kind === "ready" ? meter(() => [...unreadPlans, ...unplaced].find(({ item }) => item !== undefined && namedBefore(store(), item, keys))) : undefined;
+    return hiding === undefined ? found : mayStartNotRead(hiding.reason);
+  }
   // The reason names the plan to repair: while it is unread, no ticket on this connection can be told it is in no plan.
-  if (unplaced !== undefined) return mayStartNotRead(`Plan of ${unplaced.project}: its Keel link is not read or names no plan`);
+  const [repair] = [...unreadPlans, ...unplaced];
+  if (repair !== undefined) return mayStartNotRead(repair.reason);
+  return noPlanAnswer(key, own, read.project, judgedAlone);
+}
+
+/** Every plan is read and none names it: a ticket without a row, judged on its own facts where the board judges it. */
+function noPlanAnswer(key: string, own: Exclude<Address, "unknown"> | "not-on-board", project: TicketProject | null, facts: OwnFacts): MayStartAnswer {
+  if (facts !== undefined) return answerOf(judgeReadiness({ planTasks: [], planEvents: [], earlierTaskUnread: false, ...facts }), key);
   if (typeof own === "object") return { kind: "not-in-plan", repository: own.repository, ref: own.ref ?? null, file: keelFilePath(own) };
   if (own === "none") return { kind: "project-has-no-plan" };
-  return { kind: read.project === null ? "no-project" : "project-not-on-board" };
+  return { kind: project === null ? "no-project" : "project-not-on-board" };
+}
+
+/** Keeps what the ticket itself says it waits for, for a way out that could not read something. */
+function keepHold(known: Known, facts: NonNullable<OwnFacts>): void {
+  const verdict = judgeReadiness({ planTasks: [], planEvents: [], earlierTaskUnread: true, ...facts });
+  if (verdict.kind === "held") known.hold = heldAnswer(verdict);
 }
 
 type Judge = (plan: Plan) => Promise<MayStartAnswer> | undefined;
 
-/** The answer of the first plan that holds the ticket, else `not-read` for the first unread plan, else undefined. */
-async function judgePlans(plans: readonly PlacedPlan[], github: Pick<GitHubMergeReader, "readPlansNow">, judge: Judge, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer | undefined> {
-  if (plans.length === 0) return undefined;
+const isHold = ({ kind }: MayStartAnswer): boolean => kind === "waits-for-task" || kind === "waits-for-event" || kind === "waits-for-blocker";
+
+type Unread = Readonly<{ reason: string; item: TrackedItem | undefined }>;
+
+/**
+ * What the plans that name the ticket say together with `found`: the first hold, else the first doubt, else ready.
+ * `unread` lists the plans that could not be read.
+ */
+async function judgePlans(plans: readonly PlacedPlan[], github: Pick<GitHubMergeReader, "readPlansNow">, judge: Judge, meter: Meter, signal: AbortSignal, found?: MayStartAnswer): Promise<Readonly<{ found: MayStartAnswer | undefined; unread: readonly Unread[] }>> {
+  const unread: Unread[] = [];
+  if (plans.length === 0) return { found, unread };
   const reads = await github.readPlansNow(plans.map(({ plan }) => plan), signal);
-  let unread: string | undefined;
-  for (const [index, { project, plan: source }] of plans.entries()) {
+  for (const [index, { project, plan: source, item }] of plans.entries()) {
     // Parsing a plan holds the event loop, so each one gets a turn of its own.
     await yieldToEventLoop();
     const plan = meter(reads[index]!);
     const missing = plan.outcome === "failed" && plan.failure === KEEL_NOT_FOUND;
-    if (plan.outcome !== "read" && !missing) unread ??= planFailure(project, source, plan);
-    const judged = plan.outcome === "read" ? judge(plan.snapshot) : undefined;
-    if (judged !== undefined) return judged;
+    if (plan.outcome !== "read" && !missing) unread.push({ reason: planFailure(project, source, plan), item });
+    const judged = plan.outcome === "read" ? await judge(plan.snapshot) : undefined;
+    if (judged === undefined) continue;
+    if (isHold(judged)) return { found: judged, unread };
+    if (found === undefined || found.kind === "ready") found = judged;
   }
-  return unread === undefined ? undefined : mayStartNotRead(unread);
+  return { found, unread };
+}
+
+/** Whether the last good read of the plan at the project's current address named the ticket. */
+function namedBefore(store: TrackedWorkStore | undefined, item: TrackedItem, keys: ReadonlySet<string>): boolean {
+  const stored = store && keelSnapshot(item, { project: store.listObservations("project", item.projectRef), keel: store.listObservations("keel", item.projectRef) });
+  return stored?.tasks.some(({ ticket }) => ticket !== null && keys.has(ticket)) ?? false;
 }
 
 const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"keel">): string =>
@@ -128,9 +187,9 @@ const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"k
 
 /** `none` is a project without a plan; `unknown` is one whose Keel link was not read or names no plan. */
 type Address = KeelSource | "none" | "unknown";
-type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none"> }>;
-type PlacedPlan = Readonly<{ project: string; plan: KeelSource }>;
-const isPlaced = (other: OtherPlan): other is PlacedPlan => other.plan !== "unknown";
+type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none"> | "deleted"; item: TrackedItem | undefined }>;
+type PlacedPlan = Readonly<{ project: string; plan: KeelSource; item: TrackedItem | undefined }>;
+const isPlaced = (other: OtherPlan): other is PlacedPlan => typeof other.plan === "object";
 
 type OtherProject = Readonly<{ project: string; item: TrackedItem; id: string }>;
 type ProjectLinkReader = Readonly<{ readProjectLinks(projectIds: readonly string[], signal: AbortSignal): Promise<ProjectLinkReads> }>;
@@ -149,8 +208,8 @@ async function placeOthers(others: readonly OtherProject[], own: Address | "not-
   const placed = new Map<string, OtherPlan>();
   for (const { project, item, id } of others) {
     const read = reads.get(id);
-    const plan = read?.kind === "answered" && read.link === null ? "none" : addressOf(item, read?.kind === "answered" ? read.link : null);
-    if (plan !== "none") placed.set(plan === "unknown" ? id : idOf(plan), { project, plan });
+    const plan = read?.kind === "answered" && read.link === null ? "deleted" : addressOf(item, read?.kind === "answered" ? read.link : null);
+    if (plan !== "none") placed.set(typeof plan === "object" ? idOf(plan) : id, { project, plan, item });
   }
   if (typeof own === "object") placed.delete(idOf(own));
   return [...placed.values()];
@@ -160,7 +219,7 @@ async function placeOthers(others: readonly OtherProject[], own: Address | "not-
  * Where the ticket's own project keeps its plan, from the link that came with the ticket, and the connection's other
  * projects. An abandoned project's plan holds no ticket, as on the board.
  */
-function boardOf(store: TrackedWorkStore | undefined, connectionId: string, project: TicketProject | null): Readonly<{ own: Address | "not-on-board"; others: readonly OtherProject[] }> | undefined {
+function boardOf(store: TrackedWorkStore | undefined, connectionId: string, project: TicketProject | null): Readonly<{ own: Address | "not-on-board"; ownItem: TrackedItem | undefined; others: readonly OtherProject[] }> | undefined {
   if (store === undefined) return undefined;
   const items = store.listItems().filter((item) => item.projectRef.connectionId === connectionId);
   const isOwn = ({ canonicalProjectId, projectRef: { externalId } }: TrackedItem) => project !== null
@@ -169,13 +228,13 @@ function boardOf(store: TrackedWorkStore | undefined, connectionId: string, proj
   const own = ownItem === undefined ? "not-on-board" : addressOf(ownItem, project!.link);
   const others = items.filter((item) => !isOwn(item) && item.abandonment === null).map((item): OtherProject => ({
     project: newestConfirmed(store.listObservations("project", item.projectRef))?.snapshot?.name ?? item.words, item, id: item.canonicalProjectId ?? item.projectRef.externalId }));
-  return { own, others };
+  return { own, ownItem, others };
 }
 
 const idOf = (source: KeelSource): string => scopeKey({ role: "keel", ...source });
 
 /** Asks Linear for every earlier ticket, finished ones too, since one may have been reopened. */
-async function judgeTask({ tasks }: Plan, held: Task, member: KeelMember, reader: OutsideTicketReader, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer> {
+async function judgeTask({ tasks }: Plan, held: Task, member: KeelMember, facts: OwnFacts, reader: OutsideTicketReader, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer> {
   const earlier = meter(() => earlierTasks(tasks, held.task));
   const keys = earlier.flatMap(({ ticket }) => ticket ?? []);
   const reads = keys.length === 0 ? undefined : (await reader.readTickets(keys, signal)).reads;
@@ -187,10 +246,33 @@ async function judgeTask({ tasks }: Plan, held: Task, member: KeelMember, reader
     const plan = planKeelTasks(tasks, [member, ...members]);
     const states = new Map(plan.tasks.map(({ task, state }) => [task, state]));
     const open = earlier.find(({ task }) => states.get(task) === "open");
-    if (open !== undefined) return { kind: "waits-for-task", task: open.task, ticket: open.ticket, title: open.title };
-    if (held.waitsFor !== undefined) return { kind: "waits-for-event", event: held.waitsFor };
-    if (plan.ready.includes(held.task)) return { kind: "ready" };
     const unread = earlier.find(({ task }) => states.get(task) === "unknown");
-    return mayStartNotRead(`Earlier ticket ${unread?.ticket ?? held.task} could not be read`);
+    const notReady = !plan.ready.includes(held.task);
+    const verdict = judgeReadiness({
+      planTasks: open === undefined ? [] : [{ task: open.task, ticket: open.ticket }],
+      planEvents: held.waitsFor === undefined ? [] : [held.waitsFor],
+      // A ticket in triage is judged by the plan alone.
+      ...facts === undefined ? { earlierTaskUnread: notReady, descriptionWait: null, blockers: [] } : { earlierTaskUnread: unread !== undefined || notReady, ...facts },
+    });
+    return answerOf(verdict, unread?.ticket ?? held.task, open?.title);
   });
+}
+
+type Held = Extract<ReadinessVerdict, { kind: "held" }>;
+
+function heldAnswer(verdict: Held, title?: string): MayStartAnswer {
+  switch (verdict.by) {
+    case "plan-task": return { kind: "waits-for-task", task: verdict.task, ticket: verdict.ticket, title: title! };
+    case "plan-event": return { kind: "waits-for-event", event: verdict.event, heldBy: "plan" };
+    case "description": return { kind: "waits-for-event", event: verdict.wait, heldBy: "ticket" };
+    case "blocker": return { kind: "waits-for-blocker", blockers: [...verdict.blockers] };
+  }
+}
+
+/** `unread` names the earlier ticket or task that a missing read is about; `title` is that of the open earlier task. */
+function answerOf(verdict: ReadinessVerdict, unread: string, title?: string): MayStartAnswer {
+  if (verdict.kind === "held") return heldAnswer(verdict, title);
+  if (verdict.kind === "ready") return { kind: "ready" };
+  if (verdict.missing === "earlier-task") return mayStartNotRead(`Earlier ticket ${unread} could not be read`);
+  return mayStartNotRead(verdict.missing === "description" ? "The ticket's description could not be read" : "Not all of the ticket's blockers could be read");
 }

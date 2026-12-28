@@ -3,7 +3,7 @@ import { chmod, readdir, realpath, rm, rmdir, stat, unlink } from "node:fs/promi
 import { dirname, join } from "node:path";
 import { pathIdentity, pathRulesFor } from "./path-identity.ts";
 import type { AfterExitRemoval } from "./uninstall-after-exit.ts";
-import { CheckoutRetained, contains, entryAt, isGitCheckout, isSyncRunScratch, overlaps, pathErrorReason, plainRealpath, qualifyPath, resolvedPath, SYNC_RUN_REPOSITORIES } from "./uninstall-files.ts";
+import { CheckoutRetained, contains, entryAt, entryPlace, isGitCheckout, isSyncRunScratch, overlaps, pathErrorReason, plainRealpath, qualifyPath, resolvedPath, SYNC_RUN_REPOSITORIES } from "./uninstall-files.ts";
 
 /** A path setup or install writes; a tree is removed whole except for any Git checkout inside it. */
 export type StateEntry = Readonly<{ path: string; kind: "file" | "tree" }>;
@@ -14,16 +14,20 @@ type StateFolder = Readonly<{ path: string }>;
  * are files uninstall removes after this plan, such as the install receipt; a folder holding one is left for that step.
  */
 export type StateLayout = Readonly<{ entries: readonly StateEntry[]; folders: readonly StateFolder[]; protectedRoots: readonly string[]; kept: readonly KeptPath[]; removedLater?: readonly string[];
-  platform?: NodeJS.Platform; afterExit?: AfterExitRemoval | undefined; retained?: RetainedOwnership | undefined; releasedWithLock?: readonly string[]; removedEarlier?: readonly string[] }>;
+  platform?: NodeJS.Platform; afterExit?: AfterExitRemoval | undefined; retained?: RetainedOwnership | undefined; releasedWithLock?: readonly string[]; removedEarlier?: readonly string[];
+  personal?: PersonalPaths | undefined }>;
+/** What a person entered and no removal may reach: the files, and the links on the way to them by where each link lies. */
+export type PersonalPaths = Readonly<{ guarded: readonly string[]; links: readonly string[] }>;
 /** `removable` paths get a removal command in the output; a folder that also holds other files never does. */
-export type KeptPath = Readonly<{ path: string; reason: string; removable?: boolean; /** Kept only until this Docker volume is gone. */ volume?: string }>;
+export type KeptPath = Readonly<{ path: string; reason: string; removable?: boolean; /** Kept only until this Docker volume is gone. */ volume?: string; /** Named in the "Kept:" list, not on a line of its own. */ listed?: true;
+  /** Not there yet: this run writes it, so its folder stays. */ arriving?: true }>;
 /** `folders` are the planned paths that were empty Cairn folders; they are only ever removed with rmdir. */
 export type StatePlan = Readonly<{ remove: string[]; kept: KeptPath[]; folders: string[]; afterExit?: AfterExitRemoval | undefined }>;
 
-function removalCommand(path: string, platform: NodeJS.Platform): string {
+export function removalCommand(paths: readonly string[], platform: NodeJS.Platform): string {
   return platform === "win32"
-    ? `Remove-Item -LiteralPath '${path.replaceAll("'", "''")}' -Recurse -Force`
-    : `rm -rf '${path.replaceAll("'", "'\\''")}'`;
+    ? `Remove-Item -LiteralPath ${paths.map((path) => `'${path.replaceAll("'", "''")}'`).join(", ")} -Recurse -Force`
+    : `rm -rf ${paths.map((path) => `'${path.replaceAll("'", "'\\''")}'`).join(" ")}`;
 }
 
 /** A path uninstall may not or cannot reach. Behind a link it may not be Cairn's, so only one in a checkout gets a removal command. */
@@ -32,7 +36,7 @@ export async function refusedPath(path: string, error: unknown): Promise<KeptPat
 }
 
 export function keptLine(kept: KeptPath, platform: NodeJS.Platform): string {
-  return `Kept ${kept.path}: ${kept.reason}.${kept.removable === true ? ` Remove it with: ${removalCommand(kept.path, platform)}` : ""}`;
+  return `Kept ${kept.path}: ${kept.reason}.${kept.removable === true ? ` Remove it with: ${removalCommand([kept.path], platform)}` : ""}`;
 }
 
 /**
@@ -138,20 +142,34 @@ async function holdsProtected(path: string, guard: Guard, lexical = true): Promi
 }
 
 // Walks without following links; a checkout or protected root anywhere below a tree keeps the folders above it.
-async function planTree(path: string, guard: Guard, plan: StatePlan, retained?: RetainedOwnership): Promise<boolean> {
+async function planTree(path: string, guard: Guard, plan: StatePlan, retained: RetainedOwnership | undefined, personal: PersonalGuard): Promise<boolean> {
   const entry = await entryAt(path);
   if (entry === undefined) return false;
+  // Before any check that follows links: this one may lead where nothing can be read.
+  const links = await linksIn(path, personal);
+  if (links === "itself") { plan.kept.push({ path, reason: "it leads to your data" }); return true; }
   if (await retained?.inside(path)) { plan.kept.push({ path, reason: "existing member data" }); return true; }
+  if (await insideProtected(path, personal)) { plan.kept.push({ path, reason: "your data", listed: true }); return true; }
   if (await insideProtected(path, guard)) { plan.kept.push({ path, reason: "agent CLI login or authoring root", removable: false }); return true; }
   if (plan.kept.some((kept) => kept.path === path)) return true;
   if (entry.isDirectory() && await isGitCheckout(path)) { plan.kept.push({ path, reason: "Git checkout", removable: true }); return true; }
-  const holdsKept = plan.kept.some((kept) => kept.path !== path && contains(path, kept.path));
+  const holdsKept = plan.kept.some((kept) => kept.path !== path && contains(path, kept.path)) || links === "below" || await holdsProtected(path, personal);
   if (!entry.isDirectory() || !holdsKept && !await retained?.holds(path) && !await holdsProtected(path, guard) && !await holdsCheckout(path)) { plan.remove.push(path); return false; }
   const names = await readdir(path);
-  let keptBelow = false;
-  for (const name of names) if (await planTree(join(path, name), guard, plan, retained)) keptBelow = true;
+  let keptBelow = plan.kept.some((kept) => kept.arriving === true && dirname(kept.path) === path);
+  for (const name of names) if (await planTree(join(path, name), guard, plan, retained, personal)) keptBelow = true;
   if (!keptBelow) plan.remove.push(path);
   return keptBelow;
+}
+
+type PersonalGuard = Guard & Pick<PersonalPaths, "links">;
+
+/** Whether `path` is a link on the way to the person's data, or holds one. Without it, a new install would not find what is behind. */
+async function linksIn(path: string, { links }: PersonalGuard): Promise<"itself" | "below" | undefined> {
+  if (links.length === 0) return undefined;
+  const place = await entryPlace(path), inside = links.filter((link) => contains(place, link));
+  if (inside.some((link) => contains(link, place))) return "itself";
+  return inside.length > 0 ? "below" : undefined;
 }
 
 async function holdsCheckout(path: string): Promise<boolean> {
@@ -170,11 +188,12 @@ export async function planState(layout: StateLayout): Promise<StatePlan> {
   const plan: StatePlan = { remove: [], kept: [...layout.kept], folders: [], afterExit: layout.afterExit };
   const { retained } = layout;
   const guard = await protectionGuard(layout.protectedRoots.filter(root => !retained?.paths.includes(root)));
+  const personal: PersonalGuard = { ...await protectionGuard(layout.personal?.guarded ?? []), links: layout.personal?.links ?? [] };
   for (const { path, kind } of layout.entries) {
     // Ancestors only: no symlink and no checkout above an entry. Protected roots are checked per entry below.
     await qualifyPath(dirname(path), []);
-    if (kind === "tree") await planTree(path, guard, plan, retained);
-    else if (await entryAt(path) !== undefined && !await retained?.protects(path) && !await insideProtected(path, guard)) plan.remove.push(path);
+    if (kind === "tree") await planTree(path, guard, plan, retained, personal);
+    else if (await entryAt(path) !== undefined && await linksIn(path, personal) === undefined && !await retained?.protects(path) && !await insideProtected(path, guard) && !await insideProtected(path, personal)) plan.remove.push(path);
   }
   const rules = pathRulesFor(layout.platform ?? process.platform);
   const key = (path: string) => pathIdentity(path, rules);

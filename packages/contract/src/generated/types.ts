@@ -1,4 +1,4 @@
-import type { DirectorReport, DirectorStatus } from "../director-inbox.ts";
+import type { DirectorReport, DirectorStatus, DirectorEntryBody } from "../director-inbox.ts";
 import type { BoardSettingChangeRequest } from "../tracked-work.ts";
 export type FleetHealthGetMessage = {
   type: "fleet.health.get";
@@ -363,7 +363,7 @@ export type DirectorInboxResultMessage = {
         value: string;
       };
       postedAt: string;
-      body: DirectorReport;
+      body: DirectorEntryBody;
       acknowledgedAt: string | null;
       askId: string | null;
       readAt?: string | undefined;
@@ -384,7 +384,7 @@ export type DirectorInboxResultMessage = {
         value: string;
       };
       postedAt: string;
-      body: DirectorReport;
+      body: DirectorEntryBody;
       acknowledgedAt: string | null;
       askId: string | null;
       readAt?: string | undefined;
@@ -1124,6 +1124,10 @@ export type TrackedWorkMayStartResultMessage = {
   } | {
     kind: "waits-for-event";
     event: string;
+    heldBy?: "plan" | "ticket" | undefined;
+  } | {
+    kind: "waits-for-blocker";
+    blockers: Array<string>;
   } | {
     kind: "not-in-plan";
     repository: string;
