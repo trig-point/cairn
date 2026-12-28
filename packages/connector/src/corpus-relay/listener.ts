@@ -82,8 +82,11 @@ export async function startCorpusRelayListener(
       socket.end(replyLine(answerLine), () => socket.destroy());
     };
     if (overloaded) {
-      socket.pause();
-      reply(refusal("input-overloaded", "Too many corpus requests are waiting on this machine. Nothing was sent."));
+      // Closing while the client still writes fails its write, and it never reads why: the request is read and dropped.
+      const flushDeadline = timer.setTimeout(() => socket.destroy(), replyFlushDeadlineMs);
+      socket.once("close", () => timer.clearTimeout(flushDeadline));
+      socket.resume();
+      socket.end(replyLine(refusal("input-overloaded", "Too many corpus requests are waiting on this machine. Nothing was sent.")));
       return;
     }
     let requestBytes = Buffer.alloc(0);

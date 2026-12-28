@@ -65,8 +65,10 @@ export function exchangeCorpusReadRelay(target: RelayTarget, request: CorpusRead
 	connectTo: (socketPath: string) => Socket = connect, clock?: RetryClock): Promise<ExchangeResult> {
 	return retryConnect(() => exchangeRelay(target, request, timer, connectTo),
 		(result) => !result.ok && !result.sent && result.code !== undefined && UNTAKEN_READ_CODES.has(result.code) ? result.code : undefined,
-		{clock});
+		{clock}).then((result) => !result.ok && result.code === "input-overloaded" ? {...result, message: STAYED_FULL} : result);
 }
+
+const STAYED_FULL = "This machine's connector stayed full while the read waited. Nothing was sent.";
 
 function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | CorpusReadLocalRequest, timer: RelayTimer, connectTo: (socketPath: string) => Socket): Promise<ExchangeResult> {
 	return new Promise((settle) => {
@@ -122,9 +124,9 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 					return;
 				}
 				if ("type" in request) {
-					const readReply = parseCorpusReadLocalReply(line);
-					if (readReply.requestId !== request.requestId) throw new Error("Unmatched corpus read reply");
-					finish({ok: true, reply: {...readReply.result}});
+					const answer = parseCorpusReadLocalReply(line);
+					if (answer.requestId !== request.requestId) throw new Error("Unmatched corpus read reply");
+					finish({ok: true, reply: {...answer.result}});
 					return;
 				}
 				reply = parseCorpusRelayLocalReply(line);

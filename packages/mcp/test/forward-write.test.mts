@@ -410,7 +410,7 @@ void test("a read refused because every connection is taken waits and then answe
 void test("a read still refused when its time ends fails with the refusal's message", async () => {
 	const busy = busyConnector(Number.POSITIVE_INFINITY);
 	assert.deepEqual(await exchangeCorpusReadRelay(BUSY_TARGET, BUSY_READ, () => () => undefined, busy.connectTo, busy.clock),
-		{ok: false, sent: false, code: "input-overloaded", message: OVERLOADED.result.message});
+		{ok: false, sent: false, code: "input-overloaded", message: "This machine's connector stayed full while the read waited. Nothing was sent."});
 	assert.equal(busy.elapsed(), 15_000);
 	assert.equal(busy.attempts(), busy.waits.length + 1);
 });

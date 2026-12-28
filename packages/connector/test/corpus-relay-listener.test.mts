@@ -250,6 +250,23 @@ void test("a full request stops the deadline, so a slow relay is answered rather
   }
 });
 
+void test("a refused client still writing a large request reads the refusal", async () => {
+  const held = Promise.withResolvers<void>();
+  const world = await listening({ maxConnections: 1, hold: held.promise });
+  try {
+    const taken = ask(world.socketPath, line(WRITE));
+    await waitUntil(() => world.relayed.length === 1, "the taken slot");
+    // Far over one socket buffer, so the client is still writing when the refusal is sent.
+    const refused = parseCorpusRelayLocalReply(await ask(world.socketPath, line({ ...WRITE, content: "x".repeat(4_000_000) })));
+    assert.equal(code(refused), "input-overloaded");
+    held.resolve();
+    await taken;
+  } finally {
+    held.resolve();
+    await world.cleanup();
+  }
+});
+
 void test("32 connections are served at once and the next one, read or write, is told nothing was sent", async () => {
   const held = Promise.withResolvers<void>();
   const world = await listening({ hold: held.promise });
