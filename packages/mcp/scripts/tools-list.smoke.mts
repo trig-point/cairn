@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import {access, mkdir, readFile, rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 
+import {agentInstructions} from "@cairn/contract/guides";
+
 import {cairnConfig} from "../test/support.mts";
 import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
 
@@ -37,6 +39,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["gateway_endpoint_change", ["name", "revision", "op"]],
 	["gateway_endpoints_read", []],
 	["gateway_keys_read", []],
+	["guide_read", ["name"]],
 	["index_status", []],
 	["knowledge_name_topic", ["name", "operator_confirmed"]],
 	["knowledge_read", ["topic"]],
@@ -123,6 +126,11 @@ try {
 		}
 	}
 	report("SCHEMAS", "PASS");
+
+	assert.equal(client.getInstructions(), agentInstructions());
+	const guide = await client.callTool({name: "guide_read", arguments: {name: "ask"}});
+	assert.match(JSON.stringify(guide.content), /cairn ask post/u);
+	report("GUIDES", "start text and guide_read passed");
 
 	const conventions = await client.callTool({name: "aidb_conventions", arguments: {}});
 	assert.equal(conventions.isError, undefined);
