@@ -26,6 +26,7 @@ type Listed = Readonly<{
   settled: () => Promise<void>;
   writeText: (text: string) => Promise<void>;
   diagnostics: string[];
+  readTurn: () => Promise<RawAgentSnapshot["last_turn"]>;
 }>;
 
 /** An agent on the host's own list: no Codex app server, so its file is found by the session ID. */
@@ -58,6 +59,7 @@ async function listedAgent(harness: "claude" | "codex", run: (agent: Listed) => 
   try {
     await run({
       diagnostics,
+      readTurn: () => livePermissionMode.readTurn(harness, sessionId),
       writeText: (text) => appendFile(path, text),
       write: (records) => appendFile(path, records.map((record) => `${JSON.stringify(record)}\n`).join("")),
       list,
@@ -220,4 +222,43 @@ void test("a read still open when a turn begins hands out nothing", async () => 
     await settled();
     assert.equal(list("idle"), undefined);
   });
+});
+
+void test("a failed turn says when the model or a tool last worked, in Claude's records and Codex's", async () => {
+  const at = (minute: number) => `2026-12-28T07:0${minute}:00.000Z`;
+  const records = {
+    claude: [
+      { type: "user", uuid: "u-1", timestamp: at(0), message: { content: "go" } },
+      { type: "assistant", uuid: "a-1", timestamp: at(1), message: { id: "m-1", stop_reason: "tool_use", content: [] } },
+      { type: "user", uuid: "u-2", timestamp: at(2), message: { content: [{ type: "tool_result" }] } },
+      failedClaude("server_error", "500"),
+    ],
+    codex: [
+      { type: "response_item", timestamp: at(1), payload: { type: "function_call" } },
+      { type: "response_item", timestamp: at(2), payload: { type: "function_call_output" } },
+      { type: "response_item", timestamp: at(3), payload: { type: "message", role: "user" } },
+      failedCodex("other"),
+    ],
+  };
+  for (const harness of ["claude", "codex"] as const) {
+    await listedAgent(harness, async ({ write, lastTurn }) => {
+      await write(records[harness]);
+      assert.equal((await lastTurn())?.workedAt, at(2), harness);
+    });
+  }
+  await listedAgent("claude", async ({ write, lastTurn }) => {
+    await write([records.claude[1], { type: "assistant", uuid: "a-2", timestamp: at(3), message: { id: "m-2", stop_reason: "end_turn", content: [] } }]);
+    assert.deepEqual(await lastTurn(), { id: "m-2", at: at(3) });
+  });
+});
+
+void test("a retry's read sees a turn that began since the newest list", async () => {
+  for (const [harness, turns] of [["claude", claude], ["codex", codex]] as const) {
+    await listedAgent(harness, async ({ write, readTurn }) => {
+      await write(turns.refused);
+      assert.ok((await readTurn())?.error, harness);
+      await write(turns.completed.slice(0, 1));
+      assert.equal(await readTurn(), undefined, harness);
+    });
+  }
 });

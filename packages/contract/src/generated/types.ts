@@ -2648,6 +2648,7 @@ export type AgentStateMessage = {
   lastTurn?: {
     id: string;
     at: string;
+    workedAt?: string | undefined;
     error?: {
       curable: boolean;
       code: string;

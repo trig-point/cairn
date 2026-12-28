@@ -8,7 +8,7 @@ import { plausibleModel, type SettingsBypass } from "./claude-settings-launch.ts
 import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./launch-readback.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
 import { codexSessionFile } from "./sessions/tokens.ts";
-import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, type LastTurn, type LiveReading } from "./last-turn.ts";
+import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, withWork, workFromCodexRecord, type LastTurn, type LiveReading } from "./last-turn.ts";
 import { transcriptMask, type OpenMask } from "./transcript/mask.ts";
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
@@ -81,7 +81,7 @@ export async function codexRolloutPath(server: CodexAppServerClient, codexHome: 
   if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
   return path;
 }
-type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined; lastTurn?: LastTurn | undefined };
+type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined; lastTurn?: LastTurn | undefined; workedAt?: string | undefined };
 
 /** Moves the state's launch and turn along the records, and returns the mode after the last one. */
 function followRecords(state: RolloutState, lines: readonly string[], before: LivePermissionMode | undefined): LivePermissionMode | undefined {
@@ -89,8 +89,9 @@ function followRecords(state: RolloutState, lines: readonly string[], before: Li
   for (const line of lines) {
     let record: unknown;
     try { record = JSON.parse(line); } catch { mode = undefined; state.lastTurn = undefined; continue; }
+    state.workedAt = workFromCodexRecord(record) ?? state.workedAt;
     const turn = turnFromCodexRecord(record);
-    if (turn !== undefined) state.lastTurn = turn ?? undefined;
+    if (turn !== undefined) state.lastTurn = turn === null ? undefined : withWork(turn, state.workedAt);
     if (isModelReply(record)) {
       state.launch = state.pending ?? state.launch;
       state.pending = undefined;
@@ -146,6 +147,7 @@ export class CodexPermissionModeReader {
         state.launch = undefined;
         state.pending = undefined;
         state.lastTurn = undefined;
+        state.workedAt = undefined;
       }
       const boundedStart = Math.max(start, stat.size - MAX_READ_BYTES);
       const buffer = Buffer.alloc(stat.size - boundedStart);
@@ -288,6 +290,13 @@ export class LivePermissionModeReader {
     for (const key of this.#worked.keys()) if (!keys.has(key)) this.#worked.delete(key);
     this.#options.codex?.retain(codexSessions);
     return { ...event, agents };
+  }
+
+  /** The session's last ended turn, read from its file now rather than from the newest list. */
+  public async readTurn(kind: "claude" | "codex", sessionId: string): Promise<LastTurn | undefined> {
+    if (kind === "claude") return (await this.#options.readClaude(sessionId)).lastTurn;
+    await this.#options.codex?.read(sessionId);
+    return this.#options.codex?.lastTurn(sessionId);
   }
 
   // A turn that began takes the last end away at once, before the file shows it.

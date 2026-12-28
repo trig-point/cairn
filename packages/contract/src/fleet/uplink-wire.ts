@@ -495,6 +495,8 @@ export const UPLINK_REFUSAL_CODES = [
   "prompt-delivery-setting-changed",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
+  // the turn a retry was meant for is no longer the last one, or did not fail.
+  "failed-turn-changed",
   "prompt-image-draft-held",
   // or the pane's agent or screen could not be read.
   "prompt-pane-unread",
@@ -1215,6 +1217,11 @@ export type PromptInputActionPayload = Readonly<{
   inputLineCheck?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
   requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
+  /**
+   * Type only while this Claude or Codex session still shows this failed turn as its last, idle, over an empty
+   * input line. A `refused` reply means nothing was typed; `unknown` means it may have been.
+   */
+  requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
   verifySubmission?: true;
   /** Optional mid-turn delivery choice; absent keeps the historical plain-Enter send. */
@@ -3358,9 +3365,11 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     ? undefined
     : requiredMember(payload, "delivery", PROMPT_DELIVERY_WAYS, "Uplink agent.prompt payload");
   const idleEmpty = payload.requireIdleEmpty === undefined ? undefined : asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty");
+  const failed = payload.requireFailedTurn === undefined ? undefined : asRecord(payload.requireFailedTurn, "Uplink agent.prompt requireFailedTurn");
   const base = {
     paneId: requiredString(payload, "paneId"),
     text: requiredText(payload, "text"),
+    ...(failed === undefined ? {} : { requireFailedTurn: { sessionId: requiredString(failed, "sessionId"), turnId: requiredString(failed, "turnId") } }),
     ...(payload.composerGuard === true ? { composerGuard: true as const } : {}),
     ...(idleEmpty === undefined ? {} : { requireIdleEmpty: {
       claudeSessionId: requiredString(idleEmpty, "claudeSessionId"),
