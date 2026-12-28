@@ -133,6 +133,8 @@ A started ticket gets no time. Its task shows Stalled, with "No lane or PR", onl
 
 The host records every agent it starts, and every resume into a new pane: the ticket, who started it, how it ended, and the readiness answer. A relaunch in the same pane and the check that only starts an agent are not recorded. Recording never refuses or delays a start.
 
+A start with a ticket is judged beside it, and the answer says whether the ledger would have refused it. It would when the ticket waits for an earlier task of its plan, for something named in the plan or at the start of its description, or for an open blocker in Linear. A ticket already In Progress that an agent has worked on is not refused. "not read (not-judged-yet)" is normal for the first seconds of a start. It stays only when the host stopped before it judged the start, which it does not do later.
+
 Read the records with `cairn tracked-work starts`, or with the MCP tool `tracked_work_starts_read` (director and orchestrators). Both work without Linear.
 
 - `--start <id>` shows one start, also by the ID of one still pending.

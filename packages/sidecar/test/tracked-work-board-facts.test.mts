@@ -541,3 +541,10 @@ void test("the board finds the last round of a pull request stored under a renam
   const [open] = run.facts().pullRequests.open;
   assert.equal(open === undefined || "doubt" in open.review ? open?.review.doubt : open.review.value?.result, "SHIP");
 });
+
+void test("a finished ticket's open pull request says who works on it", (context) => {
+  const run = host(context, { "CAI-5": "completed" }, []);
+  run.merged("CAI-5", 5, "open");
+  const [input] = run.load({ workersOf: () => ({ state: "nobody", agents: [] }) }).inputs;
+  assert.deepEqual(input?.agents, [{ pullRequest: "o/r#5", state: "nobody", agents: [] }]);
+});

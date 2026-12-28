@@ -12,6 +12,10 @@ export type AgentTicketHandlerOptions = Readonly<{
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[] | undefined;
   isConnectedFor: (nodeId: string) => boolean;
   callDeadlineMs: number;
+  /** Hears a change the machine confirmed. */
+  onConfirmed?: ((agent: ReturnType<FeedConsumer["getRoster"]>[number], ticket: string | undefined) => void) | undefined;
+  /** Hears a change sent whose result never came. */
+  onUnconfirmed?: ((agent: ReturnType<FeedConsumer["getRoster"]>[number]) => void) | undefined;
   clock?: MonotonicClock | undefined;
   timer?: FenceReadinessTimer | undefined;
 }>;
@@ -30,6 +34,7 @@ export class AgentTicketHandler {
     const offline = () => error("machine-not-connected", `${nodeId} is not connected`);
     if (!this.options.isConnectedFor(nodeId)) return offline();
     const deadline = Deadline.after(this.options.callDeadlineMs, this.options.clock ?? monotonicNowMs);
+    let changed: ReturnType<FeedConsumer["getRoster"]>[number] | undefined;
     const ready = await withCurrentFenceReadiness<Ready>({ authority: this.options.authority, nodeId, deadline,
       timer: this.options.timer ?? ((callback, delay) => { const handle = setTimeout(callback, delay); return () => clearTimeout(handle); }),
       runReady: () => {
@@ -37,7 +42,8 @@ export class AgentTicketHandler {
         // Until the fence is acknowledged the machine lists no mutation, so support is read here.
         if (this.options.capabilitiesFor(nodeId)?.includes("agent.ticket.set") !== true) return { reply: result("unsupported") };
         const target = this.options.feed.lookupKillTarget(nodeId, agentId);
-        const lane = this.options.feed.getRoster().find(row => row.nodeId === nodeId && row.message.agentId === agentId)?.message;
+        changed = this.options.feed.getRoster().find(row => row.nodeId === nodeId && row.message.agentId === agentId);
+        const lane = changed?.message;
         if (target?.occurrenceId !== occurrenceId || lane === undefined) return { reply: error("target-not-found", "The lane has changed") };
         if (lane.role !== undefined && lane.role !== "lane") return { reply: result("not-lane") };
         if (lane.cairnAgentIdStatus !== "bound") return { reply: result("unbound") };
@@ -50,8 +56,12 @@ export class AgentTicketHandler {
       return ready.dispatched.reason === "not-connected" ? offline() : error("internal", `Not sent: ${ready.dispatched.reason}`);
     }
     const { settlement } = await ready.dispatched.settled;
-    if (settlement.outcome === "ok") return result("updated");
+    if (settlement.outcome === "ok") {
+      if (changed !== undefined) this.options.onConfirmed?.(changed, ticket);
+      return result("updated");
+    }
     if (settlement.outcome === "unsupported") return result("unsupported");
+    if (settlement.outcome === "unknown" && changed !== undefined) this.options.onUnconfirmed?.(changed);
     if (settlement.outcome === "unknown") return error("delivery-unconfirmed", "The machine did not confirm the change");
     const code = settlement.outcome === "refused" ? refusalCode(settlement.reason) : settlement.outcome;
     return code === "not-found" ? error("target-not-found", "The lane has changed") : error("internal", `The machine refused: ${code}`);

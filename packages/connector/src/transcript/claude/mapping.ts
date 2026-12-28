@@ -67,7 +67,8 @@ import {
 import { ClaudeQueueTracker, unwrapPastes } from "./waiting.ts";
 import type { WaitingQueue } from "../waiting.ts";
 import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
-import { ClaudeToolResults, type ClaudeToolResultsFileSystem } from "./tool-results.ts";
+import { PERSISTED_OUTPUT_PATTERN, type StoredOutputFileSystem } from "../stored-output.ts";
+import { ClaudeToolResults } from "./tool-results.ts";
 
 /** Sessions indexed at once; the least recently read one is dropped past this. */
 const DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS = 8;
@@ -93,7 +94,6 @@ const HARNESS_TAGS: ReadonlySet<string> = new Set([
   "task-notification",
   "system-reminder",
 ]);
-const PERSISTED_OUTPUT_PATTERN = /^<persisted-output>\nOutput too large \([^)\n]*\)\. Full output saved to: ([^\n]+)\n/u;
 const MCP_SAVED_OUTPUT_PATTERN = /^Error: result \([^)\n]*\) exceeds maximum allowed tokens\. Output has been saved to ([^\n]+?)\.?\n/u;
 const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"] as const;
 // Bookkeeping kinds seen in real sessions; any other kind is counted as unknown, so a new one shows.
@@ -517,7 +517,7 @@ type ClaudeTranscriptReaderOptions = Readonly<{
   /** When the session's running process started. Without it no queue is offered. */
   processStartedAt?: (sessionId: string) => Promise<number | undefined>;
   fileSystem?: ClaudeFileSystem;
-  toolResultsFileSystem?: ClaudeToolResultsFileSystem;
+  toolResultsFileSystem?: StoredOutputFileSystem;
 }>;
 
 export class ClaudeTranscriptReader implements TranscriptReader {

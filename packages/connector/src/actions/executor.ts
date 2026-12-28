@@ -2,7 +2,7 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
@@ -11,6 +11,8 @@ import { isProcessAlive } from "../claude-session-status.ts";
 import type { RestoredWorkspaces } from "../restored-workspaces.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
+import type { defaultModelReader } from "../model-switch.ts";
+import { switchModel } from "./model-switch-action.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
@@ -178,6 +180,7 @@ import {
   type StartAttemptActionResult,
   type LaneCopyActionPayload,
   type LaneCopyActionResult,
+  type LaneCopiesResult,
   type BulkMoveHoldResult,
   type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
@@ -555,6 +558,10 @@ export type ActionExecutorOptions = Readonly<{
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
   cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void, keepClosed: boolean) => Promise<MissingCancel>;
+  /** The agent's default model, compared before and after a model switch; absent, a switch says it was not checked. */
+  defaultModel?: ReturnType<typeof defaultModelReader> | undefined;
+  /** Told when a pane's agent took another model. */
+  onModelSwitch?: (paneId: string, sessionId: string, at: number) => void;
   /** Told when an effort key reached a pane. */
   onEffortKey?: (paneId: string) => void;
   /** The mode a Claude session runs in now, from its own file. */
@@ -689,6 +696,7 @@ type ActionResult =
   | BulkMoveHoldResult
   | StartAttemptActionResult
   | LaneCopyActionResult
+  | LaneCopiesResult
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
   | ProviderEndpointsResult
@@ -937,6 +945,8 @@ class ManagedLaunchObservationError extends Error {
   }
 }
 
+/** Kept back from a model switch's time, for reading the screen and closing the menu. */
+const MODEL_MENU_CLOSE_RESERVE_MS = 5_000;
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
 const WINDOWS_GEMINI_SAMPLE_MS = 3 * WINDOWS_GEMINI_PROOF_MS;
 /** A launch with no running process and unchanged this long is swept, before the next launch here. */
@@ -1007,11 +1017,16 @@ const RECOGNIZED_SHELL_NAMES = new Set([
   "cmd",
 ]);
 
+/** The list of copies reads its panes within this, and keeps this much of its time to answer. */
+const COPY_PANES_MILLISECONDS = 2_000;
+const COPY_ANSWER_MILLISECONDS = 1_500;
+
 const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   Record<UplinkActionName, ReadonlyMap<string, UplinkRefusalCode>>
 > = {
   "agent.start.attempt": new Map(),
   "lane.copy": new Map(),
+  "lane.copies": new Map(),
   "bulk-move.hold": new Map(),
   "workspace.create": new Map(),
   "agent.start": new Map([
@@ -1308,6 +1323,8 @@ export class ActionExecutor {
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly cancelMissingSwitch: ActionExecutorOptions["cancelMissingSwitch"];
   private readonly onEffortKey: ActionExecutorOptions["onEffortKey"];
+  private readonly onModelSwitch: ActionExecutorOptions["onModelSwitch"];
+  private readonly defaultModel: NonNullable<ActionExecutorOptions["defaultModel"]>;
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly failedTurns: ActionExecutorOptions["failedTurns"];
@@ -1405,7 +1422,7 @@ export class ActionExecutor {
         (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
-        && (actionName !== "lane.copy" || this.laneCopies !== undefined)
+        && (!["lane.copy", "lane.copies"].includes(actionName) || this.laneCopies !== undefined)
         && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
@@ -1440,6 +1457,8 @@ export class ActionExecutor {
     this.agentRestarts = options.agentRestarts;
     this.cancelMissingSwitch = options.cancelMissingSwitch;
     this.onEffortKey = options.onEffortKey;
+    this.onModelSwitch = options.onModelSwitch;
+    this.defaultModel = options.defaultModel ?? (() => Promise.resolve(undefined));
     this.claudePermissionMode = options.claudePermissionMode;
     this.commandProof = options.commandProof;
     this.failedTurns = options.failedTurns;
@@ -1848,6 +1867,8 @@ export class ActionExecutor {
         return await this.readStartAttempt(entry, entry.request);
       case "lane.copy":
         return await this.executeLaneCopy(entry, entry.request.payload);
+      case "lane.copies":
+        return await this.listLaneCopies(entry);
       case "workspace.create":
       case "agent.start": {
         const earlier = this.earlierStarts(entry);
@@ -4084,6 +4105,8 @@ export class ActionExecutor {
     if (expectedAgent?.sessionId !== sessionId || !isSessionCommandText(text)) {
       throw new ActionRefusalError("invalid-payload", "Invalid session command");
     }
+    const model = modelSwitchTarget(text);
+    if (model !== undefined) return await this.executeModelSwitch(entry, paneId, sessionId, expectedAgent.terminalId, model);
     await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
       writeWithConnect: true,
       beforeWrite: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId); },
@@ -4102,6 +4125,58 @@ export class ActionExecutor {
       this.onDiagnostic("Could not read pane after session command", error);
       return { accepted: true, sessionCommand: "unknown" };
     }
+  }
+
+  private async executeModelSwitch(
+    entry: PendingAction, paneId: string, sessionId: string, terminalId: string | undefined, model: string,
+  ): Promise<PromptActionResult> {
+    // The agent is idle now, so a question asked at once afterwards is already after the switch.
+    const calledAt = Date.now();
+    const result = await switchModel({ sessionId, terminalId, model }, {
+      agent: async () => await this.paneAgent(entry, paneId, { readOnly: true }),
+      read: async () => await this.visibleScreen(entry, paneId, { readOnly: true }),
+      codexInputLine: async () => readDeliveryScreen("codex", await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi")),
+      resizesSettled: async () => await this.resizesSettled(entry, paneId),
+      claudeGuard: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, terminalId); },
+      prompt: async (text, beforeWrite) => {
+        await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, { writeWithConnect: true, beforeWrite });
+      },
+      claudeInputEmpty: async () => (await this.inputLineOf(entry, paneId, "claude")).state === "empty",
+      write: async (method, params) => {
+        await this.requestDaemon(entry, method, { pane_id: paneId, ...params }, "ok", undefined, {
+          writeWithConnect: true,
+          beforeWrite: async () => {
+            if (terminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, terminalId, true);
+          },
+        });
+      },
+      mayChoose: () => entry.deadline.remainingMs() > MODEL_MENU_CLOSE_RESERVE_MS,
+      argv: async () => {
+        const reply = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", undefined, { readOnly: true });
+        return harnessArgv(reply.process_info) ?? [];
+      },
+      pause: async (closing) => {
+        const reserve = closing ? COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS : MODEL_MENU_CLOSE_RESERVE_MS;
+        if (entry.deadline.remainingMs() <= reserve) return false;
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+        return true;
+      },
+      refuseDraft: (rows) => { throw new InputLineRefusalError(rows); },
+      refuse: (code, why) => { throw new ActionRefusalError(code, why); },
+      // A profile start of Codex has a home of its own, where its default model is kept.
+      defaultModel: async (kind) => {
+        const stored = kind === "codex" ? await this.identities?.read() : undefined;
+        const profile = stored?.kind === "ok" && [...stored.records.values()]
+          .some((record) => record.codexProfileDigest !== undefined && record.tuple.kind === "id" && record.tuple.value === sessionId);
+        return profile ? undefined : await this.defaultModel(kind, sessionId);
+      },
+      onDiagnostic: (message, error) => this.onDiagnostic(message, error),
+    });
+    if (result.sessionCommand === "delivered" || result.sessionCommand === "default-changed" || result.sessionCommand === "default-unchecked") {
+      // By terminal, which a pane moved in the middle of a switch keeps.
+      this.onModelSwitch?.(terminalId ?? paneId, sessionId, calledAt);
+    }
+    return result;
   }
 
   private async executeFailedTurnPrompt(
@@ -4656,6 +4731,26 @@ export class ActionExecutor {
       },
       onRefusal: (line, cause) => { this.onDiagnostic(line, cause); },
     });
+  }
+
+  private async listLaneCopies(entry: PendingAction): Promise<LaneCopiesResult> {
+    if (this.laneCopies === undefined) throw new ActionRefusalError("internal", "lane.copies is not served here");
+    // Unread panes make each line say it cannot tell, never that the agent ended.
+    const paneLimit = entry.deadline.earliest(Deadline.after(COPY_PANES_MILLISECONDS, this.clock));
+    const panes = await this.requestDaemon(entry, "pane.list", {}, "pane_list", paneLimit, { readOnly: true }).then(listed => {
+      if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
+      return listed.panes.map(value => {
+        const pane = requireRecord(value, "pane.list");
+        return { folders: [pane.cwd, pane.foreground_cwd].filter(folder => typeof folder === "string"),
+          agent: typeof pane.agent === "string" && pane.agent !== "" };
+      });
+    }).catch((error: unknown) => {
+      this.onDiagnostic("The panes could not be read for the list of copies.", error);
+      return undefined;
+    });
+    const until = AbortSignal.timeout(Math.max(0, Math.floor(entry.deadline.remainingMs()) - COPY_ANSWER_MILLISECONDS));
+    const report = (line: string, error: unknown) => { this.onDiagnostic(line, error); };
+    return { copies: await this.laneCopies.list(panes, entry.abort.signal, { until, report }) };
   }
 
   private requireAdmittedCopy(entry: PendingAction): void {

@@ -165,6 +165,8 @@ void test("the host publishes the last answer's model and effort over the start 
   assert.deepEqual(published({ model: "gpt-6.3-astra", effort: "low" }),
     ["max", { value: "gpt-6.3-astra", source: "live" }, { value: "low", source: "live" }]);
   assert.deepEqual(published({ effort: "low", unconfirmed: true })[2], { value: "low", source: "unconfirmed" });
+  assert.deepEqual(published({ model: "gpt-6.3-astra", effort: "low", switching: true }).slice(1),
+    [{ value: "gpt-6.3-astra", source: "unconfirmed" }, { value: "low", source: "unconfirmed" }]);
 });
 
 void test("a muse row Cairn started shows what Muse changed to, and no effort Muse no longer has", () => {

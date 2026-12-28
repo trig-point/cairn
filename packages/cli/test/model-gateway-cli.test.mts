@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { resolveConfigFilePath } from "@cairn/contract/config";
 import { recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { runModelGatewayCli } from "../src/model-gateway-cli.ts";
 import { listener } from "./support/otlp-listener.mts";
@@ -29,7 +30,12 @@ async function machine(context: TestContext) {
     });
     return { code, adapters, warnings };
   };
-  return { environment, run };
+  const named = async (nodeId: string) => {
+    const path = resolveConfigFilePath(environment);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ daemon: { nodeId } }));
+  };
+  return { environment, run, named };
 }
 
 async function assertRefused(run: Awaited<ReturnType<typeof machine>>["run"], line: string | RegExp) {
@@ -60,7 +66,8 @@ void test("an open or started gateway move refuses every changing model-gateway 
 });
 
 void test("model-gateway commands work again after a move is done or went back, and during a move of the host", async (context) => {
-  const { environment, run } = await machine(context);
+  const { environment, run, named } = await machine(context);
+  await named("old");
   await recordOpenMove(MOVE, environment);
   await recordMoveOutcome(MOVE, "went-back", environment);
   await assertPassed(run, CHANGING);
@@ -68,9 +75,25 @@ void test("model-gateway commands work again after a move is done or went back, 
   await recordOpenMove(second, environment);
   await recordMoveOutcome(second, "started", environment);
   await recordMoveOutcome(second, "done", environment);
+  await named("new");
   await assertPassed(run, CHANGING);
   await recordOpenMove({ ...MOVE, role: "host" }, environment);
   await assertPassed(run, CHANGING);
+});
+
+void test("another machine's gateways refuse every changing model-gateway command before Docker, while reading and stop go on", async (context) => {
+  const { environment, run, named } = await machine(context);
+  await named("old");
+  await recordOpenMove(MOVE, environment);
+  await recordMoveOutcome(MOVE, "started", environment);
+  await recordMoveOutcome(MOVE, "done", environment);
+  await assertRefused(run, "new runs the gateways.");
+  await assertPassed(run, GOING);
+});
+
+void test("with no gateways entry in the record every model-gateway command goes on", async (context) => {
+  const { run } = await machine(context);
+  await assertPassed(run, [...CHANGING, ...GOING]);
 });
 
 void test("a refused model-gateway command leaves a command-run record", async (context) => {

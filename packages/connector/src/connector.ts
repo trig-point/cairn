@@ -328,6 +328,8 @@ export type FleetConnectorOptions = Readonly<{
    */
   nodeLock?: NodeLock & Readonly<{ ownerId?: string }>;
   stopReviewGateway?: (() => void | Promise<void>) | undefined;
+  /** Ends what was started beside the connector and waits for nothing. */
+  onStop?: () => void;
   agentProfileStateRoot?: string;
   reconcileCodexHook?: ReconcileCodexHook;
   startAttemptStateRoot?: string;
@@ -464,8 +466,10 @@ export type FleetConnectorOptions = Readonly<{
   }>;
   /** This release's build, sent in every hello; absent sends the explicit unknown value. */
   releaseBuild?: string;
-  /** Said in the control hello; absent reports nothing. */
-  corpusTools?: CorpusToolsReport;
+  /** Read at every control hello and heartbeat; absent reports nothing. */
+  corpusTools?: () => CorpusToolsReport;
+  /** Reads an agent's default model around a model switch. */
+  defaultModel?: ActionExecutorOptions["defaultModel"];
   /**
    * The vendor readers transcript.read serves from, with the configured clip and reply frame
    * bytes. The hello advertises transcript.read only while at least one reader is registered.
@@ -838,6 +842,8 @@ export class FleetConnector {
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           onEffortKey: (paneId) => options.launchReadback?.effortKeySent(paneId),
+          defaultModel: options.defaultModel,
+          onModelSwitch: (paneId, sessionId, at) => options.launchReadback?.modelSwitched(paneId, sessionId, at),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,
@@ -1017,6 +1023,7 @@ export class FleetConnector {
     let fail!: (error: unknown) => void;
     this.stopPromise = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
     this.stopped = true;
+    this.options.onStop?.();
     const judgeDrainMs = Math.max(0, Math.min(this.localReviewJudge.stopDrainMs, budget.start() - 1_000 - budget.clock.now()));
     const judgeDrain = this.localReviewJudge.stop(judgeDrainMs);
     const judgeCancellation = this.reviewHistory.judgeCancellation;
@@ -1721,7 +1728,7 @@ export class FleetConnector {
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
           ...(laneCalibration === undefined ? {} : { laneCalibration }),
-          ...(currentControl ? { machineLoad: sampleLoad() } : {}),
+          ...(currentControl ? { machineLoad: sampleLoad(), ...this.corpusToolsField() } : {}),
           ...(token !== undefined && token === this.activeControlToken ? this.slashCommandField() : {}),
           ...(reviewCanPublish ? reviewCapacity?.fields(nonce) : undefined),
           ...usage?.fields(nonce, sentAt),
@@ -2226,7 +2233,7 @@ export class FleetConnector {
   }
 
   private corpusToolsField(): { corpusTools?: CorpusToolsReport } {
-    return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools };
+    return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools() };
   }
 
   private helloFrame(control = false): ConnectorToSidecarFrame {
