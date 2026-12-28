@@ -42,7 +42,7 @@ Decided by the operator on Dec 27, 2026:
 
 **5. The start is checked in the host's own start code.** Command line, web and MCP all end there. A check in each caller is forgotten by the next caller. It records first: one task writes down every start (3.1), the next one judges it (3.5). The starts have a file of their own on the host, which stays when Cairn goes back to an older version. The check in agent-config stays until the host really refuses; otherwise nothing would stop in between. The operator switches the refusal on in Settings. An answer that couldn't be read is recorded and refuses nothing, because a busy host or a slow Linear would otherwise hold every start.
 
-**6. A lifted stop is for one pull request at one commit, or for one ticket's start.** It has a reason, covers only the reasons shown when it was given, and ends with the next commit. Rejected: switching the ledger off for an hour, which would let unrelated changes through.
+**6. A lifted stop is for one pull request at one commit, or for the starts of one ticket.** It has a reason and covers only the reasons shown when it was given. The one for a commit ends with the next commit; the one for a ticket counts until the operator takes it back. Rejected: switching the ledger off for an hour, which would let unrelated changes through.
 
 **7. The right to lift for one agent runs out by itself.** The host compares the stored end with its own clock at each lift, so no timer has to fire. The setting is one row that the operator's session writes. No message lets an agent ask for it or extend it. The named agent can lift any stop, including one of its own crew, and the dialog says so.
 

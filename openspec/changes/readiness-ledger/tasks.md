@@ -43,7 +43,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 6. Lifting a stop
 
-- [ ] 6.1 CAI-7519: the operator's signed-in session lifts one stop for one commit or one start, with a reason; the host stores it with the reasons it covers, and the page lists every lifted stop
+- [ ] 6.1 CAI-7519: the operator's signed-in session lifts what holds the starts of one ticket, with a reason, and can take that back; the host stores it with the reasons it covers, and the page lists every lifted stop. The half for commits is built with 4.1
 - [ ] 6.2 The host keeps the right to lift for one named agent with its end, refuses everybody else, and gives that agent an MCP tool while it lasts
 - [ ] 6.3 The switch for it stands at the very bottom of Settings, warns in a dialog, offers 1, 3, 7 or 14 days, and the page shows the name and the time left
 
@@ -66,7 +66,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 - [ ] 9.1 CAI-7645: a design decision of the operator is an entry on the host, written by the agent that hears it, with their words, the receipt for them, what it covers and what proves it
 - [ ] 9.5 CAI-7674: another way than the one decided is a question to the operator, and only their answer changes or ends the entry
-- [ ] 9.2 CAI-7646: a ticket that goes against a design decision can't start until the operator has answered, from the first day. Before it goes live it catches the Muse case of Dec 27 and lets twenty other tickets pass. The director hears when nobody builds a decision any more
+- [ ] 9.2 CAI-7646: a ticket that goes against a design decision can't start until the operator has answered, from the first day. Before it goes live it catches the Muse case of Dec 27 and lets twenty other tickets pass. The director hears when nobody builds a decision any more. Depends on 6.1 and waits for CAI-7584
 - [x] 9.3 CAI-7647: agent-config's rule: an agent writes a design decision down when it hears it, and going another way is a question to the operator
 - [ ] 9.4 CAI-7648: the same before a merge, in Cairn's merge command and in the ledger's check
 
