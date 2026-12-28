@@ -2,12 +2,18 @@ import { decideReview, type DecideInput, type ReviewDecision, type ReviewedFile 
 import { readRiskMap, readTree, readWorkflows, withModes, type Tree } from "./read-repository.ts";
 import { readPullFiles, type GitHubRequest, type PullMissing, type PullReading, type PullTarget } from "./read-pull.ts";
 import { scorePull, type RoundHistory } from "./score-pull.ts";
+import type { RiskFacts } from "./score.ts";
 
 export type Assessment = ReviewDecision & Readonly<{
   score?: number;
+  /** What the score was calculated from. */
+  facts?: RiskFacts & Readonly<{ linesNotCounted: boolean; recentRound: boolean }>;
   /** Which part of the pull request could not be read. */
   missing?: PullMissing;
-  /** What failed for each unread input. */
+  /** The merge base and pull request that were read, when they were. */
+  mergeBaseSha?: string;
+  pr?: number;
+  /** What failed for each unread input, and each stored round left out of the history. */
   causes: readonly unknown[];
 }>;
 
@@ -75,6 +81,13 @@ export async function assessReview(
   const { map, workflows } = base ? await readAtBase(request, target.repository, base, failed) : { map: undefined, workflows: undefined };
   const scored = scorePull(pull, { ...target, earlierNames: map?.earlierNames ?? [] }, history);
   if (!scored.read) failed("unread-store", scored.cause);
+  else causes.push(...scored.unstored.map((key) => `Round left out, it replaces a round that is not stored: ${key}`));
   const known = scored.read ? { score: scored.score, recentRound: scored.recentRound } : {};
-  return { ...decideReview({ files, map, workflows, unread, ...known }), ...(scored.read ? { score: scored.score } : {}), causes };
+  return {
+    ...decideReview({ files, map, workflows, unread, ...known }),
+    ...(scored.read ? { score: scored.score, facts: { ...scored.facts, recentRound: scored.recentRound } } : {}),
+    ...(pull.mergeBaseSha === undefined ? {} : { mergeBaseSha: pull.mergeBaseSha }),
+    ...(pull.pr === undefined ? {} : { pr: pull.pr }),
+    causes,
+  };
 }

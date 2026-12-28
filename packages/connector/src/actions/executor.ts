@@ -16,9 +16,9 @@ import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
 import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, isStartRefusalCause, type StartRefusalCause } from "@cairn/contract/fleet";
-import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
+import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
-import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
+import { commandShell, readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
 import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } from "../terminals.ts";
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
@@ -281,6 +281,8 @@ const SWITCH_EXIT_WAIT_MS = 10_000;
 
 const MANAGED_LAUNCH_READS = new Set(["agent.get", "agent.list", "pane.get", "pane.list", "pane.process_info", "pane.read"]);
 
+const TERMINAL_RUN_ACTIONS: ReadonlySet<string> = new Set(["terminal.run", "terminal.run.read"]);
+
 const ADMISSION_REFUSAL_CODES = new Set<string>(UPLINK_REFUSAL_CODES);
 
 /** An admission verdict already speaks the refusal vocabulary; anything else is a bug here. */
@@ -442,6 +444,8 @@ export type ActionExecutorOptions = Readonly<{
   hasGeminiChildEnvironment?: typeof hasGeminiChildEnvironment;
   windowsPrivacy?: StarterRecordPrivacy | undefined;
   platform?: NodeJS.Platform;
+  /** The program and arguments that open a terminal for one command; without it, looked up on this machine. */
+  commandShell?: readonly string[] | undefined;
   /** What terminal.open reads to decide a Windows pane's gh login; tests supply their own. */
   environment?: NodeJS.ProcessEnv;
   /** Panes whose terminal was read for typing, valued by daemon generation and terminal; the owner drops ended panes. */
@@ -508,6 +512,8 @@ export type ActionExecutorOptions = Readonly<{
   gatewayKeys?: GatewayKeyActions;
   /** This machine's own record: true while the gateways move, when it refuses to change them however late the request. */
   gatewaysMoving?: () => Promise<boolean | "unread">;
+  /** Another machine carries the gateways, so no store of this one is read or changed. */
+  gatewaysClosed?: () => boolean;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
@@ -1200,6 +1206,7 @@ export class ActionExecutor {
   private readonly isCurrentLink: (link: ActionControlLink) => boolean;
   private fence: ActionExecutorOptions["fence"];
   private readonly supportedActions: ReadonlySet<UplinkActionName>;
+  private readonly commandShell: readonly string[] | undefined;
   private readonly platform: NodeJS.Platform;
   private readonly environment: NodeJS.ProcessEnv;
   private readonly clock: MonotonicClock;
@@ -1231,6 +1238,7 @@ export class ActionExecutor {
   private readonly geminiHome: string | undefined;
   private readonly gatewayKeys: GatewayKeyActions | undefined;
   private readonly gatewaysMoving: ActionExecutorOptions["gatewaysMoving"];
+  private readonly gatewaysClosed: ActionExecutorOptions["gatewaysClosed"];
   private readonly providerAccounts: BalancerAccounts | undefined;
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
   private readonly providerKeys: BalancerKeys | undefined;
@@ -1312,6 +1320,7 @@ export class ActionExecutor {
     this.geminiHome = options.geminiHome;
     this.gatewayKeys = options.gatewayKeys;
     this.gatewaysMoving = options.gatewaysMoving;
+    this.gatewaysClosed = options.gatewaysClosed;
     this.providerAccounts = options.providerAccounts;
     this.providerEndpoints = options.providerEndpoints;
     this.providerKeys = options.providerKeys;
@@ -1327,6 +1336,7 @@ export class ActionExecutor {
     this.fence = options.fence;
     this.startAttempts = options.startAttempts;
     this.laneCopies = options.laneCopies;
+    this.commandShell = "commandShell" in options ? options.commandShell : commandShell(options.platform ?? process.platform);
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
         (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
@@ -1336,6 +1346,7 @@ export class ActionExecutor {
         && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
+        && (!TERMINAL_RUN_ACTIONS.has(actionName) || this.commandShell !== undefined)
         && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
         && (actionName !== "balancer.gatewayEndpoints" || options.providerEndpoints !== undefined)
         && (actionName !== "balancer.providerKeys" || options.providerKeys !== undefined)
@@ -1892,6 +1903,7 @@ export class ActionExecutor {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     const store = stores[request.balancer];
     if (store === undefined) return { status: "unavailable", reason: "not-configured" };
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await store.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
@@ -1906,6 +1918,7 @@ export class ActionExecutor {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-in-gateway" };
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await port.list(signal);
     if (request.op === "usage") return await accounts.gemini!.usage(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
@@ -1920,6 +1933,7 @@ export class ActionExecutor {
     endpoints: GatewayEndpointsPort, request: ProviderEndpointsRequest, entry: PendingAction,
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await endpoints.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     return await endpoints.write(request, signal);
@@ -1932,7 +1946,7 @@ export class ActionExecutor {
   ): Promise<ActionResult> {
     const keys = this.gatewayKeys;
     const deadline = { remainingMs: () => entry.deadline.remainingMs() - GATEWAY_KEY_REPLY_RESERVE_MS, replyExpired: () => entry.settled };
-    if (keys === undefined) {
+    if (keys === undefined || request.action !== "gateway.key.store" && this.gatewaysClosed?.() === true) {
       throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys");
     }
     // Storing writes this machine's own key file, not a gateway.
@@ -2235,16 +2249,38 @@ export class ActionExecutor {
     });
   }
 
-  private async executeTerminalOpen(entry: PendingAction, { id, workingDirectory }: TerminalOpenActionPayload): Promise<TerminalOpenActionResult> {
+  private async executeTerminalOpen(entry: PendingAction, { id, workingDirectory, forCommand }: TerminalOpenActionPayload): Promise<TerminalOpenActionResult> {
     const env = terminalEnvironment(this.platform, this.environment);
     const result = await this.requestDaemon(entry, "workspace.create",
       { cwd: workingDirectory, label: terminalLabel(id), focus: false, ...(env === undefined ? {} : { env }) }, "workspace_created");
+    const workspaceId = requireString(requireRecord(result.workspace, "workspace.create workspace"), "workspace_id", "workspace.create workspace");
+    if (forCommand === true && this.commandShell !== undefined) {
+      const tabId = requireString(requireRecord(result.tab, "workspace.create tab"), "tab_id", "workspace.create tab");
+      return { workspaceId, ...await this.startCommandShell(entry, tabId,
+        { cwd: workingDirectory, command: this.commandShell, ...(env === undefined ? {} : { env }) }) };
+    }
     const rootPane = requireRecord(result.root_pane, "workspace.create root_pane");
     return {
-      workspaceId: requireString(requireRecord(result.workspace, "workspace.create workspace"), "workspace_id", "workspace.create workspace"),
+      workspaceId,
       paneId: requireString(rootPane, "pane_id", "workspace.create root_pane"),
       terminalId: requireString(rootPane, "terminal_id", "workspace.create root_pane"),
     };
+  }
+
+  /** Herdr starts a new workspace in the person's own shell; only a replaced tab takes a program. */
+  private async startCommandShell(entry: PendingAction, tabId: string,
+    pane: Readonly<{ cwd: string; command: readonly string[]; env?: Readonly<Record<string, string>> }>): Promise<TerminalPaneRef> {
+    try {
+      const { layout } = await this.requestDaemon(entry, "layout.apply", { tab_id: tabId, focus: false, root: { type: "pane", ...pane } }, "layout_apply");
+      const paneId = requireString(requireRecord(requireRecord(layout, "layout.apply layout").root, "layout.apply root"), "pane_id", "layout.apply root");
+      return { paneId, terminalId: await this.readPaneTerminalId(entry, paneId) };
+    } catch (error: unknown) {
+      if (!(error instanceof HerdrDaemonResponseError)) throw error;
+      const refusal = `The command's shell did not start: ${error.daemonError.code}`;
+      // The reply carries only the refusal's code.
+      this.onDiagnostic(refusal, error);
+      throw new ActionRefusalError("daemon-refused", refusal);
+    }
   }
 
   private async executeTerminalList(entry: PendingAction, { panes }: TerminalListActionPayload): Promise<TerminalListActionResult> {

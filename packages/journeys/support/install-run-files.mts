@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { installedHerdr } from "../../../ci/install-screens.mts";
-import { withoutCodex } from "./only-claude.mts";
+import { oneComputerAccount } from "./one-computer.mts";
 
 export function confirmedInstallCommit(output: string, sha: string): boolean {
   return output.split(/\r?\n/u).some(line => /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z )?Cairn commit: ([0-9a-f]{40})$/u.exec(line)?.[1] === sha);
@@ -80,7 +80,7 @@ export function chooseAgentsWithoutGateway(answers: SetupChoices, agents: string
 export async function prepareRunAnswers(source: string, directory: string, answersFile = join(directory, "answers.json")): Promise<string> {
   const document = JSON.parse(await readFile(source, "utf8")) as { answers: SetupChoices & { destination: { corpusRepository?: unknown }; corpus?: { authoringRoot: string; databasePath: string } } };
   delete document.answers.destination.corpusRepository;
-  if (withoutCodex()) chooseAgentsWithoutGateway(document.answers, ["claude"]);
+  if (oneComputerAccount() === "claude") chooseAgentsWithoutGateway(document.answers, ["claude"]);
   document.answers.corpus = { authoringRoot: join(directory, "authoring"), databasePath: join(directory, "corpus.db") };
   await writeFile(answersFile, JSON.stringify(document), { flag: "wx", mode: 0o600 });
   return answersFile;

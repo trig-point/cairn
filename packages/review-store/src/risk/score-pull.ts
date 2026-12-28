@@ -13,12 +13,12 @@ export function scorePull(
   history: RoundHistory,
 ) {
   try {
-    const { recentRound, ...recorded } = history.readTransaction((read) => historyFacts(read, {
+    const { recentRound, unstored, ...recorded } = history.readTransaction((read) => historyFacts(read, {
       repository: target.repository, earlierNames: target.earlierNames ?? [], headSha: pull.headSha, pr: pull.pr,
       at: Date.parse(target.at),
     }, pull.files));
     const facts = { ...diffFacts(pull.files), ...recorded };
-    return { read: true as const, facts, score: riskScore(facts), recentRound };
+    return { read: true as const, facts, score: riskScore(facts), recentRound, unstored };
   } catch (error) {
     return { read: false as const, missing: "store" as const, cause: error };
   }

@@ -23,6 +23,8 @@ export type ReviewHistoryRoute = Readonly<{
   dataHostNodeId: string;
   acceptsJudgeWrites?: true;
   serve?: (request: ReviewHistoryServe, isCurrent?: () => boolean) => Promise<ReviewHistoryResult> | ReviewHistoryResult;
+  /** Ends work the host started after a reply. */
+  close?: () => void;
 }>;
 
 type Pending = {

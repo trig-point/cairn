@@ -16,6 +16,7 @@ import {
   PaneResizeHandler,
   PaneSizeReconciler,
   type PaneSizeFeed,
+  type PinnedSizes,
 } from "../src/resize/index.ts";
 
 export const NODE_ID = "node-size";
@@ -39,11 +40,17 @@ type AgentRecord = {
   rows: number | undefined;
   columns: number | undefined;
   listed: boolean;
+  cairnAgentId?: string;
+  idUnreadable?: boolean;
 };
 
 export type PaneKey = Readonly<{ sessionId: string }> | Readonly<{ occurrenceId: string }>;
 
-export function paneSizeWorld() {
+export function paneSizeWorld(options: Readonly<{
+  pinned?: (authority: Pick<MachineAuthorityRegistry, "dispatch">) => PinnedSizes;
+  /** Every send takes this size, as for a pane that keeps one. */
+  kept?: Geometry | undefined;
+}> = {}) {
   // No timer: a lease in these tests lives until it is released.
   const leases = new LeaseRegistry({ ttlMs: 60_000, schedule: () => () => undefined });
   const sent: SentResize[] = [];
@@ -110,17 +117,24 @@ export function paneSizeWorld() {
   const offeredCapabilitiesFor = (): readonly string[] =>
     currentLeg === undefined ? [] : offeredByLeg.get(currentLeg) ?? [];
   const trackedOutcomes: Promise<Readonly<{ kind: string }>>[] = [];
+  const recording: Pick<MachineAuthorityRegistry, "dispatch"> = {
+    dispatch: (nodeId, caller, action, payload, dispatchOptions) => {
+      pendingCaller = caller;
+      try {
+        return authority.dispatch(nodeId, caller, action, payload, dispatchOptions);
+      } finally {
+        pendingCaller = undefined;
+      }
+    },
+  };
+  const pinned = options.pinned?.(recording);
+  const { kept } = options;
   const reconciler = new PaneSizeReconciler({
+    ...(kept === undefined ? {} : { sizeFor: () => kept }),
+    ...(pinned === undefined ? {} : { sizeFor: (nodeId, paneId, asked) => pinned.sizeFor(nodeId, paneId, asked) }),
     authority: {
       controlReadiness: (nodeId) => authority.controlReadiness(nodeId),
-      dispatch: (nodeId, caller, action, payload, options) => {
-        pendingCaller = caller;
-        try {
-          return authority.dispatch(nodeId, caller, action, payload, options);
-        } finally {
-          pendingCaller = undefined;
-        }
-      },
+      dispatch: recording.dispatch,
     },
     leases,
     feed,
@@ -155,7 +169,10 @@ export function paneSizeWorld() {
       state: "waiting",
       ...(agent.rows === undefined ? {} : { nativeRows: agent.rows }),
       ...(agent.columns === undefined ? {} : { nativeColumns: agent.columns }),
+      ...(agent.cairnAgentId === undefined ? {} : agent.idUnreadable === true ? { cairnAgentIdStatus: "store-unreadable" }
+        : { cairnAgentId: agent.cairnAgentId, cairnAgentIdStatus: "bound" }),
     } as unknown as AgentStateMessage;
+    pinned?.observeFeed({ nodeId: NODE_ID, message });
     reconciler.observeFeed({ nodeId: NODE_ID, message });
   };
 
@@ -222,6 +239,15 @@ export function paneSizeWorld() {
       }
       agent.rows = rows;
       agent.columns = columns;
+      publish(occurrenceId);
+    },
+    /** The agent's Cairn ID becomes confirmed. */
+    bind(occurrenceId: string, cairnAgentId: string): void {
+      agents.get(occurrenceId)!.cairnAgentId = cairnAgentId;
+      publish(occurrenceId);
+    },
+    setIdUnreadable(occurrenceId: string, unreadable: boolean): void {
+      agents.get(occurrenceId)!.idUnreadable = unreadable;
       publish(occurrenceId);
     },
     republish(occurrenceId: string): void {
