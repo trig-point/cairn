@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -15,7 +15,7 @@ const temporary = async (context: TestContext) => {
   context.after(() => rm(folder, { recursive: true, force: true }));
   return folder;
 };
-const reader = (source: string) => (path: string) => spawn(process.execPath, ["-e", source, path], { stdio: "ignore", windowsHide: true });
+const reader = (source: string) => (path: string) => spawn(process.execPath, ["-e", source, path], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
 const OBEDIENT = `const fs = require("node:fs"), path = process.argv[1]; fs.appendFileSync(path, "on\\n");
 setInterval(() => { if (fs.existsSync(path + ".stop")) { fs.appendFileSync(path, "off\\n"); process.exit(0); } }, 10);`;
 const until = async (condition: () => boolean) => { while (!condition()) await new Promise(resolve => { setImmediate(resolve); }); };
@@ -24,9 +24,14 @@ void test("the reader runs beside a stage and has ended when the stage has, gree
   const folder = await temporary(context), failure = new Error("stage failed");
   for (const red of [false, true]) {
     const path = activityLog(folder, "7-1", red ? "reinstall" : "uninstall")!;
-    const stage = withActivityLog(path, async () => { await until(() => existsSync(path)); if (red) throw failure; return "done"; }, reader(OBEDIENT));
+    const stage = withActivityLog(path, async () => {
+      assert.match(await readFile(path, "utf8"), /^\S+\treader\treader started\n/u);
+      await until(() => readFileSync(path, "utf8").endsWith("on\n"));
+      if (red) throw failure;
+      return "done";
+    }, reader(OBEDIENT));
     if (red) await assert.rejects(stage, error => error === failure); else assert.equal(await stage, "done");
-    assert.equal(await readFile(path, "utf8"), "on\noff\n");
+    assert.deepEqual((await readFile(path, "utf8")).split("\n").slice(1), ["on", "off", ""]);
   }
   assert.equal(activityLog(folder, "7-1", "verify"), undefined);
 });
@@ -36,15 +41,15 @@ void test("a reader that fails is named in its log and the stage keeps its resul
   const cases: [string, Parameters<typeof withActivityLog>[2], RegExp][] = [
     ["missing", () => spawn(join(folder, "no-such-program"), { stdio: "ignore", windowsHide: true }), /ENOENT/u],
     ["refused", () => { throw new Error("start refused"); }, /start refused/u],
-    ["early", reader("process.exit(3)"), /ended with 3/u],
+    ["early", reader("console.error('made-up\\nreason'); process.exitCode = 3"), /ended with 3 made-up reason$/u],
   ];
   for (const [name, startReader, reason] of cases) {
     const path = join(folder, `${name}.txt`);
     assert.equal(await withActivityLog(path, () => Promise.resolve("done"), startReader), "done", name);
     await assert.rejects(withActivityLog(path, () => Promise.reject(failure), startReader), error => error === failure, name);
     const lines = (await readFile(path, "utf8")).trim().split("\n");
-    assert.equal(lines.length, 2, name);
-    for (const line of lines) assert.match(line, reason, name);
+    assert.equal(lines.length, 4, name);
+    for (const line of [lines[1]!, lines[3]!]) assert.match(line, reason, name);
   }
   assert.equal(await withActivityLog(join(folder, "no-such-folder", "log.txt"), () => Promise.resolve("done"), reader("process.exit(3)")), "done");
 });
@@ -56,7 +61,29 @@ void test("a reader that doesn't end when asked is stopped after its ceiling", {
   await until(() => existsSync(`${path}.stop`));
   context.mock.timers.tick(30_000);
   assert.equal(await stage, "done");
-  assert.match(await readFile(path, "utf8"), /reader: ended with SIGTERM\n$/u);
+  await until(() => ["not ended after 30 s", "ended with SIGTERM"].every(text => readFileSync(path, "utf8").includes(text)));
+});
+
+void test("a reader that can't be ended doesn't hold the stage", { timeout: HANG_CEILING_MS }, async context => {
+  const path = join(await temporary(context), "deaf.txt");
+  let deaf: ChildProcess | undefined;
+  context.after(() => { deaf?.kill("SIGKILL"); });
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const stage = withActivityLog(path, async () => { await until(() => readFileSync(path, "utf8").endsWith("deaf\n")); return "done"; }, started => {
+    deaf = reader(`process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); require("node:fs").appendFileSync(process.argv[1], "deaf\\n");`)(started);
+    return deaf;
+  });
+  await until(() => existsSync(`${path}.stop`));
+  context.mock.timers.tick(30_000);
+  assert.equal(await stage, "done");
+  assert.equal(deaf?.exitCode, null);
+  assert.equal(deaf?.signalCode, null);
+});
+
+void test("a stop file that can't be written ends the reader and is named", { timeout: HANG_CEILING_MS }, async context => {
+  const path = join(await temporary(context), "blocked.txt");
+  assert.equal(await withActivityLog(path, async () => { await mkdir(`${path}.stop`); return "done"; }, reader("setInterval(() => {}, 1000)")), "done");
+  assert.match(await readFile(path, "utf8"), /stop file: EISDIR.*; ended with SIGTERM\n$/u);
 });
 
 void test("the evidence carries each stage's activity log, and a missing one is named without a problem", async context => {
