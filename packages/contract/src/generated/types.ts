@@ -898,6 +898,7 @@ export type OperatorAskResultMessage = {
       deliveryInputLine?: {
         rows?: Array<string> | undefined;
         tooLong?: true | undefined;
+        clearable?: false | undefined;
         sessionId?: string | undefined;
         occurrenceId?: string | undefined;
       } | undefined;
@@ -911,6 +912,7 @@ export type OperatorAskResultMessage = {
         deliveryInputLine?: {
           rows?: Array<string> | undefined;
           tooLong?: true | undefined;
+          clearable?: false | undefined;
           sessionId?: string | undefined;
           occurrenceId?: string | undefined;
         } | undefined;
@@ -1724,6 +1726,7 @@ export type SessionPromptMessage = {
     value: string;
   } | undefined;
   expectsReply?: boolean | undefined;
+  delivery?: "now" | "queue" | undefined;
 };
 
 export type ReportStatusGetMessage = {
@@ -2072,6 +2075,7 @@ export type ErrorMessage = {
   inputLine?: {
     rows?: Array<string> | undefined;
     tooLong?: true | undefined;
+    clearable?: false | undefined;
   } | undefined;
   operationId?: string | undefined;
   code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "session-command-menu-open" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
@@ -3006,6 +3010,7 @@ export type KeysAcceptedMessage = {
   inputLine?: {
     rows?: Array<string> | undefined;
     tooLong?: true | undefined;
+    clearable?: false | undefined;
   } | undefined;
   sessionId: string;
 } | {
@@ -3016,6 +3021,7 @@ export type KeysAcceptedMessage = {
   inputLine?: {
     rows?: Array<string> | undefined;
     tooLong?: true | undefined;
+    clearable?: false | undefined;
   } | undefined;
   occurrenceId: string;
 };

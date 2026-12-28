@@ -1,4 +1,8 @@
 import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
+import {
+  PROMPT_DELIVERY_WAYS,
+  type PromptDeliveryWay,
+} from "./prompt-delivery.ts";
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
 import { paidKeyName } from "../provider-keys.ts";
@@ -486,6 +490,8 @@ export const UPLINK_REFUSAL_CODES = [
   "stop-menu-open",
   "prompt-draft-present",
   "prompt-messages-queued",
+  "prompt-delivery-not-proven",
+  "prompt-delivery-setting-changed",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
   "prompt-image-draft-held",
@@ -580,6 +586,9 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
 
 export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
+/** Why a start or a write through the gateways is refused while they move: one wording for the host and every machine. */
+export const GATEWAYS_MOVING = "Gateways are moving";
+
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 /** What a Muse check says when it could not tell, instead of claiming that Muse runs. */
 export const MUSE_UNCHECKED_REFUSALS = Object.freeze({
@@ -602,6 +611,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   ...Object.values(MUSE_UNCHECKED_REFUSALS),
   "Managed launch terminal changed",
+  GATEWAYS_MOVING,
   "Managed launch runtime unverified",
   "Managed launch process clock unavailable",
   ...UPLINK_REFUSAL_CODES,
@@ -1191,6 +1201,8 @@ export type PromptInputActionPayload = Readonly<{
   requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
   verifySubmission?: true;
+  /** Optional mid-turn delivery choice; absent keeps the historical plain-Enter send. */
+  delivery?: PromptDeliveryWay;
   firstClaudeBrief?: Readonly<{ sessionId: string; terminalId: string }>;
   expectedAgent?: Readonly<{ sessionId: string; terminalId: string }>;
 }>;
@@ -2096,6 +2108,8 @@ export type ConnectorHelloAckFrame = Readonly<{
   laneAttemptsRead?: true;
   startOnlyRelay?: true;
   type: "connector.hello.ack";
+  /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
+  gatewaysMoving?: true;
   geminiKind?: true;
   directorRole?: true;
   startLaunchProof?: true;
@@ -2149,6 +2163,8 @@ const GATEWAY_CA_MAX_BYTES = 16_384;
  */
 type ConnectorHeartbeatFrame = Readonly<{
   type: "connector.heartbeat";
+  /** The machine has the host's flag and runs no gateway start of its own. */
+  gatewaysMovingHeard?: true;
   nonce: string;
   /** Read from a monotonic clock, so a system clock step cannot make one look late. */
   sentAtMilliseconds: number;
@@ -2191,6 +2207,8 @@ export type HeartbeatCorpusPublication =
 
 type ConnectorHeartbeatAckFrame = Readonly<{
   type: "connector.heartbeat.ack";
+  /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
+  gatewaysMoving?: true;
   nonce: string;
   fleetDefaults?: FleetDefaults;
   laneCalibrationSupported?: true;
@@ -3269,6 +3287,9 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
   }
   const first = promptIdentity(payload.firstClaudeBrief, "firstClaudeBrief");
   const expected = promptIdentity(payload.expectedAgent, "expectedAgent");
+  const delivery = payload.delivery === undefined
+    ? undefined
+    : requiredMember(payload, "delivery", PROMPT_DELIVERY_WAYS, "Uplink agent.prompt payload");
   const idleEmpty = payload.requireIdleEmpty === undefined ? undefined : asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty");
   const base = {
     paneId: requiredString(payload, "paneId"),
@@ -3279,6 +3300,7 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
       ...offeredFlag(idleEmpty, "sessionCommand"),
     } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
+    ...(delivery === undefined ? {} : { delivery }),
     ...offeredFlag(payload, "inputLineCheck"),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
@@ -3329,7 +3351,13 @@ function parseClearLine(value: unknown): NonNullable<KeysInputActionPayload["cle
 
 function parseInputLine(value: unknown): InputLineRows {
   const record = asRecord(value, "Uplink pane.keys inputLine");
-  return record.tooLong === true ? { tooLong: true } : { rows: parseInputLineRows(record.rows) };
+  if (record.clearable !== undefined && record.clearable !== false) {
+    throw new UplinkWireError("Uplink inputLine clearable may only be false");
+  }
+  return {
+    ...(record.tooLong === true ? { tooLong: true } : { rows: parseInputLineRows(record.rows) }),
+    ...(record.clearable === false ? { clearable: false } : {}),
+  };
 }
 
 function parseDirectoryListPayload(value: unknown): DirectoryListActionPayload {
@@ -4193,6 +4221,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
+    ...gatewaysMoveField(record, "gatewaysMoving"),
     protocolVersion,
     nodeId: requiredString(record, "nodeId"),
     fence: requiredNonNegativeInteger(record, "fence"),
@@ -6013,6 +6042,11 @@ function launchModelFields(record: Record<string, unknown>, onDropped: LaunchMod
   return launchModels === undefined ? {} : { launchModels };
 }
 
+function gatewaysMoveField<Name extends "gatewaysMoving" | "gatewaysMovingHeard">(record: Readonly<Record<string, unknown>>,
+  name: Name): Partial<Record<Name, true>> {
+  return record[name] === true ? { [name]: true } as Partial<Record<Name, true>> : {};
+}
+
 function parseHeartbeatFrame(
   record: Record<string, unknown>,
   options: ParseConnectorFrameOptions,
@@ -6061,6 +6095,7 @@ function parseHeartbeatFrame(
     ...(record.slashCommands === undefined ? {} : { slashCommands: agentFeedStatusSchema.shape.slashCommands.unwrap().unwrap().parse(record.slashCommands) }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...roleReportField(record, options.onLaunchStatusDropped),
+    ...gatewaysMoveField(record, "gatewaysMovingHeard"),
   } as const;
   if (record.corpusPublication === undefined) {
     return heartbeat;
@@ -6221,6 +6256,7 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   return {
     type: "connector.heartbeat.ack",
     nonce,
+    ...(record.gatewaysMoving === true ? { gatewaysMoving: true as const } : {}),
     ...(fleetDefaults === undefined ? {} : { fleetDefaults }),
     ...(record.laneCalibrationSupported === true ? { laneCalibrationSupported: true } : {}),
     ...heartbeatSignInPairReply(record),
