@@ -306,9 +306,8 @@ void test("an account's two windows are asked with its own index and project, an
 void test("two reads that overlap ask an account once", async (t) => {
   const { world, limits } = await limitsRig(t, [askable("a")]);
   let answer: (reply: ReturnType<typeof quota>) => void = () => undefined;
-  const sent = new Promise<void>((resolve) => {
-    world.google = () => new Promise((settle) => { answer = settle; resolve(); });
-  });
+  const held = new Promise<ReturnType<typeof quota>>((settle) => { answer = settle; });
+  const sent = new Promise<void>((resolve) => { world.google = () => { resolve(); return world.asks.length > 1 ? quota() : held; }; });
   const first = limits();
   await sent;
   assert.deepEqual(await limits(), [both(none("failed"))]);
