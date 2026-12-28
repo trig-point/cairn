@@ -87,7 +87,7 @@ function repairTask({ moved }: Options, { findings }: RepairReady, { files }: Re
     closing: answer => {
       const closing = repairClosing(answer);
       const wrong = closing === undefined || "finding" in closing && !findings.some(({ id, state }) => id === closing.finding && state === "open" && !moved.some(({ finding }) => finding === id))
-        || "file" in closing && !files.includes(closing.file!);
+        || "file" in closing && !files.includes(closing.file);
       return wrong ? undefined : closing.line;
     },
   };
@@ -191,6 +191,11 @@ async function runRepair(options: Options, output: (text: string) => void, { ope
   } }, "", output, openAdmission ? { openAdmission } : {});
 }
 
+function printNotChecked(output: (text: string) => void, error: unknown): number {
+  output(JSON.stringify(notChecked(messageOf(error))));
+  return 2;
+}
+
 /** `cairn review-repair`: prints one JSON answer, even when nothing could be checked. */
 export async function runReviewRepairCommand(args: string[], output: (text: string) => void = text => process.stdout.write(`${text}\n`),
   execution: Execution = {}): Promise<number> {
@@ -200,7 +205,7 @@ export async function runReviewRepairCommand(args: string[], output: (text: stri
     const options = parseRepairOptions(args);
     if (options === "help") { output(REPAIR_USAGE); exitCode = 0; }
     else exitCode = await runRepair(options, output, execution);
-  } catch (error) { output(JSON.stringify(notChecked(messageOf(error)))); }
+    return exitCode;
+  } catch (error) { return printNotChecked(output, error); }
   finally { await emitCommandRun("review-repair", started, exitCode, process.env); }
-  return exitCode;
 }
