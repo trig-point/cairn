@@ -6,4 +6,4 @@ export const MAP_REWRITE_COMMAND =
 export const writtenMap = (model: unknown): string => `${JSON.stringify(model, null, 2)}\n`;
 
 export const mapFormProblem = (text: string): string | undefined =>
-  text === writtenMap(JSON.parse(text)) ? undefined : `the map is not written with one field per line; rewrite it with: ${MAP_REWRITE_COMMAND}`;
+  text.replaceAll("\r\n", "\n") === writtenMap(JSON.parse(text)) ? undefined : `the map is not written with one field per line; rewrite it with: ${MAP_REWRITE_COMMAND}`;

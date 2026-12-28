@@ -152,3 +152,7 @@ void test("Cairn's map in any other form is refused, with the command that rewri
   }
   assert.equal(mapFormProblem(writtenMap(model)), undefined);
 });
+
+void test("Cairn's map with Windows line ends is in the accepted form", () => {
+  assert.equal(mapFormProblem(writtenMap({ boxes: [] }).replaceAll("\n", "\r\n")), undefined);
+});
