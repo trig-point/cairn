@@ -3,10 +3,8 @@ import { gatewayKeyName, type GatewayKeyRemoval } from "@cairn/contract/fleet";
 import { systemClock } from "@cairn/model-relay";
 import { BalancerKeyAdmin, type BalancerKeyAdminOptions, type MachineKeySweep } from "./balancer-keys.ts";
 
-export { installedGeminiKeys } from "./gemini-keys.ts";
-
-export type RemovedMachineKey = Readonly<{ name: string; proof: "refused" | "absent" }>;
-export type GatewayKeyRemovalState =
+type RemovedMachineKey = Readonly<{ name: string; proof: "refused" | "absent" }>;
+type GatewayKeyRemovalState =
   | Readonly<{ state: "cleared"; removed: readonly RemovedMachineKey[]; left: readonly string[]; unnamedLeft: number }>
   | Readonly<{ state: "unreadable" | "unconfirmed"; reason: string; keys: readonly string[] }>;
 export type AllMachineKeysRemoval = Readonly<{ complete: boolean; gateways: Readonly<Partial<Record<ModelBalancerId, GatewayKeyRemovalState>>> }>;
