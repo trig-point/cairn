@@ -26,7 +26,8 @@
       "@cairn/host-service/plane-client": ["../host-service/src/plane-client.ts"],
       "@cairn/host-service/native-file/testing": ["../host-service/src/native-file.testing.ts"],
       "@cairn/sidecar": ["../sidecar/src/index.ts"],
-      "@cairn/sidecar/registry-install": ["../sidecar/src/registry-install.ts"]
+      "@cairn/sidecar/registry-install": ["../sidecar/src/registry-install.ts"],
+      "@cairn/sidecar/credential-vault": ["../sidecar/src/credential-vault.ts"]
     }
   },
   "include": ["src/**/*.ts", "test/**/*.mts", "smoke/**/*.mts"],

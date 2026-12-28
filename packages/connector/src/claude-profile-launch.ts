@@ -11,6 +11,7 @@ import { systemClock } from "@cairn/model-relay";
 import { profileDigest } from "./agent-profile.ts";
 import { parseStoredProfileIdentity, readApprovedProfile, withVerifiedAgentProfile, type VerifiedAgentProfileRead } from "./agent-profile-store.ts";
 import { FleetGatewayFollower, gatewayRouteRequired } from "./fleet-gateway-follower.ts";
+import { askGatewaysMoving } from "./gateway-move.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import { fingerprintNativeExecutable, verifyHistoricalClaudeProfile, verifyHistoricalSelection, verifyPreparedClaudeProfile, verifyStagedClaudeProfile } from "./claude-profile-install.ts";
@@ -161,6 +162,7 @@ export async function prepareMemberClaudeProfile(
     return await prepareClaudeProfileLaunch({ ...target, stateRoot, nodeId: credential.nodeId, route: target.route });
   }
   const follower = memberGatewayFollower(connector, credential.nodeId);
+  follower.hostMove(await askGatewaysMoving(connector) === "moving");
   if (config === undefined && !follower.usesOwnSignIn()) throw new Error(gatewayRouteRequired("claude"));
   const claude = config?.claude;
   if (config !== undefined && claude === undefined) throw new Error("Gateway lacks Claude.");

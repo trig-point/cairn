@@ -6,6 +6,7 @@ import {
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
+import { DocsLink } from "./CodexAccounts.tsx";
 
 type Balancer = ProviderKeysRequest["balancer"];
 
@@ -21,7 +22,7 @@ const views = {
     reasons: { ...PROVIDER_KEYS_REASON_TEXT, unsupported: "Gateway machine can't take a key" } },
   // Codex's paid key is kept in the Gemini balancer.
   codex: { title: "Paid key", field: "OpenAI API key", add: "Add paid key",
-    reasons: { ...PROVIDER_KEYS_REASON_TEXT, "not-configured": "Needs the Gemini balancer", unsupported: "Gateway machine can't take a key" } },
+    reasons: { ...PROVIDER_KEYS_REASON_TEXT, "not-configured": "Needs a gateway that includes Gemini", unsupported: "Gateway machine can't take a key" } },
 } satisfies Record<Balancer, { title: string; field: string; add: string; reasons: Record<ProviderKeysUnavailable, string> }>;
 
 /** What a send came to. A lost reply reads as not confirmed: the page never infers "Added" or "Removed". */
@@ -171,6 +172,8 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
       {told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{told}</p>}
       {pending === undefined ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{pending === "add" ? "Adding" : "Removing"}</p>}
       {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{reason}</p>}
+      {balancer === "codex" && read?.status === "unavailable" && read.reason === "not-configured"
+        ? <DocsLink path="docs/gemini-keys-in-settings.md#paid-openai-key">Set up the gateway</DocsLink> : null}
       {available === undefined ? null : (
         <>
           <HeldKeys balancer={balancer} list={available} offerKey={offerKey} onRemove={(name) => send({ balancer: "codex", op: "remove", name })} />
