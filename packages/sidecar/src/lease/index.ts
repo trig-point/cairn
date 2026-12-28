@@ -13,6 +13,7 @@ import {
   leaseTransferredSchema,
   sessionKeysSchema,
   type AgentGoneMessage,
+  type ErrorMessage,
   type AgentStateMessage,
   type LeaseGrantedMessage,
   type LeaseRejectedMessage,
@@ -52,6 +53,17 @@ export interface LeaseRegistryOptions {
 }
 
 export type LeaseClaimResult = LeaseGrantedMessage | LeaseRejectedMessage;
+
+/** Moves the agent's lease to the asking connection, or says why it cannot. */
+export type LeaseTakeover = (key: LeaseKey) => Readonly<{ epoch: number }> | ErrorMessage;
+
+/** The write at the epoch its takeover gave it; unchanged when the sender may not take over. */
+export function afterTakeover<M extends Readonly<{ epoch: number }>>(message: M, key: LeaseKey,
+  takeover: LeaseTakeover | undefined): M | ErrorMessage {
+  const step = takeover?.(key);
+  if (step === undefined) return message;
+  return "code" in step ? step : { ...message, epoch: step.epoch };
+}
 
 /** takeover moves a lease another owner holds to the claimant; without it that claim is refused. */
 export type LeaseClaimOptions = Readonly<{ takeover?: boolean; refresh?: boolean }>;

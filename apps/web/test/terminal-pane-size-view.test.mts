@@ -12,6 +12,9 @@ import {
   type PaneMachineState,
 } from "../src/features/terminal/state-machine.ts";
 import { LeaseStateStore, type LeaseState } from "../src/features/lease/state.ts";
+import { keptGrid } from "../src/features/terminal/fixedSize.ts";
+import { fixedSizeNotice } from "../src/shared/paneSize.ts";
+import { createPaneSizeSender } from "../src/features/transport/pane-size.ts";
 
 const paneConfig: PaneConnectionConfig = { nodeId: "node-1", sessionId: "session-1", paneId: "pane-1" };
 const ownFit = { width: 150, height: 44 } as const;
@@ -327,4 +330,62 @@ void test("this page's own hold, named for a row not listed yet, is not read as 
   assert.deepEqual(page.sent(), []);
   page.store.observeListed(agentKey, "occurrence-1");
   assert.equal(page.store.get(agentKey).kind, "yours");
+});
+
+void test("a view of a kept pane sends no size, holding the input or with a keyboard open, and sends its own once released", () => {
+  const keyboardOpen: PaneMachineEvent = { type: "browser-resized", geometry: watchedGrid, resizeTarget: { width: 48, height: 12 }, ownFit: { width: 48, height: 12 } };
+  const fixed: PaneMachineEvent = { type: "fixed-size-changed", fixed: true };
+  const release: PaneMachineEvent = { type: "fixed-size-changed", fixed: false };
+  const holder = run(attachedPage(undefined), fixed, { type: "lease-changed", authority: { kind: "yours", epoch: 1 } }, keyboardOpen, { type: "viewed" });
+  assert.deepEqual(resizes(holder), [], "the view that holds the input");
+  const other = run(attachedPage("unclaimed"), fixed, keyboardOpen, { type: "view-focus-changed", focused: true }, { type: "viewed" });
+  assert.deepEqual(resizes(other), [], "a second view");
+  assert.deepEqual(resizes(run(holder.state, release)).map(({ width, height }) => ({ width, height })), [{ width: 48, height: 12 }]);
+});
+
+void test("a view draws the kept grid, and the machine's own only when the size cannot be kept", () => {
+  const kept = { width: 120, height: 40 };
+  const states = ["off", "kept", "setting", "cannot-keep", "unavailable", undefined] as const;
+  assert.deepEqual(states.map((state) => keptGrid(state, 90, 30)), [undefined, kept, kept, { width: 90, height: 30 }, undefined, undefined]);
+  assert.deepEqual(keptGrid("cannot-keep", undefined, undefined), kept);
+});
+
+void test("a press the host did not save answers false, by its result or its error", async () => {
+  const sent: string[] = [];
+  const sender = createPaneSizeSender((payload) => { sent.push((JSON.parse(payload) as { requestId: string }).requestId); return true; });
+  const target = { nodeId: "node-1", paneId: "pane-1", cairnAgentId: "cairn-one" };
+  const presses = [sender.press(target, true), sender.press(target, true), sender.press(target, false)];
+  sender.receive({ type: "agent.pane-size.set.result", requestId: sent[0]!, outcome: "unavailable" });
+  sender.receive({ type: "error", requestId: sent[1]!, code: "unauthorized", message: "no" });
+  sender.receive({ type: "agent.pane-size.set.result", requestId: sent[2]!, outcome: "done" });
+  assert.deepEqual(await Promise.all(presses), [false, false, true]);
+  assert.equal(await createPaneSizeSender(() => false).press(target, true), false);
+});
+
+void test("once a pane is kept an attach names the kept grid, never a resize that had timed out", () => {
+  const sent = run(attachedPage(undefined), { type: "lease-changed", authority: { kind: "yours", epoch: 1 } });
+  const timedOut = run(sent.state, { type: "resize-timed-out", requestId: sent.state.latestResizeSend!.requestId, nativeGeometry: watchedGrid });
+  const fixed = run(timedOut.state, { type: "fixed-size-changed", fixed: true });
+  assert.equal(fixed.state.resizeRecovery ?? false, false);
+  const attached = run(fixed.state, { type: "socket-status", status: "reconnecting" }, { type: "socket-status", status: "authenticated" });
+  const attach = attached.commands.find((command) => command.type === "attach");
+  assert.deepEqual(attach?.type === "attach" && "geometry" in attach.message ? attach.message.geometry : undefined, { width: 120, height: 40 });
+});
+
+void test("the switch's line says what failed for this agent only, and why it cannot be pressed", () => {
+  assert.equal(fixedSizeNotice("off", "a", "a"), "Not saved");
+  assert.equal(fixedSizeNotice("off", "a", "b"), undefined);
+  assert.equal(fixedSizeNotice("cannot-keep", undefined, "a"), "Can't keep the size.");
+  assert.equal(fixedSizeNotice("unavailable", undefined, "a"), "Not available on the host");
+  assert.equal(fixedSizeNotice("kept", undefined, "a"), undefined);
+});
+
+void test("a kept size that cannot be kept draws and attaches the rows the pane has when only those are known", () => {
+  const grid = keptGrid("cannot-keep", undefined, 55);
+  assert.deepEqual(grid, { width: 120, height: 55 });
+  assert.deepEqual(keptGrid("setting", undefined, 55), { width: 120, height: 40 });
+  const fixed = run(attachedPage(undefined), { type: "fixed-size-changed", fixed: true, grid });
+  const attached = run(fixed.state, { type: "socket-status", status: "reconnecting" }, { type: "socket-status", status: "authenticated" });
+  const attach = attached.commands.find((command) => command.type === "attach");
+  assert.deepEqual(attach?.type === "attach" && "geometry" in attach.message ? attach.message.geometry : undefined, grid);
 });
