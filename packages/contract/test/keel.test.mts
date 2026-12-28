@@ -300,6 +300,6 @@ await test("a section with an open task is refused when a date or a catch-all wo
     "What leaves the shared agent configuration", "Fleet model gateway (operator rulings 2026-10-04 and 2026-10-05, design decisions 17 and 18)",
   ];
   for (const title of accepted) assert.deepEqual(refusedSectionNames(named(title)), [], title);
-  assert.deepEqual(refusedSectionNames(named("[Later](https://example.com) `work`")), [{ line: 3, title: "Later work" }]);
+  assert.deepEqual(refusedSectionNames(named("[Later](#later) `work`")), [{ line: 3, title: "Later work" }]);
   assert.deepEqual(refusedSectionNames(named("Kept from the sorting of Dec 22", "x")), []);
 });
