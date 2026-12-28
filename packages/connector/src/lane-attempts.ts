@@ -101,44 +101,61 @@ function parseAttemptRow(rowid: number, rawState: unknown): { row?: AttemptRow |
   };
 }
 
-export function readLaneAttemptPage(database: DatabaseSync, after: number): LaneAttemptsResult {
-  const rows: (AttemptRow | OpenAttempt)[] = [];
-  let next = after;
-  let scanned = 0;
+/** One reply's rows, up to the row and byte limits; `next` is the cursor of the last row taken. */
+class AttemptPage {
+  readonly rows: (AttemptRow | OpenAttempt)[] = [];
+  next: number;
+  readonly #after: number;
+  #scanned = 0;
   // Leave room for the request ID, cursor, and framing around the serialized rows.
-  let bytes = 512;
-  const seen = readSeenEnds(database);
-  const full = (): LaneAttemptsResult => next === after ? { kind: "store-unavailable" } : { kind: "rows", rows, next };
-  const fits = (row: AttemptRow | OpenAttempt): boolean => {
-    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
-    return bytes < MAX_LANE_ATTEMPTS_REPLY_BYTES;
-  };
-  if (after < SEEN_CURSOR_BASE) {
-    const records = database.prepare("SELECT rowid, state FROM lane_attempts WHERE rowid > ? ORDER BY rowid LIMIT ?")
-      .iterate(after, LANE_ATTEMPTS_PAGE_ROWS + 1);
-    for (const record of records) {
-      if (scanned === LANE_ATTEMPTS_PAGE_ROWS) return { kind: "rows", rows, next };
-      if (typeof record.rowid !== "number") return { kind: "store-unavailable" };
-      const parsed = parseAttemptRow(record.rowid, record.state);
-      if (parsed === undefined) return { kind: "store-unavailable" };
-      const row = parsed.row === undefined ? parsed.open : endedLater(parsed.row, seen.rows);
-      if (row !== undefined) {
-        if (!fits(row)) return full();
-        rows.push(row);
-      }
-      next = record.rowid;
-      scanned += 1;
-    }
+  #bytes = 512;
+
+  constructor(after: number) {
+    this.#after = after;
+    this.next = after;
   }
+
+  /** Answers the finished reply when this row no longer fits, and nothing while the page has room. */
+  take(cursor: number, row: AttemptRow | OpenAttempt | undefined): LaneAttemptsResult | undefined {
+    if (this.#scanned === LANE_ATTEMPTS_PAGE_ROWS) return { kind: "rows", rows: this.rows, next: this.next };
+    if (row !== undefined) {
+      this.#bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+      if (this.#bytes >= MAX_LANE_ATTEMPTS_REPLY_BYTES) {
+        return this.next === this.#after ? { kind: "store-unavailable" } : { kind: "rows", rows: this.rows, next: this.next };
+      }
+      this.rows.push(row);
+    }
+    this.next = cursor;
+    this.#scanned += 1;
+    return undefined;
+  }
+}
+
+function takeAttempts(database: DatabaseSync, after: number, page: AttemptPage, seen: ReadonlyMap<string, AttemptRow>): LaneAttemptsResult | undefined {
+  if (after >= SEEN_CURSOR_BASE) return undefined;
+  const records = database.prepare("SELECT rowid, state FROM lane_attempts WHERE rowid > ? ORDER BY rowid LIMIT ?")
+    .iterate(after, LANE_ATTEMPTS_PAGE_ROWS + 1);
+  for (const record of records) {
+    if (typeof record.rowid !== "number") return { kind: "store-unavailable" };
+    const parsed = parseAttemptRow(record.rowid, record.state);
+    if (parsed === undefined) return { kind: "store-unavailable" };
+    const full = page.take(record.rowid, parsed.row === undefined ? parsed.open : endedLater(parsed.row, seen));
+    if (full !== undefined) return full;
+  }
+  return undefined;
+}
+
+export function readLaneAttemptPage(database: DatabaseSync, after: number): LaneAttemptsResult {
+  const seen = readSeenEnds(database);
+  const page = new AttemptPage(after);
+  const stopped = takeAttempts(database, after, page, seen.rows);
+  if (stopped !== undefined) return stopped;
   for (const [conversation, row] of seen.rows) {
     if (row.rowid <= after || seen.covered.has(conversation)) continue;
-    if (scanned === LANE_ATTEMPTS_PAGE_ROWS) return { kind: "rows", rows, next };
-    if (!fits(row)) return full();
-    rows.push(row);
-    next = row.rowid;
-    scanned += 1;
+    const full = page.take(row.rowid, row);
+    if (full !== undefined) return full;
   }
-  return { kind: "rows", rows };
+  return { kind: "rows", rows: page.rows };
 }
 
 export function readLaneAttempts(attemptsPath: string): LaneAttempts {
