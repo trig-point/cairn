@@ -3,9 +3,10 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically } from "./config-writer.ts";
+import { machineRoleSchema, recordNumberSchema } from "./fleet/role-number.ts";
 import { movePlanSchema, type MovePlan } from "./host-move-view.ts";
-import { readHostFile, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
-import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS } from "./program-run.ts";
+import { hostRecordEntrySchema, readHostFile, readRunningMove, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
+import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, ROLE_MOVE_RUN } from "./program-run.ts";
 
 /** The move program keeps the plan here from preparation on, and uses `seenAt` to show it is still waiting for the yes. */
 export const HOST_MOVE_FILE_NAME = "host-move.json";
@@ -52,4 +53,54 @@ export function movePlanDigest(plan: MovePlan): string {
   const parsed = movePlanSchema.parse(plan);
   const bound = { ...parsed, agents: parsed.agents.map(({ name, machine, kind, ends }) => JSON.stringify([machine, name, kind, ends])).sort() };
   return createHash("sha256").update(JSON.stringify(bound)).digest("hex");
+}
+
+/** Where a machine of a move asks the host for the program's question, with its machine credential alone. */
+export const MOVE_RECORD_PATH = "/connector/move/v1/record";
+export const MOVE_ANSWER_WITHIN_MILLISECONDS = 90_000;
+
+const questionNumberSchema = z.int().positive();
+const saveSchema = z.strictObject({ role: machineRoleSchema, number: recordNumberSchema }).nullable();
+const entriesSchema = z.array(hostRecordEntrySchema);
+const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: z.string().min(1).max(1_000).optional() };
+const isOneAnswer = ({ entries, failed }: { entries?: unknown; failed?: unknown }) => (entries === undefined) !== (failed === undefined);
+
+/** What the host sends: nothing to do, or one question. With `save` it carries the host's entries to follow. */
+export const moveQuestionMessageSchema = z.union([
+  z.strictObject({ question: z.null() }),
+  z.strictObject({ question: questionNumberSchema, save: saveSchema, entries: entriesSchema.optional() }),
+]);
+/** What the machine sends back: its own entries after the question, or why it has none. */
+export const moveAnswerMessageSchema = z.strictObject(answered).refine(isOneAnswer, "either entries or a failure");
+export type MoveQuestionMessage = z.infer<typeof moveQuestionMessageSchema>;
+
+const questionSchema = z.strictObject({ version: z.literal(1), question: questionNumberSchema, machine: z.string().min(1), save: saveSchema });
+const answerSchema = z.strictObject({ version: z.literal(1), machine: z.string().min(1), ...answered }).refine(isOneAnswer, "either entries or a failure");
+export type MoveQuestion = Omit<z.infer<typeof questionSchema>, "version">;
+export type MoveAnswer = Omit<z.infer<typeof answerSchema>, "version">;
+
+/** The move program asks here and the sidecar answers: one question at a time, each with a number of its own. */
+const QUESTION_FILE_NAME = "move-question.json";
+const ANSWER_FILE_NAME = "move-answer.json";
+export const saveMoveQuestion = (question: MoveQuestion, environment: ConfigEnvironment = process.env): Promise<void> =>
+  save(QUESTION_FILE_NAME, questionSchema, question, environment);
+export const readMoveQuestion = (environment: ConfigEnvironment = process.env): Promise<MoveQuestion | undefined> =>
+  readHostFile(pathOf(QUESTION_FILE_NAME, environment), questionSchema);
+export const removeMoveQuestion = (environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(pathOf(QUESTION_FILE_NAME, environment));
+export const saveMoveAnswer = (answer: MoveAnswer, environment: ConfigEnvironment = process.env): Promise<void> =>
+  save(ANSWER_FILE_NAME, answerSchema, answer, environment);
+export const readMoveAnswer = (environment: ConfigEnvironment = process.env): Promise<MoveAnswer | undefined> =>
+  readHostFile(pathOf(ANSWER_FILE_NAME, environment), answerSchema);
+
+/**
+ * The machines of the open move, from its entry while one is running and else from its plan: before the first entry,
+ * and after "done". None without an open journal.
+ */
+export async function readMoveMachines(environment: ConfigEnvironment = process.env): Promise<readonly string[]> {
+  const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (reading.kind !== "run" || reading.run.end !== null) return [];
+  const entry = await readRunningMove(environment);
+  if (entry !== undefined) return [entry.machine, ...entry.previousMachine === null ? [] : [entry.previousMachine]];
+  const move = await readHostMove(environment);
+  return move === undefined ? [] : [move.plan.from.nodeId, move.plan.to.nodeId];
 }
