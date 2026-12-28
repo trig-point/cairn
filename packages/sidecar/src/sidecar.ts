@@ -249,7 +249,6 @@ export async function startSidecar(
     }
     // Pinged here, not in serveBrowserSocket, because lane sockets reuse that function and are not pinged.
     keepBrowserSocketAlive(webSocket);
-    if (localSignIn !== undefined) closeWhenEnded(webSocket, localSignIn.revoked);
     serveBrowserSocket(webSocket, {
       helloTimeoutMilliseconds: validatedConfig.helloTimeoutMilliseconds,
       nodeId: options.nodeId,
@@ -258,9 +257,8 @@ export async function startSidecar(
       ...(accessEmail === undefined ? {} : { accessEmail }),
       ...(operatorAccess === undefined ? {} : { operatorAccess }),
       ...(automationExpiresAt === undefined ? {} : { automationExpiresAt }),
-      // A local sign-in's end must reach every check, as an Access session's does.
       accessRequired: accessConfigured || localSignIn !== undefined,
-      ...(localSignIn === undefined ? {} : { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked }),
+      ...signedInSocket(webSocket, localSignIn),
       localSignInHosted: localSignIns !== undefined,
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
       railGroupsHosted: options.railGroupsHosted === true,
@@ -490,6 +488,13 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
     );
   }
   return validationResult.data;
+}
+
+/** A local sign-in's end must reach every check, as an Access session's does. */
+function signedInSocket(webSocket: WebSocket, localSignIn: LocalSignIn | undefined): Pick<BrowserSocketOptions, "identity" | "revoked"> {
+  if (localSignIn === undefined) return {};
+  closeWhenEnded(webSocket, localSignIn.revoked);
+  return { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked };
 }
 
 /** Counts a change made under a sign-in as use of it, and answers the sign-in routes. */
