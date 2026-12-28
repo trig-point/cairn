@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export const CORPUS_READER_MCP_CLIENT_NAME = "cairn-corpus-reader";
+/** Where the reader's tool results say how much memory its process holds, in bytes. */
+export const CORPUS_READER_MEMORY_META_KEY = "cairn/reader-rss-bytes";
 
 /**
  * Every tool the corpus MCP host registers (`registerCorpusTools` in @cairn/corpus-core). A lane

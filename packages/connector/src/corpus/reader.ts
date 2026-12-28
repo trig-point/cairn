@@ -9,6 +9,12 @@ const CORPUS_READER_BACKOFF_INITIAL_MS = 1_000;
 const CORPUS_READER_BACKOFF_MAX_MS = 30_000;
 export const CORPUS_READER_EXIT_WINDOW_MS = 5 * 60_000;
 const CORPUS_READER_FAILING_EXITS = 3;
+// Under the 30 s the host gives a member's read, so the answer says restarting before the host gives up.
+export const CORPUS_READER_WAIT_MS = 20_000;
+export const CORPUS_READER_MEMORY_LIMIT_BYTES = 2.5 * 1024 ** 3;
+export const CORPUS_READER_REPLACE_QUIET_MS = 60_000;
+/** Between two replacements, and how long a reader that is never quiet stays over its limit. */
+export const CORPUS_READER_REPLACE_HOUR_MS = 60 * 60_000;
 
 export type CorpusReaderOptions = Readonly<{
   canonicalNodeId: string | undefined;
@@ -47,6 +53,10 @@ export class CorpusReader implements CorpusReaderPort {
   #exits: number[] = [];
   #reapingFailure: Error | undefined;
   readonly #closing = new Set<Promise<void>>();
+  readonly #waiting = new Set<() => void>();
+  #overSince: number | undefined;
+  #replacedAt: number | undefined;
+  #quiet: unknown;
   readonly #timer: UplinkTimer;
   readonly #now: () => number;
   readonly #create: () => CorpusReaderSession;
@@ -77,11 +87,15 @@ export class CorpusReader implements CorpusReaderPort {
     signal?.throwIfAborted();
     if (!this.#canonical()) return { outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" };
     if (!(CORPUS_READ_TOOL_NAMES as readonly string[]).includes(tool)) throw new Error("Forbidden corpus read tool");
+    // A read that was never sent may wait; one that was is not sent again.
+    if (this.#generation?.ready !== true && !(await this.#readyInTime(signal))) return restarting();
     const generation = this.#generation;
     if (!this.#running || generation?.ready !== true) return restarting();
+    this.#cancelQuiet();
     const typed = wantsTypedCorpusRead(tool, arguments_);
-    const called = generation.session.call(tool, arguments_, signal).then(({ isError, text, structuredContent }): CorpusReaderReply => {
+    const called = generation.session.call(tool, arguments_, signal).then(({ isError, text, structuredContent, residentBytes }): CorpusReaderReply => {
       if (this.#generation !== generation) return restarting();
+      if (residentBytes !== undefined) this.#overSince = residentBytes > CORPUS_READER_MEMORY_LIMIT_BYTES ? this.#overSince ?? this.#now() : undefined;
       const answer = { outcome: "answered", isError, text } as const;
       if (!typed || isError) return answer;
       const structured = typedCorpusDocumentSchema.safeParse(structuredContent);
@@ -98,7 +112,10 @@ export class CorpusReader implements CorpusReaderPort {
     const lost = new Promise<CorpusReaderReply>((resolveLost) => { settleLost = () => resolveLost(restarting()); });
     generation.pending.add(settleLost);
     try { return await Promise.race([called, lost]); }
-    finally { generation.pending.delete(settleLost); }
+    finally {
+      generation.pending.delete(settleLost);
+      this.#replaceWhenOver();
+    }
   }
 
   public stop(): Promise<void> {
@@ -106,8 +123,10 @@ export class CorpusReader implements CorpusReaderPort {
     this.#running = false;
     if (this.#restart !== undefined) this.#timer.clearTimeout(this.#restart);
     this.#restart = undefined;
+    this.#cancelQuiet();
     const generation = this.#generation;
     this.#generation = undefined;
+    this.#wake();
     if (generation !== undefined) { this.#lose(generation); void this.#close(generation.session); }
     return this.#stop = Promise.all([...this.#closing]).then(() => { if (this.#reapingFailure !== undefined) throw this.#reapingFailure; });
   }
@@ -125,7 +144,9 @@ export class CorpusReader implements CorpusReaderPort {
     try { initialized = generation.session.initialize(); }
     catch (error) { initialized = Promise.reject(error instanceof Error ? error : new Error("Corpus reader initialize failed", { cause: error })); }
     void initialized.then(() => {
-      if (this.#running && this.#generation === generation) generation.ready = true;
+      if (!this.#running || this.#generation !== generation) return;
+      generation.ready = true;
+      this.#wake();
     }, (error: unknown) => { this.#options.onDiagnostic?.("corpus reader initialize failed", error); this.#retire(generation); });
   }
 
@@ -142,6 +163,8 @@ export class CorpusReader implements CorpusReaderPort {
   #retire(generation: Generation): void {
     if (this.#generation !== generation) return;
     this.#generation = undefined;
+    this.#overSince = undefined;
+    this.#cancelQuiet();
     this.#lose(generation);
     this.#schedule(this.#close(generation.session));
   }
@@ -149,6 +172,60 @@ export class CorpusReader implements CorpusReaderPort {
   #lose(generation: Generation): void {
     for (const settle of generation.pending) settle();
     generation.pending.clear();
+  }
+
+  /** False at once for a failing reader, and when the wait ends without a ready one. */
+  #readyInTime(signal: AbortSignal | undefined): Promise<boolean> {
+    if (!this.#running || this.current().state === "failing") return Promise.resolve(false);
+    return new Promise((resolveReady, rejectReady) => {
+      const done = (): void => {
+        this.#timer.clearTimeout(limit);
+        this.#waiting.delete(woken);
+        signal?.removeEventListener("abort", abort);
+      };
+      const woken = (): void => {
+        const ready = this.#generation?.ready === true;
+        if (!ready && this.#running && this.current().state !== "failing") return;
+        done();
+        resolveReady(ready);
+      };
+      const abort = (): void => { done(); rejectReady(signal!.reason as Error); };
+      const limit = this.#timer.setTimeout(() => { done(); resolveReady(false); }, CORPUS_READER_WAIT_MS);
+      this.#waiting.add(woken);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  }
+
+  #wake(): void {
+    for (const woken of [...this.#waiting]) woken();
+  }
+
+  /** Looked at when a read ends, so only a reader with no read in flight is ever replaced. */
+  #replaceWhenOver(): void {
+    this.#cancelQuiet();
+    const generation = this.#generation;
+    if (!this.#running || generation === undefined || generation.pending.size > 0 || this.#overSince === undefined) return;
+    const now = this.#now();
+    const spacing = this.#replacedAt === undefined ? 0 : this.#replacedAt + CORPUS_READER_REPLACE_HOUR_MS - now;
+    if (spacing <= 0 && now - this.#overSince >= CORPUS_READER_REPLACE_HOUR_MS) { this.#replace(generation); return; }
+    this.#quiet = this.#timer.setTimeout(() => { this.#quiet = undefined; this.#replace(generation); }, Math.max(CORPUS_READER_REPLACE_QUIET_MS, spacing));
+  }
+
+  #cancelQuiet(): void {
+    if (this.#quiet !== undefined) this.#timer.clearTimeout(this.#quiet);
+    this.#quiet = undefined;
+  }
+
+  /** A planned replacement is no exit: it does not count toward a failing reader. */
+  #replace(generation: Generation): void {
+    if (!this.#running || this.#generation !== generation || generation.pending.size > 0) return;
+    this.#options.onDiagnostic?.("corpus reader replaced: it holds more memory than its limit");
+    this.#replacedAt = this.#now();
+    this.#overSince = undefined;
+    this.#generation = undefined;
+    void this.#close(generation.session).then(() => {
+      if (this.#running && this.#generation === undefined && this.#restart === undefined) this.#launch();
+    }, (error: unknown) => this.#options.onDiagnostic?.("corpus reader could not be reaped", error));
   }
 
   #recentExits(now: number): number[] {
@@ -159,6 +236,7 @@ export class CorpusReader implements CorpusReaderPort {
     const exitedAt = this.#now();
     this.#exits = this.#recentExits(exitedAt);
     this.#exits.push(exitedAt);
+    this.#wake();
     const delay = Math.min(CORPUS_READER_BACKOFF_INITIAL_MS * 2 ** (this.#exits.length - 1), CORPUS_READER_BACKOFF_MAX_MS);
     void closed.then(() => {
       if (!this.#running) return;
