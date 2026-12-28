@@ -68,10 +68,10 @@ function repairPrompt({ moved }: Options, { reviewed, findings }: RepairReady, {
     ...(produced.length > 0 ? [`Generated files that also changed, without their content: ${JSON.stringify(produced)}`] : []),
     ...(conflicted.length > 0 ? [`These files conflicted with the target branch: ${JSON.stringify(conflicted)}. The removed lines with <<<<<<<, ======= and >>>>>>> come from git, not from the author.`] : []),
     `Fail the repair only for one of these reasons:
-- not-fixed: a finding marked open is not fixed. Don't ask for a closed one. An optional one may stay as it is.
-- new-fault: this difference brings a real bug or regression.
-- unrelated: a change that has nothing to do with the findings. Tests, the repair of a failed check and solved conflicts belong to the repair.
-Never fail it for a remark on style, or for a fault that was there before this difference. Give every reason you have, not only the first.`,
+- not-fixed: what a finding marked open describes still happens, in the case it describes. A rarer case it doesn't name is no reason. Don't ask for a closed one. An optional one may stay as it is.
+- new-fault: this difference brings a bug or regression that people would meet in normal use, not only under made-up timing or input.
+- unrelated: work with a purpose of its own that no finding asks for. Tests, the repair of a failed check, solved conflicts and small edits to code the repair touches belong to the repair.
+Never fail it for a remark on style, for a fault that was there before this difference, or for a new finding of your own. When you doubt that a reason holds, it doesn't. Give each reason that holds.`,
     `End with exactly one of these lines, for the most serious reason:
 REPAIR: PASS
 REPAIR: FAIL not-fixed <finding ID>
