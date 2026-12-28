@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Drives `terminal.run` and `terminal.run.read` through the connector against this machine's real Herdr
- * and login shell (zsh or Windows PowerShell 5.1). It opens its own workspaces and closes only those.
+ * Drives `terminal.run` and `terminal.run.read` through the connector against this machine's real Herdr,
+ * in the shell a command gets (zsh or Windows PowerShell 5.1), whatever the person's own shell is.
+ * It opens its own workspaces and closes only those.
  *
  *   pnpm install --frozen-lockfile
  *   pnpm turbo run build --filter=@cairn/connector...
@@ -30,7 +31,7 @@ function check(name: string, passed: boolean, detail: unknown = ""): void {
 }
 
 async function open(): Promise<Pane> {
-  const reply = await harness.action("terminal.open", { id: randomUUID(), workingDirectory: homedir() });
+  const reply = await harness.action("terminal.open", { id: randomUUID(), workingDirectory: homedir(), forCommand: true });
   if (reply.result === undefined) throw new Error(`terminal.open: ${JSON.stringify(reply.reason)}`);
   const pane = reply.result as unknown as Pane;
   opened.push(pane.workspaceId);
