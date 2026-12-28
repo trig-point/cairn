@@ -1,12 +1,13 @@
 import { useCallback, useMemo, useState } from "react";
 
-import { isOpenSwitch, RailRowMenu, restartCosts, SwitchNote, type RailRowMenuItem } from "../../features/fleet/index.ts";
+import { RailRowMenu, restartCosts, SwitchNote, type RailRowMenuItem } from "../../features/fleet/index.ts";
 import { RESTART_MENU_LABELS, restartSubjectOf, useAgentRestart, type AgentRestartControl } from "../../features/restart/index.ts";
 import { machineOffersRename } from "../../features/rename/index.ts";
 import { AgentNameHeading } from "../../features/rename/index.tsx";
 import { RenameField } from "../../features/rename/components/RenameField.tsx";
 import { ParentPicker } from "../../features/parent/index.tsx";
 import { parentAssignmentItem } from "../../features/parent/index.ts";
+import { restartItem } from "./restartItem.ts";
 import { useRoleMenu } from "./roleMenu.ts";
 import { roleAwaitsRestart, roleRestartHint } from "../../shared/fleet/agent-roles.ts";
 import { realAgentName, type AgentRow, type MachineFeed } from "../../shared/fleet/model.js";
@@ -16,39 +17,6 @@ function rowCanRename(row: AgentRow, machineFeed: MachineFeed | undefined): bool
     && row.isParentStub !== true
     && row.feed === "live"
     && machineOffersRename(machineFeed);
-}
-
-function rowCanRestart(row: AgentRow): boolean {
-  return row.occurrenceId !== undefined
-    && row.isParentStub !== true
-    && row.feed === "live"
-    && row.sessionId !== null
-    && (row.agentKind === "claude" || row.agentKind === "gemini");
-}
-
-function restartItem(
-  row: AgentRow,
-  machineFeed: MachineFeed | undefined,
-  restart: AgentRestartControl,
-  choose: (bypass: boolean) => void,
-): RailRowMenuItem {
-  const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
-  if (row.geminiRoute === "gateway") {
-    return { label: "Fixed on a gateway lane", onSelect: () => undefined, disabled: true };
-  }
-  const blockedBy = !rowCanRestart(row)
-    ? "Not available for this agent"
-    : restart.busy || isOpenSwitch(row.agentSwitch)
-      ? "Restarting"
-      : toBypass && machineFeed?.bypass !== "allowed"
-        ? "Bypass not allowed on this machine"
-        : undefined;
-  return {
-    label: toBypass ? RESTART_MENU_LABELS.bypass : RESTART_MENU_LABELS.default,
-    onSelect: () => choose(toBypass),
-    disabled: blockedBy !== undefined,
-    ...(blockedBy === undefined ? {} : { title: blockedBy }),
-  };
 }
 
 function RestartConfirm({ mode, costs, onConfirm, onCancel }: Readonly<{

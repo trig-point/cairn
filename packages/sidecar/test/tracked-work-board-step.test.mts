@@ -31,10 +31,12 @@ const pull = (review: ReviewRound | null | PullRequest["review"], patch: Partial
   { id: "o/r#7", head: "A", draft: false, checks: "passed" as const, readAt: ago(3), review: review !== null && ("doubt" in review || "value" in review) ? review : read(review, 4), ...patch }] } });
 const noPull = (patch: Partial<BoardInput["pullRequests"]>) => ({ pullRequests: { open: [], closed: null, doubt: null, readAt: ago(2), ...patch } });
 const check = (result: "approved" | "approved-with-requirements" | "not-approved") => ({ ...JUDGMENT, approach: read({ runId: "run-2", result, approved: 2, asked: 2, at: ago(60) }) });
+type Workers = BoardInput["agents"][number];
+const workers = (state: Workers["state"], names: readonly string[] = [], pullRequest = "o/r#7"): Workers => ({ pullRequest, state, agents: names.map((name) => ({ name, node: "host-a" })) });
 const delivery = (open: readonly string[], merged: string | null) => ({ ...DONE, delivery: read({ open, merged }) });
 
 const inputOf = (patch: Partial<BoardInput>): BoardInput => ({ now: NOW, issue: "issue-1", key: "CAI-1", ...ticket(), ...plan({}), unconfirmed: "none", ...lanes([]), questions: { value: [], readAt: null }, ...noPull({}),
-  delivery: { doubt: "pending" }, approach: read(null), requirements: "not-recorded", ...patch });
+  delivery: { doubt: "pending" }, approach: read(null), requirements: "not-recorded", agents: [], ...patch });
 const SETTINGS: BoardSettings = { operatorFromRound: 4, operatorSteps: new Set(), clearedCauses: new Set() };
 const answer = (patch: Partial<BoardInput>, settings: Partial<BoardSettings> = {}) => boardStep(inputOf(patch), { ...SETTINGS, ...settings });
 const nameOf = (result: ReturnType<typeof answer>) => result.kind === "step" ? result.step : result.type;
@@ -55,7 +57,7 @@ const STOPS: Readonly<Record<string, string>> = {
   "waits-for-task": "waits finish-earlier-task", "waits-for-event": "waits take-event-out-of-plan", "waits-for-blocker": "waits finish-blocker", "checks-pending": "waits wait-for-checks",
   "two-lanes": "decision close-one-lane", "two-pull-requests": "decision close-one-pull-request", "operator-question": "decision answer-question", "lane-asks": "decision answer-lane",
   "lane-blocked": "decision unblock-lane", "lane-without-pull-request": "decision look-at-ticket", "started-without-work": "decision look-at-ticket", "pull-request-closed": "decision look-at-ticket",
-  "findings-without-lane": "decision start-fix-lane", "failed-checks-without-lane": "decision start-fix-lane", "no-checks": "decision start-checks", "hold-without-findings": "decision decide-on-hold",
+  "no-lane": "decision start-fix-lane", "findings-without-lane": "decision start-fix-lane", "failed-checks-without-lane": "decision start-fix-lane", "no-checks": "decision start-checks", "hold-without-findings": "decision decide-on-hold",
   "head-not-reviewed": "decision decide-on-new-commits", "round-needs-operator": "decision ask-operator", "step-needs-operator": "decision ask-operator", draft: "decision mark-ready-or-close",
   "not-in-plan": "decision add-to-plan", "no-pull-request-task": "decision do-task-by-hand", "no-class": "decision set-class", "class-label-differs": "decision correct-label",
   "approach-not-approved": "decision run-new-check", "open-after-finish": "decision merge-or-close", "finished-without-merge": "decision look-at-ticket", "not-covered": "decision judge-ticket",
@@ -144,6 +146,7 @@ const RULES: readonly Row[] = [
   ["SHIP, a low finding touches keys", "send-findings-back", { ...pull(round("SHIP", "A", "low", { touches: ["keys"] })), ...IDLE }],
   ["SHIP, high open", "send-findings-back", { ...pull(round("SHIP", "A", "high")), ...IDLE }],
   ["findings and no lane", "findings-without-lane", pull(round("HOLD", "A", "medium"))],
+  ["never reviewed, and nobody works on it", "no-lane", { ...pull(null), agents: [workers("nobody")] }],
   ["HOLD with only low open", "hold-without-findings", { ...pull(round("HOLD", "A", "low")), ...IDLE }],
   ["another commit after passed findings that touch money", "clear-to-merge", pull(round("SHIP", REVIEWED_B, "low", { touches: ["money"] }))],
   ["never reviewed, and every round needs the operator", "round-needs-operator", pull(null), { operatorFromRound: 1 }],
@@ -206,6 +209,26 @@ void test("the pull requests and tickets of Dec 24 get the step or stop that was
   assert.deepEqual(outcomes(REPLAY), expected(REPLAY));
 });
 
+void test("who works on an open pull request decides where its findings go, and nobody gets a stop only in place of a review", () => {
+  const held = pull(round("HOLD", "A", "medium"));
+  const sent = answer({ ...held, agents: [workers("orchestrator", ["boss"])] });
+  assert.deepEqual(sent.kind === "step" && [sent.step, sent.target.lane], ["send-findings-back", undefined]);
+  const failed = pull(round("SHIP", "A", "none"), { checks: "failed" });
+  assert.equal(nameOf(answer({ ...failed, agents: [workers("worker", ["other"])] })), "send-findings-back");
+  const unknown = answer({ ...held, agents: [{ ...workers("not-known"), reason: "a machine is not connected" }] });
+  assert.deepEqual(unknown.kind === "stop" && [unknown.type, unknown.facts.doubt], ["lanes-not-read", "a machine is not connected"]);
+  assert.equal(nameOf(answer({ ...pull(null), agents: [workers("not-known")] })), "start-review-round");
+  const nobody = [workers("nobody")];
+  const unattended = { ...pull(null), agents: nobody };
+  const stopped = answer(unattended);
+  assert.equal(stopped.kind === "stop" && nameOf(answer(unattended, { clearedCauses: new Set([stopped.cause]) })), "no-lane");
+  assert.equal(nameOf(answer({ ...pull(round("SHIP", "A", "none")), agents: nobody })), "clear-to-merge");
+  assert.equal(nameOf(answer({ ...pull(null), ...IDLE, agents: nobody })), "start-review-round");
+  const two = [workers("worker", ["first"]), workers("nobody", [], "o/r#8")];
+  const both = answer({ ...STARTED, ...opened("o/r#7", "o/r#8"), agents: two });
+  assert.deepEqual([nameOf(both), both.agents], ["two-pull-requests", two]);
+});
+
 void test("a step names its target, the age of its oldest read and what nobody judged", () => {
   const sent = answer({ ...pull(round("HOLD", "A", "medium", { number: 2 })), ...IDLE, ticket: { ...STARTED.ticket, readAt: ago(9) }, unconfirmed: "not-recorded" });
   assert.deepEqual(sent, { kind: "step", step: "send-findings-back", target: { ticket: "CAI-1", pullRequest: "o/r#7", commit: "A", lane: { node: "host-a", name: "lane-1" }, round: 2 },
@@ -266,7 +289,7 @@ void test("the board's step, stop and action names are the ones the shared words
   const stops = ["tickets-not-read", "plan-not-read", "earlier-task-not-read", "questions-not-read", "lanes-not-read", "lane-state-unknown", "lane-not-visible", "pull-requests-not-read",
     "checks-not-read", "review-not-read", "review-too-old", "review-result-not-recorded", "review-worst-not-recorded", "review-touches-not-recorded", "review-findings-not-recorded", "class-not-read", "approach-not-read",
     "requirements-not-recorded", "merge-not-read", "start-not-confirmed", "same-stop-again", "waits-for-task", "waits-for-event", "waits-for-blocker", "checks-pending", "two-lanes",
-    "two-pull-requests", "operator-question", "lane-asks", "lane-blocked", "lane-without-pull-request", "started-without-work", "pull-request-closed", "findings-without-lane",
+    "two-pull-requests", "operator-question", "lane-asks", "lane-blocked", "lane-without-pull-request", "started-without-work", "pull-request-closed", "no-lane", "findings-without-lane",
     "failed-checks-without-lane", "no-checks", "hold-without-findings", "head-not-reviewed", "round-needs-operator", "step-needs-operator", "draft", "review-no-result", "not-in-plan", "no-pull-request-task",
     "no-class", "class-label-differs", "approach-not-approved", "open-after-finish", "finished-without-merge", "not-covered", "waits-for-description"];
   assert.deepEqual([Object.keys(BOARD_STEPS), Object.keys(BOARD_STEP_WORDS), Object.keys(BOARD_STOPS), Object.keys(BOARD_STOP_WORDS)], [steps, steps, stops, stops]);
@@ -335,6 +358,7 @@ const ENDINGS: Readonly<Record<string, Ending>> = {
   "lane-without-pull-request": [{ ...STARTED, ...IDLE }, { ...ticket(), ...lanes([]) }, "finished finished-open more-pulls other-pulls"],
   "started-without-work": [STARTED, opened("o/r#8"), "finished merge-unread finished-open triage more-pulls other-pulls"],
   "pull-request-closed": [{ ...STARTED, ...noPull({ closed: "o/r#7" }) }, opened("o/r#7"), "finished finished-open more-pulls other-pulls"],
+  "no-lane": [{ ...pull(null), agents: [workers("nobody")] }, { agents: [workers("worker", ["lane-9"])] }, OVER],
   "findings-without-lane": [pull(round("SHIP", "A", "high")), pull(round("SHIP", "A", "high", { number: 2 })), `${OVER} new-round`],
   "failed-checks-without-lane": [withChecks("failed"), SHIPPED, `${OVER} passed`],
   "no-checks": [withChecks("none"), withChecks("pending"), `${OVER} passed`],

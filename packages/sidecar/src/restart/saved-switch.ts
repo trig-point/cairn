@@ -2,7 +2,9 @@ import type { AgentPermissionMode } from "@cairn/contract";
 import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import type { AuthoritativeList, FeedConsumer } from "../feed/index.ts";
-import { recognizeEmptyPrompt } from "../answer/index.ts";
+import {
+  geminiTaskStripShowing, recognizeEmptyPrompt, recognizeGeminiWorkingEmptyPrompt,
+} from "../answer/index.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 
@@ -28,7 +30,10 @@ export interface SavedSwitchPort {
 
 export type SwitchTarget = Readonly<{ paneId: string; terminalId: string; sessionId: string }>;
 
+type SwitchKind = "claude" | "gemini";
+
 export type SavedSwitchRequest = Readonly<{
+  kind: SwitchKind;
   /** The browser request's own ID, so a saved switch can be traced to the click that made it. */
   switchId: string;
   nodeId: string;
@@ -55,7 +60,7 @@ export type SavedSwitchDependencies = Readonly<{
 
 type SavedSwitchStop =
   | "gone" | "left" | "connection-lost" | "operator-required" | "not-saved" | "unsent-text" | "screen-unread"
-  | "write-failed" | "wrap-up-timeout" | "paid-key" | "start-refused" | "end-refused" | "end-unconfirmed" | "switch-closed" | "held" | "failed";
+  | "question" | "write-failed" | "wrap-up-timeout" | "paid-key" | "start-refused" | "end-refused" | "end-unconfirmed" | "switch-closed" | "held" | "failed";
 
 export type SavedSwitchOutcome =
   | Readonly<{ kind: "end-requested"; switch: AgentSwitch }>
@@ -164,7 +169,7 @@ function listen(deps: SavedSwitchDependencies, request: SavedSwitchRequest, targ
   const fits = (list: AuthoritativeList) => {
     const row = rowOf(request, target, list);
     return row !== undefined && list.openSwitches?.has(request.switchId) === true && restingStatus(row.status)
-      && (progress.sent || row.sessionStatus === "idle");
+      && (progress.sent || request.kind === "gemini" || row.sessionStatus === "idle");
   };
   const lists = deps.feed.onAuthoritativeList((list) => {
     if (list.nodeId !== nodeId || !list.complete) return;
@@ -242,9 +247,12 @@ async function write<Step extends RestartStep | SwitchPromptStep>(run: Run, fits
   });
 }
 
-async function emptyBox({ deps, request, target }: Run): Promise<boolean | Stopped> {
+async function emptyBox({ deps, request, target, progress }: Run): Promise<boolean | Stopped> {
   const screen = await deps.port.readScreen(request.nodeId, target.paneId);
-  return screen.kind === "read" ? recognizeEmptyPrompt(screen.text, "claude") : stopped("screen-unread", screen.reason);
+  if (screen.kind !== "read") return stopped("screen-unread", screen.reason);
+  // A working agy shows its empty box over another footer.
+  return recognizeEmptyPrompt(screen.text, request.kind)
+    || (request.kind === "gemini" && !progress.sent && recognizeGeminiWorkingEmptyPrompt(screen.text));
 }
 
 async function sendWrapUp(run: Run): Promise<Stopped | undefined> {
@@ -294,7 +302,7 @@ async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
   // Asked last, with nothing to wait for before the end goes out.
   if (!restingStatus(latest.agent_status) || !events.settled()) return undefined;
   // Without a message, a command begun since the last list still has to be asked about.
-  if (!run.progress.sent && latest.claude_session_status !== "idle") return undefined;
+  if (!run.progress.sent && request.kind === "claude" && latest.claude_session_status !== "idle") return undefined;
   const ended = await deps.port.switchStep(nodeId, caller, { step: "end", switchId }, run.link);
   if (ended.kind === "unknown") return stopped("end-unconfirmed");
   // The machine refuses only an end that touched nothing; anything else it answers as unknown.
@@ -312,12 +320,25 @@ async function checkBox(run: Run): Promise<Stopped | "ready" | undefined> {
   return run.progress.taken && run.events.settled() ? "ready" : undefined;
 }
 
+/** agy's list says nothing of background work, so its screen says whether there is any. */
+async function geminiRest(run: Run): Promise<Stopped | "ready" | undefined> {
+  const { deps, request, target } = run;
+  const screen = await deps.port.readScreen(request.nodeId, target.paneId);
+  if (screen.kind !== "read") return stopped("screen-unread", screen.reason);
+  const quiet = recognizeEmptyPrompt(screen.text, "gemini") && !geminiTaskStripShowing(screen.text);
+  if (!quiet) return await sendWrapUp(run);
+  return run.events.settled() ? "ready" : undefined;
+}
+
 /** What a complete list decides: end the agent, stop, write, or wait for the next one. */
 async function decide(run: Run, row: ListedRow): Promise<Stopped | "ready" | undefined> {
   const { progress, events } = run;
+  // A question of agy's is the person's to answer.
+  if (row.status === "blocked" && run.request.kind === "gemini") return stopped("question");
   if (row.status === "blocked") return progress.asked ? undefined : await declineQuestion(run);
   const resting = restingStatus(row.status);
   if (progress.sent) return resting ? await checkBox(run) : undefined;
+  if (resting && run.request.kind === "gemini") return await geminiRest(run);
   if (resting && row.sessionStatus === "idle") return events.settled() ? "ready" : undefined;
   return resting || row.status === "working" ? await sendWrapUp(run) : undefined;
 }

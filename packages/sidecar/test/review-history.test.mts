@@ -171,7 +171,7 @@ void test("a count without a result reaches the board's stop with the reviewers 
     const answer = boardStep({ now: Date.parse(timestamp), issue: "issue", key: "CAI-1",
       ticket: { value: { category: "started", classLabels: ["standard"], blockedBy: [], descriptionWait: null }, readAt: at },
       plan: { value: null, readAt: at }, unconfirmed: "none", lanes: { seen: [], doubt: null, lastSeenOn: [], silent: [] },
-      questions: { value: [], readAt: null }, delivery: { doubt: "pending" }, approach: { value: null, readAt: at }, requirements: "not-recorded",
+      questions: { value: [], readAt: null }, delivery: { doubt: "pending" }, approach: { value: null, readAt: at }, requirements: "not-recorded", agents: [],
       pullRequests: { closed: null, doubt: null, readAt: at, open: [{ id: "owner/repo#7", head, draft: false, checks: "passed", readAt: at,
         review: { value: round, readAt: at } }] } }, { operatorFromRound: 4, operatorSteps: new Set(), clearedCauses: new Set() });
     assert.ok(answer.kind === "stop", JSON.stringify(answer));
