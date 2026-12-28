@@ -31,6 +31,7 @@ export interface CriticDependencyOptions {
   readonly baseCommit?: string;
   readonly preparation?: { readonly signal: AbortSignal; readonly gate: SeatProcessGate };
   readonly exclusion?: PatchExclusion;
+  readonly withCommitMessages?: boolean;
 }
 
 async function readDiffOutput(
@@ -110,8 +111,8 @@ export function defaultCriticDependencies(
         // The critic's prompts have no other place for a notice, so it follows the list it qualifies.
         changed: [changed, ...excludedNotice(exclusion?.files)].join("\n\n"),
         diff: await readDiffOutput(repoRoot, ["diff", ...tail], "patch", diffMaxBufferBytes, dependencyOptions),
-        messages: commitMessages(await readDiffOutput(repoRoot, commitMessageArgs(baseCommit ?? baseRef, headRef), "commit messages",
-          diffMaxBufferBytes, dependencyOptions)),
+        ...(dependencyOptions.withCommitMessages && { messages: commitMessages(await readDiffOutput(repoRoot,
+          commitMessageArgs(baseCommit ?? baseRef, headRef), "commit messages", diffMaxBufferBytes, dependencyOptions)) }),
       };
     },
     setExitCode: (exitCode) => {

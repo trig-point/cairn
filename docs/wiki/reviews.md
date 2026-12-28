@@ -8,10 +8,16 @@ them does.
 
 ## Before the first review
 
-Install Claude Code or Codex and sign in (a Claude account for Claude Code, a ChatGPT account for
-Codex). An API key doesn't count. Claude Code must be 2.1.330 or newer, and Codex 0.169.1 or
-newer. On Windows, your user also needs permission to make file links, for example by turning on
-Developer Mode. A computer whose reviews go through the shared gateway uses the accounts there.
+- **Claude or Codex:** install Claude Code or Codex and sign in (a Claude account for Claude Code, a
+  ChatGPT account for Codex). An API key doesn't count. Claude Code must be 2.1.330 or newer, and Codex
+  0.169.1 or newer. A computer whose reviews go through the shared gateway uses the accounts there.
+- **Gemini:** its reviews always go through Cairn's gateway.
+  [Include Gemini in it](install/reference.md#gemini-on-the-gateway), then sign in with a Google
+  account or add a Gemini API key in Settings. Install Gemini's `agy` command on the computer that
+  reviews; a sign-in in `agy` alone isn't used.
+
+On Windows, your user also needs permission to make file links, for example by turning on Developer
+Mode.
 
 Setup turns reviews on. If a review says they aren't set up on this computer, run:
 

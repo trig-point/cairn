@@ -102,7 +102,7 @@ interface ReviewSnapshot {
   readonly omitted: readonly string[];
   /** Set, with an empty patch and no files, when the patch is larger than this many bytes. */
   readonly patchOver?: number;
-  /** The change's commit messages, as evidence blocks. */
+  /** The change's commit messages, as evidence blocks; empty unless asked for. */
   readonly messages: readonly string[];
   /** For a patch that is too large: its largest files, and what the caller can do. */
   readonly howToFit: () => Promise<string>;
@@ -183,7 +183,7 @@ export function snapshotGitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
 
 export async function createReviewSnapshot(
   repo: string, scratch: string, head: string, baseRef: string, env: NodeJS.ProcessEnv, deadline: number, signal: AbortSignal, command: string,
-  patchBound = LOCAL_PATCH_BOUND, gate?: SeatProcessGate, exclusion?: PatchExclusion,
+  patchBound = LOCAL_PATCH_BOUND, gate?: SeatProcessGate, exclusion?: PatchExclusion, withCommitMessages = false,
 ): Promise<ReviewSnapshot> {
   const supervised = reviewPreparation(gate, signal);
   const base = await checkoutGit(repo, deadline, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], env, command, supervised);
@@ -229,7 +229,7 @@ export async function createReviewSnapshot(
     } finally { rmSync(whole, { force: true }); }
     return `${largest}\nLeave generated files out with --leave-out <path>, or record two runs that each leave out what the other reads.`;
   };
-  const messages = commitMessages((await git(commitMessageArgs(base, head), TREE_LIMIT)).toString());
+  const messages = withCommitMessages ? commitMessages((await git(commitMessageArgs(base, head), TREE_LIMIT)).toString()) : [];
   let patch: Buffer;
   try {
     patch = await git([...patchArgs, ...reviewDiffArgs(range, exclusion?.paths)], patchBound);

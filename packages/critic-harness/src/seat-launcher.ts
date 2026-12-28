@@ -56,6 +56,7 @@ export interface ReviewSeatLaunch {
   readonly unverifiedDrain?: (words: string) => void;
   readonly gitCommand?: string;
   readonly exclusion?: PatchExclusion;
+  readonly withCommitMessages?: boolean;
 }
 
 interface SeatArtifacts {
@@ -319,6 +320,7 @@ async function runHarness(
       ...(preparation && { preparation }),
       ...(baseCommit === undefined ? {} : { baseCommit }),
       ...(input.exclusion && { exclusion: input.exclusion }),
+      ...(input.withCommitMessages && { withCommitMessages: true }),
     });
     const result = await main({
       ...dependencies,

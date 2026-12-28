@@ -2849,13 +2849,16 @@ void test("a review without a brief gets the standard one, and an empty brief is
   const { brief, seats } = fixture.sent[0]!.arguments;
   assert.equal(brief.text, STANDARD_REVIEW_BRIEF);
   assert.ok(seats[0]!.text.includes(STANDARD_REVIEW_BRIEF.trim()), "the reviewer read it");
+  assert.match(seats[0]!.text, /Commit messages between base and head.*\nchange\n/u);
+  assert.equal(await start("own-brief-run", "--prompt-file", fixture.prompt), 0);
+  assert.doesNotMatch(fixture.sent[1]!.arguments.seats[0]!.text, /Commit messages between/u);
   const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), "standard-run"));
   assert.ok(manifest.kind === "ok" && !("promptFile" in manifest.manifest));
   writeFileSync(fixture.prompt, " \n");
   assert.equal(await start("empty-file", "--prompt-file", fixture.prompt), 2);
   assert.equal(await start("empty-name", "--prompt-file", ""), 2);
   assert.match(fixture.errors.join(""), /Review prompt is empty or too large\n[^]*--prompt-file is empty\n/u);
-  assert.equal(fixture.sent.length, 1);
+  assert.equal(fixture.sent.length, 2);
 });
 
 void test("calibrate and ship refuse to start without a brief of the caller's own", async context => {

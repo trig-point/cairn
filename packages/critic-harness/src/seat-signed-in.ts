@@ -48,6 +48,8 @@ export interface SignedInReviewSeatInput {
   /** The operator's shared rules, read once by the caller and offered through the read tools rather than added to the prompt. */
   readonly operatorRules?: string;
   readonly exclusion?: PatchExclusion;
+  /** Adds the change's commit messages to the evidence. */
+  readonly withCommitMessages?: boolean;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly processGate?: SeatProcessGate;
@@ -297,7 +299,7 @@ async function runLocalSeat(launch: CliSeatCommand, signal: AbortSignal, capture
   return { ...launched, stalled, outcome: signedInOutcome(launched.outcome, stalled) };
 }
 
-export interface PatchFitRequest extends Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "tools" | "operatorRules" | "exclusion"> {
+export interface PatchFitRequest extends Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "tools" | "operatorRules" | "exclusion" | "withCommitMessages"> {
   readonly seats: readonly { readonly id: string; readonly kind: SignedInReviewSeatInput["kind"] }[];
   readonly signal: AbortSignal;
 }
@@ -314,7 +316,7 @@ export async function findPatchRefusal(input: PatchFitRequest): Promise<{ id: st
   try {
     const snapshot = await createReviewSnapshot(repo, scratch, input.head, input.baseRef,
       snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) }), Date.now() + DEFAULT_TIMEOUT_MS, input.signal, git,
-      undefined, undefined, input.exclusion);
+      undefined, undefined, input.exclusion, input.withCommitMessages);
     for (const { id, kind } of seats) {
       const binary = signedInReviewSeatPins[kind].command;
       const discovery = committedSeatDiscovery(binary, repo, input.tools);
@@ -396,7 +398,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     evidence.bind(command);
     const contributorMode = pin.command === "muse" && input.museContributorMode === true;
     const loadSnapshot = () => createReviewSnapshot(repo, seatScratch, input.head, input.baseRef, gitEnv, deadline, signal,
-      git, undefined, preparationGate, input.exclusion);
+      git, undefined, preparationGate, input.exclusion, input.withCommitMessages);
     step = "read the seat tools";
     const discovery = committedSeatDiscovery(pin.command, repo, input.tools);
     // Tools read the pinned commit instead of the working directory, so they agree with the prompt's evidence.
