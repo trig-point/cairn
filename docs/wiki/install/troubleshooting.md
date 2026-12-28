@@ -374,18 +374,19 @@ clears the stopped move away.
    [host](#this-machine-stopped-as-host) or [gateways](#no-move-can-start).
    If it says that the move still goes back, waits or finishes, and the machine it waits for won't come back, give the
    move up with the command it prints. It then says what you have to start yourself.
-6. On a machine that uses the gateways now, not on the host, open Cairn's `config.json` (in the `cairn` folder in
+6. If you stopped gateways in step 2, run `cairn model-gateway stop` again. It starts nothing, and because the record
+   now names another machine, the gateways stay stopped after a restart of the computer. Do this before step 8, which
+   drops a saved Docker address.
+7. On a machine that uses the gateways now, not on the host, open Cairn's `config.json` (in the `cairn` folder in
    `.config` under `~`, or `XDG_CONFIG_HOME/cairn` if set). Note the address in `connector.modelGateway.relayUrl`
    without `wss://`: that is the relay hostname. The host's own copy can be too old.
-7. On the host, run this with the machine from step 1. The host node is `daemon.nodeId` in the host's `config.json`. The
+8. On the host, run this with the machine from step 1. The host node is `daemon.nodeId` in the host's `config.json`. The
    install keeps the other settings. If it asks for agent kinds, choose the ones the fleet has.
 
    ```text
    cairn install --role host --node-id <host node> --model-gateway-machine <machine from step 1> --relay-hostname <relay hostname> --overwrite
    ```
 
-8. If you stopped gateways in step 2, run `cairn model-gateway stop` again. It starts nothing, and because the record
-   now names another machine, the gateways stay stopped after a restart of the computer.
 9. Restart the computer.
 10. Wait until the machine from step 1 is connected. Then run this in the `logs` folder of the host's state folder. On
     Windows, look for the same lines in the two files.

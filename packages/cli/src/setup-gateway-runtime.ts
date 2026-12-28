@@ -1,4 +1,5 @@
 import { configSchema, MODEL_BALANCER_IDS, resolveFleetStatePath, type ModelBalancerId } from "@cairn/contract/config";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import { probeRelayStream, readClientKey, systemKeyVerdictProbes } from "@cairn/connector";
@@ -15,7 +16,7 @@ import { gatewayName } from "./model-gateway-record.ts";
 import type { HostInstallRequest } from "./install-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import { installWait } from "./install-progress.ts";
-import type { SetupCheck, SetupContext } from "./setup-runner.ts";
+import type { SetupCheck, SetupContext, SetupStep } from "./setup-runner.ts";
 import { publicSetupFailureReason, SetupStepFailed } from "./setup-types.ts";
 import { hasLocalGateway } from "./setup-restart-ceiling.ts";
 import { memberGatewayKeyAccepted } from "./setup-member-gateway-key.ts";
@@ -57,6 +58,14 @@ export function localSetupGateway({ command, wait, clock, read, readKey }: Reado
       if (!key.accepted) throw new SetupStepFailed(keyFailure(key));
     },
   };
+}
+
+/** Asked before a readiness step's Docker check, so a machine the record closes is told that and not about Docker. */
+export function recordFirst(step: SetupStep<SetupAnswers>): SetupStep<SetupAnswers> {
+  return { ...step, check: async (context, signal) => {
+    const closed = hasLocalGateway(context) ? await readGatewayMoveRefusal(context.environment, context.answers.nodeId) : undefined;
+    return closed === undefined ? step.check(context, signal) : { state: "unknown", reason: closed };
+  } };
 }
 
 /** The check after a step sees files, services and containers, so it would pass a gateway install that refused. */

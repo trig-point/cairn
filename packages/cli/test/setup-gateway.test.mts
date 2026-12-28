@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
+import { setupGatewayReadinessSteps } from "../src/setup-host.ts";
 import type { AgentFeedStatusMessage } from "@cairn/contract";
 import type { FleetModelGateway } from "../src/admission-probe.ts";
 import { checkLocalSetupGateway, checkMemberSetupGateway, type SetupGatewaySelection } from "../src/setup-gateway.ts";
@@ -102,4 +108,22 @@ await test("member gateway checks distinguish missing evidence, conflicting iden
   for (const reading of [{ state: "absent" }, { state: "unknown", reason: "Unavailable" }, { state: "conflicting", reason: "Wrong balancer" }] as const) {
     assert.deepEqual(await checkMemberSetupGateway({ ...inputs, probe: () => Promise.resolve(reading) }), reading);
   }
+});
+
+await test("guided setup asks the record before its Docker readiness steps", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-setup-record-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const move = { role: "gateways", number: 1, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
+  await recordOpenMove(move, environment);
+  await recordMoveOutcome(move, "started", environment);
+  await recordMoveOutcome(move, "done", environment);
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId: "old" } }));
+  const docker = new Proxy({}, { get: () => assert.fail("Docker was asked") });
+  const setup = { environment, platform: "darwin", docker, answers: { role: "host", nodeId: "old", destination: { modelGatewayMachine: "old" } } };
+  const steps = setupGatewayReadinessSteps().filter((step) => step.applies(setup as never));
+  assert.ok(steps.length > 0);
+  for (const step of steps) assert.deepEqual(await step.check(setup as never, new AbortController().signal), { state: "unknown", reason: "new runs the gateways." });
 });

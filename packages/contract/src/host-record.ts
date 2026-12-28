@@ -270,7 +270,7 @@ export async function readGatewayMoveRefusal(environment: ConfigEnvironment = pr
     return error.message;
   }
   const standing = await readGatewayStanding(environment, nodeId);
-  if (standing.kind === "unreadable") return `Can't read ${standing.path}.`;
+  if (standing.kind === "unreadable") return `Can't read ${standing.path}: ${standing.cause}`;
   return standing.kind === "closed" ? gatewaysRunOn(standing.machine) : undefined;
 }
 

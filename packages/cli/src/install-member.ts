@@ -257,7 +257,7 @@ async function applyFleetGateway(request: MemberInstallRequest, context: MemberI
   if (decision.kind === "refuse") return { status: "refused", reason: refusalWithRecord(decision.reason, admitted.modelGateway, recordPath) };
   const gateway = decision.kind === "keep" ? undefined : decision;
   const elsewhere = await recordedElsewhere(context.environment, decision, nodeId);
-  if (elsewhere !== undefined) return { status: "refused", reason: elsewhere };
+  if (elsewhere !== undefined) return { status: "refused", reason: refusalWithRecord(elsewhere, admitted.modelGateway, recordPath) };
   // Refused here, before the pass below settles the fleet-mode record, so a wrong list leaves a working route alone.
   const kindsProblem = namedKindsProblem(request, gateway);
   if (kindsProblem !== undefined) return { status: "refused", reason: refusalWithRecord(kindsProblem, admitted.modelGateway, recordPath) };
@@ -516,6 +516,9 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   const problems: string[] = [];
   const planned = await installWait(context, "checking configuration", context.clock ?? admissionClock, () => planMemberConfig(request, context, problems), result => result !== undefined && problems.length === 0);
   if (planned === undefined || problems.length > 0) return settledRefusal(conflicts(problems), settleFleetMode);
+  // Asked before the first write. A retained admission gets no exception: the flag still asks to run the gateways.
+  const closed = request.modelGateway === true ? await readGatewayMoveRefusal(context.environment, planned.nodeId) : undefined;
+  if (closed !== undefined) return { status: "refused", reason: `${closed} Nothing was written.` };
   const manager = context.manager;
   const materials = await installWait(context, "checking keys", context.clock ?? admissionClock, () => inspectCheckedMaterials(planned.paths, planned.nodeId, context, problems), () => problems.length === 0);
   if (planned.record.member !== undefined && materials.credential === undefined) problems.push("credential-missing: a recorded member credential is never reminted or rotated; manually repair or reprovision with the original host");
