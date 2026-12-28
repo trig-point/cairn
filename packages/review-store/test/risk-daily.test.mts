@@ -74,7 +74,7 @@ function store(context: TestContext) {
   };
   const looks = () => risk().day.map((change) => change.look);
   let calls = 0;
-  const callWrong = (arguments_: Record<string, unknown>) => {
+  const callWrong = (arguments_: Record<string, string | number | boolean>) => {
     const reply = dispatchReviewHistoryTool({ name: "review_risk_wrong", arguments: arguments_, operationId: `wrong-${calls += 1}` },
       { write: (request: Parameters<ReviewToolStore["write"]>[0]) => writer.writeWithReceipt({ callerNodeId: "host", operationId: `wrong-${calls}` }, request) } as ReviewToolStore);
     assert.ok(reply.outcome === "tool-result");
