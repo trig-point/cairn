@@ -252,6 +252,14 @@ function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: t
   return `  done\n${rule}\n>${box}\n${rule}\n${below}`;
 }
 
+/** Codex's ruled box as 0.179.0 paints it: a grey example in the empty line, plain text once typed. */
+function codexScreen({ box, asking }: Readonly<{ box?: string; asking?: true }>, sent: readonly string[]): string {
+  if (asking === true) return "  Allow command?\n› 1. Yes, proceed\n  Press enter to confirm or esc to cancel";
+  const typed = sent.length > 0 ? sent.join("") : box;
+  const line = typed === undefined ? "\x1b[2mAsk Codex to do anything\x1b[0m" : typed;
+  return ["─".repeat(60), `\x1b[1m› \x1b[0m${line}`, "─".repeat(60), "  GPT-6-Luna low · /work"].join("\n");
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   /** Another Claude stands in the pane once the switch is saved. */
@@ -270,6 +278,8 @@ async function switchEndFixture(context: test.TestContext, options: {
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
   agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[] };
+  /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
+  codex?: { box?: string; asking?: true; stays?: true };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -277,13 +287,15 @@ async function switchEndFixture(context: test.TestContext, options: {
   clock.advance(20_000);
   const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
   const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId, permissionMode: "default",
+    ...(options.codex === undefined ? {} : { forRole: true as const }),
     ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
     agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
-    ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId } }) };
+    ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId } }),
+    ...(options.codex === undefined ? {} : { agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }) };
   const info = { shell_pid: 10, foreground_process_group_id: 11,
-    foreground_processes: [{ pid: 11, argv: [options.agy === undefined ? "claude.exe" : "agy.exe"] }] };
+    foreground_processes: [{ pid: 11, argv: [options.agy !== undefined ? "agy.exe" : options.codex !== undefined ? "codex" : "claude.exe"] }] };
   const sent: string[] = [];
   let reply = Promise.withResolvers<ConnectorActionReplyFrame>();
   const link = { send: (text: string) => {
@@ -301,6 +313,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs + wallAheadMs),
     processAlive: () => {
       if (options.agy !== undefined) return options.agy.stays === true || !keys.includes("enter");
+      if (options.codex !== undefined) return options.codex.stays === true || !keys.includes("enter");
       if (options.leaves === true) return keys.length < 2;
       if (options.alive !== undefined) return options.alive();
       return !(options.diesAtFirstKey === true && keys.length > 0);
@@ -321,6 +334,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
       if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
       if (method === "pane.read" && options.agy !== undefined) return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys) } });
+      if (method === "pane.read" && options.codex !== undefined) return Promise.resolve({ read: { text: codexScreen(options.codex, sent) } });
       if (method === "pane.read") {
         clock.advance(2_000);
         if (keys.length >= 2) clock.advance(options.lookTakesMs ?? 0);
@@ -347,7 +361,8 @@ async function switchEndFixture(context: test.TestContext, options: {
       switchGeminiRoute: () => new LaunchRouteTable(undefined).managedSelection("gemini")?.route } : {}),
     sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
       : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
-    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present" }),
+    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present", codex: "present" }),
+    codexPermissionMode: () => Promise.resolve("default"),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
     endProcesses: (targets, bounds) => {
@@ -2437,3 +2452,23 @@ for (const [conversation, words] of [["not held", AGENT_SWITCH_REFUSALS.conversa
     assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
   });
 }
+
+void test("a Codex end types /exit and Enter on every machine, and never signals the process", async (context) => {
+  const signal = context.mock.method(process, "kill", () => true);
+  for (const platform of ["darwin", "win32"] as const) {
+    const fixture = await switchEndFixture(context, { platform, codex: {} });
+    assert.equal((await fixture.end()).outcome, "ok", platform);
+    assert.deepEqual([fixture.sent, fixture.keys], [["/exit"], ["enter"]], platform);
+  }
+  assert.deepEqual(signal.mock.calls, []);
+});
+
+void test("a Codex with unsent text or an approval prompt is not ended, and is told why", async (context) => {
+  for (const [codex, cause] of [[{ box: "half a thought" }, AGENT_SWITCH_REFUSALS.draft],
+    [{ asking: true }, AGENT_SWITCH_REFUSALS.question]] as const) {
+    const fixture = await switchEndFixture(context, { platform: "darwin", codex });
+    const reply = await fixture.end();
+    assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause });
+    assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+  }
+});

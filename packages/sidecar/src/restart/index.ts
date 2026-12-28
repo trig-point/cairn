@@ -31,7 +31,7 @@ import { type RestartAdmission, type RestartProcess } from "./holds.ts";
 
 export type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer };
 
-export type RestartableKind = "claude" | "gemini";
+export type RestartableKind = "claude" | "codex" | "gemini";
 type ObservedRestartProcess = RestartProcess & Readonly<{
   permissionMode?: AgentPermissionMode;
   conversation?: GeminiConversationRoute;
@@ -130,7 +130,7 @@ function currentMode(snapshot: RawAgentSnapshot): AgentPermissionMode {
 
 function restartableKind(snapshot: RawAgentSnapshot): RestartableKind | undefined {
   const kind = agentKindForSnapshot(snapshot);
-  return kind === "claude" || kind === "gemini" ? kind : undefined;
+  return kind === "claude" || kind === "gemini" || kind === "codex" ? kind : undefined;
 }
 
 function claudeLaunchRefusal({ observed_launch: launch }: RawAgentSnapshot): AgentRestartOutcome | undefined {
@@ -258,7 +258,9 @@ export class AgentRestartHandler {
     const kind = restartableKind(snapshot);
     const workingDirectory = snapshot.cwd ?? undefined;
     const name = snapshot.name ?? undefined;
-    if (kind === undefined || workingDirectory === undefined || !this.#options.resumeFor(message.nodeId)) {
+    // Codex's permissions can't be switched, so it restarts for its role only.
+    const offered = kind !== "codex" || message.forRole === true;
+    if (kind === undefined || !offered || workingDirectory === undefined || !this.#options.resumeFor(message.nodeId)) {
       return reply(this.#result(message, "unsupported"));
     }
     if (name === undefined || name.trim().length === 0) {

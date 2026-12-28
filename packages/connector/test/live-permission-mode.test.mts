@@ -376,3 +376,15 @@ void test("without a Codex server, a Codex agent's session file is found by its 
   await livePermissionMode.settled();
   assert.deepEqual(stamped.event === "agent.list" ? stamped.agents[0]?.live_launch : undefined, { model: "gpt-6-luna", effort: "high" });
 });
+
+void test("a Codex permission change no turn has followed counts, and a granular approval is read", () => {
+  const settings = (approval: unknown, profile: string) => ({ type: "event_msg",
+    payload: { type: "thread_settings_applied", thread_settings: { approval_policy: approval, permission_profile: { type: profile } } } });
+  const granular = { granular: { sandbox_approval: false } };
+  for (const [record, mode] of [[settings("never", "disabled"), "bypass"], [settings("on-request", "managed"), "default"],
+    [settings("never", "managed"), "default"], [settings(granular, "managed"), "default"], [settings("never", "later"), undefined],
+    [{ type: "turn_context", payload: { approval_policy: granular, sandbox_policy: { type: "workspace-write" } } }, "default"],
+    [{ type: "event_msg", payload: { type: "task_complete" } }, undefined]] as const) {
+    assert.equal(permissionModeFromRecord("codex", record), mode, JSON.stringify(record));
+  }
+});

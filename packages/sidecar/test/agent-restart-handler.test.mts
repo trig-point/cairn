@@ -769,3 +769,13 @@ void test("a second browser's first click takes control, waits for the new fence
   assert.equal(errorOf(await clicked).message, target.port.switchWords);
   assert.deepEqual(switchSteps(target.port), ["save"]);
 });
+
+void test("a Codex agent restarts for its role only, and its permissions can't be switched", async () => {
+  const codex = agent({ agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: SESSION_ID }, started_role: "lane" });
+  const refused = world({ snapshot: codex, storedRoleFor: orchestratorSet });
+  assert.equal(resultOf((await clicked(refused, { permissionMode: "bypass" })).reply).outcome, "unsupported");
+  assert.deepEqual(refused.port.writes(), []);
+  const target = world({ snapshot: codex, storedRoleFor: orchestratorSet });
+  const { saved } = await clicked(target, { forRole: true, permissionMode: "default" });
+  assert.deepEqual(saved[0], { agentRole: "orchestrator", forRole: true, permissionMode: "default" });
+});

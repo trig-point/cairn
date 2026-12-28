@@ -68,6 +68,10 @@ const PROFILE_PLUGIN_PATH = /\/claude-agent-profiles\/[a-f0-9]{64}\/[a-f0-9]{64}
 /** Which Claude session file to read: the session's id and the harness's working directory. */
 export type ClaudeSessionLaunchTarget = Readonly<{ sessionId: string; cwd: string }>;
 
+export function codexArgvBypass(argv: readonly string[]): boolean {
+  return argv.includes(bypassLaunchFlags("codex")![0]!);
+}
+
 export function geminiArgvBypass(argv: readonly string[]): boolean {
   return (bypassLaunchFlags("gemini") ?? []).some((flag) => argv.includes(flag));
 }

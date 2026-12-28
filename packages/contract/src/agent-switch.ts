@@ -77,6 +77,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   conversationUnavailable: "Conversation unavailable",
   conversationUnreadable: "Conversation unreadable",
   profile: "Claude profile unavailable",
+  codexProfile: "Codex profile is pinned",
   routeChanged: "Sign-in route changed",
   signIn: "Sign-in unavailable",
   paidChanged: "Paid key changed",
