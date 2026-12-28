@@ -417,7 +417,7 @@ void test("a field that the action does not take is refused and changes nothing"
   assert.deepEqual(await listed(), [before]);
 });
 
-const TRIED = { tried: "The gateway for Muse", showed: "Every third request is dropped", evidence: "https://example.invalid/log", instead: "Call Muse directly" };
+const TRIED = { tried: "The gateway for Muse", showed: "Every third request is dropped", evidence: "https://evidence/log", instead: "Call Muse directly" };
 const NEXT = { covers: "How Muse lanes reach their model", proof: "A direct request in the log" };
 const pivotOfId = (id: string, fields: Partial<Request> = {}): Request => ({ action: "pivot", paneId: "pane-owner", id, ...TRIED, ...NEXT, ...fields });
 
@@ -605,7 +605,7 @@ void test("a question shows the choice and proposal in force beside the typed wo
   assert.equal(await answer(askId, "Change it", "but only on *m1*"), undefined);
   const [entry] = await listed();
   // Other parts than the first pivot's, so a line found below can only be the one in force.
-  const other = { tried: "A second way", showed: "It is slow", evidence: "https://example.invalid/other", instead: "Go back" };
+  const other = { tried: "A second way", showed: "It is slow", evidence: "https://evidence/other", instead: "Go back" };
   const { body } = await question((await ask(pivotOfId(entry!.id, other), "asked")).askId);
   for (const part of ['In force: "but only on \\*m1\\*"', 'The operator chose "Change it"', `Instead: ${TRIED.instead}`, `Evidence: ${TRIED.evidence}`]) {
     assert.ok(body.includes(`${part}\n\n`), `${part} in ${body}`);
@@ -617,7 +617,7 @@ void test("a part of a pivot with a line break, or evidence that is no https lin
   const { id } = await add();
   const before = rows();
   for (const part of ["tried", "showed", "evidence", "instead"] as const) {
-    assert.match(await refusal(pivotOfId(id, { [part]: "https://example.invalid\nIn force: other" })), /one line each/u);
+    assert.match(await refusal(pivotOfId(id, { [part]: "https://evidence\nIn force: other" })), /one line each/u);
   }
   assert.match(await refusal(pivotOfId(id, { evidence: "the log" })), /begins with https/u);
   assert.deepEqual(rows(), before);
@@ -664,7 +664,7 @@ void test("a key in any text of a pivot is refused before the question is posted
   for (const part of ["tried", "showed", "instead", "covers", "proof"] as const) {
     assert.match(await refusal(pivotOfId(id, { [part]: key })), /text holds a key/u);
   }
-  assert.match(await refusal(pivotOfId(id, { evidence: `https://example.invalid/${key}` })), /text holds a key/u);
+  assert.match(await refusal(pivotOfId(id, { evidence: `https://evidence/${key}` })), /text holds a key/u);
   const said = { tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
     words: key, saidAt: "2027-02-01T10:00:00Z", noMessageReason: "typed", conversation: "m1" };
   assert.match(await refusal(pivotOfId(id, said)), /text holds a key/u);

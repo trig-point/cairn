@@ -78,7 +78,7 @@ void test("list reads without a pane and prints a page as JSON, and build names 
 
 void test("pivot sends its four parts and the new entry, or that the decision ends, and refuses a missing part itself", { timeout }, async context => {
   const { run, requests } = await member(context, { kind: "asked", askId: entry.id, outcome: "Asked the operator" });
-  const parts = ["--tried", "one", "--showed", "two", "--evidence", "https://example.invalid/log"];
+  const parts = ["--tried", "one", "--showed", "two", "--evidence", "https://evidence/log"];
   assert.match((await run(["pivot", entry.id, ...parts, "--end"])).warned, /\(instead\)/u);
   assert.equal(requests.length, 0);
   const sent = await run(["pivot", entry.id.toUpperCase(), ...parts, "--instead", "three", "--end"]);

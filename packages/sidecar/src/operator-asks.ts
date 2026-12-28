@@ -1053,6 +1053,13 @@ function askPostHash({ crew, title, body, options, ticket, reviewRound, reviewAn
     ...(command === undefined ? [] : [{ command: [command.nodeId, command.folder, command.text] }])])).digest("hex");
 }
 
+// A saved record that cannot be read back would fail every later read of the asks.
+function withDecision(ask: StoredAsk, decision: StoredAsk["decision"]): AskOutcome {
+  if (decision === undefined) return { ask, changed: true };
+  const tied = { ...ask, decision };
+  return storedAskSchema.safeParse(tied).success ? { ask: tied, changed: true } : { code: "validation-failed", message: "The question is too long" };
+}
+
 function postAsk(db: DatabaseSync, operation: Extract<AskOperation, { action: "post" }>,
   { machine, owner, link, delivery, verified, inboxPane, knowsMachine, decision }: AskAccess, existing: StoredAsk | undefined): AskOutcome {
   const { id, crew, title, body, options, pane, ticket, reviewAnswers, command } = operation;
@@ -1076,13 +1083,10 @@ function postAsk(db: DatabaseSync, operation: Extract<AskOperation, { action: "p
   const now = new Date().toISOString();
   const ask: StoredAsk = { id, machine, owner, postHash, crew, title, body, options: choices, ...(ticket === undefined ? {} : { ticket }),
     ...(command === undefined ? {} : { command }),
-    ...(decision === undefined ? {} : { decision }),
     // A pane-less post came through the inbox: its pane is the director's, and the text is the sender's.
     ...repositoryField(pane === undefined ? undefined : bound?.githubRepo),
     ...(verified === undefined ? {} : { reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest }),
     status: "open", createdAt: now, updatedAt: now, answer: null, target,
     deliveryPane: target?.paneId, deliveryAgent: target?.name };
-  // A saved record that cannot be read back would fail every later read of the asks.
-  if (decision !== undefined && !storedAskSchema.safeParse(ask).success) return { code: "validation-failed", message: "The question is too long" };
-  return { ask, changed: true };
+  return withDecision(ask, decision);
 }

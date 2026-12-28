@@ -11,7 +11,7 @@ function QuestionLink({ askId, label }: { askId: string; label: string }): React
 }
 
 function DecisionRow({ decision, wanted, show }: { decision: DesignDecisionSummary; wanted: boolean; show: (id: string) => void }): React.JSX.Element {
-  const { id, words, chose, proposal, saidAt, tickets, writtenBy, node, openAsk, ended, replaces, question } = decision;
+  const { words, chose, proposal, saidAt, tickets, writtenBy, node, openAsk, ended, replaces, question } = decision;
   const row = useRef<HTMLLIElement>(null);
   // Once for each pick, so a later render does not move the page under the reader.
   useEffect(() => { if (wanted) row.current?.scrollIntoView(); }, [wanted]);
