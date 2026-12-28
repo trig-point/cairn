@@ -263,6 +263,42 @@ function attachmentTransport(): { transport: SendTransportContextValue; attachme
   return { transport, attachmentCounts };
 }
 
+void test("sendPromptForAgent passes delivery only when working and proven, and drops it to plain when idle or unproven", () => {
+  const sent: Array<{ prompt: string; attachments: unknown; delivery: unknown }> = [];
+  const transport: SendTransportContextValue = {
+    store: new SendStateStore(),
+    keyboardStore: new KeyboardStateStore(),
+    sendInput: () => false,
+    sendKeys: () => false,
+    sendPrompt: (_key, _epoch, prompt, attachments, delivery) => {
+      sent.push({ prompt, attachments, delivery });
+      return true;
+    },
+  };
+  const workingClaude = { ...agent, agentKind: "claude" as const, assignment: "working" as const };
+  const backgroundClaude = { ...agent, agentKind: "claude" as const, assignment: "working" as const, background: true as const };
+  const idleClaude = { ...agent, agentKind: "claude" as const, assignment: "waiting" as const };
+  const workingCodex = { ...agent, agentKind: "codex" as const, assignment: "working" as const };
+
+  assert.equal(sendPromptForAgent(workingClaude, "live", leaseState, transport, "hi", undefined, "queue", "win32"), true);
+  assert.equal(sendPromptForAgent(workingClaude, "live", leaseState, transport, "/model", undefined, "queue", "win32"), true);
+  assert.equal(sendPromptForAgent(backgroundClaude, "live", leaseState, transport, "bg", undefined, "queue", "win32"), true);
+  assert.equal(sendPromptForAgent(idleClaude, "live", leaseState, transport, "now idle", undefined, "queue", "win32"), true);
+  assert.equal(sendPromptForAgent(workingCodex, "live", leaseState, transport, "started working", undefined, undefined, "win32"), true);
+  assert.equal(sendPromptForAgent(workingCodex, "live", leaseState, transport, "linux", undefined, "now", "linux"), true);
+  assert.equal(sendPromptForAgent(workingCodex, "live", leaseState, transport, "photo", [{ data: "a" }], "now", "win32"), true);
+
+  assert.deepEqual(sent, [
+    { prompt: "hi", attachments: undefined, delivery: "queue" },
+    { prompt: "/model", attachments: undefined, delivery: undefined },
+    { prompt: "bg", attachments: undefined, delivery: undefined },
+    { prompt: "now idle", attachments: undefined, delivery: undefined },
+    { prompt: "started working", attachments: undefined, delivery: undefined },
+    { prompt: "linux", attachments: undefined, delivery: undefined },
+    { prompt: "photo", attachments: [{ data: "a" }], delivery: undefined },
+  ]);
+});
+
 function pendingRecord(text: string): { deliveryNote: string | undefined; receiptTimers: number; echoed: boolean } {
   let receiptTimers = 0;
   const store = new SendStateStore({ schedule: () => {

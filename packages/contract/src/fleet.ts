@@ -20,7 +20,7 @@ export { REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentia
 export { LANE_LOGIN_TTL_MS, type LaneCredential, type LaneCredentials } from "./fleet/lane-credentials.ts";
 export { GATEWAY_HEALTH_TTL_MS, type GatewayHealth } from "./fleet/gateway-health.ts";
 export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
-export { isNativeGeminiRoute, isNativeMuseRoute, sameManagedRoute, type ManagedRoute, type ManagedRoutes, MAX_SPAWN_RELAY_BYTES, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS, type SpawnStartupReason, parseSpawnRelayRequest, parseSpawnRelayReply, type SpawnRelayRequest, type SpawnRelayReply, type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame } from "./fleet/spawn-relay.ts";
+export { isNativeGeminiRoute, sameManagedRoute, type ManagedRoute, type ManagedRoutes, MAX_SPAWN_RELAY_BYTES, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS, type SpawnStartupReason, parseSpawnRelayRequest, parseSpawnRelayReply, type SpawnRelayRequest, type SpawnRelayReply, type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame } from "./fleet/spawn-relay.ts";
 export { isProfileSpawnRefusal, spawnProfileRefusal, spawnRelayReplyForLegacyPeer, type ProfileSpawnRefusal, type SpawnProfile } from "./fleet/spawn-relay.ts";
 export { isManagedLaneRow, LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsResultSchema, localLaneAttemptsRequestSchema,
   type AttemptRow, type OpenAttempt, type LaneAttemptsResult, type LaneAttemptsRequestFrame, type LaneAttemptsReplyFrame } from "./fleet/lane-attempts.ts";
@@ -128,6 +128,7 @@ export {
   mayBeOpenCause,
   GATEWAYS_MOVING,
   GEMINI_GATEWAY_REFUSALS,
+  MUSE_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,
   GIT_LONG_PATHS_OFF_CAUSE,

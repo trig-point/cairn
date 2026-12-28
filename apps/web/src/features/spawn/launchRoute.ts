@@ -3,7 +3,7 @@ import {
   SUPPORTED_AGENT_KINDS,
   type SupportedAgentKind,
 } from "@cairn/contract";
-import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 
 import type { MachineFeed, MachineLaunchEnvironment } from "../../shared/fleet/model.ts";
 import type { SpawnRouteOffer } from "./state.ts";
@@ -100,8 +100,8 @@ function cliLoginBilling(machine: string, cli: string, environment: MachineLaunc
 }
 
 function geminiRefusalSentence(kind: SupportedAgentKind, reason: string): string | undefined {
-  if (kind !== "gemini" || !Object.hasOwn(GEMINI_GATEWAY_REFUSALS, reason)) return undefined;
-  return GEMINI_GATEWAY_REFUSALS[reason as keyof typeof GEMINI_GATEWAY_REFUSALS];
+  const sentences = kind === "gemini" ? GEMINI_GATEWAY_REFUSALS : kind === "muse" ? MUSE_GATEWAY_REFUSALS : undefined;
+  return sentences !== undefined && Object.hasOwn(sentences, reason) ? sentences[reason as keyof typeof sentences] : undefined;
 }
 
 /** Null until both a machine and a supported CLI are chosen, and for a resumed Gemini conversation, which keeps its own route. */
@@ -135,7 +135,7 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
     case "configured":
       return {
         routeState: "configured",
-        route: { value: agentKind === "gemini" ? "Gateway" : reported.label, detail: `${machine} launches ${cli} through this route.` },
+        route: { value: agentKind === "gemini" || agentKind === "muse" ? "Gateway" : reported.label, detail: `${machine} launches ${cli} through this route.` },
         billing: { value: "Route account", detail: "Bills to the account behind the route." },
         apiKey,
         refusal: null,
@@ -154,9 +154,13 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
 }
 
 export function offeredLaunchRoute(offer: SpawnRouteOffer, machineFeed: MachineFeed | undefined): LaunchRouteView {
-  const preview = launchRouteView(offer.kind, machineFeed?.feed === "live" ? machineFeed : undefined);
+  const live = machineFeed?.feed === "live" ? machineFeed : undefined;
+  const preview = launchRouteView(offer.kind, live);
+  // The word shown can differ from the label the machine reports, so the offer is compared with the report.
+  const agentKind = supportedKind(offer.kind);
+  const reported = agentKind === undefined ? undefined : live?.launchRoutes?.[agentKind];
   const matches = preview?.routeState === "cli-login" && offer.route.label === "Own login"
-    || preview?.routeState === "configured" && offer.route.label === preview.route.value;
+    || preview?.routeState === "configured" && reported?.route === "configured" && offer.route.label === reported.label;
   const view: LaunchRouteView = matches ? preview : {
     routeState: "unknown",
     route: { value: offer.route.label, detail: `Route offered by ${offer.nodeId}.` },

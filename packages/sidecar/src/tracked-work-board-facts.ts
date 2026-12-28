@@ -8,6 +8,7 @@ import { isPlanMissing, keelObservation, planReads } from "./tracked-work-keel-n
 import { PR_STATUS_MAX_AGE_MS, REVIEWS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
+import { namesOfReviews, type RepositoryNames } from "./repository-names.ts";
 import { deliveryReader, LINK_SWEEP_MS, PULL_REQUEST_REF, railOrder } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { descriptionWaitOf, openBlockers, outsideBlockerSnapshots } from "./tracked-work-readiness.ts";
@@ -89,6 +90,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const blockerState = blockerStateReader(countedFor(entries, item.itemId), outsideOf);
   const statuses = new Map<string, Observation<"pr-status">>();
   const deliveries = new Map<Entry, ReturnType<typeof deliveryOf>>();
+  let renamed: RepositoryNames | undefined;
   const off = machinesOff(fleet);
 
   const planned = new Map(plan.tickets.map(({ issueRef, planKey }) => [refKey(issueRef), ticketNamed(issueRef, planKey)]));
@@ -304,7 +306,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   function openPullRequest(id: string, { snapshot: { headOid: head, draft, checks }, readAt }: NonNullable<ReturnType<typeof confirmedPrStatus>>, isOlder: (readAt: string) => boolean): BoardInput["pullRequests"]["open"][number] {
     const match = PULL_REQUEST_REF.exec(id);
     const read = match === null ? { doubt: "not-read" } as const
-      : fromReviews(reviews, now, pullRequestReview(reviews, { repository: `${match[1]!}/${match[2]!}`, number: Number(match[3]) }, head, now), (answer) => answer.state === "round" ? answer.round : null);
+      : fromReviews(reviews, now, pullRequestReview(reviews, { repository: (renamed ??= namesOfReviews(reviews)).first(`${match[1]!}/${match[2]!}`), number: Number(match[3]) }, head, now), (answer) => answer.state === "round" ? answer.round : null);
     const review = "value" in read && read.readAt !== null && isOlder(read.readAt) ? { doubt: "older-than-work" } as const : read;
     return { id, head, draft, checks: now - Date.parse(readAt) > PR_STATUS_MAX_AGE_MS || isOlder(readAt) ? "unknown" : checks, readAt, review };
   }
@@ -318,7 +320,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
 
   /** What became of a completed member's pull requests. A merge is final; the links and an open pull request are read again every sweep. */
   function deliveryOf(evidence: ItemEvidence): (member: Member) => BoardInput["delivery"] {
-    const read = deliveryReader(evidence);
+    const read = deliveryReader(evidence, renamed ??= namesOfReviews(reviews));
     const links = new Map(evidence.links.map(({ subject, rows }) => [refKey(subject), rows]));
     const merges = new Map(evidence.merges.map(({ subject, rows }) => [refKey(subject), rows]));
     return (member) => {

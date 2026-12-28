@@ -12,6 +12,8 @@ import { readAgentSignIn, readAgentVersion } from "../src/launch-models.ts";
 import { agentStartEnvironment, posixAgentStartEnvironment } from "../src/github-lane-environment.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { buildLaunchFlags } from "../src/actions/launch-flags.ts";
+import { createMuseServeClient } from "../src/agent-session-clients.ts";
+import { museLaunch } from "../src/muse-launch-env.ts";
 import {
   prepareLaunchIdentity,
   prepareResumeIdentity,
@@ -183,11 +185,25 @@ void test("session create initializes, starts with the minted id, and the child 
   const startParams = child.requests[2]?.params ?? {};
   assert.equal(startParams.sessionId, SESSION_ID);
   assert.equal(startParams.workspaceRoot, "/spawn/project");
+  assert.equal(startParams.providerId, "meta");
   assert.match(String(startParams.commandId), /^[0-9a-f-]{36}$/u);
   child.exit();
   const opened = await opening;
   assert.equal(opened.sessionId, SESSION_ID);
   assert.deepEqual(events, ["child-exited", "create-returned"]);
+});
+
+void test("the muse serve that opens a conversation takes the gateway's port and the placeholder", async () => {
+  const child = new FakeServeChild("ok");
+  const started: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+  const muse = museLaunch("http://127.0.0.1:18317");
+  await openMuseSession(openOptions(createMuseServeClient("/spawn/project", () => undefined, muse, {
+    startChild: (args, env) => { started.push({ args, env }); return child as unknown as MuseServeChild; },
+  })));
+  assert.equal(started[0]?.args[0], "serve");
+  assert.ok(started[0].args.includes(`endpoint_transport={"base_url":"http://127.0.0.1:18317/v1","auth":"bearer"}`));
+  assert.ok(started[0].args.includes("telemetry.enabled=false"));
+  assert.equal(started[0].env.META_API_KEY, "cairn-gateway-placeholder");
 });
 
 void test("a missing muse binary refuses the create as executable-missing", async () => {
