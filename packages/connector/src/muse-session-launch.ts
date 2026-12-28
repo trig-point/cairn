@@ -3,8 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
 
-import { plausibleModel } from "./claude-settings-launch.ts";
-import type { ObservedLaunchValues } from "./launch-readback.ts";
+import { plausibleModel, type SettingsLaunch } from "./claude-settings-launch.ts";
 import { JsonlFileReaderError, openRegularJsonlFile, readJsonlBackwards, type JsonlBackwardCursor } from "./transcript/jsonl-file-reader.ts";
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -13,7 +12,7 @@ const DATE_FOLDER_PATTERN = /^\d{2,4}$/u;
 export type MuseSessionLaunchTarget = Readonly<{ sessionId: string }>;
 
 /** `effortUnnamed`: the newest change names a tier no launch can carry, so no older effort stands in. */
-export type MuseRecordedLaunch = ObservedLaunchValues & Readonly<{ effortUnnamed?: true }>;
+export type MuseRecordedLaunch = SettingsLaunch & Readonly<{ effortUnnamed?: true }>;
 
 /** The folder Muse picks from this environment, the same default the Muse proof reads. */
 export function resolveMuseHome(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
