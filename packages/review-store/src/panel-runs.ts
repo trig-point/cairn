@@ -6,7 +6,7 @@ import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
-import { countReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
+import { countReview, gaveReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import type { StampedHold } from "./round/payload.ts";
@@ -42,7 +42,8 @@ const ranAt = (seats: readonly { startedAt: string }[]) => new Date(Math.max(...
 
 /** The names a repository's runs are stored under, as the writer resolves them; a rename leaves runs under the old one. */
 function runRepositories(database: DatabaseSync, repo: string): string[] {
-  const stored = database.prepare(`SELECT DISTINCT repository FROM main.${table}`).all() as { repository: string }[];
+  const stored = tableExists(database)
+    ? database.prepare(`SELECT DISTINCT repository FROM main.${table}`).all() as { repository: string }[] : [];
   const known = [...new Set([...stored.map((row) => row.repository), ...storedRepoCounts(database).keys()])];
   const resolution = resolveRepoSpellings(repo, known, readRepoLinks(database));
   return resolution.ok ? [...resolution.spellings] : [];
@@ -86,7 +87,7 @@ export function roundRunProblems(database: DatabaseSync, { repo, targetRef, runs
   commit: string): string[] {
   if (runs.length + declinedHolds.length === 0) return [];
   const exists = tableExists(database);
-  const names = exists ? runRepositories(database, repo) : [];
+  const names = runRepositories(database, repo);
   const unnamed = declinedHolds.filter((hold) => !runs.some((run) => run.machine === hold.machine && run.runId === hold.runId));
   const stored = ({ machine, runId }: { machine: string; runId: string }) => {
     const row = exists ? database.prepare(`SELECT repository, commit_id, body_json FROM main.${table} WHERE node_id = ? AND run_id = ?`)
@@ -162,36 +163,49 @@ function setUpReports(database: DatabaseSync, at: string): CountSetUp[] {
 
 /** A round counted as if it were recorded already, in the place of the one it replaces. */
 type Instead = Readonly<{ of: string | undefined; round: CountRound }>;
-type Counted = Readonly<{ repository: string; commit: string; targetBranch?: string | undefined; mergeBase?: string | undefined }>;
+type Group = Readonly<{ targetBranch?: string | undefined; mergeBase?: string | undefined }>;
+type Counted = Group & Readonly<{ repository: string; commit: string }>;
 const commitRows = (database: DatabaseSync, { repository, commit }: Counted): Row[] => tableExists(database)
   ? database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
       WHERE repository IN (SELECT value FROM json_each(?)) AND commit_id = ? ORDER BY received_at, node_id, run_id`)
     .all(JSON.stringify(runRepositories(database, repository)), commit) as Row[] : [];
 
-/** The result of one commit: its runs against one target branch and merge base, the newest run's unless they are named. */
-function countCommit(database: DatabaseSync, rows: readonly Row[], asked: Counted, required: readonly ReviewCompany[], instead?: Instead): ReviewCount {
+/**
+ * The result of one commit: its runs against one target branch and merge base, the newest run's unless the caller names them.
+ * `at` is the newest run's time, and `unjudged` says that a review of the commit is in no recorded round.
+ */
+function countCommit(database: DatabaseSync, rows: readonly Row[], asked: Counted, required: readonly ReviewCompany[], instead?: Instead) {
   const runs = rows.map((row) => {
     const body = JSON.parse(row.body_json) as Body;
     return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
   });
   const ordered = [...runs].sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt));
+  const rounds = roundsOf(database, asked.repository, asked.commit, instead);
   const newest = ordered.filter((run) => (asked.targetBranch === undefined || run.targetBranch === asked.targetBranch)
     && (asked.mergeBase === undefined || run.mergeBase === asked.mergeBase)).at(-1);
-  if (!newest) return uncounted("not-recorded", "no stored run");
+  if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, unjudged: false, rounds };
   // What is set up is asked for the commit's newest run, whichever branch is read.
   const { at } = ordered.at(-1)!;
   const group = (run: CountRun) => run.targetBranch === newest.targetBranch && run.mergeBase === newest.mergeBase;
-  return countReview({
-    runs: runs.filter(group), others: runs.filter((run) => !group(run)),
-    rounds: roundsOf(database, asked.repository, asked.commit, instead), setUp: setUpReports(database, at), required, at,
-  });
+  const named = new Set(rounds.flatMap((round) => round.runs.map((run) => JSON.stringify([run.machine, run.runId]))));
+  return { at, rounds, unjudged: runs.some((run) => gaveReview(run) && !named.has(JSON.stringify([run.machine, run.runId]))),
+    count: countReview({ runs: runs.filter(group), others: runs.filter((run) => !group(run)), rounds,
+      setUp: setUpReports(database, at), required, at }) };
+}
+
+/** The count of one head commit, for the board's read. */
+export function countHead(database: DatabaseSync, { head, ...at }: Group & Readonly<{ repository: string; head: string }>,
+  required: readonly ReviewCompany[]) {
+  const asked = { ...at, commit: head };
+  const rows = commitRows(database, asked);
+  return { ...countCommit(database, rows, asked, required), stored: rows.length > 0 };
 }
 
 /** A count that could not be made is never read as passed. */
 export function countOrNotRead(database: DatabaseSync, asked: Counted, required: readonly ReviewCompany[], instead?: Instead,
   rows = commitRows(database, asked)): ReviewCount {
   try {
-    return countCommit(database, rows, asked, required, instead);
+    return countCommit(database, rows, asked, required, instead).count;
   } catch (error) {
     return uncounted("not-read", error instanceof Error ? error.message : String(error));
   }

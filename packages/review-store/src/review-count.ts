@@ -3,6 +3,7 @@ import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
 import type { ReviewCompany } from "@cairn/contract/review-panel";
 import type { FindingMarks } from "@cairn/contract/review-history-tools";
+import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
 const REVIEW_COUNT_VERSION = 2;
@@ -72,7 +73,7 @@ type Tally = { ship: number; hold: number };
 
 export type ReviewCount = Readonly<{
   version: number;
-  result: "passed" | "held" | "no-result" | "findings-not-recorded" | "not-recorded" | "not-read";
+  result: ReviewCountResult;
   missing: readonly string[];
   own: Readonly<Tally>;
   counted: Readonly<Tally>;
@@ -166,6 +167,8 @@ function judgeFile(readers: readonly Voter[], against: readonly Voter[], compani
 
 /** Whether a reviewer said something that a recorded round has to judge. */
 export const gaveAnswer = (seat: Readonly<{ status: string }>) => seat.status === "reviewed" || seat.status === "under_delivered";
+/** Whether a run gave a review that a recorded round has to judge. */
+export const gaveReview = (run: Pick<CountRun, "seats">) => run.seats.some(gaveAnswer);
 
 /** What the recorded rounds say about the runs: a critical finding, or what was never judged. */
 function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
@@ -176,7 +179,7 @@ function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
   const open = rounds.flatMap((round) => round.findings ?? [])
     .filter(({ assessment }) => assessment !== "false_positive" && assessment !== "hallucination");
   // A review whose verdict is dropped can still hold a critical finding.
-  const unrecordedRuns = runs.filter((run) => run.seats.some(gaveAnswer) && !judged.has(keyOf(run)))
+  const unrecordedRuns = runs.filter((run) => gaveReview(run) && !judged.has(keyOf(run)))
     .map(({ machine, runId }) => ({ machine, runId }));
   return {
     unrecordedRuns,

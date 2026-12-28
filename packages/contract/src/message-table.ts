@@ -2448,6 +2448,15 @@ export const wireMessageTable = {
       senderRef: { ...promptSenderRefField, optional: false },
     },
   },
+  "lane.copies.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane.copies.request" },
+      requestId: requestIdField,
+      nodeId: { ...nodeIdField, optional: true },
+    },
+  },
   "agent.restarts.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2889,6 +2898,15 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.ticket.set" },
       requestId: requestIdField, nodeId: nodeIdField, agentId: requiredIdentifier,
       occurrenceId: occurrenceIdField, ticket: { kind: "string", pattern: LANE_TICKET_PATTERN },
+    },
+  },
+  // The operator keeps an agent's terminal at one size. The pane ID lets a release give it back at once.
+  "agent.pane-size.set": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set" },
+      requestId: requestIdField, nodeId: nodeIdField, paneId: requiredIdentifier,
+      cairnAgentId: requiredIdentifier, keep: { kind: "boolean" },
     },
   },
   "fleet.machine.name.saved": {
@@ -3360,6 +3378,8 @@ export const wireMessageTable = {
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },
       nativeColumns: { kind: "integer", min: 1, optional: true },
+      // Whether the pane keeps one size. Stamped by the host on an agent with a Cairn ID.
+      paneSize: { kind: "enum", values: ["off", "kept", "setting", "cannot-keep", "unavailable"], optional: true },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session
       // only on the first turn, so a ready agent can sit at its prompt in the starting state.
       inputReady: { kind: "boolean", optional: true },
@@ -3653,6 +3673,41 @@ export const wireMessageTable = {
       // "refused" means nothing was typed.
       outcome: { kind: "enum", values: ["done", "refused", "not-confirmed"] },
       reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "lane.copies.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "lane.copies.result" },
+      requestId: requestIdField,
+      // The host could not read which machines the fleet has, so no machine is listed.
+      fleetNotRead: { kind: "boolean", optional: true },
+      machines: {
+        kind: "array",
+        items: {
+          kind: "object",
+          fields: {
+            nodeId: nodeIdField,
+            state: { kind: "enum", values: ["listed", "no-answer"] },
+            reason: { ...nonEmptyStringField, optional: true },
+            copies: {
+              kind: "array",
+              optional: true,
+              items: {
+                kind: "object",
+                fields: {
+                  folder: nonEmptyStringField,
+                  agent: nonEmptyStringField,
+                  ticket: nonEmptyStringField,
+                  branch: nonEmptyStringField,
+                  why: nonEmptyStringField,
+                  push: { ...nonEmptyStringField, optional: true },
+                },
+              },
+            },
+          },
+        },
+      },
     },
   },
   "agent.restarts.result": {
@@ -4288,6 +4343,14 @@ export const wireMessageTable = {
       requestId: requestIdField, nodeId: nodeIdField, agentId: requiredIdentifier,
       occurrenceId: occurrenceIdField, feedDueMs: { kind: "integer", min: 1 },
       outcome: { kind: "enum", values: ["updated", "parent-not-found", "not-orchestrator", "self-parent", "cycle", "agent-starting", "unsupported", "write-failed", "stale-fence", "stale-leg", "stale-daemon-generation", "budget-expired", "budget-too-large", "cancelled"] },
+    },
+  },
+  "agent.pane-size.set.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "unavailable"] },
     },
   },
   // A refusal by the machine and a write it did not confirm travel as error.

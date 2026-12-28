@@ -161,3 +161,64 @@ void test("a file of an unknown version or that is no database stays as it is, i
     assert.deepEqual(readFileSync(world.path), content);
   }
 });
+
+void test("a confirmed ticket change is saved at once, and an older list never writes over it", (context) => {
+  const world = setup(context);
+  world.pass({ at: 1, seen: [{ ticket: "CAI-1" }] });
+  world.store.confirmed(listed({ ticket: "CAI-1" }), "cai-2", 2 * MINUTE);
+  world.pass({ at: 3, seen: [{ ticket: "CAI-1" }] });
+  world.pass({ at: 4, seen: [{ ticket: "CAI-2" }] });
+  world.pass({ at: 5, seen: [{ ticket: "CAI-3" }] });
+  assert.deepEqual(stored(world.path).map(row => [row[2], row[3]]), [["CAI-1", 1], ["CAI-2", 2], ["CAI-3", 5]]);
+});
+
+void test("a confirmed ticket ends with its agent's session and never overrules the next one", (context) => {
+  const world = setup(context);
+  world.pass({ at: 1, seen: [{ ticket: "CAI-0" }] });
+  world.store.confirmed(listed({ ticket: "CAI-0" }), "CAI-1", 2 * MINUTE);
+  world.pass({ at: 3, seen: [{ session: "s2", ticket: "CAI-0" }] });
+  world.store.confirmed(listed({ session: "s2", ticket: "CAI-0" }), "CAI-3", 4 * MINUTE);
+  world.pass({ at: 5 });
+  world.pass({ at: 6, seen: [{ session: "s2", ticket: "CAI-0" }] });
+  assert.deepEqual(stored(world.path).map(row => [row[1], row[2]]), [["s1", "CAI-0"], ["s1", "CAI-1"], ["s2", "CAI-0"], ["s2", "CAI-3"], ["s2", "CAI-0"]]);
+});
+
+void test("a list that shows neither the old nor the confirmed ticket wins: a lost reply, or confirmations out of order", (context) => {
+  for (const changes of [["CAI-2"], ["CAI-3", "CAI-2"]]) {
+    const world = setup(context);
+    world.pass({ at: 1, seen: [{ ticket: "CAI-1" }] });
+    // The last change to CAI-3 was never confirmed, or its confirmation came before the older one.
+    for (const [index, ticket] of changes.entries()) world.store.confirmed(listed({ ticket: "CAI-1" }), ticket, (2 + index) * MINUTE);
+    const open = world.store.sessionsOf([changes.at(-1)!]);
+    assert.equal(open.kind === "read" && open.sessions.at(-1)?.open, true);
+    world.pass({ at: 5, seen: [{ ticket: "CAI-3" }] });
+    assert.equal(stored(world.path).at(-1)?.[2], "CAI-3");
+  }
+});
+
+void test("a second confirmed change counts from what the agent showed when it was sent", (context) => {
+  const world = setup(context);
+  world.pass({ at: 1, seen: [{ ticket: "CAI-1" }] });
+  world.store.confirmed(listed({ ticket: "CAI-1" }), "CAI-2", 2 * MINUTE);
+  // The agent already showed CAI-2 when the next change was sent, and no pass came between.
+  world.store.confirmed(listed({ ticket: "CAI-2" }), "CAI-3", 3 * MINUTE);
+  world.pass({ at: 4, seen: [{ ticket: "CAI-2" }] });
+  assert.equal(stored(world.path).at(-1)?.[2], "CAI-3");
+});
+
+void test("a change that ends without a confirmation leaves the list to decide", (context) => {
+  const world = setup(context);
+  world.pass({ at: 1, seen: [{ ticket: "CAI-1" }] });
+  world.store.confirmed(listed({ ticket: "CAI-1" }), "CAI-2", 2 * MINUTE);
+  world.store.unconfirmed(listed({ ticket: "CAI-1" }));
+  world.pass({ at: 3, seen: [{ ticket: "CAI-1" }] });
+  assert.equal(stored(world.path).at(-1)?.[2], "CAI-1");
+});
+
+void test("a confirmed change keeps the last time the old row was seen", (context) => {
+  const world = setup(context);
+  world.pass({ at: 1, seen: [{ ticket: "CAI-1" }] });
+  world.pass({ at: 1.5, seen: [{ ticket: "CAI-1" }] });
+  world.store.confirmed(listed({ ticket: "CAI-1" }), "CAI-2", 1.75 * MINUTE);
+  assert.equal(stored(world.path)[0]?.[4], 1.5);
+});
