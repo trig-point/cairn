@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import test, { type TestContext } from "node:test";
+
+import { checkAgentMessageText, type AgentMessageResultMessage, type ClientMessage } from "@cairn/contract";
+
+import { AGENT_SEND_USAGE, runAgentSendCommand } from "../src/agent-send.ts";
+import { fakePlane, HERE } from "./fake-lane-plane.mts";
+
+type Reply = Partial<AgentMessageResultMessage> | "lost" | "old-host";
+type Setup = Readonly<{ text?: string | Buffer; environment?: NodeJS.ProcessEnv; offline?: boolean; inPane?: boolean }>;
+
+async function send(context: TestContext, args: readonly string[], reply: Reply = {}, setup: Setup = {}) {
+  const folder = await mkdtemp(join(tmpdir(), "agent-send-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const file = join(folder, "text");
+  await writeFile(file, setup.text ?? "hello");
+  const printed: string[] = [];
+  let printedAtSend: string[] = [];
+  const fake = fakePlane({}, message => {
+    if (message.type !== "agent.message.request") return [];
+    printedAtSend = [...printed];
+    if (reply === "lost") return ["close"];
+    if (reply === "old-host") return [{ type: "error", requestId: message.requestId, code: "unknown-message-type", message: "unknown" }];
+    return [{ type: "agent.message.result", requestId: message.requestId, outcome: "delivered", unsearched: [], ...reply }];
+  });
+  const code = await runAgentSendCommand(args.map(arg => arg === "FILE" ? file : arg), {
+    environment: setup.environment ?? { HERDR_PANE_ID: "w1:p1" }, stdin: Readable.from([Buffer.from("from stdin")]),
+    print: line => printed.push(line), warn: () => undefined, progress: { write: () => undefined, isTerminal: false },
+    checkPane: () => Promise.resolve(setup.inPane === false ? { refusal: "no-pane-id" } : undefined),
+    connect: () => (setup.offline ? Promise.reject(new Error("no connection")) : Promise.resolve({ plane: fake.plane, nodeId: HERE })) });
+  const sent = fake.sent.filter((message: ClientMessage) => message.type === "agent.message.request");
+  return { code, printed, printedAtSend, sent, last: printed.at(-1) ?? "", file };
+}
+
+const BY_NAME = ["lane", "--file", "FILE", "--id", "id-1"];
+const target = { name: "lane", machine: "m1" };
+
+void test("agent send takes its exit code from the host's outcome and names the agent, machine and unsearched ones", async context => {
+  const again = (file: string) => `cairn agent send lane --file ${file} --id id-1`;
+  for (const [reply, code, expected] of [
+    [{ outcome: "delivered", target }, 0, () => "delivered to lane on m1"],
+    [{ outcome: "refused", reason: "lane was not found; not searched: um870", unsearched: ["um870"] }, 1,
+      () => "refused, nothing typed to lane: lane was not found; not searched: um870"],
+    [{ outcome: "pending", target, unsearched: ["um870"] }, 3,
+      (file: string) => `pending for lane on m1; not searched: um870. The host has it and delivers it; don't send it again. To see where it stands: ${again(file)}`],
+    [{ outcome: "not-confirmed", reason: "it may or may not have been typed", target }, 4,
+      (file: string) => `not confirmed for lane on m1: it may or may not have been typed. Repeat only with this ID: ${again(file)}`],
+  ] as const) {
+    const result = await send(context, BY_NAME, reply);
+    assert.deepEqual([result.code, result.printed], [code, ["message ID id-1", expected(result.file)]]);
+    assert.deepEqual(result.sent, [{ type: "agent.message.request", requestId: "id-1", question: false, agent: "lane", text: "hello",
+      senderRef: { kind: "pane", value: "w1:p1" } }]);
+  }
+});
+
+void test("agent send prints a new ID before it sends, and repeats with the whole command", async context => {
+  const result = await send(context, ["--parent", "--question", "--file", "-"], { outcome: "pending" });
+  const [{ requestId, ...request }] = result.sent as [Extract<ClientMessage, { type: "agent.message.request" }>];
+  assert.deepEqual(result.printedAtSend, [`message ID ${requestId}`]);
+  assert.deepEqual(request, { type: "agent.message.request", question: true, parent: true, text: "from stdin", senderRef: { kind: "pane", value: "w1:p1" } });
+  assert.match(result.last, /^pending for your parent\. /u);
+  assert.ok(result.last.endsWith(`cairn agent send --parent --file - --question --id ${requestId} (with the same text on stdin)`));
+});
+
+void test("agent send says refused only when nothing can have been typed", async context => {
+  const first = ["lane", "--file", "FILE"];
+  for (const [args, reply, setup, code, says] of [
+    [first, "lost", {}, 4, /^not confirmed for lane: plane connection closed/u],
+    [first, {}, { offline: true }, 1, /^refused, nothing typed to lane: no connection$/u],
+    [first, "old-host", {}, 1, /: update Cairn on the host$/u],
+    [first, {}, { inPane: false }, 1, /^refused, nothing typed to lane: /u],
+    [first, {}, { environment: {} }, 1, /^refused, nothing typed to lane: /u],
+    [BY_NAME, {}, { offline: true }, 4, /^not confirmed for lane: no connection\. Repeat only with this ID: .*--id id-1$/u],
+  ] as const) {
+    const result = await send(context, args, reply, setup);
+    assert.equal(result.code, code, result.last);
+    assert.match(result.last, says);
+  }
+});
+
+void test("agent send refuses a bad text in the host's words and a bad command with its usage", async context => {
+  for (const text of [" ", "a\tb"]) {
+    const checked = checkAgentMessageText(text);
+    const result = await send(context, ["lane", "--file", "FILE"], {}, { text });
+    assert.deepEqual([result.code, result.sent.length, result.last], [1, 0, `refused, nothing typed to lane: ${checked.ok ? "" : checked.reason}`]);
+  }
+  assert.equal((await send(context, ["lane", "--file", "FILE"], {}, { text: Buffer.from([0xff]) })).last,
+    "refused, nothing typed to lane: the text is not valid UTF-8");
+  for (const args of [[], ["lane"], ["--parent", "lane", "--file", "FILE"], ["--parent", "--machine", "m1", "--file", "FILE"]]) {
+    const result = await send(context, args);
+    assert.deepEqual([result.code, result.sent.length], [2, 0]);
+  }
+  assert.deepEqual((await send(context, ["--help"])).printed, [AGENT_SEND_USAGE]);
+});

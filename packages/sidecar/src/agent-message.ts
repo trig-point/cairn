@@ -54,14 +54,24 @@ const withUnread = (reason: string, unsearched: readonly string[]): string =>
 const hiddenEntry = (fleet: Pick<Fleet, "hidden">, entry: ReturnType<FeedConsumer["getRoster"]>[number]): boolean | undefined =>
   fleet.hidden(entry.nodeId, entry.message.paneId, entry.message.agentId);
 
-type Row = ListedAgent & Readonly<{ roleUnread?: boolean }>;
+/** `nameless`: what a refusal says of a row that never had a Herdr name. No parent is read for it, so trying again can't help. */
+type Row = ListedAgent & Readonly<{ roleUnread?: boolean; nameless?: string | undefined }>;
+
+/** A lost name leaves the restored one behind, or an ID the connector couldn't settle. */
+function neverNamed(fleet: Fleet, { nodeId, message }: ReturnType<FeedConsumer["getRoster"]>[number]): boolean {
+  return message.agentName === undefined && message.restoredName === undefined && message.parentRef === undefined
+    && message.cairnAgentIdStatus !== "unproven" && message.cairnAgentIdStatus !== "store-unreadable"
+    && message.parentLinksUnavailable !== true && !fleet.feed.parentRosterUnread(nodeId, message.agentId);
+}
 
 /** The rows as this command may trust them: what the feed doesn't know is marked here, not asked at each question. */
 function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, diagnostics: (error: unknown) => void): Row[] {
-  // The connector reads no parent for a row that lost its name, so none there says nothing.
+  // The connector reads no parent for a row without a name, so none there says nothing.
   const agents = listedAgents(roster, (entry) => entry.message.agentName === undefined || fleet.feed.parentRosterUnread(entry.nodeId, entry.message.agentId));
-  return agents.map((row) => {
-    const agent = { ...row };
+  return agents.map((row, index) => {
+    const entry = roster[index]!;
+    const agent: { -readonly [Key in keyof Row]: Row[Key] } = { ...row };
+    if (neverNamed(fleet, entry)) agent.nameless = `the agent in pane ${entry.message.paneId} on ${entry.nodeId} has no name in Herdr`;
     delete agent.role;
     const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
     try {
@@ -103,13 +113,28 @@ function mayWriteTo(fleet: Fleet, agents: readonly Row[], from: number, to: numb
   const down = parentWalk(agents, to);
   if (up.end === "circle" || down.end === "circle") return { refused: CIRCLE };
   if (orchestrator ? down.chain.includes(from) || isOrchestrator(agents, to) : up.chain.includes(to)) return "yes";
-  // Without a saved role, an unreadable link may hide an agent under this one, which makes it an orchestrator.
-  const unreadable = agents.some((agent) => agent.linksUnreadable);
-  const unsure = (at: number) => agents[at]!.roleUnread === true || (agents[at]!.role === undefined && unreadable && !isOrchestrator(agents, at));
+  // Without a saved role, an unread link may hide an agent under this one, which makes it an orchestrator.
+  const unread = agents.filter((agent) => agent.linksUnreadable);
+  const unsure = (at: number) => agents[at]!.roleUnread === true || (agents[at]!.role === undefined && unread.length > 0 && !isOrchestrator(agents, at));
+  // Why the no can't be trusted as it stands: the row that stops the walk, or the unread ones that may be under `at`.
+  const target = `${nameOf(agents[to]!)} on ${agents[to]!.nodeId}`;
+  const doubt = (walk: ReturnType<typeof parentWalk>, at: number, stops: string, roles: string): MayWrite | undefined => {
+    if (walk.end === "unknown") {
+      const stopped = agents[walk.chain.at(-1)!]!.nameless;
+      return stopped === undefined ? "wait" : { refused: `${stops}: ${stopped}` };
+    }
+    if (!unsure(at)) return undefined;
+    if (agents[at]!.roleUnread === true || unread.some((agent) => agent.nameless === undefined)) return "wait";
+    const others = unread.length - 1;
+    return { refused: `${roles}: ${unread[0]!.nameless!}${others === 0 ? "" : `, and ${String(others)} more ${others === 1 ? "has" : "have"} none`}` };
+  };
   // A lane's own role changes the answer only toward an orchestrator or an agent that may be under it.
-  const unknown = orchestrator ? down.end === "unknown" || unsure(to)
-    : up.end === "unknown" || agents[from]!.roleUnread === true || (unsure(from) && (down.end === "unknown" || isOrchestrator(agents, to)));
-  if (unknown) return "wait";
+  const why = orchestrator
+    ? doubt(down, to, `Cairn can't tell whether ${target} is in your chain`, `${target} isn't in your chain, and Cairn can't tell whether it is an orchestrator`)
+    : up.end === "unknown" || agents[from]!.roleUnread === true || down.end === "unknown" || isOrchestrator(agents, to)
+      ? doubt(up, from, `Cairn can't tell whether ${target} is above you`, `${target} isn't above you, and Cairn can't tell whether you are an orchestrator`)
+      : undefined;
+  if (why !== undefined) return why;
   return { refused: orchestrator ? "an orchestrator writes only down its chain and to other orchestrators" : "a lane writes only up its chain" };
 }
 
@@ -234,6 +259,8 @@ function postToDirector(send: Send, director: DirectorDesignation, to: number): 
 
 async function toParent(send: Send): Promise<Answer> {
   const { options, agents, from } = send;
+  const { nameless } = agents[from]!;
+  if (nameless !== undefined) return refused(`Cairn can't name your parent: ${nameless}`);
   if (agents[from]!.linksUnreadable) return refused(UNREADABLE);
   const ref = agents[from]!.parentRef;
   if (ref === undefined) return refused("you have no parent");

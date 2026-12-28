@@ -13,7 +13,7 @@ import { TerminalRecord } from "../src/terminal-record.ts";
 
 type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator"; unreadable?: boolean;
   /** The parent link names the parent's conversation, not its Cairn ID. */
-  sessionLink?: boolean; unsettled?: boolean; lost?: boolean };
+  sessionLink?: boolean; unsettled?: boolean; lost?: boolean; unnamed?: boolean };
 
 const MACHINES = ["m5", "jetragon", "m1", "um870"];
 
@@ -36,9 +36,9 @@ function host(context: TestContext) {
   const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
-    agentId: agent.name, name: agent.name, ...(agent.lost ? {} : { agentName: agent.name }), paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
+    agentId: agent.name, name: agent.name, ...(agent.lost ? { restoredName: agent.name } : agent.unnamed ? {} : { agentName: agent.name }), paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
     agentKind: "claude", sessionId: agent.session === undefined ? `s-${agent.name}` : agent.session, state: "idle",
-    cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound", ...(agent.lost ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
+    cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound", ...(agent.lost || agent.unnamed ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
     ...(agent.unreadable ? { parentLinksUnavailable: true } : {}),
     ...(agent.parent === undefined ? {} : { parentRef: agent.sessionLink
       ? { kind: "session", node: "jetragon", value: JSON.stringify(["claude", `s-${agent.parent}`]) }
@@ -400,5 +400,45 @@ void test("an unreadable agent elsewhere leaves a lane's no a no", async (contex
   const { listed, send } = host(context);
   listed("lane-a").lost = true;
   listed("helper").unreadable = true;
+  assert.equal((await send("lane-a", { agent: "lane-b" })).reason, LANE);
+});
+
+const nameless = (name: string, node: string) => `the agent in pane pane-${name} on ${node} has no name in Herdr`;
+
+void test("a sender that never had a name is told to get one, not to try again", async (context) => {
+  const { listed, send } = host(context);
+  listed("lane-a").parent = undefined;
+  listed("lane-a").unnamed = true;
+  assert.equal((await send("lane-a", { parent: true })).reason, `Cairn can't name your parent: ${nameless("lane-a", "m1")}`);
+  assert.equal((await send("lane-a", { agent: "a-orch" })).reason, `Cairn can't tell whether a-orch on jetragon is above you: ${nameless("lane-a", "m1")}`);
+});
+
+void test("a chain that stops at an agent without a name says so", async (context) => {
+  const { listed, send, world } = host(context);
+  world.agents.push({ name: "lane-deep", node: "m1", parent: "lane-a" });
+  listed("lane-a").parent = undefined;
+  listed("lane-a").unnamed = true;
+  assert.equal((await send("lane-deep", { agent: "b-orch" })).reason, `Cairn can't tell whether b-orch on um870 is above you: ${nameless("lane-a", "m1")}`);
+});
+
+void test("an agent without a name that may be under the sender is named in the no", async (context) => {
+  const { world, send } = host(context);
+  world.agents.push({ name: "stray", node: "m1", unnamed: true });
+  assert.equal((await send("lead", { agent: "b-orch" })).outcome, "pending");
+  world.agents.splice(world.agents.findIndex((agent) => agent.name === "helper"), 1);
+  const role = "b-orch on um870 isn't above you, and Cairn can't tell whether you are an orchestrator: ";
+  assert.equal((await send("lead", { agent: "b-orch" })).reason, role + nameless("stray", "m1"));
+  world.agents.push({ name: "stray-two", node: "m1", unnamed: true });
+  assert.equal((await send("lead", { agent: "b-orch" })).reason, `${role}${nameless("stray", "m1")}, and 1 more has none`);
+});
+
+void test("an agent without a name that decides nothing changes no answer", async (context) => {
+  const { world, listed, send } = host(context);
+  world.agents.push({ name: "stray", node: "m1", unnamed: true });
+  // Only while the target's role is unsaved could the stray, under it, change the answer.
+  assert.equal((await send("a-orch", { agent: "lane-b" })).reason,
+    `lane-b on um870 isn't in your chain, and Cairn can't tell whether it is an orchestrator: ${nameless("stray", "m1")}`);
+  listed("lane-b").role = "lane";
+  assert.equal((await send("a-orch", { agent: "lane-b" })).reason, ORCHESTRATOR);
   assert.equal((await send("lane-a", { agent: "lane-b" })).reason, LANE);
 });

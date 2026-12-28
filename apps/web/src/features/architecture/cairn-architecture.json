@@ -217,7 +217,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup can confirm saved answers on update. It installs and uninstalls host and member services, admits and revokes machines, and starts lanes via the local connector. An install or revoke reports a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review-panel process runs the listeners pool Claude and Codex seats and the Gemini seat send model requests through.",
+      "details": "Setup can confirm saved answers on update. It installs and uninstalls host and member services, admits and revokes machines, and starts lanes via the local connector. Both can report a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command and send, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review-panel process runs the listeners pool Claude and Codex seats and the Gemini seat send model requests through.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -2343,6 +2343,23 @@
         {
           "path": "packages/connector/src/github-token-kind.ts",
           "symbol": "readGitHubTokenViaRelay("
+        }
+      ]
+    },
+    {
+      "id": "cli-agent-send",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn agent send: a message, and whether it arrived",
+      "pointers": [
+        {
+          "path": "packages/cli/src/agent-send.ts",
+          "symbol": "export async function requestAgentMessage("
+        },
+        {
+          "path": "packages/sidecar/src/agent-message.ts",
+          "symbol": "export function agentMessageDisposition("
         }
       ]
     },
