@@ -66,7 +66,7 @@ const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freez
 
 /** What a start and each list of agents write into a lane's row (reservations.ts). Every other field counts, a new one too. */
 const LANE_ATTEMPTS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
-  ["phase", "binding", "start", "position", "live", "launchOccurrence", "liveAt", "endedAt", "reply", "refusal", "failure", "cause", "paneGone", "fenced", "briefed", "copying"]
+  ["phase", "binding", "start", "position", "live", "launchOccurrence", "liveAt", "endedAt", "reply", "refusal", "failure", "cause", "paneGone", "fenced", "briefed"]
     .map((field) => [`lane_attempts.state.${field}`, "The next list of agents settles it again."])));
 
 const EXCLUSIONS: Readonly<Partial<Record<Store["name"], Readonly<Record<string, string>>>>> = {

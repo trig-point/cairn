@@ -1,7 +1,7 @@
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
-import { dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
+import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
@@ -140,6 +140,8 @@ export type StartAgentOptions = Readonly<{
 }>;
 
 export type SpawnRequester = Readonly<{
+  /** What a relayed request has left for its own copy, counted from where it arrived. */
+  copyTimeLeft?: () => number;
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
   /** The director's new orchestrator gets that role's environment and tools, whatever its name. */
   orchestrator?: true;
@@ -1165,11 +1167,11 @@ export class SpawnHandler {
       } };
     }
     const ask = this.copyAsker(message.nodeId, spawnRequester);
-    const attemptId = requester.checkPlacement !== undefined && reservation !== undefined ? reservation.id
+    const attemptId = reservation !== undefined ? reservation.id
       : requestAttemptId(requester.admissionOwner ?? requester.ownerId, message.requestId);
     // One deadline for the copy, the start and, after a failure, the removal.
     const copyDeadline = this.#clock() + OWN_COPY_DEADLINE_MS;
-    const left = () => copyDeadline - this.#clock();
+    const left = requester.copyTimeLeft ?? (() => copyDeadline - this.#clock());
     const copy = await this.ownCopy(ask, attemptId, message, spawnRequester, resolvedWorkingDirectory, left);
     if (copy.kind === "refused") return this.preSendError(message, "spawn-failed", withDispatchDetail(copy.line, "not dispatched"));
     const folder = copy.kind === "copy" ? copy.folder : resolvedWorkingDirectory;
@@ -1185,18 +1187,17 @@ export class SpawnHandler {
   /** Only a fresh start with a ticket gets its own copy; every other start runs in the folder it named. */
   private async ownCopy(ask: AskForCopy, attemptId: string, message: AgentSpawnMessage, requester: SpawnRequester,
     workingDirectory: string, left: () => number): Promise<OwnCopy> {
-    const { ticket, reservation, startOnly } = requester;
+    const { ticket, startOnly } = requester;
     if (ticket === undefined || startOnly !== undefined || message.resumeSessionId !== undefined) return { kind: "none" };
     try {
       requester.checkPlacement?.();
-      if (requester.checkPlacement !== undefined) reservation?.beforeCopy();
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
       return { kind: "refused", line: error.message };
     }
     // The start that follows keeps its own limit.
     return await makeOwnCopy(ask, { attemptId, lane: message.name, ticket, kind: message.kind, workingDirectory },
-      Math.max(1, left() - this.#startTimeoutMs), left);
+      Math.max(1, Math.min(left(), Math.max(COPY_MAKE_MIN_MS, left() - this.#startTimeoutMs))), left);
   }
 
   private async withOwnCopy(result: ServerMessage, copy: Exclude<OwnCopy, { kind: "refused" }>, ask: AskForCopy,

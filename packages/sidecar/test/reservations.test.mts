@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1985,25 +1986,28 @@ void test("a list from a machine that cannot tell leaves the lane held", async (
   assert.equal(rig.readFields("req-switch").phase, "live");
 });
 
-void test("a start cut off while its copy was made keeps its ID after a restart, so the machine gives the same copy", async (context) => {
-  const { reopen, edit } = await ticketPool(context);
-  const startId = "0b4c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3";
-  const hold = (pool: LaneReservations) => {
-    const claimed = pool.claim({ requestId: startId, name: "lane", kind: "codex" }, caller, true);
+void test("a repeat of a start that never got further has the same attempt ID, also after a restart", async (context) => {
+  const { reopen } = await ticketPool(context);
+  const start = (pool: LaneReservations) => {
+    const claimed = pool.claim({ requestId: "0b4c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3", name: "lane", kind: "codex" },
+      { ...caller, ticket }, true);
     assert.ok("reserve" in claimed);
     return claimed.reserve(nodeId, managedRoute);
   };
-  const first = hold(reopen());
-  first.beforeCopy();
-  assert.equal(first.dispatched(), false);
-  const again = hold(reopen());
-  assert.equal(again.id, first.id);
-  again.beforeCopy();
-  again.finish();
-  assert.deepEqual(edit("SELECT request_id FROM lane_attempts"), []);
-  const left = hold(reopen());
-  left.beforeCopy();
-  context.mock.timers.tick(24 * 60 * 60 * 1000);
-  reopen();
-  assert.deepEqual(edit("SELECT request_id FROM lane_attempts"), []);
+  const pool = reopen();
+  const first = start(pool);
+  assert.match(first.id, CAIRN_AGENT_ID_PATTERN);
+  first.finish();
+  assert.equal(start(pool).id, first.id);
+  assert.equal(start(reopen()).id, first.id);
+  // A create that was never sent has already written its launch under that ID.
+  const launch = { target: { nodeId, generation: 1, management: true }, record: { agentName: "lane", harness: "codex" } as const };
+  const send = () => {
+    const hold = start(reopen());
+    hold.beforeCreate(undefined, undefined, undefined, launch);
+    hold.createNotSent();
+    hold.finish();
+  };
+  send();
+  assert.doesNotThrow(send);
 });

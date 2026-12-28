@@ -210,14 +210,19 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
 
   public async laneCopy(nodeId: string, payload: LaneCopyActionPayload, requester: SpawnRequester,
     budgetMs: number): Promise<LaneCopyAnswer> {
-    if (!this.#capabilitiesFor(nodeId).includes("lane.copy")) return "unoffered";
-    const deadline = Deadline.after(budgetMs, this.#clock);
+    // What the machine offered: a pending fence hides the action, and that start must wait for it.
+    if (!this.#offeredCapabilitiesFor(nodeId).includes("lane.copy")) return "unoffered";
+    const deadline = Deadline.after(Math.min(budgetMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS), this.#clock);
     const outcome = await this.whenFenceReady(nodeId, deadline,
       () => this.#authority.dispatch(nodeId, spawnCaller(nodeId, requester), "lane.copy", payload, { deadline, mutation: true }));
     // Nothing was sent, so a make has changed nothing and a removal has left the copy where it is.
     if (outcome === undefined || outcome.kind === "refused") return { kind: "refused", line: "The machine could not be asked for the lane's own copy." };
     const { settlement } = await outcome.settled;
-    return settlement.outcome === "ok" ? settlement.result : "unanswered";
+    if (settlement.outcome === "ok") return settlement.result;
+    // A machine that refused did nothing, unless it refused because the time ran out.
+    const code = settlement.outcome === "refused" ? (settlement.reason as { code?: unknown } | undefined)?.code : undefined;
+    return code === undefined || code === "budget-expired" ? "unanswered"
+      : { kind: "refused", line: "The machine refused to make the lane's own copy. Repeat the start." };
   }
 
   public async createPane(

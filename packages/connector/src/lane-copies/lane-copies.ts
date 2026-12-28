@@ -78,13 +78,18 @@ export class LaneCopies {
 
   /** Where the other copies made for this copy's ticket are started. */
   public others({ attemptId, ticket }: LaneCopy): readonly string[] {
-    return this.options.store.list().filter(copy => copy.ticket === ticket && copy.attemptId !== attemptId).map(copy => copy.startFolder);
+    return this.options.store.list().filter(copy => copy.ticket === ticket && copy.attemptId !== attemptId && (copy.phase === "ready" || copy.kept !== undefined)).map(copy => copy.startFolder);
   }
 
   /** A checkout that already holds GitHub's branches is not what failed, and the person should know. */
-  private async fetchFailure(checkout: string): Promise<string> {
-    const held = await this.options.git(checkout, ["for-each-ref", "--count=1", "refs/remotes/origin"]);
-    return held.trim() === "" ? "Could not fetch the main branch from GitHub." : "Could not fetch from GitHub; your checkout itself is fine.";
+  private async fetchFailure(checkout: string, cause: unknown): Promise<LaneCopyRefusal> {
+    const plain = "Could not fetch the main branch from GitHub.";
+    try {
+      const held = await this.options.git(checkout, ["for-each-ref", "--count=1", "refs/remotes/origin"]);
+      return new LaneCopyRefusal(held.trim() === "" ? plain : "Could not fetch from GitHub; your checkout itself is fine.", { cause });
+    } catch (error) {
+      return new LaneCopyRefusal(plain, { cause: new AggregateError([cause, error]) });
+    }
   }
 
   public async make(request: MakeCopyRequest, signal: AbortSignal, inUse: InUse): Promise<MakeCopyResult> {
@@ -121,8 +126,8 @@ export class LaneCopies {
       const id = digest(request.attemptId).slice(0, 32);
       try {
       const { base, commit } = await this.options.fetchBase(mainCheckout, repository, fetchRef(id), signal).catch(async (error: unknown) => {
-        const line = signal.aborted ? "Fetch ran out of time. Run git fetch there, then repeat." : await this.fetchFailure(mainCheckout);
-        throw new LaneCopyRefusal(line, { cause: error });
+        throw signal.aborted ? new LaneCopyRefusal("Fetch ran out of time. Run git fetch there, then repeat.", { cause: error })
+          : await this.fetchFailure(mainCheckout, error);
       });
       const subfolder = relative(mainCheckout, folder);
       if (subfolder !== "") {

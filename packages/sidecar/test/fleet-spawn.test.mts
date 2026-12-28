@@ -23,6 +23,7 @@ import {
 } from "../src/spawn/index.ts";
 import { LaneReservations, ReservationRefused, rowMatchesReadySettlement, type LaneReservation, type OnboardingClaim } from "../src/spawn/reservations.ts";
 import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
+import { makeOwnCopy } from "../src/spawn/own-copy.ts";
 import { READY_SETTLEMENT_RETRY_MS } from "../src/spawn/remote-port.ts";
 import {
   SPAWN_NODE_ID,
@@ -1943,7 +1944,7 @@ void test("a fresh ticket start runs in its own copy, and a resume, a refusal or
   const start = async (answers: readonly unknown[], change: Partial<AgentSpawnMessage> = {}, offered = true, failStart = false, startTakes = 0) => {
     const time = manualSpawnTime();
     const harness = spawnHarness(SPAWN_NODE_ID, time);
-    if (offered) harness.capabilities.add("lane.copy");
+    if (offered) { harness.capabilities.add("lane.copy"); harness.offered.add("lane.copy"); }
     for (const result of answers) harness.dispatcher.queue("lane.copy", { outcome: "ok", result });
     if (failStart) harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
     harness.dispatcher.onDispatch = action => {
@@ -1984,4 +1985,31 @@ void test("a fresh ticket start runs in its own copy, and a resume, a refusal or
     assert.equal(run.actions.includes("lane.copy"), false);
     assert.equal(folderOf(run), spawnMessage().workingDirectory);
   }
+});
+
+void test("a copy call asks for no more time than the machine allows, waits out a pending fence, and says why it failed", async () => {
+  const make = { op: "make", attemptId: "attempt", lane: "a", ticket: "CAI-1", kind: "codex", workingDirectory: "/repo" } as const;
+  const ask = async (outcomes: readonly Parameters<SpawnHarness["dispatcher"]["queue"]>[1][], offered = true) => {
+    const time = manualSpawnTime();
+    const harness = spawnHarness(SPAWN_NODE_ID, time);
+    harness.dispatcher.budgetCeilingMs = 60_000;
+    // A pending fence hides the action from the usable list and leaves it in the offered one.
+    if (offered) harness.offered.add("lane.copy");
+    for (const outcome of outcomes) harness.dispatcher.queue("lane.copy", outcome);
+    return await harness.port.laneCopy(SPAWN_NODE_ID, make, SPAWN_REQUESTER, 165_000);
+  };
+  const removed = { outcome: "ok", result: { kind: "removed" } } as const;
+  assert.deepEqual(await ask([removed]), { kind: "removed" });
+  assert.equal(await ask([], false), "unoffered");
+  assert.partialDeepStrictEqual(await ask([{ outcome: "refused", reason: { code: "stale-fence" } }]), { kind: "refused" });
+  assert.equal(await ask([{ outcome: "refused", reason: { code: "budget-expired" } }]), "unanswered");
+
+  const line = async (answers: readonly unknown[]) => {
+    const made = await makeOwnCopy(async () => answers[next++] as "unanswered", { ...make }, 1_000, () => 10_000);
+    next = 0;
+    return (made as { line: string }).line;
+  };
+  let next = 0;
+  assert.match(await line(["unanswered", "unanswered"]), /A copy may remain\.$/u);
+  assert.doesNotMatch(await line(["unanswered", { kind: "removed" }]), /may remain/u);
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile, chmod } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -243,6 +243,12 @@ void describe("a lane's own copy", () => {
     const ready = await made(copies(), main, "ready");
     await writeFile(join(ready.root, "sub", "file.txt"), "");
     assert.equal((await copies().remove("ready", free, running())).removed, false);
+    if (process.platform !== "win32") {
+      const moded = await made(copies(), main, "attempt-mode");
+      store.write({ ...moded, phase: "adding" });
+      await chmod(join(moded.root, "sub", "file.txt"), 0o755);
+      assert.equal((await copies().remove("attempt-mode", free, running())).removed, false);
+    }
   });
 
   void test("half made without a HEAD log is taken away and made new", async context => {

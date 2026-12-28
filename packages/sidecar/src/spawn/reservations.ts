@@ -11,6 +11,7 @@ import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
+import { requestAttemptId } from "./own-copy.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
 
 export type ClosedLaneCandidate = Readonly<{
@@ -67,8 +68,6 @@ type Row = {
   digest: string;
   id: string;
   phase: "held" | "create" | "start" | "live" | "done";
-  /** A held start whose own worktree the machine was asked for; a restart keeps its ID. */
-  copying?: true;
   binding?: WorkspaceCreateActionResult;
   start?: StartEvidence;
   position?: InventoryPosition;
@@ -131,8 +130,6 @@ export const PANE_GONE_REASON = "Terminal closed before the start was confirmed"
 export const UNCONFIRMED_REASON = `Start unconfirmed after ${SPAWN_RELAY_TIMEOUT_MS / 60_000} minutes`;
 /** How long the list keeps a start that a gone pane settled, so a restart does not hide it. */
 const SETTLED_LISTED_MS = 24 * 60 * 60 * 1000;
-/** A start cut off while its copy was made can be repeated for this long with the same ID. */
-const COPYING_KEPT_MS = 24 * 60 * 60 * 1000;
 export const START_RELEASED_REASON = "Reservation released by operator";
 
 function knownFailure(row: Pick<Row, "failure">): StartFailure | undefined {
@@ -225,7 +222,6 @@ function matchesReplayOccurrence(row: ReplayRecord, occurrence: AgentStateMessag
 export type LaneReservation = Readonly<{
   id: string;
   dispatched(): boolean;
-  beforeCopy(): void;
   beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, oneShot?: boolean,
     launch?: { target: LaunchTarget; record: AgentLaunchRecord }): void;
   createNotSent(): void;
@@ -260,8 +256,6 @@ export class LaneReservations {
   public readonly launches: Launches;
   #launchGeneration: ((nodeId: string) => number | undefined) | undefined;
   readonly #rows = new Map<string, Row>();
-  /** Starts a restart cut off while the machine was making their copy, by start ID. */
-  readonly #copying = new Map<string, Row>();
   readonly #active = new Map<string, Pick<Row, "principal" | "digest" | "ticket"> & { name: string; machine: string | undefined; since: string }>();
   #liveFleet: ((nodeId: string) => LiveFleetInventory) | undefined;
   readonly #charged = new Map<string, Set<string>>();
@@ -310,9 +304,9 @@ export class LaneReservations {
         && (row.placement === undefined || row.replyFields === undefined)) {
         this.index({ ...row, phase: "start" });
       } else if (row.phase !== "held") this.index(row);
-      else if (row.copying === true && Date.parse(row.createdAt!) > Date.now() - COPYING_KEPT_MS) this.#copying.set(row.placement!.startId, row);
-      else database.prepare("DELETE FROM lane_attempts WHERE request_id = ?").run(String(record.request_id));
     }
+    // Only the fleet-state lock holder can revoke holds left before any dispatch intent.
+    database.prepare("DELETE FROM lane_attempts WHERE json_extract(state, '$.phase') = 'held'").run();
   }
 
   public static open(path: string, policy: ReservationPolicy | undefined, occupancy: () => ReturnType<typeof readFleetOccupancy>): LaneReservations {
@@ -452,9 +446,6 @@ export class LaneReservations {
       return row.request.nodeId;
     };
     let launchRequired = false;
-    // A host that restarted during the copy takes the same ID again, so the machine gives the same copy.
-    const resumed = managed ? this.#copying.get(requestId) : undefined;
-    const earlier = resumed?.principal === principal && resumed.digest === digest ? resumed : undefined;
     const transition = (update: Partial<Row>, saveLaunch?: () => void): void => {
       if (row === undefined) throw new ReservationRefused("Reservation unavailable");
       const current = this.#rows.get(key);
@@ -478,9 +469,9 @@ export class LaneReservations {
       }
     };
     const reservation: LaneReservation = {
-      id: earlier?.id ?? randomUUID(),
+      // A start with a ticket keeps its ID over a repeat, so the machine gives the same copy.
+      id: ticket === null ? randomUUID() : requestAttemptId(principal, requestId),
       dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
-      beforeCopy: () => { transition({ copying: true }); },
       beforeCreate: (replyFields, workingDirectory, oneShot, launch) => {
         launchRequired = launch?.target.management === true;
         if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Create already attempted");
@@ -576,18 +567,17 @@ export class LaneReservations {
         this.checkCapacity(nodeId, 1);
         if (this.#rows.size >= MAX_ATTEMPTS) throw new ReservationRefused("Start history is full");
         const storageId = managed ? reservation.id : requestId;
-        if (storageId !== earlier?.id && this.database.prepare("SELECT 1 FROM lane_attempts WHERE request_id = ?").get(storageId) !== undefined) {
+        if (this.database.prepare("SELECT 1 FROM lane_attempts WHERE request_id = ?").get(storageId) !== undefined) {
           throw new StartIdUsed("Start ID already used");
         }
         // No await between this choice and the store, so two starts cannot both take one name.
         const claimedName = numberTakenName === true ? this.freeName(nodeId, name, key) : name;
         row = { request: { requestId: storageId, nodeId, name: claimedName, kind }, ticket, principal, digest, id: reservation.id,
-          phase: "held", createdAt: new Date().toISOString(), ...(earlier === undefined ? {} : { copying: true as const }),
+          phase: "held", createdAt: new Date().toISOString(),
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
           ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
           ...(onboarding === undefined ? {} : { onboarding }) };
         this.store(row);
-        this.#copying.delete(requestId);
         return reservation;
       },
       finish: reservation.finish,

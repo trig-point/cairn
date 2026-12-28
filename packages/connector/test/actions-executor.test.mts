@@ -8349,12 +8349,15 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
   const copy = { root: "/copies/a", startFolder: "/copies/a/sub", mainCheckout: "/main", branch: "agent/a" };
   const laneCopies = {
     make: () => Promise.resolve({ kind: "copy", copy }),
+    others: () => [],
     remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
+      removals += 1;
       const kept = await inUse(copy.root);
       return kept === undefined ? { removed: true } : { removed: false, kept };
     },
   } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
   const trusted: string[] = [];
+  let removals = 0;
   const ask = async (payload: unknown, panes: unknown) => {
     const client = new FakeDaemonClient();
     client.enqueue("pane.list", { result: { panes } });
@@ -8373,7 +8376,9 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
   assert.deepEqual(await ask(remove, [{ pane_id: "p", cwd: "/elsewhere", foreground_cwd: copy.startFolder }]),
     { kind: "kept", line: "A terminal is still open there." });
   const make = { op: "make", attemptId: "start-1", lane: "a", ticket: "ABC-1", kind: "codex", workingDirectory: "/main/sub" };
+  const before = removals;
   assert.deepEqual(await ask(make, []), { kind: "refused", line: "Codex trust for the copy could not be written." });
+  assert.equal(removals, before + 1);
   assert.deepEqual(trusted, [copy.startFolder]);
   verdict = "stale-fence";
   assert.equal(await ask(remove, []), undefined);

@@ -59,6 +59,8 @@ export class Launches {
     if (!this.#database.isTransaction) throw new Error("Launch insert requires a transaction");
     this.requireSlot(target);
     const { nodeId, generation, management } = target;
+    // A start that was never sent left an ended record, and its repeat takes the same ID.
+    this.#database.prepare("DELETE FROM launches WHERE id = ? AND phase = 'ended' AND pane_id IS NULL").run(id);
     this.#database.prepare(`INSERT INTO launches (id, node_id, generation, name, kind, launch, management, held, phase)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`).run(id, nodeId, generation, record.agentName, record.harness,
       JSON.stringify(record), Number(management), Number(management));

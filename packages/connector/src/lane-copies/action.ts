@@ -27,11 +27,16 @@ export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyAct
     const { root, startFolder, mainCheckout, branch } = made.copy;
     // Written before the profile check that workspace.create runs on this folder.
     if (payload.kind === "codex" && !await machine.trustCodex(startFolder)) {
-      const line = "Codex trust for the copy could not be written.";
-      if (cleared) throw new LaneCopyRefusal(line);
-      return { kind: "refused", line };
+      // Nothing will start in it, so it goes before the start is refused.
+      const removed = await copies.remove(payload.attemptId, inUse, machine.signal);
+      const stayed = removed.removed ? "" : ` Own copy kept: ${removed.kept} ${root}`;
+      return { kind: "refused", line: `Codex trust for the copy could not be written.${stayed}` };
     }
-    return { kind: "copy", root, startFolder, mainCheckout, branch, others: copies.others(made.copy) };
+    // The list is only for the answer, so one that cannot be read does not refuse the start.
+    let others: readonly string[] = [];
+    try { others = copies.others(made.copy); }
+    catch (error) { machine.onRefusal("Could not list the other copies.", error); }
+    return { kind: "copy", root, startFolder, mainCheckout, branch, others };
   } catch (error) {
     const failed = payload.op === "remove" ? "Could not take the copy away." : "Could not make the lane's own copy.";
     const line = error instanceof LaneCopyRefusal ? error.message : failed;

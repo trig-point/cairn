@@ -10,6 +10,8 @@ export const STARTUP_READ_BUDGET_MS = 4_000;
 const AROUND_THE_COPY_MS = 6_000;
 /** From the start of the copy to the last moment its answer can still reach the person. */
 export const OWN_COPY_DEADLINE_MS = SPAWN_RELAY_TIMEOUT_MS - RELAY_REPLY_RESERVE_MS - STARTUP_READ_BUDGET_MS - AROUND_THE_COPY_MS;
+/** A start limit near the whole time still leaves the machine this long to make the copy. */
+export const COPY_MAKE_MIN_MS = 30_000;
 /** A removal with less than this left would outlive the answer. */
 const REMOVAL_MIN_MS = 2_000;
 
@@ -24,17 +26,20 @@ type OwnCopyStart = Readonly<{
   attemptId: string; lane: string; ticket: string; kind: string; workingDirectory: string;
 }>;
 
-/** A start that no saved reservation names is told apart by who asked and their request ID. */
-export const requestAttemptId = (owner: string, requestId: string): string =>
-  createHash("sha256").update(JSON.stringify([owner, requestId])).digest("hex").slice(0, 32);
+/** The attempt ID of a start, from who asked and their start ID. Shaped as a random ID, which the wire asks for. */
+export function requestAttemptId(owner: string, requestId: string): string {
+  const hex = createHash("sha256").update(JSON.stringify([owner, requestId])).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 export async function makeOwnCopy(ask: AskForCopy, start: OwnCopyStart, budgetMs: number, left: () => number): Promise<OwnCopy> {
   const answer = await ask({ op: "make", ...start }, budgetMs);
   if (answer === "unoffered") return { kind: "none" };
   if (answer === "unanswered") {
     // The machine takes one call at a time for an attempt, so this one waits for the make.
-    if (left() >= REMOVAL_MIN_MS) await ask({ op: "remove", attemptId: start.attemptId }, left());
-    return { kind: "refused", line: "Making the lane's own copy took too long. Repeat the start." };
+    const removal = left() >= REMOVAL_MIN_MS ? await ask({ op: "remove", attemptId: start.attemptId }, left()) : "unanswered";
+    const removed = typeof removal !== "string" && removal.kind === "removed";
+    return { kind: "refused", line: `Making the lane's own copy took too long. Repeat the start.${removed ? "" : " A copy may remain."}` };
   }
   switch (answer.kind) {
     case "copy": return { kind: "copy", folder: answer.startFolder, branch: answer.branch, mainCheckout: answer.mainCheckout, others: answer.others };

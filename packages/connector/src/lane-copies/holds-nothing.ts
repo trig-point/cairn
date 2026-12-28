@@ -28,10 +28,10 @@ export async function keptForHistory(gitDirectory: string, commit: string, halfM
 async function cutShort(git: CopyGit, root: string, commit: string, path: string, env: NodeJS.ProcessEnv): Promise<boolean> {
   const found = await lstat(join(root, path));
   if (!found.isFile()) return false;
-  if (found.size === 0) return true;
   // Latin-1 carries every byte through unchanged.
   const committed = Buffer.from(await git(root, ["cat-file", "--filters", `${commit}:${path}`], { env, encoding: "latin1" }), "latin1");
-  return committed.subarray(0, found.size).equals(await readFile(join(root, path)));
+  // Only a shorter file was cut off: all its bytes with another mode is a change somebody made.
+  return found.size < committed.length && committed.subarray(0, found.size).equals(await readFile(join(root, path)));
 }
 
 /**
