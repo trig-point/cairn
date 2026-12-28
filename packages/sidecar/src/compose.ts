@@ -1998,6 +1998,7 @@ async function composeStartedSidecar(
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
   const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
+    staleAfterMs: (connectionId) => trackedWork.access?.policyFor(connectionId).staleAfterMs ?? null,
     onError: (error) => diagnostics(error) });
   const lookupsStopping = new AbortController();
   const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };

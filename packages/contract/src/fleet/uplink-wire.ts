@@ -1009,6 +1009,9 @@ export type ConnectorCorpusWriteReplyFrame = Readonly<{
   result: CorpusRelayResult;
 }>;
 
+/** One machine's corpus requests under way at once: its relay socket's connections, and the reads the host takes from it. */
+export const MAX_CORPUS_REQUESTS_PER_MACHINE = 32;
+
 /** The largest read reply frame, in UTF-8 bytes; the largest measured reply was 265,168 (CAI-3897). */
 export const MAX_CORPUS_READ_REPLY_BYTES = 1_048_576;
 

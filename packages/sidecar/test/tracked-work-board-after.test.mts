@@ -174,6 +174,17 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     "    Nothing new seen",
     "    Approach checks not read",
   ]],
+  ["an open pull request of an archived repository is asked about as a closed one", ({ run, on, pass, step, status }) => {
+    pass(5, { answers: [step(5, "CAI-1", "clear-to-merge")] });
+    on(10, () => run.links("CAI-1", 7));
+    status(10, 7, "open", { archived: true });
+    assert.deepEqual(boardReviewsToRead(run.store, run.now, assert.fail).pullRequests, ["o/r#7"]);
+  }, [
+    "  CAI-1  Clear to merge, first seen 12:05, until now",
+    "    Nothing new seen",
+    "    Approach checks not read",
+    "    Review rounds of o/r#7 not read",
+  ]],
   ["a merge that two tickets link stands on both", ({ run, on, pass, step, status, reviews }) => {
     pass(5, { answers: [step(5, "CAI-1", "clear-to-merge"), step(5, "CAI-2", "clear-to-merge")] });
     on(10, () => { run.links("CAI-1", 7); run.links("CAI-2", 7); });

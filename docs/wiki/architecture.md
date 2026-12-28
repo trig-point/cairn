@@ -154,9 +154,10 @@ sequenceDiagram
   S-->>B: input.accepted or keys.accepted, or error
 ```
 
-A fence is a counter the sidecar keeps for each machine. It goes up when a lease is granted,
-moves, is released or expires, when the machine's credential rotates, and when a new connector
-link is admitted. A renewal doesn't raise it. That way someone who just lost the lease can't land
+A fence is a counter the sidecar keeps for each machine. It goes up when the machine's
+credential rotates, when a new connector link is admitted, when too many writes are
+unanswered or one stays unanswered for a minute, and when the sidecar rechecks an ended launch. A lease grant, move, release or expiry raises it only if an unanswered write depends
+on that lease. A renewal doesn't raise it. That way someone who just lost the lease can't land
 a late write (`packages/sidecar/src/connector-uplink/machine-authority.ts`,
 `packages/connector/src/actions/fence.ts`). The browser side is `sendKeys` in
 `apps/web/src/features/transport/useLiveFleetSource.ts`, and the sidecar side is
@@ -243,14 +244,15 @@ sequenceDiagram
   MC->>S: connector.corpus.write
   S->>CC: corpus.write
   CC->>P: the same MCP tool call
-  Note over P: write guard, then staged into _inbox/ (handoffs publish live)
+  Note over P: write guard, then published live or staged into _inbox/, as the corpus policy says (handoffs publish live, knowledge writes go to _knowledge/)
   P-->>CC: result
   CC-->>S: connector.action.reply
   S-->>MC: connector.corpus.write.reply
   MC-->>M: result
 ```
 
-The write relay forwards `aidb_write`, `aidb_update`, `create_handoff` and `aidb_propose_topic`
+The write relay forwards `aidb_write`, `aidb_update`, `create_handoff`, `aidb_propose_topic`,
+`knowledge_record` and `knowledge_name_topic`
 (`packages/mcp/src/forward/forward-write.ts`). The canonical connector runs
 the write by starting the installed MCP server as a child process
 (`packages/connector/src/corpus/publisher.ts`), and a staged document goes live later through the
