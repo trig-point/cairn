@@ -90,6 +90,11 @@ class FakeDaemonSocket implements DaemonSocket {
     this.emitter.emit("connect");
   }
 
+  /** A server that has run out of patience with a connection nothing was sent on. */
+  public hangUpIfSilent(): void {
+    if (this.writtenFrames.length === 0) this.emitter.emit("close");
+  }
+
   public emitData(chunk: string): void {
     this.emitter.emit("data", chunk);
   }
@@ -491,7 +496,7 @@ void test("a connected input waits for its optional pre-write check and keeps ge
   const denied = new Error("pane process table is unreadable");
   for (const row of [
     { name: "without hook", options: undefined, expectedWrites: [1, 1] },
-    { name: "with rejected hook", options: { beforeWrite: () => Promise.reject(denied) }, expectedWrites: [1, 0] },
+    { name: "with rejected hook", options: { beforeWrite: () => Promise.reject(denied) }, expectedWrites: [1] },
   ]) {
     const writesAtConnect: number[] = [];
     const fixture = createClient(respondToInput, { onConnect: socket => writesAtConnect.push(socket.writtenFrames.length) });
@@ -519,9 +524,23 @@ void test("a connected input waits for its optional pre-write check and keeps ge
       finished = true;
       release.resolve();
       await (refusal ?? settled);
+      // The ping's connection, and the input's only when it is still wanted.
+      assert.equal(fixture.sockets.length, generationChanges ? 1 : 2);
       assert.deepEqual(fixture.requests.map(request => request.method), generationChanges ? ["ping"] : ["ping", "pane.send_input"]);
     } finally { release.resolve(); }
   }
+});
+
+void test("a request with a check and no writeWithConnect asks admission exactly once", async () => {
+  const fixture = createClient((request, socket) => {
+    if (!respondToPing(request, socket)) respond(socket, request.id, { type: "ok" });
+  });
+  let admits = 0;
+  await fixture.client.request("node-local", "pane.send_input", { pane_id: "pane-1" }, "ok", {
+    beforeWrite: () => Promise.resolve(),
+    admission: { admit: () => { admits += 1; return { kind: "ok" }; } },
+  });
+  assert.equal(admits, 1);
 });
 
 void test(
@@ -1030,8 +1049,7 @@ void test("a socket with no descriptor sends the request once after connect and 
   await fixture.type("b", request);
   assert.deepEqual(server.lines.map(line => line.params.text), ["a", "b"]);
   assert.equal(fixture.written.length, 2);
-  // Each call checks before it opens the socket and again in the fallback.
-  assert.equal(checks, 4);
+  assert.equal(checks, 2);
   assert.deepEqual(admitted, [1, 1]);
   assert.deepEqual(fixture.missing, [true]);
 });
@@ -1096,4 +1114,33 @@ void test("a guarded Windows pipe opens after the look and writes on connect", a
   const refusal = new Error("Composer busy");
   await assert.rejects(send(() => { events.push("look"); return Promise.reject(refusal); }), refusal);
   assert.deepEqual(events, ["look"]);
+});
+
+// Last in the file: a fake socket has no descriptor, and the client reports that only once per process.
+for (const writeWithConnect of [false, true]) {
+  void test(`a check the server will not wait through on a silent connection still sends (writeWithConnect ${String(writeWithConnect)})`, async () => {
+    const fixture = createClient((request, socket) => {
+      if (!respondToPing(request, socket)) respond(socket, request.id, { type: "ok" });
+    });
+    await fixture.client.request("node-local", "pane.send_input", { pane_id: "pane-1" }, "ok", {
+      writeWithConnect,
+      beforeWrite: () => { for (const socket of fixture.sockets) socket.hangUpIfSilent(); return Promise.resolve(); },
+    });
+    assert.deepEqual(fixture.requests.map(request => request.method), ["ping", "pane.send_input"]);
+  });
+}
+
+void test("a refused check, or a deadline that ends during it, opens no connection and sends nothing", async () => {
+  let nowMs = 0;
+  const fixture = createClient((request, socket) => {
+    if (!respondToPing(request, socket)) respond(socket, request.id, { type: "ok" });
+  }, { clock: () => nowMs });
+  await fixture.client.request("node-local", "ping", {}, "pong");
+  const before = { sockets: fixture.sockets.length, requests: fixture.requests.length };
+  const send = (beforeWrite: () => Promise<void>) => fixture.client.request("node-local", "pane.send_input",
+    { pane_id: "pane-1" }, "ok", { beforeWrite, deadline: Deadline.after(1_000, () => nowMs) });
+  const refusal = new Error("pane is busy");
+  await assert.rejects(send(() => Promise.reject(refusal)), refusal);
+  await assert.rejects(send(() => { nowMs += 1_000; return Promise.resolve(); }), { kind: "deadline-exceeded" });
+  assert.deepEqual({ sockets: fixture.sockets.length, requests: fixture.requests.length }, before);
 });

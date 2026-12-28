@@ -316,6 +316,14 @@
       "arguments": "launch",
       "reason": "runCorpusRestoreCommand: a parameter reaches putCorpusInPlace"
     },
+    "packages/cli/src/gateway-move-unpack.ts#unpackGateway": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "unpackGateway: a parameter reaches unpackFile"
+    },
     "packages/cli/src/gateway-role-restart.ts#restartGatewayRoleServices": {
       "value": [
         ""
@@ -2598,7 +2606,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "bootstrapSelection: a parameter reaches validateBootstrapCorpus"
+      "reason": "bootstrapSelection: a parameter reaches createAgentCliResolver"
     },
     "scripts/bootstrap-tools.mts#provisionTools": {
       "value": [
@@ -2901,6 +2909,9 @@
     "packages/sidecar/src/credential-vault.ts#linearWebhooksVault": {
       "reason": "linearWebhooksVault starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/credential-vault.ts#readSettingsKeyPresence": {
+      "reason": "readSettingsKeyPresence starts PowerShell inside and hands callers data only"
+    },
     "packages/sidecar/src/credential-vault.ts#writeOwnerOnlyFile": {
       "reason": "writeOwnerOnlyFile starts PowerShell inside and hands callers data only"
     },
@@ -3099,6 +3110,10 @@
       "count": 1,
       "reason": "putCorpusInPlace in runCorpusRestoreCommand"
     },
+    "packages/cli/src/gateway-move-unpack.ts": {
+      "count": 3,
+      "reason": "createWindowsConfigWriteOperations in unpackFile; securePrivateDirectory in unpackFile; unpackFile in unpackGateway"
+    },
     "packages/cli/src/gateway-role-files.ts": {
       "count": 2,
       "reason": "createWindowsConfigWriteOperations in applyGatewayRoleFiles; createWindowsConfigWriteOperations in undoGatewayRoleFiles"
@@ -3260,8 +3275,8 @@
       "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runPowerShell; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver (2); createSetupCommandRunner in uncancelledRunner; runPowerShell in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runPowerShell"
     },
     "packages/cli/src/setup-command.ts": {
-      "count": 60,
-      "reason": "adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; desktopPasteFiles in runSetupInvocation (2); executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedAnswers in refuseStoppedHost; readSavedSetupAnswers in readSavedAnswers; readSetupDocument in refuseStoppedHost; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; refuseStoppedHost in executeSetupCommand; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
+      "count": 64,
+      "reason": "absentAgentsReader in confirmSetupAnswers (2); absentAgentsReader in selectAnswers; adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupCliResolver in absentAgentsReader; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; desktopPasteFiles in runSetupInvocation (2); executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedAnswers in refuseStoppedHost; readSavedSetupAnswers in readSavedAnswers; readSetupDocument in refuseStoppedHost; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; refuseStoppedHost in executeSetupCommand; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
     },
     "packages/cli/src/setup-final-check.ts": {
       "count": 14,
@@ -3752,8 +3767,8 @@
       "reason": "a PowerShell string in powerShell; command in git; command in persistPath; command in prepareCheckout; command in updateProfile; command in windowsPath (3); git in selectCheckout (2); installLauncher in prepareCheckout; persistPath in installLauncher; pruneOldReleases in prepareCheckout; selectCheckout in prepareCheckout; systemPowerShell in command (2); systemPowerShell in listProcesses; systemPowerShell in powerShell; systemPowerShell in windowsPath (3); updateProfile in persistPath; windowsPath in persistPath"
     },
     "scripts/bootstrap-tools.mts": {
-      "count": 18,
-      "reason": "a PowerShell string in windows; bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in provisionTools; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; runResolvedAgentCli in runAgent; systemPowerShell in processListing (2); systemPowerShell in refreshWindowsPath (2); systemPowerShell in windows; validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
+      "count": 21,
+      "reason": "a PowerShell string in windows; bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in agentCliResolver; createAgentCliResolver in bootstrapTools; createAgentCliResolver in provisionTools; createAgentCliResolver in readAbsent; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; runResolvedAgentCli in runAgent; systemPowerShell in processListing (2); systemPowerShell in refreshWindowsPath (2); systemPowerShell in windows; validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
     },
     "scripts/check-powershell-choke-point.mts": {
       "count": 110,

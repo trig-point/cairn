@@ -192,3 +192,20 @@ void test("a forget for an earlier launch on a reused terminal id is unknown_age
   assert.equal(resultKind(await handler.handle(forgetMessage(), OPERATOR)), "unknown_agent");
   assert.deepEqual(sentFrames, []);
 });
+
+void test("a connector's own refusal sentence reaches the page in place of the code", async () => {
+  const { actionLeg, dispatcher, handler, sentFrames } = world();
+
+  const pending = handler.handle(forgetMessage(), OPERATOR);
+  await flushTurns();
+  dispatcher.replyReceived(actionLeg, {
+    type: "connector.action.reply",
+    requestId: sentFrames[0]!.requestId,
+    action: "agent.forget",
+    outcome: "refused",
+    reason: { code: "internal", cause: "Could not check whether Muse is still running" },
+  });
+  const response = await pending;
+  assert.equal(response.type, "error", JSON.stringify(response));
+  assert.match(response.type === "error" ? response.message : "", /refused by its machine: Could not check whether Muse is still running$/u);
+});
