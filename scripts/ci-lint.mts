@@ -18,7 +18,7 @@ export function lintSelection(paths: string[] | null, packages: WorkspacePackage
   const selection = selectPackages(paths, packages);
   if (selection.mode === "full") return { full: true, files: ["."], directories: ["."] };
   const directories = packages.filter((entry) => selection.packages.includes(entry.name)).map((entry) => entry.directory);
-  if (directories.length > 0) directories.push("scripts", ".githooks", "test-support");
+  if (directories.length > 0) directories.push("scripts", "test-support");
   return { full: false, files: paths, directories };
 }
 
