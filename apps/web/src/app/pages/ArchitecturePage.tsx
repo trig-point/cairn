@@ -6,7 +6,7 @@ import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import { validateArchitectureSearch, type ArchitectureSearch } from "../../features/architecture/levels.ts";
 import { RepositoryList } from "../../features/architecture/RepositoryList.tsx";
 import { RepositoryMapView } from "../../features/architecture/RepositoryMapView.tsx";
-import { useRenamedRepository, useRepositoryList, withCairn } from "../../features/architecture/repositoryQueries.ts";
+import { useRenamedRepository, useRepositoryList } from "../../features/architecture/repositoryQueries.ts";
 import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { isAuthenticatedContext, useOptionalAuth } from "../auth.ts";
 import { Shell } from "../layout/Shell.tsx";
@@ -32,28 +32,32 @@ export function ArchitecturePage(): React.JSX.Element {
   const list = useRepositoryList({ ...access, enabled: access.enabled && !oldLink });
   const { refetch } = list;
   const readList = useCallback(() => { void refetch(); }, [refetch]);
-  const rows = withCairn(list.data);
 
   const key = search.repo === undefined ? undefined : normalizeRepositoryKey(search.repo);
-  const row = rows.find((entry) => entry.repository === key);
+  const cairn = key === CAIRN_SOURCE_REPOSITORY;
+  const row = list.data?.find((entry) => entry.repository === key);
   const missing = search.repo !== undefined && row === undefined && (list.data !== undefined || key === undefined);
   // The list holds present names only, so the host is asked before an unlisted name is called unknown.
-  const renamed = useRenamedRepository(missing ? key : undefined, access);
+  const renamed = useRenamedRepository(missing && !cairn ? key : undefined, access);
   useEffect(() => {
     if (renamed.name === undefined) return;
     void navigate({ search: { ...search, repo: renamed.name }, replace: true });
   }, [renamed.name, search, navigate]);
-  const unlisted = missing && (key === undefined || renamed.unknown);
+  // The host answers for Cairn's name even when the record lacks it, so it is not asked.
+  const unlisted = missing && (key === undefined || cairn || renamed.unknown);
   const awaited = missing && (renamed.asking || renamed.name !== undefined);
   const map = (): React.JSX.Element => {
     // Cairn's stand-in map still asks the host for Cairn's layout; the list ignores that reply.
-    if (oldLink || unlisted) return <RepositoryMapView key={CAIRN_SOURCE_REPOSITORY} repository={CAIRN_SOURCE_REPOSITORY} row={undefined} access={access} onReply={ignoreReply} search={search} onNavigate={onNavigate} />;
+    if (unlisted) return <p role="status">Repository not listed.</p>;
+    if (oldLink) return <RepositoryMapView key={CAIRN_SOURCE_REPOSITORY} repository={CAIRN_SOURCE_REPOSITORY} row={undefined} access={access} onReply={ignoreReply} search={search} onNavigate={onNavigate} />;
     // Until the list says whether it has this repository, the host is not asked for its map.
     if (missing && renamed.failed) return <p>Map unavailable.</p>;
-    if (key === undefined || (row === undefined && (!list.isFetched || awaited))) return <p>Loading the map.</p>;
+    if (key === undefined || (row === undefined && !cairn && (!list.isFetched || awaited))) return <p>Loading the map.</p>;
     return <RepositoryMapView key={key} repository={key} row={row} access={access} onReply={readList} search={search} onNavigate={onNavigate} />;
   };
   const showsList = search.repo === undefined && !oldLink;
+  // Cairn's map ships with the page, so its address is named and drawn before a list is read.
+  const shown = row?.repository ?? (cairn && !unlisted ? key : undefined);
 
   return (
     <Shell
@@ -63,8 +67,7 @@ export function ArchitecturePage(): React.JSX.Element {
         <span className="flex min-w-0 max-w-full items-center gap-3">
           <span className="font-semibold">Architecture</span>
           {phone || showsList ? null : <Link className="text-accent underline underline-offset-4" to="/architecture" search={{}}>Repositories</Link>}
-          {phone || showsList || row === undefined ? null : <span className="min-w-0 truncate font-mono text-ink-2" title={row.repository}>{row.repository}</span>}
-          {!phone && unlisted ? <span role="status">Repository not listed.</span> : null}
+          {phone || showsList || shown === undefined ? null : <span className="min-w-0 truncate font-mono text-ink-2" title={shown}>{shown}</span>}
         </span>
       }
       center={<div className="p-4">

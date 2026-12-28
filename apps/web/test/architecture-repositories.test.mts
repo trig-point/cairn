@@ -210,7 +210,7 @@ void test("an address under a repository's old name shows the map of the present
   });
 });
 
-void test("Cairn is listed and draws its bundled map when the host's list cannot be read", async () => {
+void test("a list that cannot be read shows only its line, and a map already named is still drawn", async () => {
   const reading: RepositoryMapResponse = { ...DRAWABLE, refreshing: true };
   await onHost({ rows: undefined, maps: { [OLD]: reading } }, `/architecture?repo=${encodeURIComponent(OLD)}`, async (page, asked) => {
     await stepUntil(page, node(page, "widget"));
@@ -224,11 +224,27 @@ void test("Cairn is listed and draws its bundled map when the host's list cannot
     assert.equal(asked.filter((entry) => entry === mapAsk(OLD)).length, 2);
     await page.getByRole("link", { name: "Repositories" }).click();
     await stepUntil(page, page.getByText("Repository list unavailable."));
-    assert.deepEqual(await listedNames(page), [CAIRN_SOURCE_REPOSITORY]);
-    await openMap(page, CAIRN_SOURCE_REPOSITORY);
-    await stepUntil(page, node(page, "cairn"));
-    assert.deepEqual(search(page), { repo: CAIRN_SOURCE_REPOSITORY });
+    assert.equal(await page.locator("table").count(), 0);
+    assert.equal(await page.getByRole("group", { name: "Status" }).count(), 0);
+    assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Repository maps");
   }, true);
+});
+
+void test("Cairn's address draws its bundled map when the host's list cannot be read", async () => {
+  await onHost({ rows: undefined, maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY } }, `/architecture?repo=${encodeURIComponent(CAIRN_SOURCE_REPOSITORY)}`, async (page) => {
+    await node(page, "cairn").waitFor();
+    await page.getByRole("banner").getByTitle(CAIRN_SOURCE_REPOSITORY).waitFor();
+  });
+});
+
+void test("a list still loading shows only its line", async () => {
+  await onHost({ rows: ROWS, maps: {} }, "/architecture?level=cairn", async (page) => {
+    await page.route(`**${REPOSITORY_LIST_PATH}`, () => {});
+    await page.getByRole("link", { name: "Repositories" }).click();
+    await page.getByText("Loading repositories.").waitFor();
+    assert.equal(await page.locator("table").count(), 0);
+    assert.equal(await page.getByRole("group", { name: "Status" }).count(), 0);
+  });
 });
 
 const NEVER_READ = listed("octo/fresh", { state: "unread" }, { state: "unread" }, null);
@@ -282,10 +298,23 @@ void test("a first map that turned out invalid says so though the list was older
   });
 });
 
-void test("Cairn is listed first when the host's list does not have it", async () => {
+void test("a record without Cairn lists and counts only its own rows", async () => {
   await onHost({ rows: ROWS.slice(4, 5), maps: {} }, "/architecture", async (page) => {
     await repositoryRow(page, OLD).waitFor();
-    assert.deepEqual(await listedNames(page), [CAIRN_SOURCE_REPOSITORY, OLD]);
+    assert.deepEqual(await listedNames(page), [OLD]);
+    assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Repository maps 1");
+    assert.deepEqual(await page.getByRole("group", { name: "Status" }).getByRole("button").allInnerTexts(), ["All 1", "Onboarded 1", "Onboarding 0", "Not onboarded 0"]);
+    await capture(page, "repository-list-own");
+  });
+});
+
+void test("an empty record says how a repository gets there, with no filters or table", async () => {
+  await onHost({ rows: [], maps: {} }, "/architecture", async (page) => {
+    await page.getByText("Start an agent in a repository to list it.", { exact: true }).waitFor();
+    assert.equal(await page.locator("table").count(), 0);
+    assert.equal(await page.getByRole("group", { name: "Status" }).count(), 0);
+    assert.equal(await page.getByText("Not listed:").count(), 0);
+    await capture(page, "repository-list-empty");
   });
 });
 
@@ -306,13 +335,25 @@ void test("a lookup of an unlisted name that fails says so and does not call the
   });
 });
 
-void test("an unlisted repository shows Cairn's map with one line and keeps the address", async () => {
+void test("an unlisted repository shows one line and the way back, no map, and keeps the address", async () => {
   await onHost({ rows: ROWS, maps: {} }, "/architecture?repo=octo/gone&level=cairn", async (page, asked) => {
-    await page.getByText("Repository not listed.").waitFor();
-    await settled(page);
+    await page.getByRole("main").getByText("Repository not listed.").waitFor();
     assert.deepEqual(search(page), { repo: "octo/gone", level: "cairn" });
     await askSentinel(page);
-    assert.deepEqual(asked.filter((entry) => entry !== SENTINEL).sort(), [REPOSITORY_LIST_PATH, mapAsk("octo/gone"), mapAsk(CAIRN_SOURCE_REPOSITORY)].sort());
+    assert.equal(await page.locator(".react-flow__node").count(), 0);
+    assert.deepEqual(asked.filter((entry) => entry !== SENTINEL).sort(), [REPOSITORY_LIST_PATH, mapAsk("octo/gone")].sort());
+    await capture(page, "repository-unlisted");
+    await page.getByRole("link", { name: "Repositories" }).click();
+    await repositoryRow(page, OLD).waitFor();
+  });
+});
+
+void test("Cairn's address is unlisted for a record that does not hold it", async () => {
+  // The host answers for its bundled map's name whether or not it is on record.
+  const host: Host = { rows: ROWS.slice(4, 5), maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY } };
+  await onHost(host, `/architecture?repo=${encodeURIComponent(CAIRN_SOURCE_REPOSITORY)}`, async (page) => {
+    await page.getByRole("main").getByText("Repository not listed.").waitFor();
+    assert.equal(await page.locator(".react-flow__node").count(), 0);
   });
 });
 
