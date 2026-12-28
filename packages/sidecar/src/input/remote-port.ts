@@ -77,6 +77,8 @@ export type RemoteInputPortOptions = Readonly<{
   /** The connector leg's current transit allowance, which the dispatcher takes out of every budget. */
   transitAllowanceFor?: (nodeId: string) => number | undefined;
   callDeadlineMs: number;
+  /** Hears every write before it can leave; must not throw. */
+  onWrite?: (admission: InputAdmissionValidator) => void;
   clock?: MonotonicClock;
   timer?: InputTimer;
 }>;
@@ -135,12 +137,14 @@ export class RemoteInputPort implements DaemonInputPort {
   readonly #callDeadlineMs: number;
   readonly #clock: MonotonicClock;
   readonly #timer: InputTimer;
+  readonly #onWrite: (admission: InputAdmissionValidator) => void;
 
   public constructor(options: RemoteInputPortOptions) {
     if (!Number.isInteger(options.callDeadlineMs) || options.callDeadlineMs <= 0) {
       throw new RangeError("callDeadlineMs must be a positive integer");
     }
     this.#authority = options.authority;
+    this.#onWrite = options.onWrite ?? (() => undefined);
     this.#capabilitiesFor = options.capabilitiesFor;
     this.#sessionCommandsFor = options.sessionCommandsFor ?? (() => false);
     this.#promptAttachmentsFor = options.promptAttachmentsFor ?? (() => false);
@@ -201,12 +205,12 @@ export class RemoteInputPort implements DaemonInputPort {
       composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean; delivery?: PromptDeliveryWay;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
+      requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
     }>,
   ): Promise<void> {
+    const checked = this.#submitChecked(nodeId, paneId, prompt, admission, onLateAccepted, options);
+    if (checked !== undefined) return checked;
     const idleEmpty = options?.requireIdleEmpty;
-    if (idleEmpty?.sessionCommand === true) {
-      return this.#submitSessionCommand(nodeId, paneId, prompt, admission, idleEmpty.claudeSessionId, options?.requestId);
-    }
     const requireImageSubmission = attachments !== undefined && options?.requireImageSubmission === true;
     // An older connector would drop the field and type over whatever the box holds.
     if (idleEmpty !== undefined && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
@@ -282,6 +286,24 @@ export class RemoteInputPort implements DaemonInputPort {
       : {};
   }
 
+  /** A session command and a retry each have a payload of their own; undefined for any other prompt. */
+  #submitChecked(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator, onLateAccepted: (() => void) | undefined,
+    options: Parameters<DaemonInputPort["submitPrompt"]>[6]): Promise<void> | undefined {
+    if (options?.requireFailedTurn !== undefined) {
+      return this.#submitRetry(nodeId, paneId, { paneId, text, requireFailedTurn: options.requireFailedTurn },
+        admission, onLateAccepted, options.requestId);
+    }
+    const idleEmpty = options?.requireIdleEmpty;
+    if (idleEmpty?.sessionCommand !== true) return undefined;
+    return this.#submitSessionCommand(nodeId, paneId, text, admission, idleEmpty.claudeSessionId, options?.requestId);
+  }
+
+  /** The connector refuses a retry that carries any other field. */
+  async #submitRetry(nodeId: string, paneId: string, payload: InputActionPayload<"agent.prompt">, admission: InputAdmissionValidator,
+    onLateAccepted: (() => void) | undefined, requestId: string | undefined): Promise<void> {
+    await this.#dispatch(nodeId, paneId, "agent.prompt", payload, admission, onLateAccepted, undefined, requestId);
+  }
+
   async #submitSessionCommand(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator,
     claudeSessionId: string, requestId: string | undefined): Promise<void> {
     const receipt = await this.#dispatch(nodeId, paneId, "agent.prompt", {
@@ -316,6 +338,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const deadline = Deadline.after(deadlineMs, this.#clock);
     const startedAt = this.#clock();
     let outcome: AuthorityOutcome<TAction>;
+    this.#onWrite(admission);
     try {
       outcome = await this.#waitAndDispatchReadyInput(
         nodeId,

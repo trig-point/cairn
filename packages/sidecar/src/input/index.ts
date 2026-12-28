@@ -199,7 +199,8 @@ export interface DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean;
-      delivery?: SessionPromptMessage["delivery"]; requireIdleEmpty?: IdleEmptyPrompt }>,
+      delivery?: SessionPromptMessage["delivery"]; requireIdleEmpty?: IdleEmptyPrompt;
+      requireFailedTurn?: FailedTurn }>,
   ): Promise<void>;
 }
 
@@ -332,6 +333,8 @@ class PromptStartWatch {
 
 type IdleEmptyPrompt = Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
 
+type FailedTurn = Readonly<{ sessionId: string; turnId: string }>;
+
 type SessionPromptContext = Readonly<{
   reconnectDeadline: number;
   sequence: number | undefined;
@@ -357,6 +360,8 @@ type SessionPromptContext = Readonly<{
   /** A sidecar-written notice is typed whatever the input line holds. */
   notice?: boolean | undefined;
   onLineOccupied?: (() => void) | undefined;
+  /** A retry's check: the machine types only if this failed turn is still the last one. */
+  failedTurn?: FailedTurn | undefined;
 }>;
 
 type OccurrencePromptContext = Readonly<{
@@ -1117,7 +1122,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     onPromptNotTyped?: (composerBusy: boolean) => void,
-    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "onLineOccupied" | "senderLine" | "submissionProof"> & { observeWireSend?: boolean } = {},
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "onLineOccupied" | "senderLine" | "submissionProof" | "failedTurn"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;
     const refusal = sessionDeliveryRefusal(message, deliveryText);
@@ -2254,7 +2259,7 @@ export class SessionInputHandler {
     admission: InputAdmission,
     admissionValidator: InputAdmissionValidator,
     baselineCount: number | undefined,
-    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, onLineOccupied, senderLine, submissionProof }: SessionPromptContext,
+    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, onLineOccupied, senderLine, submissionProof, failedTurn }: SessionPromptContext,
     occurrenceId: string | undefined,
     baselineNote?: string,
   ): Promise<ServerMessage> {
@@ -2295,6 +2300,7 @@ export class SessionInputHandler {
         ...baseOptions,
         ...(message.delivery === undefined ? {} : { delivery: message.delivery }),
         ...(askImages ? { requireImageSubmission: true } : {}),
+        ...(failedTurn === undefined ? {} : { requireFailedTurn: failedTurn }),
       };
       try {
         onPromptWriteIssued?.();

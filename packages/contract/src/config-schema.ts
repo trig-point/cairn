@@ -495,6 +495,8 @@ export const configSchemaForHome = (home?: string) => zod
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
         // Notices about ready tickets with nobody on them: only in the host's log until set to "send". Read at start.
         readyTicketNotices: zod.enum(["log", "send"]).optional(),
+        // An agent stopped on an API error is prompted to go on. Off unless true. Read at start.
+        continueAfterApiError: zod.boolean().optional(),
         // Omitted on machines without a web build; HTTP then names the missing configuration.
         webBuildDirectory: zod.string().min(1).optional(),
         // Absent on a sidecar that is not behind Cloudflare Access, which verifies no assertion and

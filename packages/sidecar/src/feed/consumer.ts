@@ -1157,6 +1157,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
+  /** A close of this agent is waiting for its pane to leave. */
+  public closePending(nodeId: string, occurrenceId: string): boolean {
+    return [...this.machines.get(nodeId)?.pendingKills.values() ?? []].some(({ target }) => target.occurrenceId === occurrenceId);
+  }
+
   public getFeedStatuses(): readonly AttributedAgentFeedStatusMessage[] {
     return Array.from(this.machines.values(), (machine) => this.statusMessage(machine));
   }
