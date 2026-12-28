@@ -9,6 +9,7 @@ import { SHARDED_MARKER } from "./ci-test-shard.mts";
 import { emptyShardPackages, NOT_MEASURED_SUFFIX } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
+import { isMainCiRun } from "./main-ci-runs.mts";
 
 export const COVERAGE_STEP = "Check coverage reports";
 const TEST_STEP = "Test and typecheck selected packages";
@@ -103,10 +104,10 @@ async function readAddedTime(environment: NodeJS.ProcessEnv): Promise<string> {
   const current = (await readPages<Job>(`${actions}/runs/${environment.GITHUB_RUN_ID}/attempts/${environment.GITHUB_RUN_ATTEMPT}/jobs`, "jobs")).find((job) => job.name === environment.GITHUB_JOB);
   if (!current) return `Coverage added time unknown: job ${environment.GITHUB_JOB} is missing from this run`;
   const listed = await ghApiJson<{ workflow_runs?: Omit<ReferenceRun, "jobs">[] }>(`${actions}/workflows/ci.yml/runs`,
-    ["-f", "branch=main", "-f", "event=push", "-f", "status=success", "-f", `created=${since}..${cutover}`, "-f", `per_page=${REFERENCE_RUN_LIMIT}`]);
+    ["-f", "branch=main", "-f", "status=success", "-f", `created=${since}..${cutover}`, "-f", `per_page=${REFERENCE_RUN_LIMIT}`]);
   if (!Array.isArray(listed.workflow_runs)) throw new Error("the workflow runs response has no workflow_runs");
   const runs: ReferenceRun[] = [];
-  for (const run of listed.workflow_runs) {
+  for (const run of listed.workflow_runs.filter(isMainCiRun)) {
     runs.push({ ...run, jobs: [...await readPages<Job>(`${actions}/runs/${run.id}/jobs`, "jobs")] });
     if (referenceTimes(current, runs).length === REFERENCE_COUNT) break;
   }

@@ -91,7 +91,39 @@ export function nightlyLegCheckApplies(event: string | undefined, changed: reado
   return event !== "pull_request" || changed.includes(nightlyPath);
 }
 
-type WorkflowJob = { needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean }; strategy?: { matrix?: Record<string, unknown> } };
+/** The two forms of ci.yml: main's CI starts by push, or by workflow_dispatch. Each names "not a pull request" its own way. */
+export const MAIN_CI_FORMS = {
+  push: { triggers: { push: { branches: ["main"] } }, mainCondition: "github.event_name == 'push'" },
+  workflow_dispatch: { triggers: { workflow_dispatch: null }, mainCondition: "github.event_name != 'pull_request'" },
+} as const;
+export type MainCiEvent = keyof typeof MAIN_CI_FORMS;
+export const draftCondition = (event: MainCiEvent): string => `${MAIN_CI_FORMS[event].mainCondition} || github.event.pull_request.draft == false`;
+// A dispatch on another branch reports under another name, so it cannot stand in for a pull request's required check.
+export const dispatchJobName = (job: string): string =>
+  `\${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && '${job}-off-main' || '${job}' }}`;
+const RESULT_JOBS = ["ci-result", "platform-result"];
+
+function mainCiForm(on: Record<string, unknown>): MainCiEvent {
+  for (const event of Object.keys(MAIN_CI_FORMS) as MainCiEvent[]) {
+    const others = Object.fromEntries(Object.entries(on).filter(([trigger]) => trigger !== "pull_request"));
+    if (isDeepStrictEqual(others, MAIN_CI_FORMS[event].triggers)) return event;
+  }
+  throw new Error("CI must start on main by push or by workflow_dispatch, and by nothing else beside pull_request");
+}
+
+function checkMainCiForm(event: MainCiEvent, jobs: Record<string, WorkflowJob>): void {
+  const otherEvent: MainCiEvent = event === "push" ? "workflow_dispatch" : "push";
+  const other = MAIN_CI_FORMS[otherEvent].mainCondition;
+  for (const [name, job] of Object.entries(jobs)) {
+    if ([job, ...(job.steps ?? [])].some((part) => part.if?.includes(other))) throw new Error(`${name} mixes the push and dispatch forms of CI`);
+  }
+  for (const name of RESULT_JOBS) {
+    const expected = event === "push" ? undefined : dispatchJobName(name);
+    if (jobs[name]?.name !== expected) throw new Error(`${name} must ${expected === undefined ? "have no name" : `be named ${expected}`}`);
+  }
+}
+
+type WorkflowJob = { name?: string; steps?: { if?: string }[]; needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean }; strategy?: { matrix?: Record<string, unknown> } };
 
 const windowsGroup = "ci-windows-${{ github.event.pull_request.number || github.sha }}";
 
@@ -132,13 +164,15 @@ function checkCoverageJob(job: WorkflowJob | undefined, targets: TimingTargets):
 
 export function checkCiLayout(source: string, guardrailsSource?: string, targetsSource = readFileSync(targetsPath, "utf8")): void {
   checkTestTimeouts(source, targetsSource);
-  const workflow = parse(source) as { jobs: Record<string, WorkflowJob>; concurrency: { group: unknown; "cancel-in-progress": unknown }; on: { pull_request: Record<string, unknown> } };
+  const workflow = parse(source) as { jobs: Record<string, WorkflowJob>; concurrency: { group: unknown; "cancel-in-progress": unknown }; on: { pull_request: Record<string, unknown> } & Record<string, unknown> };
   const expected = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "storybook", "checks", "windows", "macos", "ci-result", "platform-result"];
   if (Object.hasOwn(workflow.jobs, "coverage")) expected.push("coverage");
   if (JSON.stringify(Object.keys(workflow.jobs).sort()) !== JSON.stringify(expected.sort())) throw new Error("Unexpected CI jobs");
   checkCoverageJob(workflow.jobs.coverage, JSON.parse(targetsSource) as TimingTargets);
   if (Object.values(workflow.jobs).some(({ needs }) => needs === "coverage" || (Array.isArray(needs) && needs.includes("coverage")))) throw new Error("CI jobs must not depend on coverage");
-  const draftSkipping = "${{ always() && (github.event_name == 'push' || github.event.pull_request.draft == false) }}";
+  const form = mainCiForm(workflow.on);
+  checkMainCiForm(form, workflow.jobs);
+  const draftSkipping = `\${{ always() && (${draftCondition(form)}) }}`;
   // ci-result also accepts the CAI-4120 condition, which runs on drafts so a skipped required check cannot pass.
   for (const [job, needs, conditions] of [["ci-result", ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"], [draftSkipping, "${{ always() }}"]], ["platform-result", ["route", "windows", "macos"], [draftSkipping]]] as const) {
     if (JSON.stringify(workflow.jobs[job]?.needs) !== JSON.stringify(needs)) throw new Error(`${job} must need exactly its result jobs`);

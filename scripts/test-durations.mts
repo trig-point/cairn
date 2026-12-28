@@ -9,6 +9,7 @@ import { NIGHTLY_LEG_LIMIT_MINUTES, NIGHTLY_LEG_TARGET_MINUTES } from "./guardra
 import { readTestTimeout } from "./run-package-tests.mts";
 import { isMainModule } from "./main-module.mts";
 import { REST_PARTS } from "./ci-test-selection.mts";
+import { isMainCiRun } from "./main-ci-runs.mts";
 
 type JobLog = { job_id: number; endpoint: string; text: string };
 export type DurationInput = { captured_at: string; repository: string; runs: (RunEvidence & { logs: JobLog[] })[] };
@@ -103,7 +104,7 @@ export function buildDurations(input: DurationInput) {
   const jobGroups = new Map<string, JobSample[]>();
   const coverage: Coverage[] = [];
   for (const evidence of input.runs.slice(0, 7)) {
-    if (evidence.run.event !== "push" || evidence.run.head_branch !== "main" || evidence.run.status !== "completed") throw new Error("Duration source is not a completed main push run");
+    if (!isMainCiRun(evidence.run) || evidence.run.status !== "completed") throw new Error("Duration source is not a completed main run");
     const jobs = latestJobs(evidence);
     if (!Array.isArray(evidence.logs)) throw new Error("Missing job logs");
     for (const job of jobs) collectJob(evidence, job, fileGroups, jobGroups, coverage);
@@ -124,7 +125,7 @@ export function buildDurations(input: DurationInput) {
     interpretation: "Each run contributes one stage sum per job. Setup includes job initialization, checkout, pnpm and runtime setup. Combined test/typecheck steps are unavailable for typecheck alone.", jobs } };
 }
 export async function collectDurations(repository: string, listRuns: typeof recentRuns = recentRuns): Promise<DurationInput> {
-  const runs = await listRuns(repository, "ci.yml", ["event=push", "branch=main", "status=completed"], 7);
+  const runs = (await listRuns(repository, "ci.yml", ["branch=main", "status=completed"], 100)).filter(isMainCiRun).slice(0, 7);
   const evidence: DurationInput["runs"] = [];
   for (const run of runs) {
     const source = await runEvidence(repository, run);

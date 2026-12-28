@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
+import { changedPaths, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
 
 const packages: WorkspacePackage[] = [
   { name: "@cairn/contract", directory: "packages/contract", dependencies: [] },
@@ -129,4 +129,8 @@ void test("a change in the Chat View package alone starts the web tests", () => 
   const selection = selectPackages(paths, readPackages(process.cwd()));
   assert.ok(selection.packages.includes("@cairn/web"));
   assert.equal(selectionOutputs(paths, selection).web_tests, "true");
+});
+void test("a dispatched run on main selects every package", () => {
+  const paths = changedPaths("missing-checkout", "workflow_dispatch");
+  assert.deepEqual(selectPackages(paths, packages), { mode: "full", packages: all, reason: "" });
 });
