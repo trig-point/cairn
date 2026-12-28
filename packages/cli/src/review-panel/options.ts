@@ -10,6 +10,7 @@ export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path
        cairn review-panel --mode approach --help
        cairn review-panel activate
        cairn review-panel store <run-id>
+       cairn review-panel record <run-id> --file <path> [--machine <id>]
        cairn review-panel calibrate --help
        cairn review-panel ship --help
 
@@ -53,6 +54,18 @@ enough reviewers answered, not that they approved. Each reviewer's verdict is in
 A seat that isn't set up on this machine is marked notSetUp and isn't counted.
 Where --panel auto needs no panel, panelStatus is not-needed: no reviewer read the change.
 The prompt must ask each seat to end with one line, VERDICT: SHIP or VERDICT: HOLD; an answer without exactly one such line does not count.
+
+After the run, record what you decided about its findings:
+  cairn review-panel record <run-id> --file decisions.json
+The file is the whole list, and an empty one also has to be recorded:
+  {"findings": [
+     {"assessment": "accepted", "summary": "...", "severity": "high", "locations": ["src/a.ts:12"],
+      "foundBy": "sonnet", "corroboratedBy": ["codex"], "critical": false, "touches": []},
+     {"assessment": "false_positive", "summary": "...", "severity": "low", "foundBy": "codex", "reason": "..."}],
+   "declinedHolds": [{"reviewer": "codex", "reason": "..."}], "pr": 12}
+assessment is accepted, false_positive or hallucination. foundBy is a reviewer, or me for your own finding. touches: security, keys, money, concurrency, data-migration.
+Record again to correct: what the file leaves out is gone, except pr. --machine names another computer that ran it.
+The answer gives the commit's count and what is still open.
 
 Reviewers that need a key or a gateway:
 For API seats on macOS and Linux, launch through the installed credential owner:

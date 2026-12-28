@@ -23,7 +23,7 @@ const readTools = [
   "review_run_read",
   "review_risk_read",
 ] as const;
-const writeTools = ["review_record", "review_disposition_record", "approach_record", "review_run_record", "review_risk_wrong", "review_no_panel_record"] as const;
+const writeTools = ["review_record", "review_disposition_record", "approach_record", "review_run_record", "review_findings_record", "review_risk_wrong", "review_no_panel_record"] as const;
 const judgeReads = ["judge.runs", "judge.routing-counts"] as const;
 const judgeTransitions = ["judge.fail", "judge.skip", "judge.complete"] as const;
 

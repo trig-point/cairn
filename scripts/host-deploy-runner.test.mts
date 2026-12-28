@@ -2,13 +2,14 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/host-install-record.ts";
 import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
+import { HERDR_WENT_BACK } from "../packages/cli/src/host-state.ts";
 import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
 import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts";
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
@@ -17,7 +18,7 @@ import { FIRST_ANSWER_CEILING_MS } from "./bootstrap-checkout.mts";
 import { decide } from "./host-deploy-go.mts";
 import * as runner from "./host-deploy-runner.mts";
 import {
-  agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, selfRollbackProblem, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
+  agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
   EXIT_CODES, freshReleaseFolder, herdrFromLauncher, installRecordFile, placeRelease, releaseInUse, releasesFolder, rollbackRelease, trackPlan, hostProblems, MANAGED_HERDR_DIRECTORY, parseAgents, parseGo, PRODUCT_TASK_PREFIXES,
   readLiveJudgeRound, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, waitForLiveJudge, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
 } from "./host-deploy-runner.mts";
@@ -34,7 +35,7 @@ const goFields = () => ({
   runnerSha256: "d".repeat(64), track: "herdr",
 });
 const encode = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
-const canaryHelp = "  cairn tracked-work restore <backup folder> --if-unchanged\n  cairn lane canary --kind claude|codex --json [--deadline-at <unix-ms>]\n";
+const canaryHelp = "  cairn lane canary --kind claude|codex --json [--deadline-at <unix-ms>]\n";
 const scratch = (context: { after: (done: () => void) => void }): string => {
   const root = mkdtempSync(join(tmpdir(), "deploy-runner-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
@@ -42,7 +43,7 @@ const scratch = (context: { after: (done: () => void) => void }): string => {
 };
 
 void test("the runner's task name is outside every prefix the product owns", () => {
-  assert.equal(PRODUCT_TASK_PREFIXES.some((prefix) => TASK_NAME.toLowerCase().startsWith(prefix)), false);
+  for (const name of [TASK_NAME, runner.RESUME_TASK_NAME]) assert.equal(PRODUCT_TASK_PREFIXES.some((prefix) => name.toLowerCase().startsWith(prefix)), false);
 });
 
 void test("a well-formed go file parses, and every malformed shape refuses", async (context) => {
@@ -241,7 +242,7 @@ void test("a same-release retry after a rollback refuses with the reference that
 });
 
 function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", options: {
-  legacy?: boolean; refusal?: "target" | "rollback"; checkOutput?: { usage: string; result: Pick<ChildResult, "code" | "stdout"> };
+  refused?: true; checkOutput?: { usage: string; result: Pick<ChildResult, "code" | "stdout"> };
 } = {}) {
   const { paths, steps, neighbour } = harness(context, { ...goAt(mode), track: "cairn" });
   const releases = join(paths.root, "releases"), existing = join(releases, `cairn-${target}`);
@@ -250,7 +251,7 @@ function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", 
   mkdirSync(paths.owned);
   writeFileSync(join(neighbour, ".nvmrc"), process.version.slice(1));
   const checkUsage = options.checkOutput?.usage ?? "  cairn install --role host [--check]";
-  const help = "usage:\n  cairn install --role host [--restart-herdr]\n  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n" + canaryHelp;
+  const help = "usage:\n  cairn install --role host [--restart-herdr]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
   const checks: string[] = [];
   const calls: string[] = [];
   const refusalLine = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed: live Task/Settings/Priority)";
@@ -265,12 +266,11 @@ function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", 
       return Promise.resolve({ code: 0, stdout: "", timedOut: false });
     }
     if (args[1] === "--version") return Promise.resolve({ code: 0, stdout: `cairn ${target}\n`, timedOut: false });
-    const release = child?.cwd === neighbour ? "rollback" : "target";
-    if (args[1] === "--help") return Promise.resolve({ code: 0, stdout: options.legacy === true && release === "rollback" ? help : `${help}${checkUsage}\n`, timedOut: false });
+    if (args[1] === "--help") return Promise.resolve({ code: 0, stdout: `${help}${checkUsage}\n`, timedOut: false });
     assert.deepEqual(args.slice(1), ["install", "--role", "host", "--herdr", "herdr", "--overwrite", "--check"]);
     assert.equal(child?.env?.XDG_CONFIG_HOME, win32.join(paths.profile, ".config"));
-    checks.push(release);
-    return Promise.resolve(options.refusal === release ? { code: 1, stdout: "", stderr: refusalLine, timedOut: false }
+    checks.push(child?.cwd === neighbour ? "rollback" : "target");
+    return Promise.resolve(options.refused === true ? { code: 1, stdout: "", stderr: refusalLine, timedOut: false }
       : { ...(options.checkOutput?.result ?? { code: 0, stdout: "Host install check passed\n" }), timedOut: false });
   };
   const recordPath = join(paths.root, "state", "cairn", "install-record.json");
@@ -286,7 +286,7 @@ void test("the deploy runner accepts the CLI's host check help and success outpu
   });
   const exit = await runGo(paths, steps);
   assert.equal(exit, 0, receiptsIn(paths.receipts.dry)[0]?.reason);
-  assert.deepEqual(checks, ["target", "rollback"]);
+  assert.deepEqual(checks, ["target"]);
 });
 
 void test("a dry run over an existing unreferenced release folder leaves it byte for byte, and removes only its own scratch", async (context) => {
@@ -298,36 +298,15 @@ void test("a dry run over an existing unreferenced release folder leaves it byte
   assert.deepEqual(readdirSync(releases), [`cairn-${target}`], "the dry run's scratch is gone");
 });
 
-void test("deploy checks both releases and reports the Herdr refusal before any task stops", async (context) => {
+void test("deploy checks the target and reports the Herdr refusal before any task stops", async (context) => {
   for (const mode of ["dry", "run"] as const) {
-    const { paths, steps, checks, calls, refusalLine } = stagedRun(context, mode, { refusal: "target" });
+    const { paths, steps, checks, calls, refusalLine } = stagedRun(context, mode, { refused: true });
     assert.equal(await runGo(paths, steps), 2, mode);
-    const [receipt] = receiptsIn(paths.receipts[mode]);
-    assert.deepEqual(checks, ["target", "rollback"], receipt?.reason ?? mode);
-    assert.deepEqual(calls, [], mode);
-    assert.equal(receipt?.outcome, "REFUSED", mode);
-    assert.ok(receipt?.reason?.includes(refusalLine), receipt?.reason);
-  }
-});
-
-void test("a rollback replace plan before the crossing is recorded and lets deploy proceed", async (context) => {
-  const { paths, steps, checks, calls, refusalLine } = stagedRun(context, "run", { refusal: "rollback" });
-  assert.equal(await runGo(paths, steps), 0);
-  assert.deepEqual(checks, ["target", "rollback"]);
-  assert.deepEqual(calls, ["stop-tasks"]);
-  assert.deepEqual(receiptOf(paths).installChecks?.rollback, { plan: "replace", cause: "definition-changed", line: refusalLine });
-});
-
-void test("a legacy rollback is recorded as unchecked and refuses the unattended run", async (context) => {
-  for (const mode of ["run", "dry"] as const) {
-    const { paths, steps, checks, calls } = stagedRun(context, mode, { legacy: true });
-    assert.equal(await runGo(paths, steps), mode === "run" ? 2 : 0, mode);
     const [receipt] = receiptsIn(paths.receipts[mode]);
     assert.deepEqual(checks, ["target"], receipt?.reason ?? mode);
     assert.deepEqual(calls, [], mode);
-    assert.equal(receipt?.outcome, mode === "run" ? "REFUSED" : "DRY", mode);
-    assert.match(JSON.stringify(receipt), /rollback installer does not take --check/u);
-    assert.match(JSON.stringify(receipt), /"rollback":"unchecked"/u);
+    assert.equal(receipt?.outcome, "REFUSED", mode);
+    assert.ok(receipt?.reason?.includes(refusalLine), receipt?.reason);
   }
 });
 
@@ -441,9 +420,9 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
   const neighbour = join(root, "stage", "cairn-rollback-release");
   mkdirSync(neighbour, { recursive: true });
   const steps: Steps = {
-    preflight: (run) => Promise.resolve({ managedHerdr: "herdr", configPath: "", rollbackDir: neighbour, archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve([]),
+    preflight: (run) => Promise.resolve({ managedHerdr: "herdr", configPath: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve([]),
       readHerdr: () => Promise.resolve(run.go.track === "herdr" ? resumeSnapshot(false) : herdrSnapshot()), pauseForResume: () => Promise.resolve() }),
-    unpack: (run) => { mkdirSync(releaseDir, { recursive: true }); run.receipt.selfRollback = "available"; return Promise.resolve({ releaseDir, bin: "bin.js" }); },
+    unpack: () => { mkdirSync(releaseDir, { recursive: true }); return Promise.resolve({ releaseDir, bin: "bin.js" }); },
     saveStores: () => Promise.resolve({ folder: join(root, "private", "stores") }),
     deploy: () => Promise.resolve(),
     canary: () => Promise.resolve(),
@@ -602,22 +581,22 @@ void test("an undispatched not-connected refusal leaves the canary uncertain", (
 type CanaryCase = { stage: string; code?: string; outcome: string; dispatch?: string; closed?: boolean; timedOut?: boolean;
   leaked?: boolean; cleanupUnreadable?: boolean; retry?: boolean; exhaust?: boolean; rollback?: "failed" | "unavailable" | "succeeded" };
 
-void test("the runner canary orders the checks and only confirmed internal failures attempt rollback", async (context) => {
+void test("the runner canary orders the checks, and every failure but an outside fault goes back", async (context) => {
   const cases: CanaryCase[] = [
     { stage: "agent.start", code: "claude-signed-out", outcome: "EXTERNAL-OUTAGE" },
-    { stage: "relay", code: "relay-unconfirmed", outcome: "ROLLBACK-UNSAFE" },
-    { stage: "agent.start", code: "unlisted", outcome: "ROLLBACK-UNSAFE" },
-    { stage: "agent.start", code: "internal", outcome: "ROLLBACK-UNSAFE", dispatch: "dispatch unconfirmed" },
-    { stage: "agent.start", code: "internal", outcome: "ROLLBACK-UNSAFE", closed: false },
-    { stage: "relay", outcome: "ROLLBACK-UNSAFE", timedOut: true },
-    { stage: "complete", outcome: "ROLLBACK-UNSAFE", leaked: true },
-    { stage: "complete", outcome: "ROLLBACK-UNSAFE", cleanupUnreadable: true },
+    { stage: "relay", code: "relay-unconfirmed", outcome: "ROLLED-BACK" },
+    { stage: "agent.start", code: "unlisted", outcome: "ROLLED-BACK" },
+    { stage: "agent.start", code: "agent-name-taken", outcome: "ROLLED-BACK" },
+    { stage: "agent.start", code: "internal", outcome: "ROLLED-BACK", dispatch: "dispatch unconfirmed" },
+    { stage: "agent.start", code: "internal", outcome: "ROLLED-BACK", closed: false },
+    { stage: "relay", outcome: "ROLLED-BACK", timedOut: true },
+    { stage: "complete", outcome: "ROLLED-BACK", leaked: true },
+    { stage: "complete", outcome: "ROLLED-BACK", cleanupUnreadable: true },
     { stage: "complete", outcome: "DONE", retry: true },
-    { stage: "relay", code: "machine-not-connected", outcome: "ROLLBACK-UNSAFE", exhaust: true },
+    { stage: "relay", code: "machine-not-connected", outcome: "ROLLED-BACK", exhaust: true },
   ];
   const rollbackCases = [
     { stage: "agent.start", code: "internal", rollback: "failed", outcome: "FAILED", watchdog: "keep", calls: 1 },
-    { stage: "agent.start", code: "internal", rollback: "unavailable", outcome: "FAILED", watchdog: "keep", calls: 0 },
     { stage: "agent.start", code: "internal", rollback: "succeeded", outcome: "ROLLED-BACK", watchdog: "restore", calls: 1 },
   ] as const;
   const rollbackResults = [];
@@ -664,30 +643,22 @@ void test("the runner canary orders the checks and only confirmed internal failu
       }) });
     } });
     const { rollback } = fixture;
-    if (rollback === "unavailable") {
-      const unpackTarget = steps.unpack;
-      steps.unpack = async (...args) => {
-        const staged = await unpackTarget(...args);
-        args[0].receipt.selfRollback = "unavailable: fixture";
-        return staged;
-      };
-    }
     steps.rollBack = (run) => {
       rollbacks += 1;
       if (rollback !== "failed") return Promise.resolve();
-      run.step("rollback-install");
-      return Promise.reject(new Error("rollback installer failed"));
+      run.step("rollback-start");
+      return Promise.reject(new Error("tasks not Running"));
     };
     const exit = await runGo(paths, steps);
     const receipt = receiptOf(paths);
     if (rollback === undefined) {
       assert.equal(exit, fixture.outcome === "DONE" ? 0 : 1, fixture.outcome);
       assert.equal(receipt.outcome, fixture.outcome);
-      assert.equal(rollbacks, 0);
+      assert.equal(rollbacks, fixture.outcome === "ROLLED-BACK" ? 1 : 0);
     } else {
       rollbackResults.push({ rollback, outcome: receipt.outcome, watchdog: decide("run", "receipt", "confirmed", receipt.outcome, 0).watchdog,
         exit, calls: rollbacks });
-      if (rollback === "failed") assert.partialDeepStrictEqual(receipt, { rollbackFailure: { step: "rollback-install" } });
+      if (rollback === "failed") assert.partialDeepStrictEqual(receipt, { rollbackFailure: { step: "rollback-start" } });
     }
     assert.equal(cleanups, 1);
     assert.equal(requests.size, fixture.retry ? 3 : 1);
@@ -699,13 +670,10 @@ void test("the runner canary orders the checks and only confirmed internal failu
   assert.deepEqual(rollbackResults, rollbackCases.map(({ rollback, outcome, watchdog, calls }) => ({ rollback, outcome, watchdog, exit: 1, calls })));
 });
 
-void test("the target help requires both the canary and the guarded restore", () => {
-  const withBackup = "  cairn tracked-work backup <folder>\n  cairn tracked-work restore <folder>\n";
-  for (const missing of ["canary", "--if-unchanged"]) {
-    const stdout = withBackup + canaryHelp.split("\n").filter(line => !line.includes(missing)).join("\n");
-    assert.ok(runner.storeCommandProblem({ code: 0, stdout }), missing);
-  }
-  assert.equal(runner.storeCommandProblem({ code: 0, stdout: withBackup + canaryHelp }), undefined);
+void test("the target help requires the canary and both host state commands", () => {
+  const lines = ["  cairn host-state save <folder>", "  cairn host-state restore <folder>", canaryHelp];
+  for (const missing of lines) assert.ok(runner.storeCommandProblem({ code: 0, stdout: lines.filter((line) => line !== missing).join("\n") }), missing);
+  assert.equal(runner.storeCommandProblem({ code: 0, stdout: lines.join("\n") }), undefined);
 });
 
 void test("a dry run removes the release it unpacked and nothing else, so the same staging can run next", async (context) => {
@@ -757,10 +725,10 @@ void test("a run whose time runs out while it reads the host refuses with every 
 });
 
 void test("the unpacked release is removed on a refusal before the crossing and kept after it", async (context) => {
-  const busy = { managedHerdr: "herdr", configPath: "", rollbackDir: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve(["agent darkroom on w01:p1 is working"]) };
+  const busy = { managedHerdr: "herdr", configPath: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve(["agent darkroom on w01:p1 is working"]) };
   const cases: [string, Partial<Steps>, number, boolean][] = [
     ["an agent starts working after the unpack", { preflight: () => Promise.resolve(busy) }, 2, false],
-    ["the store backup fails and the tasks come back", { saveStores: () => Promise.reject(new Refused("tracked-work backup exited 1")) }, 2, false],
+    ["the store backup fails and the tasks come back", { saveStores: () => Promise.reject(new Refused("host-state save exited 1")) }, 2, false],
     ["the install fails after the crossing", { deploy: () => Promise.reject(new Error("install exited 1")) }, 1, true],
     ["the deploy finishes", {}, 0, true],
   ];
@@ -855,7 +823,8 @@ void test("only the herdr track passes restart consent and gates on the agents",
 /** Stands in for the Windows reads and children of a run, and records what it was asked to run in order. */
 type FakeOptions = {
   releaseUsers?: number | Error; served?: string; unhealthy?: string; notStopped?: string; notStarted?: string; startFails?: Error;
-  child?: (args: string[]) => ChildResult | undefined; check?: ChildResult; left?: () => number;
+  child?: (args: string[]) => ChildResult | undefined; herdrWentBack?: true; left?: () => number;
+  updateState?: string; tasks?: Record<string, string>;
 };
 function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, options: FakeOptions = {}) {
   const scripts: { script: string; env: Record<string, string> }[] = [];
@@ -863,16 +832,17 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
   const events: string[] = [];
   const disabled = new Set<string>();
   const refusedByInstall: string[] = [];
-  let installed = rollback;
+  let installed = rollback, clock = 0;
   const io: DeployIo = {
     powershell: (script, env) => {
       scripts.push({ script, env });
       if (env.CAIRN_RUNNER_STOP !== undefined) {
         events.push(`stop ${env.CAIRN_RUNNER_STOP}`);
         if (script.includes("Disable-ScheduledTask")) for (const name of env.CAIRN_RUNNER_STOP.split(",")) disabled.add(name);
-        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_STOP.split(",").map((name) => [name, name === options.notStopped ? "Running" : "Ready"])) });
+        return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_STOP.split(",").map((name) => [name, name === options.notStopped ? "Running" : options.tasks?.[name] === "Disabled" ? "Disabled" : "Ready"])) });
       }
       if (script.includes("CAIRN_RUNNER_RELEASE")) return options.releaseUsers instanceof Error ? Promise.reject(options.releaseUsers) : Promise.resolve({ count: options.releaseUsers ?? 0 });
+      if (script.includes("update=")) return Promise.resolve({ update: options.updateState ?? "Ready", tasks: options.tasks ?? {} });
       if (script.includes("CAIRN_RUNNER_START")) {
         events.push(`start ${env.CAIRN_RUNNER_START!}`);
         for (const name of env.CAIRN_RUNNER_START!.split(",")) disabled.delete(name);
@@ -881,13 +851,18 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       }
       return Promise.reject(new Error(`unexpected script ${script.slice(0, 40)}`));
     },
-    runChild: (_file, args) => {
+    runChild: (_file, given) => {
+      const quiet = given[0] === "--disable-warning=ExperimentalWarning", args = quiet ? given.slice(1) : given;
       children.push(args);
-      if (args.includes("--check")) return Promise.resolve(options.check ?? { code: 0, stdout: "Host install check passed\n", timedOut: false });
+      if (args.includes("--check")) return Promise.resolve({ code: 0, stdout: "Host install check passed\n", timedOut: false });
       events.push(args.slice(1, 3).join(" "));
       const scripted = options.child?.(args);
-      if (scripted !== undefined) return Promise.resolve(scripted);
-      if (args[1] === "tracked-work") return Promise.resolve({ code: 0, stdout: `Backed up tracked-work: version 5, sha256 ${"1".repeat(64)}\n`, timedOut: false, stderr: "" });
+      if (scripted !== undefined) return Promise.resolve(quiet || scripted.stderr === undefined ? scripted : { ...scripted, stderr: `(node:1) ExperimentalWarning: SQLite\n${scripted.stderr}` });
+      if (args[1] === "host-state") {
+        if (args[2] === "restore") installed = rollback;
+        else mkdirSync(args[3]!, { recursive: true });
+        return Promise.resolve({ code: 0, stdout: options.herdrWentBack === true ? `Put back: config.\n${runner.HERDR_WENT_BACK}\n` : "Saved 41 files, 58.2 MB.\n", timedOut: false, stderr: "" });
+      }
       const foreign = goFields().expectedTasks.filter((name) => !installOwns(name, !disabled.has(name)));
       if (args[1] === "install" && foreign.length > 0) {
         refusedByInstall.push(...foreign);
@@ -897,6 +872,8 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       return Promise.resolve({ code: install.code, stdout: "", timedOut: false, stderr: install.stderr ?? "" });
     },
     loopbackRead: () => Promise.resolve({ served: options.served ?? installed, health: installed === options.unhealthy ? "unhealthy" : "ok" }),
+    pause: (ms) => { clock += ms; return Promise.resolve(); },
+    now: () => clock,
   };
   return { io, scripts, children, events, refusedByInstall, started: () => scripts.find((entry) => entry.script.includes("CAIRN_RUNNER_START")) };
 }
@@ -921,9 +898,9 @@ const trackGo = (track: "cairn" | "herdr") => ({ ...goAt("run"), track, allow: t
 const stepsIn = (folder: string): string[] => readdirSync(folder).filter((name) => name.endsWith(".steps.jsonl"))
   .flatMap((name) => readFileSync(join(folder, name), "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { step: string }).step));
 type Receipt = { hostBeforeInstall?: unknown; hostAfterRefusal?: unknown; outcome: string; reason?: string; track?: string; storeBackup?: { path: string };
-  installChecks?: { rollback: unknown }; installRefusal?: unknown; refusedRelease?: { removed: boolean; reason?: string };
+  installRefusal?: unknown; refusedRelease?: { removed: boolean; reason?: string };
   herdrBefore?: unknown; herdrAfter?: unknown; herdrChanges?: string[]; herdrResumeIssues?: unknown; herdrResumeProblems?: unknown;
-  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string }; geminiPageOff?: unknown };
+  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; restored?: string[]; tasks?: Record<string, string>; served?: unknown; olderSetsLeft?: string[]; earlier?: { outcome: string }; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string }; geminiPageOff?: unknown; reviewCutOff?: string };
 const receiptOf = (paths: Paths): Receipt => receiptsIn(paths.receipts.run)[0] as Receipt;
 const coded = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.";
 
@@ -1026,42 +1003,32 @@ void test("an unnamed agent resumes by pane and session, and a lost one reads un
   }
 });
 
-void test("failed health after exit 5 takes the preserving rollback decision", async (context) => {
-  for (const replace of [true, false]) {
+void test("a herdr-track rollback keeps every rollback-entry pane, also after exit 5", async (context) => {
+  for (const code of [0, 5]) {
     const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
-    const fake = fakeIo({ code: 5, stderr: "herdr-resume-unconfirmed (w01:p1): darkroom: Session resume is unconfirmed\n" }, {
-      unhealthy: target,
-      ...(replace ? { check: { code: 1, stdout: "", stderr: coded, timedOut: false } } : {}),
-      child: args => args[1] === "install" && args[0] !== "bin.js" ? { code: 0, stdout: "", timedOut: false } : undefined,
-    });
-    const read = fake.io.loopbackRead;
-    fake.io.loopbackRead = (path) => fake.children.some((args) => args[1] === "install" && args[0] !== "bin.js" && !args.includes("--check"))
-      ? Promise.resolve({ served: rollback, health: "ok" }) : read(path);
+    const fake = fakeIo({ code, stderr: code === 5 ? "herdr-resume-unconfirmed (w01:p1): darkroom: Session resume is unconfirmed\n" : "" }, { unhealthy: target });
     wire(steps, releaseDir, fake.io);
+    const preflight = steps.preflight;
+    steps.preflight = async (run) => ({ ...await preflight(run), readHerdr: () => Promise.resolve(resumeSnapshot(fake.events.includes("install --role"))) });
     assert.equal(await runGo(paths, steps), 1);
     const receipt = receiptOf(paths);
-    assert.equal(receipt.outcome, replace ? "FAILED" : "ROLLED-BACK", receipt.reason);
-    assert.match(receipt.reason ?? "", /^served stamp or health is wrong/u);
-    assert.equal(stepsIn(paths.receipts.run).includes("rollback-stop"), !replace);
-    if (replace) assert.equal(receipt.watchdogHerdr, "Unverified after FAILED (CAI-6258)");
+    assert.deepEqual([receipt.outcome, receipt.reason], ["ROLLED-BACK", "served stamp or health is wrong"]);
+    assert.deepEqual([receipt.herdrBefore, receipt.herdrAfter, receipt.herdrRollbackEntry, receipt.herdrAfterRollback],
+      [resumeSnapshot(false), resumeSnapshot(true), resumeSnapshot(true), resumeSnapshot(true)]);
+    assert.equal(fake.children.filter((args) => args[1] === "install").length, 1, "nothing is installed to go back");
   }
 });
 
-void test("Herdr changes identity once and a preserving rollback keeps every rollback-entry pane", async (context) => {
+void test("Herdr restarts during a rollback only when its own task went back", async (context) => {
   const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
-  const fake = fakeIo({ code: 0 }, { unhealthy: target });
+  const fake = fakeIo({ code: 0 }, { unhealthy: target, herdrWentBack: true });
   wire(steps, releaseDir, fake.io);
-  const preflight = steps.preflight;
-  steps.preflight = async (run) => ({ ...await preflight(run), readHerdr: () => Promise.resolve(resumeSnapshot(fake.events.includes("install --role"))) });
+  queueHerdrReads(steps, resumeSnapshot(false), resumeSnapshot(true), resumeSnapshot(true));
   assert.equal(await runGo(paths, steps), 1);
-  const receipt = receiptOf(paths);
-  assert.equal(receipt.outcome, "ROLLED-BACK", receipt.reason);
-  assert.deepEqual(receipt.herdrBefore, resumeSnapshot(false));
-  assert.deepEqual(receipt.herdrAfter, resumeSnapshot(true));
-  assert.deepEqual(receipt.herdrRollbackEntry, resumeSnapshot(true));
-  assert.deepEqual(receipt.herdrAfterRollback, resumeSnapshot(true));
-  const rollbackInstalls = fake.children.filter((args) => args[1] === "install" && args[0] !== "bin.js");
-  assert.deepEqual(rollbackInstalls.map((args) => [args.includes("--check"), args.includes("--restart-herdr")]), [[true, false], [false, false]]);
+  assert.equal(receiptOf(paths).outcome, "ROLLED-BACK", receiptOf(paths).reason);
+  assert.deepEqual(fake.events.slice(-3), ["host-state restore", "stop cairn.herdr", `start ${goFields().expectedTasks.join(",")}`]);
+  assert.deepEqual(receiptOf(paths).restored, ["Put back: config.", runner.HERDR_WENT_BACK, "Cairn was started again."], "the receipt says what went back");
+  assert.equal(runner.HERDR_WENT_BACK, HERDR_WENT_BACK, "the line that the restore prints");
 });
 
 void test("rollback fails if Herdr or any pane changes after the rollback-entry read", async (context) => {
@@ -1121,24 +1088,6 @@ void test("a second Herdr restart during resume readback fails the run", async (
   assert.equal(stepsIn(paths.receipts.run).includes("rollback-stop"), false);
 });
 
-void test("rollback refuses a fresh Herdr replace plan or an unavailable check before stopping anything", async (context) => {
-  for (const replace of [true, false]) {
-    const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
-    const fake = fakeIo({ code: 0 }, { unhealthy: target,
-      check: { code: replace ? 1 : 2, stdout: "", timedOut: false, stderr: replace ? coded : "unknown option --check" } });
-    wire(steps, releaseDir, fake.io);
-    const preflight = steps.preflight;
-    steps.preflight = async (run) => ({ ...await preflight(run), readHerdr: () => Promise.resolve(resumeSnapshot(fake.events.includes("install --role"))) });
-    assert.equal(await runGo(paths, steps), 1);
-    const receipt = receiptOf(paths);
-    assert.equal(receipt.outcome, "FAILED", receipt.reason);
-    assert.match(receipt.reason ?? "", replace ? /definition-changed/u : /unknown option --check/u);
-    assert.equal(stepsIn(paths.receipts.run).includes("rollback-stop"), false);
-    assert.equal(fake.children.some((args) => args[2] === "restore"), false);
-    assert.equal(fake.children.filter((args) => args[1] === "install" && !args.includes("--check")).length, 1);
-  }
-});
-
 void test("the runner never stops or starts Herdr during deploy", async (context) => {
   const cairnTasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
   for (const track of ["cairn", "herdr"] as const) {
@@ -1147,8 +1096,8 @@ void test("the runner never stops or starts Herdr during deploy", async (context
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 0, track);
     const backup = join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`);
-    assert.deepEqual(fake.events, [`stop ${cairnTasks}`, "tracked-work backup", "install --role", `start ${cairnTasks}`], track);
-    assert.deepEqual(fake.children[0], ["bin.js", "tracked-work", "backup", backup], track);
+    assert.deepEqual(fake.events, [`stop ${cairnTasks}`, "host-state save", "install --role", `start ${cairnTasks}`], track);
+    assert.deepEqual(fake.children[0], ["bin.js", "host-state", "save", backup], track);
     assert.deepEqual(fake.children[1], ["bin.js", "install", "--role", "host", "--herdr", "herdr", "--overwrite", ...(track === "herdr" ? ["--restart-herdr"] : [])], track);
     assert.equal(fake.started()?.env.CAIRN_RUNNER_TASKS?.split(",").includes("cairn.herdr"), true, "cairn.herdr stays required Running on both tracks");
     const written = stepsIn(paths.receipts.run);
@@ -1161,12 +1110,12 @@ void test("the runner never stops or starts Herdr during deploy", async (context
 });
 
 void test("a failed stop or backup starts the tasks again, and only a host back on the rollback release refuses", async (context) => {
-  const failedBackup = { child: (args: string[]) => (args[1] === "tracked-work" ? { code: 1, stdout: "", timedOut: false, stderr: "A sidecar holds the stores. Stop it first.\n" } : undefined) };
+  const failedBackup = { child: (args: string[]) => (args[1] === "host-state" ? { code: 1, stdout: "", timedOut: false, stderr: "A sidecar holds the stores. Stop it first.\n" } : undefined) };
   const cases: [string, FakeOptions, number, RegExp][] = [
-    ["the backup fails and the tasks come back", failedBackup, 2, /^tracked-work backup exited 1: A sidecar holds the stores\. Stop it first\.$/u],
+    ["the backup fails and the tasks come back", failedBackup, 2, /^host-state save exited 1: A sidecar holds the stores\. Stop it first\.$/u],
     ["a task does not stop and the tasks come back", { notStopped: "cairn.sidecar" }, 2, /^tasks did not stop: cairn\.sidecar$/u],
-    ["the backup fails and a task stays stopped", { ...failedBackup, notStarted: "cairn.connector" }, 1, /^tracked-work backup exited 1: .*; tasks not Running: cairn\.connector$/u],
-    ["the backup fails and the restart itself fails", { ...failedBackup, startFails: new Error("PowerShell read exited 1") }, 1, /^tracked-work backup exited 1: .*; PowerShell read exited 1$/u],
+    ["the backup fails and a task stays stopped", { ...failedBackup, notStarted: "cairn.connector" }, 1, /save exited 1: .*; tasks not Running: cairn\.connector$/u],
+    ["the backup fails and the restart itself fails", { ...failedBackup, startFails: new Error("PowerShell read exited 1") }, 1, /^host-state save exited 1: .*; PowerShell read exited 1$/u],
     ["the backup fails and the rollback is not served healthy", { ...failedBackup, unhealthy: rollback }, 1, /; served stamp or health is wrong$/u],
   ];
   for (const [name, options, code, reason] of cases) {
@@ -1188,7 +1137,7 @@ void test("a failed stop or backup starts the tasks again, and only a host back 
 
 void test("the runner never stops or starts Herdr during rollback", async (context) => {
   for (const track of ["cairn", "herdr"] as const) {
-    const { paths, steps, releaseDir, neighbour } = harness(context, trackGo(track));
+    const { paths, steps, releaseDir } = harness(context, trackGo(track));
     // Without Gemini, turning the page off fails, and the rollback continues.
     const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => args[2] === "close" ? { code: 1, stdout: "Gemini gateway is not installed.\n", timedOut: false } : undefined });
     wire(steps, releaseDir, fake.io);
@@ -1200,11 +1149,49 @@ void test("the runner never stops or starts Herdr during rollback", async (conte
     const backup = join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`);
     const afterInstall = fake.events.slice(fake.events.indexOf("install --role") + 2);
     const cairnTasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
-    assert.deepEqual(afterInstall, ["model-gateway close", `stop ${cairnTasks}`, "tracked-work restore", "install --role", `start ${cairnTasks}`], track);
-    assert.deepEqual(fake.children.find((args) => args[2] === "restore"), ["bin.js", "tracked-work", "restore", backup, "--if-unchanged"], `${track}: the target's bin guards the restore`);
-    const reinstall = fake.children.at(-1)!;
-    assert.deepEqual(reinstall, [win32.join(neighbour, "packages", "cli", "dist", "bin.js"), "install", "--role", "host", "--herdr", "herdr", "--overwrite"], track);
+    assert.deepEqual(afterInstall, ["model-gateway close", `stop ${cairnTasks}`, "host-state restore", `start ${cairnTasks}`], track);
+    assert.deepEqual(fake.children.find((args) => args[2] === "restore"), ["bin.js", "host-state", "restore", backup], `${track}: the target's bin restores`);
     assert.equal(existsSync(releaseDir), true, `${track}: the target release stays for the record`);
+  }
+});
+
+void test("the first read of the host is tried once more, and its first failure stays in the receipt", async () => {
+  for (const failures of [1, 2]) {
+    const receipt: Record<string, unknown> = {};
+    let reads = 0;
+    const read = () => { reads += 1; return reads <= failures ? Promise.reject(new Error(`failure ${String(reads)}`)) : Promise.resolve("facts"); };
+    if (failures === 1) assert.equal(await runner.readTwice(receipt, read), "facts");
+    else await assert.rejects(runner.readTwice(receipt, read), /^Error: failure 2$/u);
+    assert.deepEqual([reads, receipt], [2, { firstReadFailed: "failure 1" }]);
+  }
+});
+
+void test("a file that another program holds for a moment is tried again, and any other failure is not", () => {
+  const failing = (code: string, times: number) => { let calls = 0; return { calls: () => calls, change: () => { calls += 1; if (calls <= times) throw Object.assign(new Error(code), { code }); return "changed"; } }; };
+  for (const code of ["EPERM", "EBUSY"]) assert.equal(runner.whileHeld(failing(code, 3).change), "changed", code);
+  for (const [code, calls] of [["EBUSY", 6], ["EEXIST", 1]] as const) {
+    const held = failing(code, 100);
+    assert.throws(() => runner.whileHeld(held.change), { code });
+    assert.equal(held.calls(), calls, code);
+  }
+});
+
+void test("a release that answers late after its start counts as served, one that never does is given up", async (context) => {
+  for (const [lateReads, outcome] of [[20, "ROLLED-BACK"], [100, "ROLLED-BACK"], [1_000, "FAILED"]] as const) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const fake = fakeIo({ code: 0 }, { unhealthy: target });
+    const read = fake.io.loopbackRead;
+    let reads = 0;
+    fake.io.loopbackRead = async (configPath) => {
+      const served = await read(configPath);
+      if (!fake.events.includes("host-state restore")) return served;
+      reads += 1;
+      return reads > lateReads ? served : { served: undefined, health: undefined };
+    };
+    wire(steps, releaseDir, fake.io);
+    assert.equal(await runGo(paths, steps), 1);
+    assert.equal(receiptOf(paths).outcome, outcome);
+    assert.ok(reads < 130, "it gives up at its two minutes");
   }
 });
 
@@ -1222,34 +1209,156 @@ void test("install never sees a disabled Cairn task, judged by install's own own
   }
 });
 
-void test("the runner rolls back itself only when the rollback installer takes the track's flags and wants the runner's Node", (context) => {
-  const folder = scratch(context);
-  writeFileSync(join(folder, ".nvmrc"), `${process.version.slice(1)}\n`);
-  const answered = (stdout: string) => ({ reply: { code: 0, stdout, timedOut: false }, problem: undefined });
-  const consenting = answered("  cairn install --role host [--restart-herdr] [--check]\n");
-  const older = answered("  cairn install --role host [--check]\n");
-  const go = (track: "cairn" | "herdr") => parseGo(encode({ ...goFields(), track }), issued);
-  assert.equal(selfRollbackProblem(go("herdr"), folder, consenting), undefined);
-  assert.equal(selfRollbackProblem(go("cairn"), folder, older), undefined, "the cairn track passes no Herdr flag");
-  assert.equal(selfRollbackProblem(go("herdr"), folder, older), "unavailable: the rollback installer does not take --restart-herdr");
-  assert.equal(selfRollbackProblem(go("cairn"), folder, { reply: { code: 1, stdout: "", timedOut: true }, problem: "rollback --help: no answer" }), "unavailable: rollback --help: no answer");
-  assert.equal(selfRollbackProblem(go("cairn"), join(folder, "missing"), older), "unavailable: the rollback release has no .nvmrc");
-  writeFileSync(join(folder, ".nvmrc"), "20.0.0\n");
-  assert.equal(selfRollbackProblem(go("cairn"), folder, older), `unavailable: the rollback release wants Node v20.0.0, the runner has ${process.version}`);
+void test("after a passed update only its own saved set stays, and after a failed one every set does", async (context) => {
+  for (const passed of [true, false]) {
+    const { paths, steps } = harness(context, trackGo("cairn"), passed ? {} : { deploy: () => Promise.reject(new Error("fixture")) });
+    const [own, older] = [`${sha256(readFileSync(paths.go))}.stores`, `${"0".repeat(64)}.stores`];
+    for (const name of [own, older, "another-folder"]) mkdirSync(join(paths.owned, name), { recursive: true });
+    await runGo(paths, steps);
+    assert.deepEqual(readdirSync(paths.owned).sort(), (passed ? [own, "another-folder"] : [own, older, "another-folder"]).sort());
+  }
+  const { paths, steps } = harness(context, trackGo("cairn"), { canary: () => {
+    writeFileSync(join(paths.receipts.run, `${sha256(readFileSync(paths.go))}.json.${String(process.pid)}.tmp`), "in the way");
+    return Promise.resolve();
+  } });
+  const older = join(paths.owned, `${"0".repeat(64)}.stores`);
+  mkdirSync(older, { recursive: true });
+  await assert.rejects(runGo(paths, steps), /EEXIST/u);
+  assert.equal(existsSync(older), true, "no set goes before DONE is written");
+  // A folder that cannot be read afterwards.
+  const unread = harness(context, trackGo("cairn"), { canary: () => {
+    rmSync(unread.paths.owned, { recursive: true, force: true });
+    writeFileSync(unread.paths.owned, "no folder");
+    return Promise.resolve();
+  } });
+  assert.equal(await runGo(unread.paths, unread.steps), 0);
+  const { outcome, olderSetsLeft } = receiptOf(unread.paths);
+  assert.deepEqual([outcome, olderSetsLeft?.length], ["DONE", 1]);
 });
 
-void test("without a self-rollback a failure after the switch ends FAILED with the backup and does not roll back", async (context) => {
-  const { paths, steps, releaseDir } = harness(context, trackGo("herdr"));
-  const unavailable = "unavailable: the rollback installer does not take --restart-herdr";
-  steps.unpack = (run) => { mkdirSync(releaseDir, { recursive: true }); run.receipt.selfRollback = unavailable; return Promise.resolve({ releaseDir, bin: "bin.js" }); };
-  const fake = fakeIo({ code: 0 }, { unhealthy: target });
+const planOf = (paths: Paths): string => join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`, runner.RESTORE_PLAN_FILE);
+/** The folder whose `current` names `folder`, as the link to the running release does. */
+function currentNames(paths: Paths, folder: string): string {
+  const releases = join(paths.root, "releases");
+  mkdirSync(releases, { recursive: true });
+  if (!existsSync(join(releases, "current"))) symlinkSync(folder, join(releases, "current"), process.platform === "win32" ? "junction" : "dir");
+  return releases;
+}
+/** An update whose way back is cut off inside the restore, as a restart of Windows does it. */
+async function cutOff(context: Parameters<typeof scratch>[0], step: "begun" | "files" | undefined, receiptStays = false) {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => {
+    if (args[2] !== "restore") return undefined;
+    writeFileSync(planOf(paths), JSON.stringify(step === undefined ? {} : { step }));
+    return { code: null, stdout: "", timedOut: false, stderr: "" };
+  } });
   wire(steps, releaseDir, fake.io);
-  assert.equal(await runGo(paths, steps), 1);
-  const receipt = receiptOf(paths) as Receipt & { selfRollback?: string };
-  assert.deepEqual([receipt.outcome, receipt.reason, receipt.selfRollback], ["FAILED", `served stamp or health is wrong; runner rollback ${unavailable}`, unavailable]);
-  assert.equal(receipt.storeBackup?.path, join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`));
-  assert.equal(fake.children.some((args) => args[2] === "restore"), false, "nothing is restored");
-  assert.equal(fake.children.filter((args) => args[1] === "install").length, 1, "only the target installs");
+  await runGo(paths, steps);
+  // The restart takes the receipt's writer with it.
+  for (const name of readdirSync(paths.receipts.run)) if (!receiptStays) rmSync(join(paths.receipts.run, name));
+  const recordPath = join(paths.root, "state", "install-record.json");
+  return { paths, steps, recordPath, resume: async (options: FakeOptions = {}) => {
+    const after = fakeIo({ code: 0 }, options);
+    after.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath };
+    return { code: await runner.resumeRestore(paths, after.io), ...after };
+  } };
+}
+const allTasks = goFields().expectedTasks.join(",");
+const cairnOnly = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
+const reasonsIn = (paths: Paths): string[] => readdirSync(paths.receipts.run).filter((name) => name.endsWith(".steps.jsonl"))
+  .flatMap((name) => readFileSync(join(paths.receipts.run, name), "utf8").trim().split("\n").flatMap((line) => (JSON.parse(line) as { reason?: string }).reason ?? []));
+
+void test("a restore that a restart of Windows cut off goes on at sign-in, with the new release's own command, and the old release starts", async (context) => {
+  assert.equal(runner.RESTORE_PLAN_FILE, /PLAN_FILE = "([^"]+)"/u.exec(readFileSync(new URL("../packages/cli/src/host-state.ts", import.meta.url), "utf8"))?.[1]);
+  // While the restore switches the tasks off, some still run and some are off already.
+  const halfOff = { "cairn.sidecar": "Running", "cairn.connector": "Disabled", "cairn.herdr": "Running" };
+  for (const [step, receiptStays] of [[undefined, false], ["begun", true], ["files", false]] as const) {
+    const { paths, resume } = await cutOff(context, step, receiptStays);
+    const after = await resume({ ...step === undefined ? { tasks: halfOff } : {}, child: (args) => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; } });
+    assert.equal(after.code, 0, step);
+    assert.deepEqual(after.children, [["bin.js", "host-state", "restore", join(planOf(paths), "..")]], "never with --replace-changed");
+    assert.deepEqual(after.events, [...step === undefined ? [`stop ${cairnOnly}`] : [], "host-state restore", `start ${allTasks}`], step);
+    const receipt = receiptOf(paths);
+    assert.deepEqual([receipt.outcome, receipt.restored?.at(-1)], ["ROLLED-BACK", "Cairn was started again."], step);
+    assert.deepEqual([Object.values(receipt.tasks ?? {}).join(), receipt.served], [goFields().expectedTasks.map(() => "Running").join(), { served: rollback, health: "ok" }], "as they are after the way back");
+    assert.equal(receipt.earlier?.outcome, receiptStays ? "ROLLBACK-UNSAFE" : undefined, "the first run's result stays readable");
+    assert.deepEqual([(await resume()).events, (await resume()).scripts], [[], []], "nothing is left to do at the next sign-in");
+  }
+});
+
+void test("at sign-in the resume changes nothing without an unfinished restore, beside an update, or after a repair by hand", async (context) => {
+  const { paths, steps } = harness(context, trackGo("cairn"));
+  await runGo(paths, steps);
+  const idle = fakeIo();
+  assert.deepEqual([await runner.resumeRestore(paths, idle.io), idle.scripts, idle.children], [0, [], []]);
+  const cases: [string, "begun" | "files" | undefined, FakeOptions, number, RegExp | undefined, boolean?][] = [
+    ["an update is running", "begun", { updateState: "Running" }, 0, undefined],
+    ["Cairn was started", "begun", { tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running" } }, 1, /started after the restore stopped: cairn\.sidecar\. Nothing was changed\./u],
+    ["Cairn was installed", undefined, {}, 1, /installed after the restore stopped\. Nothing was changed\./u, true],
+  ];
+  for (const [name, step, options, code, reason, installed] of cases) {
+    const { paths: cut, recordPath, resume } = await cutOff(context, step);
+    if (installed === true) {
+      mkdirSync(join(recordPath, ".."), { recursive: true });
+      writeFileSync(recordPath, "{}");
+      const old = new Date("2026-12-09T03:00:00.000Z");
+      utimesSync(planOf(cut), old, old);
+    }
+    const after = await resume(options);
+    assert.deepEqual([after.code, after.events, existsSync(planOf(cut))], [code, [], true], name);
+    if (reason === undefined) assert.deepEqual(reasonsIn(cut), [], name);
+    else assert.match(reasonsIn(cut).join(), reason, name);
+  }
+});
+
+void test("a resumed restore that fails starts nothing, writes no receipt, and is tried again at the next sign-in", async (context) => {
+  const { paths, resume } = await cutOff(context, "begun");
+  for (let signIn = 0; signIn < 2; signIn += 1) {
+    const after = await resume({ child: () => ({ code: 1, stdout: "", timedOut: false, stderr: "Changed since this restore stopped: config.\n" }) });
+    assert.deepEqual([after.code, after.events], [1, ["host-state restore"]]);
+  }
+  assert.deepEqual(receiptsIn(paths.receipts.run), []);
+  assert.equal(reasonsIn(paths).filter((reason) => reason.includes("Changed since this restore stopped: config.")).length, 2);
+});
+void test("a resumed restore that is refused before its first store keeps the new release, and is not tried again once that serves", async (context) => {
+  for (const serves of [true, false]) {
+    const blocked = { child: () => ({ code: 2, stdout: "", timedOut: false as const, stderr: `${serves ? "" : "cairn: "}Restore blocked by changes in operator-asks.\n` }) };
+    const { paths, resume } = await cutOff(context, undefined);
+    const after = await resume({ ...blocked, served: target, ...serves ? {} : { notStarted: "cairn.sidecar" } });
+    assert.deepEqual([after.code, after.events], [1, [`stop ${cairnOnly}`, "host-state restore", `start ${cairnOnly}`]]);
+    assert.equal(existsSync(planOf(paths)), !serves);
+    assert.match(reasonsIn(paths).at(-1) ?? "", /Restore blocked by changes in operator-asks/u);
+  }
+});
+
+void test("an update refuses while an earlier restore is unfinished, and saves nothing over it", async (context) => {
+  const { paths, steps } = await cutOff(context, "begun");
+  const earlier = planOf(paths);
+  writeFileSync(paths.go, JSON.stringify({ ...trackGo("cairn"), nodeId: "host-b" }));
+  const asked: string[] = [];
+  steps.preflight = () => { asked.push("preflight"); return Promise.reject(new Error("not reached")); };
+  assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
+  assert.deepEqual([asked, existsSync(earlier)], [[], true]);
+  assert.match(receiptOf(paths).reason ?? "", /^an earlier restore is unfinished: .*\.stores.restore-plan\.json$/u);
+});
+
+void test("the way back waits for a running review, and one that outlasts the wait keeps no broken host", async (context) => {
+  for (const outlasts of [false, true]) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const fake = fakeIo({ code: 0 }, { unhealthy: target }), preflight = steps.preflight;
+    let waits = 0;
+    steps.preflight = async (run) => ({ ...await preflight(run), waitForJudge: () => {
+      waits += 1;
+      if (waits === 1) return Promise.resolve();
+      fake.events.push("wait");
+      return outlasts ? Promise.reject(new Refused("judge round still in flight: r1")) : Promise.resolve();
+    } });
+    wire(steps, releaseDir, fake.io);
+    await runGo(paths, steps);
+    assert.deepEqual(fake.events.slice(fake.events.indexOf("wait")), ["wait", `stop ${cairnOnly}`, "host-state restore", `start ${cairnOnly}`]);
+    const receipt = receiptOf(paths);
+    assert.deepEqual([receipt.outcome, receipt.reviewCutOff], ["ROLLED-BACK", outlasts ? "judge round still in flight: r1" : undefined]);
+  }
 });
 
 void test("every runner receipt has a fixed exit code", () => {
@@ -1271,46 +1380,80 @@ void test("a refused restore leaves the candidate installed and restarts only th
     else queueHerdrReads(steps, resumeSnapshot(false), resumeSnapshot(true));
     const fake = fakeIo({ code: 0 }, {
       child: (args) => args[2] === "restore"
-        ? { code: 2, stdout: "", timedOut: false, stderr: "Restore blocked by changes in tracked-work.items.\n" } : undefined,
+        ? { code: 2, stdout: "", timedOut: false, stderr: ["cairn: putting the host's state back", "Restore blocked by changes in director-inbox.entries.", "Nothing was changed.", "cairn: putting the host's state back: done", ""].join("\n") } : undefined,
     });
     const read = fake.io.loopbackRead;
     fake.io.loopbackRead = async (configPath) => {
       const served = await read(configPath);
-      return restartFails && fake.events.includes("tracked-work restore") ? { ...served, health: "unhealthy" } : served;
+      return restartFails && fake.events.includes("host-state restore") ? { ...served, health: "unhealthy" } : served;
     };
+    fake.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath: join(paths.root, "install-record.json") };
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 1, failure);
     const receipt = receiptOf(paths);
     assert.equal(receipt.outcome, "ROLLBACK-UNSAFE", failure);
     assert.match(receipt.reason ?? "", failure === "review history" ? /review history/u : /Herdr PID changed/u);
-    assert.match(receipt.reason ?? "", /Restore blocked by changes in tracked-work\.items/u);
-    assert.equal(fake.children.find((args) => args[2] === "restore")?.at(-1), "--if-unchanged");
+    assert.match(receipt.reason ?? "", /host-state restore exited 2: Restore blocked by changes in director-inbox\.entries\. Nothing was changed\.$/u);
     const tasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
-    assert.deepEqual(fake.events.slice(fake.events.indexOf("tracked-work restore") - 1), [`stop ${tasks}`, "tracked-work restore", `start ${tasks}`]);
+    assert.deepEqual(fake.events.slice(fake.events.indexOf("host-state restore") - 1), [`stop ${tasks}`, "host-state restore", `start ${tasks}`]);
     assert.equal(receipt.rollbackRestart?.healthy, !restartFails);
     assert.equal(receipt.rollbackRestart?.problem, restartFails ? "served stamp or health is wrong" : undefined);
   }
 });
 
-void test("an unreadable guarded restore holds the deploy with no restart or reinstall", async (context) => {
-  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
-  const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => args[2] === "restore"
-    ? { code: 1, stdout: "", timedOut: false, stderr: "Cannot compare the tracked-work store.\n" } : undefined });
-  wire(steps, releaseDir, fake.io);
-  assert.equal(await runGo(paths, steps), 1);
-  const receipt = receiptOf(paths);
-  assert.equal(receipt.outcome, "ROLLBACK-UNSAFE");
-  assert.match(receipt.reason ?? "", /Cannot compare the tracked-work store/u);
-  assert.equal(receipt.rollbackRestart, undefined);
-  assert.equal(fake.events.at(-1), "tracked-work restore");
+void test("the way back goes on over a task that the failed install left off or took away", async (context) => {
+  for (const state of ["Disabled", "Gone"]) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const fake = fakeIo({ code: 1 }, { child: (args) => {
+      if (args[1] === "install") Object.assign(tasks, { "cairn.connector": state });
+      return undefined;
+    } }), tasks: Record<string, string> = {}, powershell = fake.io.powershell;
+    fake.io.powershell = async (script, env, timeout) => {
+      const answer = await powershell(script, env, timeout) as { tasks: Record<string, string> };
+      return env.CAIRN_RUNNER_STOP === undefined ? answer : { tasks: { ...answer.tasks, ...tasks } };
+    };
+    wire(steps, releaseDir, fake.io);
+    await runGo(paths, steps);
+    assert.deepEqual([receiptOf(paths).outcome, fake.events.slice(-2)], ["ROLLED-BACK", ["host-state restore", `start ${cairnOnly}`]], state);
+  }
+});
+
+void test("after a failed restore the new release starts again only when nothing was changed", async (context) => {
+  const cases: [string, { code: number | null; timedOut?: true; plan?: true; link: "new" | "old" | "none" }, boolean][] = [
+    ["somebody wrote since", { code: 2, link: "new" }, true],
+    ["somebody wrote since, but the install went back to the old release", { code: 2, link: "old" }, false],
+    ["somebody wrote since, over an earlier run", { code: 2, plan: true, link: "old" }, false],
+    ["a store that cannot be compared", { code: 1, link: "new" }, true],
+    ["out of time before the first change", { code: null, timedOut: true, link: "new" }, true],
+    ["the first change was made", { code: 1, plan: true, link: "new" }, false],
+    ["everything is back, and only the end failed", { code: 1, link: "old" }, false],
+    ["the link cannot be read", { code: 1, link: "none" }, false],
+  ];
+  for (const [name, { code, timedOut = false, plan = false, link }, starts] of cases) {
+    const { paths, steps, releaseDir, neighbour } = harness(context, trackGo("cairn"));
+    const releases = join(paths.root, "releases");
+    mkdirSync(releases, { recursive: true });
+    const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => {
+      if (args[2] !== "restore") return undefined;
+      if (plan) writeFileSync(planOf(paths), "{}");
+      if (link !== "none") currentNames(paths, link === "new" ? releaseDir : neighbour);
+      return { code, stdout: "", timedOut, stderr: "Cannot compare the tracked-work store.\n" };
+    } });
+    fake.io.releasePaths = { releases, recordPath: join(paths.root, "state", "install-record.json") };
+    wire(steps, releaseDir, fake.io);
+    assert.equal(await runGo(paths, steps), 1, name);
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.outcome, "ROLLBACK-UNSAFE", name);
+    assert.match(receipt.reason ?? "", /Cannot compare the tracked-work store/u, name);
+    assert.equal(receipt.rollbackRestart !== undefined, starts, name);
+    assert.equal(fake.events.at(-1), starts ? `start ${cairnOnly}` : "host-state restore", name);
+  }
 });
 
 void test("a rollback that fails or runs out of time ends FAILED with its step named and the backup in the receipt, never ROLLED-BACK", async (context) => {
   const cases: [string, FakeOptions, RegExp][] = [
-    ["the reinstall times out", { unhealthy: target, child: (args) => (args[1] === "install" && args[0] !== "bin.js" ? { code: null, stdout: "", timedOut: true, stderr: "" } : undefined) },
-      /; rollback failed at rollback-install: install timed out$/u],
     ["the rollback is not served healthy", { unhealthy: target, notStarted: "cairn.tunnel" }, /; rollback failed at rollback-start: tasks not Running: cairn\.tunnel$/u],
-    ["no time is left when the rollback starts", { unhealthy: target, left: () => 0 }, /; rollback failed at rollback-check: no time left for the install check$/u],
+    ["no time is left when the rollback starts", { unhealthy: target, left: () => 0 }, /; rollback failed at rollback-stop: no time left$/u],
   ];
   for (const [name, options, reason] of cases) {
     const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
@@ -1324,15 +1467,6 @@ void test("a rollback that fails or runs out of time ends FAILED with its step n
     assert.match(receipt.reason ?? "", reason, name);
     assert.equal(receipt.storeBackup?.path, join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`), name);
   }
-  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
-  const fake = fakeIo({ code: 0 }, { unhealthy: target });
-  wire(steps, releaseDir, fake.io);
-  const real = steps.rollBack;
-  let reached = false;
-  steps.rollBack = (run, ...rest) => real({ ...run, step: (name) => { reached ||= name === "rollback-install"; run.step(name); }, left: (ceiling) => (reached ? 0 : ceiling) }, ...rest);
-  assert.equal(await runGo(paths, steps), 1);
-  assert.match(receiptOf(paths).reason ?? "", /; rollback failed at rollback-install: no time left$/u);
-  assert.equal(fake.children.filter((args) => args[1] === "install" && !args.includes("--check")).length, 1, "the reinstall never starts without time for it");
 });
 
 void test("a working agent passes the cairn track, and its Herdr snapshots before and after go in the receipt", async (context) => {
@@ -1421,8 +1555,8 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
     ["changed task", "task", "", 0, 1, "ROLLED-BACK", false],
     ["the install record still references the candidate", "reference", "", 0, 1, "ROLLED-BACK", true],
     ["unreadable fingerprint", "missing", "", 0, 1, "ROLLED-BACK", false],
-    ["rollback install fails after a coded refusal", "rollback", "", 0, 1, "FAILED", true],
-    ["rollback install fails after an uncoded failure", "uncoded", "", 0, 1, "FAILED", true],
+    ["the restore fails after a coded refusal", "rollback", "", 0, 1, "ROLLBACK-UNSAFE", true],
+    ["the restore fails after an uncoded failure", "uncoded", "", 0, 1, "ROLLBACK-UNSAFE", true],
   ] as const) {
     const { paths, steps, releaseDir, neighbour } = harness(context, trackGo(change === "herdr" ? "herdr" : "cairn"));
     const configPath = join(paths.root, "config.json");
@@ -1440,10 +1574,8 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
       releaseUsers: users, ...(health === target ? { served: health } : {}),
       ...(health === "throw" ? { startFails: new Error("task start failed") } : {}),
       child: (args) => {
+        if (args[2] === "restore" && ["rollback", "uncoded"].includes(change)) return { code: 1, stdout: "", timedOut: false };
         if (args[1] !== "install") return undefined;
-        if (args[0] !== "bin.js") {
-          return ["rollback", "uncoded"].includes(change) ? { code: 1, stdout: "", timedOut: false } : undefined;
-        }
         if (change === "config" || change === "rollback") writeFileSync(configPath, '{"changed":true}');
         if (change === "record") writeFileSync(recordPath, '{"releaseLink":{"intended":"pending"}}');
         if (change === "reference") writeFileSync(recordPath, JSON.stringify({ releaseLink: { intended: releaseDir } }));
@@ -1474,7 +1606,6 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
     const ran = stepsIn(paths.receipts.run);
     assert.equal(ran.includes("refused-restart"), change === "", name);
     assert.equal(ran.includes("rollback-restore"), change !== "", name);
-    assert.equal(ran.includes("rollback-install"), change !== "", name);
     assert.equal(fake.started() !== undefined, change === "" || outcome === "ROLLED-BACK", name);
     assert.notEqual(receipt.hostBeforeInstall, undefined, name);
     if (change === "") {
@@ -1490,9 +1621,9 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
     if (change !== "" && change !== "uncoded") {
       assert.ok(receipt.reason?.includes(`refused restart skipped: ${skipReasons.get(change) ?? "host fingerprint"}`), name);
     }
-    if (outcome === "FAILED") {
+    if (outcome === "FAILED" || outcome === "ROLLBACK-UNSAFE") {
       assert.equal(receipt.refusedRelease, undefined, name);
-      assert.match(receipt.reason ?? "", /refused-restart: (served stamp or health is wrong|task start failed)|rollback failed at rollback-install/u, name);
+      assert.match(receipt.reason ?? "", /refused-restart: (served stamp or health is wrong|task start failed)|host-state restore exited 1/u, name);
     }
   }
 });
@@ -1500,18 +1631,18 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
 void test("install's coded Herdr refusal rolls back with the coded line first, restores before it frees the target, and a herdr-track rerun can unpack it", async (context) => {
   const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
   const fake = fakeIo({ code: 0 }, { child: (args) => (args[0] === "bin.js" && args[1] === "install" ? { code: 1, stdout: "", timedOut: false, stderr: `${coded}\n` } : undefined) });
-  steps.unpack = (run) => { mkdirSync(freshReleaseFolder(releaseDir), { recursive: true }); run.receipt.selfRollback = "available"; return Promise.resolve({ releaseDir, bin: "bin.js" }); };
+  steps.unpack = () => { mkdirSync(freshReleaseFolder(releaseDir), { recursive: true }); return Promise.resolve({ releaseDir, bin: "bin.js" }); };
   wire(steps, releaseDir, fake.io);
   let restoredWithTarget = false;
   const restoring = fake.io.runChild;
-  fake.io.runChild = (file, args, ...rest) => { if (args[2] === "restore") restoredWithTarget = existsSync(releaseDir); return restoring(file, args, ...rest); };
+  fake.io.runChild = (file, args, ...rest) => { if (args.includes("restore")) restoredWithTarget = existsSync(releaseDir); return restoring(file, args, ...rest); };
   assert.equal(await runGo(paths, steps), 1);
   const receipt = receiptOf(paths);
   assert.equal(receipt.outcome, "ROLLED-BACK");
   assert.equal(receipt.reason?.startsWith(`${coded}; install exited 1; a release that changes Herdr needs --track herdr`), true, receipt.reason);
   assert.deepEqual(receipt.installRefusal, { code: "herdr-change-needs-herdr-track", cause: "definition-changed" });
   assert.equal(restoredWithTarget, true, "the restore runs while the target release is still there");
-  assert.deepEqual(fake.events.slice(fake.events.indexOf("install --role") + 1), ["model-gateway close", "stop cairn.relay,cairn.sidecar,cairn.connector,cairn.tunnel", "tracked-work restore", "install --role",
+  assert.deepEqual(fake.events.slice(fake.events.indexOf("install --role") + 1), ["model-gateway close", "stop cairn.relay,cairn.sidecar,cairn.connector,cairn.tunnel", "host-state restore",
     "start cairn.relay,cairn.sidecar,cairn.connector,cairn.tunnel"], "the only start after the refused install is the rollback's");
   assert.deepEqual(receipt.refusedRelease, { path: releaseDir, removed: true });
   assert.equal(existsSync(releaseDir), false);
@@ -1531,9 +1662,6 @@ void test("a refused target is kept when a process still names it or the process
   ];
   for (const [name, fake, kept] of cases) {
     const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
-    const child = fake.io.runChild;
-    fake.io.runChild = (file, args, ...rest) => args[1] === "install" && args[0] !== "bin.js" && !args.includes("--check")
-      ? Promise.resolve({ code: 0, stdout: "", timedOut: false }) : child(file, args, ...rest);
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 1, name);
     const receipt = receiptOf(paths);
@@ -1721,9 +1849,9 @@ void test("the update program waits for a first answer as long as the installer 
 
 void test("a first answer may be slow, and one that is no use is refused with what happened and its times", async (context) => {
   const version = { code: 0, stdout: `cairn ${target}\n`, seconds: 40 };
-  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--check]\n  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n${canaryHelp}`, seconds: 100 };
+  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--check]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n${canaryHelp}`, seconds: 100 };
   const crash = { code: 1, stdout: "", stderr: "file.js:1\n\nError: Cannot find module 'x'\n", seconds: 40 };
-  const all = ["target --version", "target --help", "rollback --help"], late = "no answer within the 300 s for all first answers", crashed = "exited 1: Error: Cannot find module 'x'";
+  const all = ["target --version", "target --help"], late = "no answer within the 300 s for all first answers", crashed = "exited 1: Error: Cannot find module 'x'";
   const cases: [string, Partial<Record<string, typeof crash | typeof version>>, string | undefined, string[]][] = [
     ["slow and good", {}, undefined, all],
     ["no version in time", { "target --version": { ...version, seconds: 301 } }, `target --version: ${late}`, all.slice(0, 1)],
@@ -1731,18 +1859,13 @@ void test("a first answer may be slow, and one that is no use is refused with wh
     ["another commit", { "target --version": { ...version, stdout: `cairn ${rollback}\n` } }, `target --version: reports cairn ${rollback}, not the target sha`, all.slice(0, 1)],
     ["no text", { "target --version": { ...version, stdout: "" } }, "target --version: reports nothing, not the target sha", all.slice(0, 1)],
     ["no help in what is left of the window", { "target --help": { ...help, seconds: 261 } }, `target --help: ${late}`, all],
-    ["no help from the rollback in time", { "rollback --help": { ...help, seconds: 261 } }, `rollback install check: rollback --help: ${late}`, all],
-    ["neither help in time", { "target --help": { ...help, seconds: 261 }, "rollback --help": { ...help, seconds: 261 } }, `target --help: ${late}`, all],
-    ["the rollback's help crashes", { "rollback --help": crash }, `rollback install check: rollback --help: ${crashed}`, all],
   ];
   for (const [name, changed, refused, asked] of cases) {
-    const root = scratch(context), owned = join(root, "private"), rollbackDir = join(root, "rollback-release"), releases = join(root, "releases");
+    const root = scratch(context), owned = join(root, "private"), releases = join(root, "releases");
     mkdirSync(owned);
-    mkdirSync(rollbackDir);
-    writeFileSync(join(rollbackDir, ".nvmrc"), process.version.slice(1));
     let clock = 0;
     context.mock.method(performance, "now", () => clock);
-    const runChild: RunChild = async (_file, args, ceiling) => {
+    const answer = (args: readonly string[], ceiling: number) => {
       if (args[0] === "-tf") return { code: 0, stdout: `cairn-${target}/\ncairn-${target}/SOURCE_SHA.txt\n`, timedOut: false };
       if (args[0] === "-tvf") return { code: 0, stdout: "drwxr-xr-x  0 0 0 0 Dec  9 04:00 x\n-rw-r--r--  0 0 0 9 Dec  9 04:00 x\n", timedOut: false };
       if (args[0] === "-xf") {
@@ -1753,35 +1876,32 @@ void test("a first answer may be slow, and one that is no use is refused with wh
         return { code: 0, stdout: "", timedOut: false };
       }
       if (args.includes("--check")) return { code: 0, stdout: "Host install check passed\n", timedOut: false };
-      const asking = `${args[0]!.startsWith(rollbackDir) ? "rollback" : "target"} ${args[1]!}`;
+      const asking = `target ${args[1]!}`;
       const { seconds, ...reply } = changed[asking] ?? (args[1] === "--version" ? version : help);
-      const began = clock;
-      // Both help questions run at the same time.
-      await Promise.resolve();
-      clock = Math.max(clock, began + Math.min(seconds * 1000, ceiling));
+      clock += Math.min(seconds * 1000, ceiling);
       // taskkill ends a child that is too late with code 1.
       return seconds * 1000 > ceiling ? { code: 1, stdout: "", timedOut: true } : { ...reply, timedOut: false };
     };
+    const runChild: RunChild = (_file, args, ceiling) => Promise.resolve(answer(args, ceiling));
     const go = parseGo(encode({ ...goFields(), mode: "run" }), issued), receipt: Record<string, unknown> = {};
     const run = { go, paths: { ...harness(context, go).paths, owned }, digest: "e".repeat(64), receipt, left: (ceiling: number) => ceiling, step: () => {} };
-    const unpacking = unpack(run, { archiveBytes: Buffer.from("archive"), rollbackDir, managedHerdr: "herdr" }, { runChild }, releases);
+    const unpacking = unpack(run, { archiveBytes: Buffer.from("archive"), managedHerdr: "herdr" }, { runChild }, releases);
     if (refused === undefined) assert.equal((await unpacking).releaseDir, join(releases, `cairn-${target}`), name);
     else await assert.rejects(unpacking, (error: unknown) => error instanceof Refused && error.message === refused, name);
     const answers = receipt.firstAnswers as { asked: string; seconds: number }[];
     assert.deepEqual(answers.map((answer) => answer.asked).sort(), [...asked].sort(), name);
     const slowest = changed["target --version"]?.seconds ?? version.seconds;
     assert.equal(answers[0]?.seconds, Math.min(slowest, 300), name);
-    if (asked === all) assert.equal(receipt.selfRollback, changed["rollback --help"] === undefined ? "available" : `unavailable: rollback --help: ${changed["rollback --help"] === crash ? crashed : late}`, name);
   }
 });
 
 void test("unpack refuses a target without the consent flag or the store backup commands and removes what it unpacked", async (context) => {
-  const stores = "  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n" + canaryHelp;
+  const stores = "  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
   for (const [name, help, refused] of [["the flags in --help", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
     ["no flag in --help", `usage:\n  cairn install --role host\n${stores}`, "target installer does not take --restart-herdr"],
     ["only consent in --help", `usage:\n  cairn install --role host [--restart-herdr]\n${stores}`, "target installer does not take --check"],
     ["canary help without a deadline", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores.replace(" [--deadline-at <unix-ms>]", "")}`, "target lacks canary deadline"],
-    ["no store backup in --help", "usage:\n  cairn install --role host [--restart-herdr]\n  cairn tracked-work restore <backup folder>\n", "target cannot back up and restore the tracked work store"]] as const) {
+    ["no store backup in --help", "usage:\n  cairn install --role host [--restart-herdr]\n  cairn host-state restore <saved folder>\n", "target cannot save and restore the host's state"]] as const) {
     const root = scratch(context), releases = join(root, "releases"), owned = join(root, "private");
     mkdirSync(owned);
     const calls: string[][] = [];
@@ -1803,15 +1923,13 @@ void test("unpack refuses a target without the consent flag or the store backup 
     };
     const go = parseGo(encode({ ...goFields(), mode: "run" }), issued);
     const run = { go, paths: { ...harness(context, go).paths, owned }, digest: "e".repeat(64), receipt: {} as Record<string, unknown>, left: (ceiling: number) => ceiling, step: () => {} };
-    const unpacking = unpack(run, { archiveBytes: Buffer.from("archive"), rollbackDir: join(root, "rollback-release"), managedHerdr: "herdr" }, { runChild }, releases);
+    const unpacking = unpack(run, { archiveBytes: Buffer.from("archive"), managedHerdr: "herdr" }, { runChild }, releases);
     if (refused !== undefined) await assert.rejects(unpacking, (error: unknown) => error instanceof Refused && error.message === refused, name);
     else {
       assert.equal((await unpacking).releaseDir, join(releases, `cairn-${target}`), name);
       const { firstAnswers, ...recorded } = run.receipt;
-      assert.deepEqual((firstAnswers as { asked: string }[]).map((answer) => answer.asked), ["target --version", "target --help", "rollback --help"]);
-      assert.deepEqual(recorded, { selfRollback: "unavailable: the rollback release has no .nvmrc", installChecks: { target: "passed", rollback: { plan: "skip" } } },
-        "the self-rollback status and both checks are recorded before the switch");
-      assert.equal(calls.filter((args) => args[1] === "--help")[1]?.[0], join(root, "rollback-release", "packages", "cli", "dist", "bin.js"));
+      assert.deepEqual((firstAnswers as { asked: string }[]).map((answer) => answer.asked), ["target --version", "target --help"]);
+      assert.deepEqual(recorded, { installChecks: { target: "passed" } });
     }
     assert.equal(calls.some((args) => args[1] === "--help"), true, name);
     assert.equal(existsSync(join(releases, `cairn-${target}`)), refused === undefined, name);

@@ -6,6 +6,7 @@ import { Marked } from "marked";
 import { parseFragment, serialize, type DefaultTreeAdapterTypes } from "parse5";
 import { CAIRN_SOURCE_REPOSITORY } from "../../packages/contract/src/config-values.ts";
 import type { PublicRelease } from "../../scripts/deploy-release.mts";
+import { INTERNAL_CLOSE, INTERNAL_OPEN } from "../../scripts/release-notes.mts";
 
 type Node = DefaultTreeAdapterTypes.ChildNode;
 type Parent = DefaultTreeAdapterTypes.ParentNode;
@@ -106,7 +107,7 @@ export function writeGuide(directory: string, documents: ReadonlyMap<string, str
 
 function renderReleases(releases: PublicRelease[]): string {
   const markdown = new Marked({ renderer: {
-    html: () => "",
+    html: ({ text: source }) => [INTERNAL_OPEN, INTERNAL_CLOSE].includes(source.trim()) ? source : "",
     image: ({ text: label }) => escape(label),
     link({ href, tokens, text: linkText }) {
       const label = this.parser.parseInline(tokens);

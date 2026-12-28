@@ -662,6 +662,14 @@
       "arguments": "launch",
       "reason": "runReviewPanelCommand: a parameter reaches storeSavedRun"
     },
+    "packages/cli/src/review-panel/record-findings.ts#recordFindings": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "recordFindings: a parameter reaches storeWaitingRun; stores a PowerShell value callers can reach"
+    },
     "packages/cli/src/review-panel/risk-question.ts#askRiskQuestion": {
       "value": [
         ""
@@ -702,6 +710,14 @@
       "arguments": "launch",
       "reason": "deliverPanelRuns: a parameter reaches sendSaved; stores a PowerShell value callers can reach"
     },
+    "packages/cli/src/review-panel/stored-run.ts#nameRecordCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "nameRecordCommand: a parameter reaches isRunStored"
+    },
     "packages/cli/src/review-panel/stored-run.ts#storeSavedRun": {
       "value": [
         ""
@@ -710,13 +726,37 @@
       "arguments": "launch",
       "reason": "storeSavedRun: a parameter reaches sendSaved; stores a PowerShell value callers can reach"
     },
+    "packages/cli/src/review-panel/stored-run.ts#storeWaitingRun": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "storeWaitingRun: a parameter reaches sendSaved"
+    },
+    "packages/cli/src/review-request.ts#askHistory": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "askHistory: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/review-request.ts#isRunStored": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "isRunStored: a parameter reaches askHistory"
+    },
     "packages/cli/src/review-request.ts#sendPanelRun": {
       "value": [
         ""
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "sendPanelRun: a parameter reaches a PowerShell launch"
+      "reason": "sendPanelRun: a parameter reaches askHistory"
     },
     "packages/cli/src/revoke-cleanup.ts#waitForRevokeCleanup": {
       "value": [
@@ -2525,7 +2565,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "registerDirectorTools: a parameter reaches readReviewReport"
+      "reason": "registerDirectorTools: a parameter reaches recordFindings"
     },
     "packages/model-relay/src/follower.ts#RegistryFollower": {
       "value": [
@@ -2793,13 +2833,21 @@
       "arguments": "launch",
       "reason": "makePrivate: a parameter reaches powershell"
     },
+    "scripts/host-deploy-runner.mts#resumeRestore": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "resumeRestore: a parameter reaches a PowerShell launch; stores a PowerShell value callers can reach"
+    },
     "scripts/host-deploy-runner.mts#rollBack": {
       "value": [
         ""
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "rollBack: a parameter reaches checkHostInstall; stores a PowerShell value callers can reach"
+      "reason": "rollBack: a parameter reaches restoreForRollback; stores a PowerShell value callers can reach"
     },
     "scripts/host-deploy-runner.mts#runDeployCanary": {
       "value": [
@@ -2831,7 +2879,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "unpack: a parameter reaches checkReleaseInstalls; stores a PowerShell value callers can reach"
+      "reason": "unpack: a parameter reaches checkTargetInstall; stores a PowerShell value callers can reach"
     },
     "scripts/test-process-guard.mts#countingSync": {
       "value": [
@@ -3363,8 +3411,12 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 14,
-      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runReviewPanelCommand; openSeatLogins in runReservedPanel; pickPanel in settlePanel; prepareStart in runPanel; readRiskAnswer in pickPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run; sendPanelRun in pickPanel; settlePanel in runPanel; storeSavedRun in runReviewPanelCommand"
+      "count": 17,
+      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runPullRequestPanel; nameRecordCommand in runPullRequestPanel; openSeatLogins in runReservedPanel; pickPanel in settlePanel; prepareStart in runPanel; readRiskAnswer in pickPanel; recordFindings in runReviewPanelCommand; runPanel in runCalibrationPanel; runPanel in runPullRequestPanel; runPanel in runReviewPanelCommand; runPullRequestPanel in runReviewPanelCommand; runReservedApproach in run; runReservedPanel in run; sendPanelRun in pickPanel; settlePanel in runPanel; storeSavedRun in runReviewPanelCommand"
+    },
+    "packages/cli/src/review-panel/record-findings.ts": {
+      "count": 7,
+      "reason": "askHistory in askTwice; askHistory in recordFindings (2); askTwice in recordFindings; sendPanelRun in recordFindings (2); storeWaitingRun in recordFindings"
     },
     "packages/cli/src/review-panel/risk-question.ts": {
       "count": 5,
@@ -3379,12 +3431,12 @@
       "reason": "readRecords in runShipReviewCommand; requestLocalReviewHistory in readRecords; runReview in runShipReviewCommand; runReviewPanelCommand in runReview"
     },
     "packages/cli/src/review-panel/stored-run.ts": {
-      "count": 7,
-      "reason": "sendPanelRun in deliverPanelRuns (2); sendPanelRun in sendSaved; sendPanelRun in storeSavedRun (2); sendSaved in deliverPanelRuns; sendSaved in storeSavedRun"
+      "count": 10,
+      "reason": "isRunStored in nameRecordCommand (2); sendPanelRun in deliverPanelRuns (2); sendPanelRun in sendSaved; sendPanelRun in storeSavedRun (2); sendSaved in deliverPanelRuns; sendSaved in storeSavedRun; sendSaved in storeWaitingRun"
     },
     "packages/cli/src/review-request.ts": {
-      "count": 3,
-      "reason": "requestLocalReviewHistory in dispatch; requestLocalReviewHistory in judge; requestLocalReviewHistory in sendPanelRun"
+      "count": 6,
+      "reason": "askHistory in isRunStored (2); askHistory in sendPanelRun; requestLocalReviewHistory in askHistory; requestLocalReviewHistory in dispatch; requestLocalReviewHistory in judge"
     },
     "packages/cli/src/revoke-cleanup.ts": {
       "count": 3,
@@ -3843,8 +3895,8 @@
       "reason": "endTunnelProcesses in end; hasArguments in sweepTunnelStrays; knownProgram in sweepTunnelStrays; launcherRunsProgram in knownProgram; readCloudflaredProcesses in processes; readTaskJobProcesses in jobs; runScript in endTunnelProcesses; runScript in readCloudflaredProcesses; runsProgram in knownProgram; runToolProcess in endTunnelProcesses (2); runToolProcess in processes; runToolProcess in readCloudflaredProcesses (2)"
     },
     "packages/mcp/src/director-tools.ts": {
-      "count": 10,
-      "reason": "askReviewHistory in askRiskStore; askReviewHistory in readReviewReport; askReviewHistory in readStoredRuns; askRiskStore in readRiskAnswer; askRiskStore in writeRiskWrong; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; readStoredRuns in registerDirectorTools; requestLocalReviewHistory in askReviewHistory; writeRiskWrong in registerDirectorTools"
+      "count": 13,
+      "reason": "askReviewHistory in askRiskStore; askReviewHistory in readReviewReport; askReviewHistory in readStoredRuns; askReviewHistory in recordFindings (2); askRiskStore in readRiskAnswer; askRiskStore in writeRiskWrong; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; readStoredRuns in registerDirectorTools; recordFindings in registerDirectorTools; requestLocalReviewHistory in askReviewHistory; writeRiskWrong in registerDirectorTools"
     },
     "packages/mcp/src/server.ts": {
       "count": 2,
@@ -3939,8 +3991,8 @@
       "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in finish; hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
-      "count": 107,
-      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); ask in unpack (3); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; makePrivate in register; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in makePrivate; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in rollBack; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in ask; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack (3); runChild in runCanaryAttempts; runChild in trackedWork; runChild in unpack (3); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in restoreForRollback; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
+      "count": 109,
+      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); ask in unpack (2); checkHostInstall in checkTargetInstall; checkResumes in runGo; checkTargetInstall in unpack; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrBaseline in rollBack; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; hostState in restoreForRollback; hostState in saveStores; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; makePrivate in register; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in makePrivate; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in resumeRestore; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in herdrBaseline; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack; readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in resumeRestore; restoreForRollback in rollBack; resumeRestore in module scope; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in ask; runChild in checkHostInstall; runChild in checkTargetInstall; runChild in deploy; runChild in herdrListing; runChild in hostState; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack; runChild in runCanaryAttempts; runChild in unpack (3); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in startRestored; startRestored in resumeRestore; startRestored in rollBack; stopCairnTasks in resumeRestore; stopCairnTasks in rollBack; stopCairnTasks in saveStores; stopCairnTasks in startRestored; trackReads in preflight; unpack in module scope; unpack in runGo"
     },
     "scripts/test-process-guard.mts": {
       "count": 53,

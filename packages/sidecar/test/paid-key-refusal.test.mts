@@ -4,9 +4,7 @@ import type { ProviderAccountsResult } from "@cairn/contract";
 import { GATEWAY_ROUTE_LABEL, type LaunchRoutes } from "@cairn/contract/fleet";
 import { createPaidKeyRefusal } from "../src/gateway-accounts.ts";
 
-const window = { status: "unavailable" } as const;
-const row = (displayLabel: string, paid: boolean) => ({ handle: "a".repeat(43), accountState: "off" as const, displayLabel,
-  fiveHour: window, weekly: window, ...(paid ? { paidKey: { switchedOn: false } } : {}) });
+const row = (displayLabel: string, paid: boolean) => ({ handle: "a".repeat(43), accountState: "off" as const, displayLabel, ...(paid ? { paidKey: { switchedOn: false } } : {}) });
 const listed = (...accounts: ReturnType<typeof row>[]): ProviderAccountsResult => ({ status: "available", observedAt: "2026-12-25T00:00:00.000Z", accounts });
 const gateway: LaunchRoutes = { claude: { route: "configured", label: GATEWAY_ROUTE_LABEL } };
 

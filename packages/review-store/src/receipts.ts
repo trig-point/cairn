@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { approachRecorded, panelRunRecorded, type ApproachRecord, type NoPanelRecord, type PanelRunRecord, type RiskWrongInput } from "@cairn/contract/review-history-tools";
+import { approachRecorded, panelRunRecorded, type ApproachRecord, type FindingsRecord, type NoPanelRecord, type PanelRunRecord, type RiskWrongInput } from "@cairn/contract/review-history-tools";
 import type { PanelRunWriteResult } from "./panel-runs.ts";
 import type { ApproachWriteResult } from "./approach-checks.ts";
 import { ReviewHistoryError } from "./history-path.ts";
@@ -8,6 +8,7 @@ import type { recordWrongCallWithin } from "./risk/answers.ts";
 import type { recordNoPanelWithin } from "./risk/no-panel.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import type { ReviewRecordResult } from "./types.ts";
+import type { RunFindingsResult } from "./run-findings.ts";
 import { isDispositionAction, isDispositionSeverity } from "./write-disposition.ts";
 import type { ClusterDispositionInput, ClusterDispositionResult, StoredClusterDisposition } from "./write-disposition.ts";
 import type { LegacyReactivationResult } from "./write-legacy.ts";
@@ -24,11 +25,12 @@ export type ReceiptedReviewOperation =
   | { readonly operation: "approach-check"; readonly input: ApproachRecord; readonly timestamp: string }
   | { readonly operation: "panel-run"; readonly input: PanelRunRecord; readonly timestamp: string }
   | { readonly operation: "no-panel"; readonly input: NoPanelRecord; readonly timestamp: string }
+  | { readonly operation: "run-findings"; readonly input: FindingsRecord; readonly timestamp: string }
   | { readonly operation: "legacy-reactivate"; readonly targetBatchId: number; readonly timestamp: string }
   | { readonly operation: "risk-wrong"; readonly input: RiskWrongInput; readonly timestamp: string };
 
 export type ReceiptedReviewResult = ReviewRecordResult | ClusterDispositionResult | LegacyReactivationResult | ApproachWriteResult
-  | PanelRunWriteResult
+  | PanelRunWriteResult | RunFindingsResult
   | ReturnType<typeof recordWrongCallWithin>
   | ReturnType<typeof recordNoPanelWithin>
   | { readonly ok: false; readonly code: "OPERATION_CONFLICT" };
@@ -118,6 +120,8 @@ function isSuccess(operation: Operation, result: unknown): result is Success {
       return approachRecorded.safeParse(result).success;
     case "no-panel":
       return panelRunRecorded.safeParse(result).success;
+    case "run-findings":
+      return (result.status === "recorded" || result.status === "already_recorded") && typeof result.roundKey === "string" && record(result.round);
     case "risk-wrong":
       return (result.status === "recorded" || result.status === "taken-back") && integer(result.number, 1);
     case "legacy-reactivate":

@@ -2100,8 +2100,8 @@
     "reason": "spawnEvidenceProblem: catch without a binding; apiList: catch without a binding; pollUntilDone: catch without a binding."
   },
   "scripts/host-deploy-runner.mts": {
-    "count": 9,
-    "reason": "parseGo: catch without a binding; parseAgents: catch without a binding; selfRollbackProblem: catch without a binding; releaseInUse: catch without a binding; loopbackRead: silent rejection handler (x3); declared: catch without a binding; readCanaryReply: catch without a binding."
+    "count": 8,
+    "reason": "parseGo: catch without a binding; parseAgents: catch without a binding; releaseInUse: catch without a binding; loopbackRead: silent rejection handler (x3); declared: catch without a binding; readCanaryReply: catch without a binding."
   },
   "scripts/nightly-triage.mts": {
     "count": 2,
