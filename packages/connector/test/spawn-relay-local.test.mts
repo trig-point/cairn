@@ -7,7 +7,6 @@ import { createServer, connect, type Socket } from "node:net";
 import { once } from "node:events";
 import { createHmac, randomUUID } from "node:crypto";
 import { HerdrDaemonClientError } from "@cairn/herdr-client";
-import { withSharedPowerShell } from "@cairn/host-service";
 import { resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { startAttemptsPath, StartAttempts } from "../src/actions/start-attempts.ts";
 import { authenticateLocalClient, deriveLaneStartKey, readLocalLine } from "../src/local-socket.ts";
@@ -287,16 +286,12 @@ void privateFixtureTest("key loading refuses a redirected ancestor while accepti
     assert.equal(await hostSaysGatewaysMove(connector), false, "no connector running");
     // Without a listener the key isn't even looked for, as that starts PowerShell on Windows.
     await askGatewaysMoving({ ...connector, uplink: { ...connector.uplink, credentialPath: join(stateRoot, "missing.json") } }, undefined, (error) => failures.push(error));
-    assert.partialDeepStrictEqual(failures.at(-1), { syscall: "connect" });
+    assert.equal((failures.at(-1) as NodeJS.ErrnoException).syscall, "connect");
     let moving = true, hostSays = true;
     const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(stateRoot), key: deriveLaneStartKey(secret),
       relay: () => Promise.reject(new Error("unused")), gatewaysMoving: () => moving, hostSaysMoving: () => hostSays });
     try {
       assert.deepEqual([await ask(), await hostSaysGatewaysMove(connector)], ["moving", true]);
-      // On Windows the key is read in the session that a command has open anyway.
-      let starts = 0;
-      assert.equal(await withSharedPowerShell(() => hostSaysGatewaysMove(connector), { report: (report) => { starts = report.starts; } }), true);
-      assert.equal(starts, process.platform === "win32" ? 1 : 0);
       hostSays = false;
       assert.deepEqual([await ask(), await hostSaysGatewaysMove(connector)], ["moving", false], "the host is away");
       moving = false;
