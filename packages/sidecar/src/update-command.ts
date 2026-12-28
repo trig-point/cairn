@@ -1,4 +1,4 @@
-import type { AgentFeedStatusMessage } from "@cairn/contract";
+import type { AgentFeedStatusMessage, UpdateHold } from "@cairn/contract";
 import type { BuildProof } from "@cairn/contract/build-proof";
 import { CONFIRM_SAVED_ANSWERS_FLAG } from "@cairn/contract/config-values";
 import type { HarnessStatusField } from "./harness-status.ts";
@@ -7,8 +7,9 @@ import type { MachineReport } from "./machine-reports.ts";
 /** One machine's update: the command, and the build that same command installs. */
 export type MachineUpdate = Readonly<{ command: string; build: string; needsPassword?: true }>;
 
+export type { UpdateHold };
 /** Why a machine that has an update command cannot be updated from the page now. */
-export type UpdateBlock = "mac-password" | "moving" | "no-terminal" | "updating";
+export type UpdateBlock = "mac-password" | "no-terminal" | "updating" | UpdateHold;
 
 export type MachineUpdateOptions = Readonly<{
   hostNodeId: string;

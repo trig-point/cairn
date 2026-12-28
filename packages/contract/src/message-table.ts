@@ -3326,7 +3326,7 @@ export const wireMessageTable = {
       // The build that command installs.
       updateBuild: { ...nonEmptyStringField, optional: true },
       // Why the page has no Update for it now. Sent only beside updateCommand.
-      updateBlocked: { kind: "enum", values: ["mac-password", "moving", "no-terminal", "updating"], optional: true },
+      updateBlocked: { kind: "enum", values: ["mac-password", "move-unknown", "moving", "no-terminal", "updating"], optional: true },
       // On the host's own status: the newest proven build newer than the one it runs.
       hostUpdate: {
         kind: "object", optional: true,

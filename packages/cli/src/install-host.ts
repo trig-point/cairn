@@ -14,9 +14,8 @@ import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { folderBefore, markInstallReceipt, recordInstallWrite, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
 import { configSchema, MODEL_BALANCER_IDS, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
-import { readInstallMoveRefusal } from "@cairn/contract/program-run";
-import { installMoveRefusal } from "./install-move-refusal.ts";
-import { gatewaysRunOn, HOST_RECORD_FILE_NAME, readGatewayMoveRefusal, readGatewayStanding, readHostRefusal, recordFirstHost } from "@cairn/contract/host-record";
+import { checkMoveRefusal, installMoveRefusal } from "./install-move-refusal.ts";
+import { gatewaysRunOn, HOST_RECORD_FILE_NAME, readGatewayMoveRefusal, readGatewayStanding, readHostStanding, recordFirstHost, hostStandingProblem } from "@cairn/contract/host-record";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
   HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveInstallLockPath,
@@ -127,7 +126,8 @@ export async function runHostInstall(parsed: ParsedHostInstallRequest | "finaliz
   const resolver = preliminary.resolveCli ?? (preliminary.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
   const paths = resolveHostInstallPaths(preliminary.environment, request.nodeId);
   const writeOperations = hostWriteOperations(preliminary);
-  const recordRefusal = await hostRecordRefusal(preliminary.environment, preliminary.platform, request.nodeId)
+  const recordRefusal = (stage === "check" ? await unlessUnsafe(preliminary, request.nodeId, () => checkMoveRefusal(preliminary.environment)) : undefined)
+    ?? await hostRecordRefusal(preliminary.environment, preliminary.platform, request.nodeId)
     ?? await hostGatewayRefusal(preliminary.environment, request);
   if (recordRefusal !== undefined) return { status: "refused", reason: recordRefusal };
   const existing = await inspectExistingConfigFile(paths.configPath, writeOperations).catch(catchHostConfigFailure);
@@ -241,8 +241,7 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
   if (lock.kind !== "held") return { status: "refused", reason: lock.kind === "busy" ? "install-running" : `cannot take install lock ${paths.lockPath}` };
   const attempt: HostInstallAttempt = { resumeIssues: [] };
   try {
-    // Asked again: a move writes its entry first and looks at this lock after that, so one of the two sees the other.
-    const moving = await moveRefusalUnderLock(context.environment, context.platform, request.nodeId);
+    const moving = await unlessUnsafe(context, request.nodeId, () => installMoveRefusal(context.environment, lock.lock, paths.lockPath));
     if (moving !== undefined) return { status: "refused", reason: moving };
     await sweepWindowsHostStages(paths, context);
     const legacyRefusal = await legacyHostInstallRefusal(context);
@@ -321,10 +320,14 @@ async function recordLauncherPin(context: LauncherContext, active?: { path: stri
     });
   };
   if (active !== undefined) return save();
-  const lock = await tryTakeRunLock(resolveInstallLockPath(context.environment), "finalize Cairn launcher");
+  const lockPath = resolveInstallLockPath(context.environment);
+  const lock = await tryTakeRunLock(lockPath, "finalize Cairn launcher");
   if (lock.kind !== "held") throw new Error("Cannot lock the install record. Rerun the installer.");
-  try { await withLauncherLock(dirname(link.releases), save); }
-  finally { lock.lock.release(); }
+  try {
+    const moving = await installMoveRefusal(context.environment, lock.lock, lockPath);
+    if (moving !== undefined) throw new Error(moving);
+    await withLauncherLock(dirname(link.releases), save);
+  } finally { lock.lock.release(); }
 }
 
 async function verifyPublishedLauncher(context: LauncherContext, link: ReleaseLinkPaths, saved: NonNullable<InstallRecord["releaseLink"]>): Promise<void> {
@@ -405,16 +408,16 @@ async function hasUnsafeFolder(environment: ConfigEnvironment, platform: NodeJS.
   return unsafeFolders.length > 0;
 }
 
-const moveRefusalUnderLock = async (environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<string | undefined> =>
-  await hasUnsafeFolder(environment, platform, nodeId) ? undefined : readInstallMoveRefusal(environment);
+const unlessUnsafe = async ({ environment, platform }: Readonly<{ environment: ConfigEnvironment; platform: NodeJS.Platform }>, nodeId: string,
+  look: () => Promise<string | undefined>): Promise<string | undefined> => await hasUnsafeFolder(environment, platform, nodeId) ? undefined : look();
 
-/** Why this machine's host record or a fault refuses a host install, asked before anything is written. */
+/** Why this machine's host record or a fault refuses a host install, asked before anything is written. A running move is seen under the lock. */
 export async function hostRecordRefusal(environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<string | undefined> {
-  if (await hasUnsafeFolder(environment, platform, nodeId)) return undefined;
-  const moving = await installMoveRefusal(environment);
-  if (moving !== undefined) return moving;
-  const refusal = await readHostRefusal(environment, nodeId);
-  return refusal === undefined ? undefined : `${refusal}; nothing was written`;
+  return unlessUnsafe({ environment, platform }, nodeId, async () => {
+    const standing = await readHostStanding(environment, nodeId);
+    if (standing.kind === "host" || standing.kind === "no-entry" || standing.kind === "moving") return undefined;
+    return `${hostStandingProblem(standing)}; nothing was written`;
+  });
 }
 
 export function hostWriteOperations(context: Pick<HostInstallContext, "platform" | "writeOperations">): HostInstallContext["writeOperations"] {

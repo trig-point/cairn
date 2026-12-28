@@ -1,10 +1,20 @@
 import { hostSaysGatewaysMove } from "@cairn/connector";
 import { ConfigResolutionError, parseExistingConfig, resolveConfigFilePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { readInstallMoveRefusal } from "@cairn/contract/program-run";
+import { assertRunLockHeld, type RunLock } from "@cairn/host-service";
 import { readOptionalText } from "./host-install-config.ts";
 
-/** Why an install or update must not begin here, in one line, or undefined. A machine outside the move goes by the host's word. */
-export async function installMoveRefusal(environment: ConfigEnvironment): Promise<string | undefined> {
+/**
+ * Why nothing may be written on this machine now, in one line, or undefined. Every writer asks under its own lock: a move
+ * writes its entry first and looks at the locks after that, so one of the two sees the other.
+ */
+export async function installMoveRefusal(environment: ConfigEnvironment, lock: RunLock, lockPath: string): Promise<string | undefined> {
+  assertRunLockHeld(lock, lockPath);
+  return checkMoveRefusal(environment);
+}
+
+/** The same answer for a check, which takes no lock and writes nothing. A machine outside the move goes by the host's word. */
+export async function checkMoveRefusal(environment: ConfigEnvironment): Promise<string | undefined> {
   const own = await readInstallMoveRefusal(environment);
   if (own !== undefined) return own;
   const connector = await installedConnector(environment);

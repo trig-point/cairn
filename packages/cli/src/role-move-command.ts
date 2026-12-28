@@ -1,7 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes } from "@cairn/contract/host-move";
 import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
-import { canStillStartASide, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
+import { canStillStartASide, endMoveByHand, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { emitCommandRun } from "./command-telemetry.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
@@ -47,15 +47,17 @@ async function showMove({ environment, print, warn, now = Date.now }: Context): 
     warn(await whyItMustStay(environment, now()) ?? "To remove it: cairn role-move end");
     return 1;
   }
-  for (const line of reading.kind === "none" ? [await withoutProgram(environment)] : describe(reading.run)) print(line);
+  for (const line of reading.kind === "none" ? [] : describe(reading.run)) print(line);
+  if (reading.kind === "none" || reading.run.end !== null) for (const line of await withoutProgram(environment, reading.kind === "none")) print(line);
   if (reading.kind === "run" && isStuck(reading.run)) for (const line of await wayOut(reading.run, environment)) print(line);
   return 0;
 }
 
-/** The record can hold an open move on a machine where no move program has a journal. */
-async function withoutProgram(environment: ConfigEnvironment): Promise<string> {
+/** The record can hold a running move on a machine where no move program has an open journal. */
+async function withoutProgram(environment: ConfigEnvironment, isAlone: boolean): Promise<string[]> {
   const move = await readRunningMove(environment);
-  return move === undefined ? "No move is running." : `Moving ${move.role} to ${move.machine} (number ${String(move.number)}) is ${move.outcome}. No steps are saved here.`;
+  if (move === undefined) return isAlone ? ["No move is running."] : [];
+  return [`Moving ${move.role} to ${move.machine} (number ${String(move.number)}) is ${move.outcome}. No steps are saved here.`, endMoveByHand(environment)];
 }
 
 type Entries = readonly HostRecordEntry[];

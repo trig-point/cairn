@@ -1,10 +1,12 @@
+import { readFileSync } from "node:fs";
 import { stat, utimes } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { machineRoleSchema } from "./fleet/role-number.ts";
-import { readHostFile, readRecordedMoveRefusal, removeHostFile, UnreadableHostFile } from "./host-record.ts";
+import type { EndedMove } from "./fleet/role-number.ts";
+import { endRunningMove, movingLine, readHostFile, readRunningMove, readRunningMoveSync, removeHostFile, resolveHostRecordPaths, UnreadableHostFile, type HostRecordEntry } from "./host-record.ts";
 
 /**
  * The journal of a program that works through named steps and must go on or go back after a break. One file per kind
@@ -83,13 +85,43 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
   }
 }
 
+/** For a machine whose record has a move running and no journal of it. */
+export const endMoveByHand = (environment: ConfigEnvironment = process.env): string =>
+  `If that move is over, connect this machine to the host, or set its outcome in ${resolveHostRecordPaths(environment).recordPath} to done or went-back.`;
+
 /** Why no install or update may begin on this machine, in one line, or undefined: a move is open here, or nobody can tell. */
 export async function readInstallMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
-  const recorded = await readRecordedMoveRefusal(environment);
-  if (recorded !== undefined) return recorded;
+  let move: HostRecordEntry | undefined;
+  try { move = await readRunningMove(environment); } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    return error.message;
+  }
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+  const isOpen = journal.kind === "run" && journal.run.end === null;
+  if (move !== undefined) return movingLine(move, isOpen || journal.kind === "unreadable" ? undefined : endMoveByHand(environment));
   if (journal.kind === "unreadable") return `Can't read ${journal.path}: ${journal.cause}`;
-  return journal.kind === "run" && journal.run.end === null ? `The move ${journal.run.id} isn't over. See: cairn role-move status` : undefined;
+  return isOpen ? `The move ${journal.run.id} isn't over. See: cairn role-move status` : undefined;
+}
+
+/** Follows the host's word on how a move ended, for a machine that the move's last steps left out. With a journal here, the program ends it. */
+export async function followEndedMove(ended: EndedMove, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<boolean> {
+  const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (journal.kind === "unreadable" || (journal.kind === "run" && journal.run.end === null)) return false;
+  return endRunningMove(ended, environment, operations);
+}
+
+/** Why the host holds back a click on Update, or undefined. On the way back the record says "went-back" before the move is over, so the journal counts too. */
+export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): "moving" | "move-unknown" | undefined {
+  const recorded = readRunningMoveSync(environment, onUnreadable);
+  if (recorded !== undefined) return recorded === "unread" ? "move-unknown" : "moving";
+  const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
+  try {
+    return runSchema.parse(JSON.parse(readFileSync(path, "utf8"))).end === null ? "moving" : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    onUnreadable(new UnreadableHostFile(path, error));
+    return "move-unknown";
+  }
 }
 
 export async function saveProgramRun(run: ProgramRun, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {

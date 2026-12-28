@@ -119,6 +119,8 @@ import {
   type AgentProfileResult,
   type ConnectorCorpusWriteFrame,
   type ConnectorHelloAckFrame,
+  type EndedMove,
+  type RoleNumber,
   type RoleReport,
   type ConnectorHelloFrame,
   type ConnectorToSidecarFrame,
@@ -269,6 +271,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   modelGatewayFor?: () => ConnectorHelloAckFrame["modelGateway"];
   /** Read at every acknowledgement; true only while a gateways move is open. */
   gatewaysMoving?: () => boolean;
+  /** How a move ended that a machine's own record still has running; undefined while it runs. */
+  endedMove?: (move: RoleNumber) => EndedMove | undefined;
   /** This host's corpus.canonicalNodeId, named on every hello acknowledgment so members learn it. */
   canonicalCorpusNodeId?: string | undefined;
   reviewDataHostNodeId?: string | undefined;
@@ -889,6 +893,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly saveMachineReport: ConnectorUplinkServerOptions["saveMachineReport"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
   private readonly gatewaysMoving: ConnectorUplinkServerOptions["gatewaysMoving"];
+  private readonly endedMove: ConnectorUplinkServerOptions["endedMove"];
   private readonly reviewHistory: ReviewHistoryRouter;
   private readonly canonicalCorpusNodeId: string | undefined;
   private readonly feedSources = new Map<string, MachineFeedSource>();
@@ -966,6 +971,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.saveMachineReport = options.saveMachineReport;
     this.modelGatewayFor = options.modelGatewayFor;
     this.gatewaysMoving = options.gatewaysMoving;
+    this.endedMove = options.endedMove;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
     this.reviewHistory = new ReviewHistoryRouter(options.reviewDataHostNodeId, (nodeId) => {
       const leg = this.connections.get(nodeId)?.leg;
@@ -2633,11 +2639,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const reviewCapacityReceipt = currentControl && leg.reviewCapacityNegotiated === true && frame.reviewCapacity !== undefined
       ? leg.reviewCapacity?.receive(frame.reviewCapacity) : undefined;
     const fleetDefaults = currentControl ? this.fleetDefaultsFor?.(leg.nodeId) : undefined;
+    const endedMove = currentControl && frame.openMove !== undefined ? this.endedMove?.(frame.openMove) : undefined;
     // The application echo distinguishes a live sidecar from an edge holding a socket over a dead origin leg (CAI-1873).
     const sendHeartbeat = (providerUsage?: ProviderUsageEcho) => this.sendOn(leg, {
       type: "connector.heartbeat.ack",
       nonce: frame.nonce,
       ...this.tellMove(leg),
+      ...(endedMove === undefined ? {} : { endedMove }),
       ...this.signInPairFields(leg, frame.signInPairRequest),
       ...(currentControl ? { laneCalibrationSupported: true } : {}),
       ...(laneCalibrationReceipt === undefined ? {} : { laneCalibrationReceipt }),

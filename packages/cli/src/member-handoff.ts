@@ -6,11 +6,12 @@ import type { CairnConfigInput, ConfigEnvironment } from "@cairn/contract/config
 import { MEMBER_INSTALL_SERVICE_PREFIX, resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import { readCurrentProcessRecord } from "@cairn/connector";
-import { createLaunchdServiceManager, darwinProcessGone, protectInstallLock, qualifyDarwinConnector, tryTakeRunLock,
+import { createLaunchdServiceManager, darwinProcessGone, protectInstallLock, qualifyDarwinConnector, tryTakeRunLock, type RunLock,
   type DarwinConnectorQualification, type DarwinConnectorQualificationRequest, type QualifiedDarwinConnector } from "@cairn/host-service";
 import { fleetGatewayChangePath, fleetModeRecordPath, keepingRecorded, readFleetModeRecord } from "@cairn/sidecar/registry-install";
 import { ROLES, applyMemberHandoff, readFileIdentity, readMemberHandoffJournal } from "./member-handoff-transaction.ts";
 import { memberHandoffPath } from "./member-handoff-guard.ts";
+import { installMoveRefusal } from "./install-move-refusal.ts";
 import { handoffLaunchd } from "./member-handoff-launchd.ts";
 import { handoffDeadline, prepareHandoffCa, probeMemberQualification, waitForHandoff } from "./member-handoff-readiness.ts";
 import { retainGatewayClientPorts, parseSetupAnswers, type SetupAnswers } from "./setup-answer-schema.ts";
@@ -76,11 +77,20 @@ async function readLegacyCredential(path: string) {
   } catch { throw Error("Cannot read the legacy credential."); }
 }
 
-async function privateLock<Value>(path: string, work: () => Promise<Value>): Promise<Value> {
+async function privateLock<Value>(path: string, work: (lock: RunLock) => Promise<Value>): Promise<Value> {
   const attempt = await tryTakeRunLock(path);
   need(attempt.kind === "held", "Cannot lock connector handoff.");
-  try { await protectInstallLock(path); return await work(); }
+  try { await protectInstallLock(path); return await work(attempt.lock); }
   finally { attempt.lock.release(); }
+}
+
+/** Runs the handoff under both locks, and only while nothing moves. */
+export async function underHandoffLocks<Value>(environment: ConfigEnvironment, installLockPath: string, work: () => Promise<Value>): Promise<Value> {
+  return privateLock(resolveSetupLockPath(environment), () => privateLock(installLockPath, async (lock) => {
+    const moving = await installMoveRefusal(environment, lock, installLockPath);
+    if (moving !== undefined) throw new Error(moving);
+    return work();
+  }));
 }
 
 type Paths = ReturnType<typeof resolveMemberInstallPaths>;
@@ -139,8 +149,7 @@ export async function runMemberHandoff(request: Request): Promise<"committed" | 
   need(problems.length === 0, "Unsafe member paths.");
   const deadline = handoffDeadline(request.clock);
   try {
-    return await privateLock(resolveSetupLockPath(request.environment),
-      () => privateLock(paths.lockPath, () => handoffLocked(request, answers, paths, deadline.signal)));
+    return await underHandoffLocks(request.environment, paths.lockPath, () => handoffLocked(request, answers, paths, deadline.signal));
   } finally { deadline.cancel(); }
 }
 

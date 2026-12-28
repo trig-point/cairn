@@ -87,6 +87,14 @@ async function askAll({ copies, reference, report }: RoleMoveParts, target: Entr
   return answered;
 }
 
+async function requireNoInstall(asked: readonly RecordCopy[]): Promise<void> {
+  for (const copy of once(asked)) {
+    let running: string | undefined;
+    try { running = await copy.installing(); } catch (error) { throw new Error(`Can't tell whether Cairn is being installed on ${copy.machine}: ${text(error)}`, { cause: error }); }
+    if (running !== undefined) throw new Error(`${running} is running on ${copy.machine}.`);
+  }
+}
+
 /** The steps of one move in the order the record needs; the parts say what is moved. */
 export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
   const { copies, reference, entry, isOldGivenUp, prepare, isOldRunning, startOldAgain, move, start, forgetPlan } = parts;
@@ -128,13 +136,7 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
   };
 
   /** An install takes its lock and then reads the record; the move writes "open" and then looks again. One of them sees the other. */
-  const nothingInstalls = (name: string, asked: readonly RecordCopy[]): ProgramStep => repeatable(name, async () => {
-    for (const copy of once(asked)) {
-      let running: string | undefined;
-      try { running = await copy.installing(); } catch (error) { throw new Error(`Can't tell whether Cairn is being installed on ${copy.machine}: ${text(error)}`, { cause: error }); }
-      if (running !== undefined) throw new Error(`${running} is running on ${copy.machine}.`);
-    }
-  });
+  const nothingInstalls = (name: string, asked: readonly RecordCopy[]): ProgramStep => repeatable(name, () => requireNoInstall(asked));
 
   return [
     // Only the host: another machine is asked through the plan or the entry, and there is neither yet.
@@ -143,7 +145,11 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     // Before "open", so that on the way back its undo comes after every record says "went back".
     { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo,
       // The way back can begin before anything stopped, and a restart would stop a side that runs.
-      undo: async () => { if (!await ask(copies.old, isOldRunning)) await startOldAgain(); } },
+      undo: async () => {
+        if (await ask(copies.old, isOldRunning)) return;
+        await requireNoInstall([copies.old]);
+        await startOldAgain();
+      } },
     openEverywhere,
     nothingInstalls("check-installs", [host, copies.old, copies.new]),
     ...move,

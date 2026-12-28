@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { A_MOVE_IS_RUNNING, machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type ServerMessage } from "@cairn/contract";
+import { updateHoldReason, machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type ServerMessage } from "@cairn/contract";
 import { createCommandRuns, SLOW_MS, unrefTimer, type AskRunOptions } from "./ask-run.ts";
 import { runEnded, runView } from "./ask-run-store.ts";
 import { askTransaction } from "./ask-transaction.ts";
@@ -10,7 +10,7 @@ import { uncertain, type MachineCheck } from "./machine-check.ts";
 import { createOperatorList } from "./operator-list.ts";
 import { live, SIGN_IN, type Failure } from "./terminal-operator.ts";
 import type { RouterDispositionTable } from "./router/router.ts";
-import type { MachineUpdate, UpdateBlock } from "./update-command.ts";
+import type { MachineUpdate, UpdateBlock, UpdateHold } from "./update-command.ts";
 
 export type MachineUpdateOptions = AskRunOptions & Readonly<{
   /** Undefined for a machine with nothing to update to, the host and Linux included. Read at the click. */
@@ -19,8 +19,8 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
   onFailedChange?: ((nodeId: string) => void) | undefined;
   /** Called for each machine whose run starts or stops holding back its Update. */
   onBusyChange?: ((nodeId: string) => void) | undefined;
-  /** Whether a move of the host or the gateways holds every update back. Read at the click. */
-  moving: () => boolean;
+  /** Why every update is held back: a move of the host or the gateways, or nobody can tell. Read at the click. */
+  moving: () => UpdateHold | undefined;
   /** Called once `checkMove` finds that a move began or ended. */
   onMoveChange?: (() => void) | undefined;
   /** The machines admitted now; undefined while the fleet state cannot be read. */
@@ -47,7 +47,10 @@ const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 const UNAVAILABLE: Failure = { code: "internal", message: "Machine updates unavailable" };
 const NO_UPDATE: Failure = { code: "validation-failed", message: "No update for this machine" };
 const NO_TERMINAL: Failure = { code: "machine-not-connected", message: "Machine cannot open a terminal" };
-const MOVING: Failure = { code: "validation-failed", message: A_MOVE_IS_RUNNING };
+const HELD: Readonly<Record<UpdateHold, Failure>> = {
+  "moving": { code: "validation-failed", message: updateHoldReason("moving") },
+  "move-unknown": { code: "validation-failed", message: updateHoldReason("move-unknown") },
+};
 const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the Mac password" };
 
 const NO_CHECK: Failure = { code: "not-found", message: "No check for this machine" };
@@ -209,7 +212,8 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   function check(nodeId: string, isReady: (nodeId: string) => boolean): Failure | MachineUpdate {
     const update = options.admitted()?.has(nodeId) === true ? options.updateFor(nodeId) : undefined;
     if (update === undefined) return NO_UPDATE;
-    if (options.moving()) return MOVING;
+    const held = options.moving();
+    if (held !== undefined) return HELD[held];
     // Before the terminal: a refused machine opens none, and its copied command still asks for the password.
     if (update.needsPassword === true) return NEEDS_PASSWORD;
     return isReady(nodeId) ? update : NO_TERMINAL;
@@ -373,7 +377,8 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       if (guarded(false, db => isBusy(latestUpdate(db, nodeId))) && options.updateFor(nodeId) !== undefined
         && options.runsCommands(nodeId)) return "updating";
       const checked = check(nodeId, options.runsCommands);
-      if (checked === MOVING) return "moving";
+      if (checked === HELD.moving) return "moving";
+      if (checked === HELD["move-unknown"]) return "move-unknown";
       if (checked === NEEDS_PASSWORD) return "mac-password";
       return checked === NO_TERMINAL ? "no-terminal" : undefined;
     },

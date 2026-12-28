@@ -169,6 +169,8 @@ import {
   type ConnectorFenceAckFrame,
   type ConnectorFenceFrame,
   type ConnectorHelloAckFrame,
+  type EndedMove,
+  type RoleNumber,
   type RoleReport,
   type ConnectorHelloFrame,
   type ConnectorToSidecarFrame,
@@ -453,6 +455,8 @@ export type FleetConnectorOptions = Readonly<{
   onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
   /** Where the host's word on a gateways move goes, and what holds new starts while it stands. */
   gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "hostSaysMoving" | "moveHeard" | "starting">;
+  /** The move that this machine's record has running, asked at every heartbeat, and the host's word on how it ended. */
+  recordedMove?: Readonly<{ open: () => RoleNumber | undefined; ended: (move: EndedMove) => void }>;
   /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
   roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
@@ -1284,8 +1288,10 @@ export class FleetConnector {
     return await this.restartSweep?.lastAnswer() ?? { state: "off" };
   }
 
-  private moveHeardField(currentControl: boolean): { gatewaysMovingHeard?: true } {
-    return currentControl && this.options.gatewayMove?.moveHeard() === true ? { gatewaysMovingHeard: true } : {};
+  private moveFields(currentControl: boolean): { gatewaysMovingHeard?: true; openMove?: RoleNumber } {
+    if (!currentControl) return {};
+    const openMove = this.options.recordedMove?.open();
+    return { ...(this.options.gatewayMove?.moveHeard() === true ? { gatewaysMovingHeard: true } : {}), ...(openMove === undefined ? {} : { openMove }) };
   }
 
   public gatewaysMoving(): boolean {
@@ -1730,7 +1736,7 @@ export class FleetConnector {
             ? { corpusHelper: this.options.corpusReader.current() } : {}),
           ...(this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() }),
           ...this.rolesField(true),
-          ...this.moveHeardField(currentControl),
+          ...this.moveFields(currentControl),
           ...(this.options.fleetSettings === undefined ? {} : { fleetSettings: this.options.fleetSettings.sample() }),
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
@@ -1810,6 +1816,7 @@ export class FleetConnector {
         if (frame.type !== "connector.heartbeat.ack") return;
         // Whichever heartbeat it echoes: the keepalive takes every one, so this is where the flag arrives.
         this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
+        if (frame.endedMove !== undefined) this.options.recordedMove?.ended(frame.endedMove);
         this.reconcileAgentProfile(link);
         if (matched === true) reviewCapacity?.acknowledge(frame);
         if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);

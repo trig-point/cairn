@@ -1,6 +1,5 @@
 import type { RunLock, ServiceManager } from "@cairn/host-service";
 import { MemberHandoffPending, requireNoMemberHandoff, takeSetupAdmissionWait, waitForAdmissionLock } from "./member-handoff-guard.ts";
-import { readInstallMoveRefusal } from "@cairn/contract/program-run";
 import { installMoveRefusal } from "./install-move-refusal.ts";
 import { chmod, lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
@@ -155,8 +154,6 @@ async function installMember(request: MemberInstallRequest, supplied: MemberInst
   let writesStarted = false;
   try {
     await requireNoMemberHandoff(context.environment);
-    const moving = await installMoveRefusal(context.environment);
-    if (moving !== undefined) return { status: "refused", reason: moving };
     // Missing first-run choices must survive unrelated tool failures.
     const planned = await installWait(progressContext, "checking configuration", context.clock ?? admissionClock, () => planMemberConfig(request, context, problems), result => result !== undefined && problems.length === 0);
     if (planned === undefined || problems.length > 0) return conflicts(problems);
@@ -339,8 +336,7 @@ async function withMemberInstallLock<Result>(context: ResolvedMemberContext, pat
   if (lock.kind !== "held") return { status: "refused", reason: "install-lock: member installation could not take the shared lock" };
   try {
     await requireNoMemberHandoff(context.environment);
-    // Asked again: a move writes its entry first and looks at this lock after that, so one of the two sees the other.
-    const moving = await readInstallMoveRefusal(context.environment);
+    const moving = await installMoveRefusal(context.environment, lock.lock, paths.lockPath);
     if (moving !== undefined) return { status: "refused", reason: moving };
     if (context.platform === "win32") {
       const folderRefusal = await installWait(context, "checking Cairn folder access", context.clock ?? admissionClock,

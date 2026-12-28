@@ -519,9 +519,10 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     if (values["add-gateway"] === true && gatewayAlreadyChosen(selected, values, previous, options)) return 0;
     const answered = options.bootstrap ? undefined : await runWithoutSteps(selected, values, previous, options);
     if (answered !== undefined) return answered;
-    await refuseDuringMove(selected, options.environment);
     await refuseStoppedHost(selected, values, options);
     return withSetupCommandLock(options, async (heldLock, folders) => {
+      const moving = selected === "check" ? undefined : await installMoveRefusal(options.environment, heldLock.lock, resolveSetupLockPath(options.environment));
+      if (moving !== undefined) throw new SetupInputError(moving);
       let readError: unknown;
       const lockedAnswers = await readSavedAnswers(options, confirmSaved ? error => { readError = error; } : undefined);
       if (confirmSaved && lockedAnswers === undefined) await reportUnusableAnswers(options, readError);
@@ -540,13 +541,6 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
       return runSetupInvocation(selected, values, lockedAnswers, options, prompt, signal, suspendQuestions, heldLock, folders, legacySetup,
         readError !== undefined);
     });
-}
-
-/** Refuses before setup takes its lock, asks anything or runs a tool: during a move nothing changes on this machine. */
-async function refuseDuringMove(part: SetupPart | undefined, environment: NodeJS.ProcessEnv): Promise<void> {
-  if (part === "check" || part === "agents") return;
-  const refusal = await installMoveRefusal(environment);
-  if (refusal !== undefined) throw new SetupInputError(refusal);
 }
 
 /** Refuses a host setup on a stopped host before the setup lock, the receipt or the answers are written. */
@@ -574,7 +568,6 @@ async function adoptConnector(jobs: AdoptJobs, part: SetupPart | undefined, valu
   if (selection === undefined) return 0;
   if (!selection.confirmed) { options.print("setup-confirmation: Confirm these answers before continuing."); return 3; }
   const { machineName, answers } = selection;
-  await refuseDuringMove(part, options.environment);
   const outcome = await (options.adopt ?? adoptExistingConnector)(jobs, answers, options);
   if (outcome === "rolled back") { options.print(`Handoff rolled back. Rerun ${setupCommandName(options.platform, options.bootstrap, "setup")} to adopt.`); return 1; }
   options.print(outcome === "adopted" ? "Connector adopted." : outcome === "already adopted" ? "Connector already adopted." : "Connector adopted. Some of its files changed since.");
