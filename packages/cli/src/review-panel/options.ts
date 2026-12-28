@@ -66,7 +66,7 @@ const aloneSeats = reviewPanelRoster.filter(seat => seat.whenAlone && runsByDefa
 const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-1017-gw", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon", "ergo-1.0"]);
 
-/** Second names of a seat, to the caller name it is listed under. */
+/** Aliases for a seat, mapped to the caller name it is listed under. */
 const seatAliases: ReadonlyMap<string, string> = new Map([["glm-5.4", "glm-5.3"]]);
 
 function seatFilters(options: readonly string[] | undefined, name: "include" | "exclude"): Set<string> {

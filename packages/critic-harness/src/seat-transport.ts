@@ -118,7 +118,7 @@ const gatewayRefusalCodes: ReadonlySet<string> = new Set([
   "models-unavailable", "gateway-unavailable", "yo-login-required", "yo-timeout", "yo-response-invalid",
 ]);
 
-/** Whether a response text is a refusal this transport passed on: a known code, with yo's reason after yo's own refusal. */
+/** Whether response text is a refusal forwarded by this transport: a known code, plus yo's reason for yo's own refusals. */
 export function isGatewayRefusal(text: string): boolean {
   const [code = "", reason, ...rest] = text.split(": ");
   return gatewayRefusalCodes.has(code) && rest.length === 0 && (reason === undefined || (code === "yo-refused" && yoRefusalReason.test(reason)));

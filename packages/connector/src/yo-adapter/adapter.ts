@@ -61,7 +61,7 @@ async function readBuffered(source: IncomingMessage, limit: number = RESPONSE_LI
 
 type ErrorBody = { code?: unknown; error?: { code?: unknown; type?: unknown } | null } | null;
 
-/** Undefined when yo's error answer is not JSON, too large, or not complete within a second. */
+/** Undefined when yo's error response is not JSON, is too large, or does not finish within a second. */
 async function readErrorBody(source: IncomingMessage, clock: Clock): Promise<ErrorBody | undefined> {
   if (!/^application\/json(?:\s*;|$)/iu.test(source.headers["content-type"] ?? "")) return undefined;
   const cancel = clock.after(1_000, () => source.destroy());

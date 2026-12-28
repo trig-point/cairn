@@ -2,7 +2,7 @@ import { extractMachineVerdict } from "./review-verdict.ts";
 export const previousReviewEnvelopeVersion = 10;
 export const currentEnvelopeVersion = 11;
 export const museReviewSeatId = "musewonder-1.0";
-/** The gateway's own ID of the GLM reviewer's model: the seat asks for it and the yo adapter lets it through. */
+/** The gateway's own ID for the GLM reviewer's model: the seat asks for it and the yo adapter lets it through. */
 export const glmReviewModelId = "glm-5.4";
 /** Why yo refused a request, as the adapter passes it on: yo's HTTP status and, when yo names one, its code word. */
 export const yoRefusalReason = /^\d{3}(?:\/(?=.{1,48}$)[a-z]+(?:[_-][a-z]+)*)?$/iu;

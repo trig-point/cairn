@@ -24,7 +24,7 @@ export const responseFailure = (code: FailureCode, reason?: string): Failure => 
 };
 export const responseAbort = (code: FailureCode): Abort => ({ kind: "abort", code, event: `data: ${JSON.stringify({ error: { code } })}\n\n` });
 
-/** Yo's status with the first of its code and type that is a plain word; its message never passes. */
+/** Yo's status with the first of its code or type that is a plain word; its message is dropped. */
 export function refusalReason(status: number, body: unknown): string {
   const error = (body as { error?: { code?: unknown; type?: unknown } | null } | null | undefined)?.error;
   const named = [error?.code, error?.type].filter((word) => typeof word === "string" && !/^(?:none|null|\d+)$/iu.test(word))

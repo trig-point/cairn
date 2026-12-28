@@ -84,7 +84,7 @@ void test("new gateway seats have distinct scorecard ledger IDs", () => {
   assert.deepEqual(result.rowLabels.map(label => result.totals[label]?.hits), [2, 3, 4, 9, 9]);
 });
 
-void test("the GLM seat keeps a published 5.3 row and a new table names 5.4", () => {
+void test("the GLM seat updates a published row under either model's label", () => {
   for (const label of ["GLM-5.3 (gateway)", "GLM-5.4 (gateway)"]) {
     const result = reconcileRunningTotalsRows({
       targetPath: rowOracle.targetPath, retired: [], previousDocument: `## Running totals\n| **${label}** | 1 | 1 | 0 | 0 | 0 | 0 | |`,
