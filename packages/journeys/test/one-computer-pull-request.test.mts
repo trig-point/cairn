@@ -115,6 +115,15 @@ void test("the expected commit is pushed on the second prompt, and its pull requ
   assert.ok(github.environments.every(env => env.GH_TOKEN === KEY && env.GH_CONFIG_DIR?.startsWith(github.folder)));
 });
 
+void test("once the day's commands have ended, the pull request and branch are still removed by the cleanup's", async context => {
+  const github = await standInGitHub(context), worker = agent(github);
+  let ended = false;
+  const run: typeof github.run = (program, args, env) => ended ? Promise.reject(new Error("the day is over")) : github.run(program, args, env);
+  await assert.rejects(runOneComputerPullRequest({ folder: github.folder, settings: { id: REPOSITORY.id, key: KEY }, run, cleanup: github.run,
+    startAgent: worker.startAgent, number: NUMBER, opened: () => { ended = true; throw new Error("the day is over"); } }), { message: "the day is over" });
+  assert.deepEqual([github.pulls.map(({ state }) => state), await github.branches()], [["closed"], ["main"]]);
+});
+
 /** Nothing was written: no agent was asked and GitHub is as it was. */
 async function assertStoppedFirst(github: GitHub, worker: ReturnType<typeof agent>, settings: Parameters<typeof start>[2], failure: RegExp) {
   await assert.rejects(start(github, worker, settings), failure);

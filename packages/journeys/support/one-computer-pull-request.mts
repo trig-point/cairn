@@ -128,16 +128,19 @@ export async function runOneComputerPullRequest(options: Readonly<{
   folder: string; settings?: Settings; run: Runner; startAgent: () => Promise<Ask>; number?: number;
   /** Called once the pull request is the expected one, before it is removed. */
   opened?: () => void;
+  /** Runs what removes branches and pull requests; `run` when left out. */
+  cleanup?: Runner;
 }>): Promise<void> {
   const { id, key } = options.settings ?? oneComputerSettings();
   // Without a key, gh would fall back to whatever sign-in the machine has saved.
   if (key.trim() === "") throw new Error("Set CAIRN_ONE_COMPUTER_GITHUB_KEY to the test repository's key");
   const env = { GH_TOKEN: key, GH_CONFIG_DIR: join(options.folder, "one-computer-gh") };
   const context: Run = { id, run: (program, args) => options.run(program, args, env) };
+  const cleanup: Run = { id, run: (program, args) => (options.cleanup ?? options.run)(program, args, env) };
   const number = options.number ?? randomInt(1, 2 ** 31), branch = branchName(number);
   await requireTestRepository(context);
   await requireNarrowKey(context);
-  await removeLeftovers(context);
+  await removeLeftovers(cleanup);
   const base = await prepareCheckout(context, options.folder, branch);
   const failures: unknown[] = [];
   try {
@@ -154,7 +157,7 @@ export async function runOneComputerPullRequest(options: Readonly<{
     failures.push(error);
   }
   try {
-    await removeBranch(context, branch);
+    await removeBranch(cleanup, branch);
   } catch (error) {
     failures.push(error);
   }

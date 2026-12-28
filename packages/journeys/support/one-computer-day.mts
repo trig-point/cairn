@@ -16,7 +16,7 @@ import { dayParts, type Part } from "./one-computer.mts";
 
 /** Each wait of the day ends with this, and the day's work ends after it. */
 const DAY_CEILING_MS = 15 * 60_000;
-/** Each git or gh command has its own, so that cleanup still runs after the day's limit. */
+/** Each git or gh command has its own; only the day's work also ends with the day. */
 const COMMAND_CEILING_MS = 2 * 60_000;
 const KEY_OWNER = "trig-point";
 
@@ -73,23 +73,59 @@ function describe(error: unknown, secrets: readonly string[]): string {
   return secrets.filter(Boolean).reduce((text, secret) => text.replaceAll(secret, "[redacted]"), messages.join("; "));
 }
 
-type Recorded = Readonly<{ actions: DayActions; record: (parts: Part[]) => Promise<void>; removeKey: () => Promise<void>; secrets: readonly string[] }>;
+type DayResult = { parts: Part[]; failure?: Error };
+type WriteParts = (parts: Part[]) => Promise<void>;
+type Recorded = Readonly<{ actions: DayActions; record: WriteParts; removeKey: () => Promise<void>; secrets: readonly string[] }>;
+
+/** One error whose message names every one of them. */
+function joined(failures: readonly Error[]): Error | undefined {
+  return failures.length < 2 ? failures[0] : new AggregateError(failures, failures.map(({ message }) => message).join("; "));
+}
 
 /** Runs the steps, records them, and removes the saved key, however the steps ended. */
-export async function runRecordedDay({ actions, record, removeKey, secrets }: Recorded): Promise<{ parts: Part[]; failure?: Error }> {
-  let day: Awaited<ReturnType<typeof runDaySteps>>;
-  let removal: Error | undefined;
-  try {
-    day = await runDaySteps(actions, secrets);
-    await record(day.parts);
-  } finally {
-    await removeKey().catch((error: unknown) => {
-      removal = new Error(`The saved GitHub key was not removed: ${describe(error, secrets)}`, { cause: error });
-    });
-  }
-  if (removal === undefined) return day;
-  return { parts: day.parts, failure: day.failure ? new AggregateError([day.failure, removal], `${day.failure.message}; ${removal.message}`) : removal };
+export async function runRecordedDay({ actions, record, removeKey, secrets }: Recorded): Promise<DayResult> {
+  const day = await runDaySteps(actions, secrets);
+  const failures = day.failure ? [day.failure] : [];
+  const failed = (what: string) => (error: unknown) => void failures.push(new Error(`${what}: ${describe(error, secrets)}`, { cause: error }));
+  await record(day.parts).catch(failed("The day's steps were not written"));
+  await removeKey().catch(failed("The saved GitHub key was not removed"));
+  const failure = joined(failures);
+  return { parts: day.parts, ...failure && { failure } };
 }
+
+/** Writes the steps with the failed one named, whatever fails in `work`; `keep` holds what the steps found against a later failure. */
+export async function keepDay(record: WriteParts, secrets: readonly string[], work: (record: WriteParts, keep: (day: DayResult) => void) => Promise<DayResult>): Promise<DayResult> {
+  let written: Part[] | undefined, kept: DayResult | undefined;
+  try {
+    return await work(async parts => { await record(parts); written = parts; }, day => { kept = day; });
+  } catch (error) {
+    const later = new Error(`${kept?.failure ? "" : "The day failed: "}${describe(error, secrets)}`, { cause: error });
+    const failures = kept?.failure ? [kept.failure, later] : [later];
+    let parts = written ?? kept?.parts;
+    if (!parts) {
+      parts = dayParts();
+      parts.find(({ part }) => part === "page opened")!.outcome = "failed";
+    }
+    if (!written) await record(parts).catch((unwritten: unknown) => failures.push(new Error(`The day's steps were not written: ${describe(unwritten, secrets)}`, { cause: unwritten })));
+    return { parts, failure: joined(failures)! };
+  }
+}
+
+/** Starts the proxy and then the browser, and closes whatever started, however `work` or a start ends. */
+export async function withBrowser<Proxy extends { close(): Promise<unknown> }, Browser extends { close(): Promise<unknown> }, Value>(
+  startProxy: () => Promise<Proxy>, launch: () => Promise<Browser>, work: (proxy: Proxy, browser: Browser) => Promise<Value>): Promise<Value> {
+  const proxy = await startProxy();
+  try {
+    const browser = await launch();
+    try { return await work(proxy, browser); }
+    finally { await browser.close(); }
+  } finally {
+    await proxy.close();
+  }
+}
+
+/** The limit of a command that does the day's work: its own, or the day's end if that comes first. */
+export const workLimit = (day: AbortSignal, ceiling = COMMAND_CEILING_MS) => () => AbortSignal.any([day, AbortSignal.timeout(ceiling)]);
 
 type KeySave = Readonly<{ url: string; origin: string; assertion: string; key: string; signal: AbortSignal }>;
 
@@ -108,14 +144,17 @@ export async function saveGitHubKey({ url, origin, assertion, key, signal }: Key
   if (status !== "readable") throw new Error(`The saved GitHub access is ${status ?? "missing"}`);
 }
 
-/** Removes the saved key through the same route; does nothing when none is saved. */
-export async function removeGitHubKey({ url, origin, assertion, signal }: Omit<KeySave, "key">, send: typeof fetch = fetch): Promise<void> {
+/** Removes the saved key through the same route. None listed is fine only when this day saved none: a locked keychain reads as empty. */
+export async function removeGitHubKey({ url, origin, assertion, signal, saved }: Omit<KeySave, "key"> & Readonly<{ saved: boolean }>, send: typeof fetch = fetch): Promise<void> {
   const headers = { "cf-access-jwt-assertion": assertion, origin };
   const listed = await send(`${url}${GITHUB_ACCESS_PATH}`, { headers, signal });
   const revision = listed.headers.get(GITHUB_ACCESS_REVISION_HEADER);
   if (!listed.ok || revision === null) throw new Error(`Settings did not list GitHub access (HTTP ${listed.status})`);
   const { rows } = await listed.json() as { rows: { owner: string }[] };
-  if (!rows.some(row => row.owner === KEY_OWNER)) return;
+  if (!rows.some(row => row.owner === KEY_OWNER)) {
+    if (saved) throw new Error("Settings does not list the key this day saved");
+    return;
+  }
   const removed = await send(`${url}${GITHUB_ACCESS_PATH}`, { method: "POST", signal,
     headers: { ...headers, "content-type": "application/json", [GITHUB_ACCESS_REVISION_HEADER]: revision },
     body: JSON.stringify({ operation: "remove", owner: KEY_OWNER }) });
@@ -150,6 +189,11 @@ export async function runOneComputerDay(day: Day): Promise<{ parts: Part[]; fail
     await day.record(parts);
     return { parts, ...key === "" ? { failure: new Error("The test repository's key file is empty") } : {} };
   }
+  const secrets = [key];
+  return keepDay(day.record, secrets, (record, keep) => keyedDay({ ...day, record }, key, secrets, keep));
+}
+
+async function keyedDay(day: Day, key: string, secrets: string[], keep: (result: DayResult) => void): Promise<DayResult> {
   const repository = Number(process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID);
   if (!Number.isSafeInteger(repository) || repository <= 0) throw new Error("Set CAIRN_ONE_COMPUTER_REPOSITORY_ID to the test repository's numeric id");
   const { answers } = JSON.parse(await readFile(day.answersFile, "utf8")) as { answers: { nodeId: string } };
@@ -160,6 +204,7 @@ export async function runOneComputerDay(day: Day): Promise<{ parts: Part[]; fail
   const identity = fixtureIdentity(sidecar.access?.teamDomain ?? "", sidecar.access?.audienceTag ?? "", (DAY_CEILING_MS + 20 * 60_000) / 1000);
   const folder = join(day.spawnDirectory, "one-computer"), name = `nightly-${run}-web-day`;
   await mkdir(folder, { recursive: true, mode: 0o700 });
+  secrets.push(passphrase, identity.assertion);
   let proxyPort: number | undefined;
   return withSwappedSidecar(day.swap, async copy => {
     const preload = join(copy, "fixture-preload.mjs");
@@ -167,22 +212,24 @@ export async function runOneComputerDay(day: Day): Promise<{ parts: Part[]; fail
     return { nodeArguments: ["--import", pathToFileURL(preload).href], environment: preloadEnvironment(identity), secrets: [identity.assertion, key] };
   }, async swapped => {
     await swapped.recordLanes([name]);
-    const proxy = await startFixtureProxy({ upstreamPort: swapped.port, allowedOrigin: origin, assertion: identity.assertion });
-    proxyPort = Number(new URL(proxy.url).port);
     const signal = AbortSignal.timeout(DAY_CEILING_MS);
     // The built drivers hold this file, and Playwright lies only beside the journeys package.
     const { chromium } = createRequire(join(harnessRoot, "packages", "journeys", "package.json"))("playwright") as typeof import("playwright");
-    const browser = await chromium.launch();
-    signal.addEventListener("abort", () => void browser.close(), { once: true });
-    try {
+    return withBrowser(() => startFixtureProxy({ upstreamPort: swapped.port, allowedOrigin: origin, assertion: identity.assertion }), () => chromium.launch(), async (proxy, browser) => {
+      proxyPort = Number(new URL(proxy.url).port);
+      signal.addEventListener("abort", () => void browser.close(), { once: true });
       const context = await browser.newContext({ serviceWorkers: "block" });
       context.setDefaultTimeout(DAY_CEILING_MS);
       const page = await context.newPage(), agent = new AgentPage(page);
       const settings = () => ({ url: `http://127.0.0.1:${swapped.port}`, origin, assertion: identity.assertion });
-      return await runRecordedDay({ record: day.record, secrets: [key, passphrase, identity.assertion],
-        removeKey: () => removeGitHubKey({ ...settings(), signal: AbortSignal.timeout(60_000) }), actions: {
+      let saved = false;
+      const result = await runRecordedDay({ record: day.record, secrets,
+        removeKey: () => removeGitHubKey({ ...settings(), saved, signal: AbortSignal.timeout(60_000) }), actions: {
         openPage: () => loopbackSignIn(context, page, { cookie: `${proxy.cookie.name}=${proxy.cookie.value}`, proxyUrl: proxy.url }, passphrase),
-        saveKey: () => saveGitHubKey({ ...settings(), key, signal }),
+        saveKey: async () => {
+          await saveGitHubKey({ ...settings(), key, signal });
+          saved = true;
+        },
         startAgent: async () => {
           await new SpawnPage(page, new URL(page.url()).origin).startLane(answers.nodeId, name, true, { directory: folder });
           await agent.showChat();
@@ -194,11 +241,10 @@ export async function runOneComputerDay(day: Day): Promise<{ parts: Part[]; fail
             return (await reply.innerText()).includes(wanted.done) ? wanted.done : wanted.failed;
           };
         },
-        pullRequest: (startAgent, opened) => runOneComputerPullRequest({ folder, settings: { id: repository, key }, run: commandRunner(), startAgent, opened }),
+        pullRequest: (startAgent, opened) => runOneComputerPullRequest({ folder, settings: { id: repository, key }, run: commandRunner(workLimit(signal)), cleanup: commandRunner(), startAgent, opened }),
       } });
-    } finally {
-      await browser.close();
-      await proxy.close();
-    }
+      keep(result);
+      return result;
+    });
   }, () => proxyPort === undefined ? [] : [proxyPort]);
 }

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { GITHUB_ACCESS_REVISION_HEADER } from "@cairn/contract";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { commandRunner, removeGitHubKey, runDaySteps, runOneComputerDay, runRecordedDay, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
+import { commandRunner, keepDay, removeGitHubKey, runDaySteps, runOneComputerDay, runRecordedDay, withBrowser, workLimit, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
 import { COMMIT_STEP, PULL_REQUEST_STEP } from "../support/stand-in-work.mts";
 
 const STEPS = ["page opened", "GitHub key saved", "agent started on the page", "file changed and committed", "pull request opened"];
@@ -68,12 +68,45 @@ void test("the steps are recorded and then the key is removed, after a pass and 
 void test("the saved key is removed with the listed revision, and nothing is sent when none is saved", async () => {
   for (const [rows, bodies] of [[[{ owner: "trig-point" }], [JSON.stringify({ operation: "remove", owner: "trig-point" })]], [[], []]] as const) {
     const sent: unknown[] = [];
-    await removeGitHubKey({ url: "http://127.0.0.1:1", origin: "http://127.0.0.1:2", assertion: "made-up-assertion", signal: new AbortController().signal }, (_url, init) => {
+    await removeGitHubKey({ url: "http://127.0.0.1:1", origin: "http://127.0.0.1:2", assertion: "made-up-assertion", saved: false, signal: new AbortController().signal }, (_url, init) => {
       if (init?.method === "POST") sent.push(init.body);
       return Promise.resolve(Response.json({ rows }, { headers: { [GITHUB_ACCESS_REVISION_HEADER]: "listed" } }));
     });
     assert.deepEqual(sent, bodies);
   }
+  const unlisted = () => Promise.resolve(Response.json({ rows: [] }, { headers: { [GITHUB_ACCESS_REVISION_HEADER]: "listed" } }));
+  await assert.rejects(removeGitHubKey({ url: "http://127.0.0.1:1", origin: "http://127.0.0.1:2", assertion: "made-up-assertion", saved: true, signal: new AbortController().signal }, unlisted),
+    { message: "Settings does not list the key this day saved" });
+});
+
+void test("a failure outside the steps is written with the first step failed, and a later failure hides no earlier one", async () => {
+  const written: string[] = [];
+  const record = (parts: { part: string; outcome: string }[]) => Promise.resolve(void written.push(parts.filter(({ outcome }) => outcome === "failed").map(({ part }) => part).join()));
+  const early = await keepDay(record, ["made-up-key"], () => Promise.reject(new Error("made-up-key would not start")));
+  assert.deepEqual([written, early.failure?.message], [["page opened"], "The day failed: [redacted] would not start"]);
+  const late = await keepDay(record, [], async (keptRecord, keep) => {
+    keep(await runRecordedDay({ actions: day("agent started on the page"), record: keptRecord, secrets: [], removeKey: () => Promise.resolve() }));
+    throw new Error("the restore failed");
+  });
+  assert.deepEqual([written.slice(1), late.failure?.message], [["agent started on the page"], 'The day failed at the step "agent started on the page": made to fail; the restore failed']);
+  const unwritten = await runRecordedDay({ actions: day(), secrets: [], record: () => Promise.reject(new Error("disk full")), removeKey: () => Promise.reject(new Error("HTTP 409")) });
+  assert.equal(unwritten.failure?.message, "The day's steps were not written: disk full; The saved GitHub key was not removed: HTTP 409");
+});
+
+void test("the proxy is closed when the browser does not start, and both are closed after the work fails", async () => {
+  const closed: string[] = [];
+  const started = (name: string) => () => Promise.resolve({ close: () => Promise.resolve(void closed.push(name)) });
+  await assert.rejects(withBrowser(started("proxy"), () => Promise.reject(new Error("no browser")), () => Promise.resolve()), { message: "no browser" });
+  assert.deepEqual(closed.splice(0), ["proxy"]);
+  await assert.rejects(withBrowser(started("proxy"), started("browser"), () => Promise.reject(new Error("day"))), { message: "day" });
+  assert.deepEqual(closed, ["browser", "proxy"]);
+});
+
+void test("a command of the day's work has ended once the day has", () => {
+  const ending = new AbortController(), limit = workLimit(ending.signal);
+  assert.equal(limit().aborted, false);
+  ending.abort();
+  assert.equal(limit().aborted, true);
 });
 
 void test("each command has a limit of its own, so one that ran out does not stop the cleanup", async () => {
@@ -97,7 +130,8 @@ void test("a run without a key file starts nothing and says so, and an empty one
   const before = process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID;
   delete process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID;
   context.after(() => { if (before !== undefined) process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID = before; });
-  await assert.rejects(run(), { message: "Set CAIRN_ONE_COMPUTER_REPOSITORY_ID to the test repository's numeric id" });
+  assert.equal((await run()).failure?.message, "The day failed: Set CAIRN_ONE_COMPUTER_REPOSITORY_ID to the test repository's numeric id");
+  assert.match(recorded.at(-1)!, /^failed /u);
   await assert.rejects(readFile(keyFile), { code: "ENOENT" });
 });
 
