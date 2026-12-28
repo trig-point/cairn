@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PRODUCT_NAME } from "../../packages/contract/src/config-values.ts";
 import { isMainModule } from "../../scripts/main-module.mts";
 
 const folder = dirname(fileURLToPath(import.meta.url));
@@ -32,7 +33,8 @@ export function publishHome(env: NodeJS.ProcessEnv, run: Run = runInherited): "o
   if (project.toLowerCase() === downloads.toLowerCase()) throw new Error(`CAIRN_SITE_PAGES_PROJECT is ${project}, the download page's project`);
   const staged = mkdtempSync(join(tmpdir(), "cairn-home-"));
   try {
-    copyFileSync(join(folder, "..", "home", "index.html"), join(staged, "index.html"));
+    const page = readFileSync(join(folder, "..", "home", "index.html"), "utf8");
+    writeFileSync(join(staged, "index.html"), page.replaceAll("%PRODUCT_NAME%", PRODUCT_NAME));
     // Wrangler gets only what the deploy needs, from this folder's own lockfile.
     run(process.execPath, [join(folder, "node_modules", "wrangler", "bin", "wrangler.js"), "pages", "deploy", staged, "--project-name", project, "--branch", "main"],
       { cwd: staged, env: { PATH: env.PATH, HOME: env.HOME, CI: "true", CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account } });

@@ -130,7 +130,7 @@ When asked, the host SHALL read one pull request now, without waiting behind its
 
 ### Requirement: The host asks whether a ticket may start
 
-The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. A start is a new agent, or a resume into a new pane: the start-only canary and a relaunch in the same pane are not starts and get no record. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait, and an open blocker in Linear. Work against a design decision is a fourth, with rules of its own below. The three SHALL be looked at also when the ticket is already In Progress, unless an agent has worked on it before. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops for starts on in Settings, the three SHALL refuse nothing and the start SHALL NOT wait for their answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
+The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. A start is a new agent, or a resume into a new pane: the start-only canary and a relaunch in the same pane are not starts and get no record. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait in the plan or at the start of the ticket's description, and an open blocker in Linear. Work against a design decision is a fourth, with rules of its own below. The three SHALL be looked at also when the ticket is already In Progress, unless an agent has worked on it before. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops for starts on in Settings, the three SHALL refuse nothing and the start SHALL NOT wait for their answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
 
 #### Scenario: A held ticket is started while the ledger only watches
 
@@ -144,7 +144,7 @@ The host SHALL ask "may this ticket start?" for every agent start it accepts, wh
 
 #### Scenario: A repair starts on a ticket in work
 
-- **WHEN** an agent has worked on the ticket before and another start names it
+- **WHEN** a ticket is In Progress with an open blocker, an agent has worked on it before, and another start names it
 - **THEN** the ledger would not have refused
 
 #### Scenario: A held ticket is started with the stops on
@@ -307,7 +307,7 @@ A decision of the operator about how a product is built SHALL be an entry of its
 #### Scenario: An agent writes down what it heard
 
 - **WHEN** an agent adds a decision with the operator's words, their time and what it covers
-- **THEN** the entry is in force at once, its receipt says "not checked yet", and the operator is asked nothing
+- **THEN** the entry is in force at once, its receipt shows the result of the check, and the operator is asked nothing
 
 #### Scenario: An agent tries to end a decision
 
@@ -360,7 +360,7 @@ The host SHALL have a model that isn't the author read a ticket before its agent
 
 ### Requirement: The operator's words need a receipt
 
-Whatever rests on the operator's words (a design decision, a ruling, and any later kind of entry) SHALL hold the exact words and name the message or the answered question they come from. The host SHALL find that message, make sure that the operator sent it, and compare the words with it; for a question it SHALL read the stored answer. Spacing and line ends SHALL NOT count as a difference. The entry SHALL show one result with its time: found, words not in it, not from the operator, could not be read, or not checked yet. Only the host SHALL set it. Words that the operator typed outside Cairn have no message ID; the entry SHALL say so and name the conversation. A clicked option SHALL be shown as chosen, never as typed, and an agent's own wording SHALL stand apart from the operator's words. A stop SHALL rest only on "found", and the host SHALL refuse a new ruling, or the end of one, without it. A stop that the operator's signed-in session lifts SHALL need no other receipt.
+Whatever rests on the operator's words (a design decision, a ruling, and any later kind of entry) SHALL hold the exact words and name the message or the answered question they come from. Before it saves a new entry, the host SHALL find that message among the words it keeps, make sure that the operator sent it, and compare the words with it; for a question it SHALL read the stored answer. It SHALL ask no other machine. Unicode form, spacing, line ends, the shape of quote marks, upper and lower case, punctuation at the end of the quote (but not percent, per mille and number signs), an em dash (read as a space) and opening brackets and marks before the first word SHALL NOT count as a difference; everything else SHALL. The entry SHALL show one result with its time: found, words not in it, not from the operator, could not be read, or not checked yet. Only the host SHALL set it. Words that the operator typed outside Cairn have no message ID; the entry SHALL say so and name the conversation. A clicked option SHALL be shown as chosen, never as typed, and an agent's own wording SHALL stand apart from the operator's words. A stop SHALL rest only on "found", and the host SHALL refuse a new ruling, or the end of one, without it. A stop that the operator's signed-in session lifts SHALL need no other receipt.
 
 #### Scenario: The message holds the words
 
@@ -370,17 +370,17 @@ Whatever rests on the operator's words (a design decision, a ruling, and any lat
 #### Scenario: An agent wrote more than the operator said
 
 - **WHEN** the operator sent the named message and the words are not in it
-- **THEN** the entry shows "words not in it", and nothing stops because of it
+- **THEN** the host refuses a new entry and says so; an older entry shows "words not in it", and nothing stops because of it
 
 #### Scenario: The words come from another agent
 
 - **WHEN** the named message was sent by a director, an orchestrator or a program that quotes the operator
-- **THEN** the entry shows "not from the operator"
+- **THEN** the host refuses a new entry, and an older entry shows "not from the operator"
 
-#### Scenario: The machine with the conversation is off
+#### Scenario: The host has no text for the message
 
-- **WHEN** the machine that received the message isn't connected, or the conversation is gone
-- **THEN** the entry shows "could not be read", never that the words weren't said, and the check runs again when the machine is back
+- **WHEN** the named message has no kept text, because it is from before the host kept it or was withheld because of a key
+- **THEN** the entry is saved and shows "could not be read" with its reason, never that the words weren't said; only "no text from that time" and "not checked yet" are tried again
 
 #### Scenario: An agent sends a result along
 

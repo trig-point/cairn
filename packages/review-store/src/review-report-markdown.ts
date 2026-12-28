@@ -1,7 +1,9 @@
+import { riskCounts } from "./risk/daily.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { hostJudgeClock } from "./judge-owner.ts";
 import type { TokenSum } from "./report-tokens.ts";
 import { reportTimeZone } from "@cairn/contract/review-report";
+import { riskMarkdown } from "./risk/daily-markdown.ts";
 import { reportData, shortReason, type ReviewReport, type WindowMetrics } from "./review-report.ts";
 
 const eastern = new Intl.DateTimeFormat("en-US", {
@@ -134,11 +136,13 @@ function reportMarkdown(report: ReviewReport): string {
     ...section("Last 7 days", report.week),
     ...section("7 days before", report.previousWeek),
     ...roundTokenLines(report),
+    ...riskMarkdown(report.risk),
     "",
   ].join("\n");
 }
 
 export function queryReviewReport(database: DatabaseSync, date: string, now: string, clock = hostJudgeClock) {
   const report = reportData(database, date, now, clock);
-  return { ...report, markdown: reportMarkdown(report) };
+  const risk = report.risk === "unreadable" ? report.risk : riskCounts(report.risk);
+  return { ...report, risk, markdown: reportMarkdown(report) };
 }

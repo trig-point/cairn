@@ -1,6 +1,6 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
-import { ASK_ID_PATTERN } from "./ask-id.ts";
-import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES } from "./design-decision.ts";
+import { ASK_ID_PATTERN, ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
+import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
 import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";
 import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
@@ -20,7 +20,7 @@ import { TERMINAL_ID_PATTERN } from "./fleet/terminal-id.ts";
 // reason the epoch began, plus the frame-too-large resync reason.
 import { AGENT_EFFORT_LEVELS, UNRECORDED_LAUNCH_VALUE } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS, type SupportedAgentKind } from "./agent-kinds.ts";
-import { MODEL_BALANCER_IDS } from "./model-balancer-ids.ts";
+import { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
 import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
@@ -54,6 +54,7 @@ const agentSwitchField = {
     state: { kind: "enum", values: AGENT_SWITCH_STATES },
     reason: { kind: "enum", values: AGENT_SWITCH_REASONS, optional: true },
     detail: { kind: "string", pattern: "^.+$", optional: true },
+    forRole: { kind: "literal", value: true, optional: true },
   },
 } as const;
 
@@ -117,7 +118,16 @@ const maxUsageRequestIdLength = 64;
 const usageRequestIdPattern = `^[A-Za-z0-9._-]{1,${maxUsageRequestIdLength}}$`;
 const usageRequestIdField = { kind: "string", pattern: usageRequestIdPattern } as const;
 const usageRequestIdRegex = new RegExp(usageRequestIdPattern, "u");
-const emptyUsageReply = JSON.stringify({ type: "usage.snapshot", requestId: "", snapshot: "" });
+const balancerMachineField = { kind: "object", optional: true, fields: { machine: { kind: "string", minLength: 1, optional: true } } } as const;
+const balancerMachinesField = {
+  kind: "object",
+  optional: true,
+  fields: { claude: balancerMachineField, codex: balancerMachineField, gemini: balancerMachineField } satisfies Readonly<Record<ModelBalancerId, FieldDefinition>>,
+} as const;
+/** Room for every balancer with the longest machine name. */
+const longestEntry = { machine: "x".repeat(64) };
+const emptyUsageReply = JSON.stringify({ type: "usage.snapshot", requestId: "", snapshot: "",
+  balancers: { claude: longestEntry, codex: longestEntry, gemini: longestEntry } });
 
 export const USAGE_REQUEST_DEADLINE_MS = 5_000;
 export const MAX_USAGE_REPLY_BYTES = 2 * MAX_USAGE_SNAPSHOT_BYTES + emptyUsageReply.length + maxUsageRequestIdLength;
@@ -220,7 +230,16 @@ const rulingOriginField = { kind: "object", fields: {
 const postedRepositoryField = { ...nonEmptyStringField, optional: true } as const;
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: ASK_ID_PATTERN } as const;
-const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
+const askTextField = { kind: "string", pattern: `^(?=[\\s\\S]{1,${ASK_TEXT_MAX_CHARS}}$)[\\s\\S]*\\S[\\s\\S]*$` } as const;
+const receiptCheckFields: FieldTable = {
+  result: { kind: "enum", values: DESIGN_DECISION_CHECKS },
+  how: { kind: "enum", values: RECEIPT_WORDS_FOUND, optional: true },
+  reason: { kind: "enum", values: RECEIPT_UNREAD_REASONS, optional: true },
+  text: { ...nonEmptyStringField, optional: true },
+  textLength: { kind: "integer", min: 1, optional: true },
+  question: { ...nonEmptyStringField, optional: true },
+  questionLength: { kind: "integer", min: 1, optional: true },
+};
 const designDecisionViewFields: FieldTable = {
   id: askIdField,
   words: nonEmptyStringField,
@@ -235,7 +254,7 @@ const designDecisionViewFields: FieldTable = {
   tickets: { kind: "array", items: { kind: "object", fields: {
     key: nonEmptyStringField, state: { kind: "enum", values: DESIGN_DECISION_TICKET_STATES },
   } } },
-  check: { kind: "object", fields: { result: { kind: "enum", values: DESIGN_DECISION_CHECKS }, at: { ...nonEmptyStringField, optional: true } } },
+  check: { kind: "object", fields: { ...receiptCheckFields, at: { ...nonEmptyStringField, optional: true } } },
   nobodyBuilds: { kind: "boolean" },
   writtenBy: { ...nonEmptyStringField, optional: true },
   node: nonEmptyStringField,
@@ -373,8 +392,7 @@ const agentRoleEntryField = {
   },
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
-const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
-const effortObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
+const changingObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
 const reportDiagnosticCount = { kind: "integer", min: 0, max: MAX_AGENT_REPORT_DIAGNOSTIC_COUNT } as const;
 // What the spawn asked for, reported back. Omitted means a sidecar older than CAI-1879; the
 // literal "unknown" means this sidecar holds no record. The two must stay distinguishable.
@@ -502,6 +520,8 @@ const spawnLaunchFields = {
   resumeSessionId: { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source, optional: true },
   // The host closes the lane once its completion report reached its parent; absent is an ordinary lane.
   oneShot: { kind: "boolean", optional: true },
+  // The operator starts this agent as an orchestrator; absent is a lane.
+  orchestrator: { kind: "literal", value: true, optional: true },
   // Set by a saved-setup start: the host numbers a name already in use instead of refusing it.
   numberTakenName: { kind: "boolean", optional: true },
 } as const;
@@ -1141,6 +1161,23 @@ const fleetHealthReading = {
 
 const healthEvidenceAge = { kind: "integer", min: 0, max: 2_147_483_647 } as const;
 
+const diskBytes = { kind: "integer", min: 0, max: Number.MAX_SAFE_INTEGER } as const;
+const diskReading = {
+  kind: "object",
+  fields: {
+    nodeId: nodeIdField,
+    name: nonEmptyStringField,
+    use: { kind: "enum", values: ["state", "lanes"] },
+    // Absent means not read.
+    space: { kind: "object", optional: true, fields: {
+      freeBytes: diskBytes, totalBytes: diskBytes, limitBytes: diskBytes,
+      low: { kind: "boolean" }, recovered: { kind: "boolean" },
+    } },
+    ageMs: healthEvidenceAge,
+    expiresInMs: healthEvidenceAge,
+  },
+} as const satisfies import("./wire-fields.ts").FieldDefinition;
+
 const laneCredentialReading = {
   kind: "object",
   fields: {
@@ -1197,6 +1234,7 @@ export const wireMessageTable = {
       readings: { kind: "array", items: fleetHealthReading, minItems: 1 },
       laneCredentials: { kind: "array", optional: true, items: laneCredentialReading },
       reviewCredentials: { kind: "array", optional: true, items: reviewCredentialReading },
+      disks: { kind: "array", optional: true, items: diskReading },
       // Empty means that no failure has lasted two minutes; absent means nothing was checked.
       gatewayKeyFailures: {
         kind: "array",
@@ -1592,6 +1630,32 @@ export const wireMessageTable = {
       different: { kind: "boolean", optional: true },
     },
   },
+  "receipt-check.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "receipt-check.request" },
+      requestId: requestIdField,
+      words: { kind: "string" },
+      message: { kind: "string", optional: true },
+      ask: { kind: "string", optional: true },
+    },
+  },
+  "receipt-check.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "receipt-check.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          checked: { check: { kind: "object", fields: receiptCheckFields } },
+          error: { code: { kind: "enum", values: ["unauthenticated", "invalid", "refused", "unavailable"] }, detail: nonEmptyStringField },
+        },
+      },
+    },
+  },
   "design-decision.result": {
     direction: "server-to-client",
     fields: {
@@ -1871,6 +1935,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "usage.snapshot" },
       requestId: usageRequestIdField,
       snapshot: nonEmptyStringField,
+      balancers: balancerMachinesField,
     },
   },
   "tracked-work.page.get": {
@@ -2202,7 +2267,7 @@ export const wireMessageTable = {
           "board-setting": { setting: boardSettingField },
           machines: { machines: { kind: "array", items: { kind: "object", fields: {
             name: nonEmptyStringField, nodeId: { ...nonEmptyStringField, optional: true }, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
-            update: { ...nonEmptyStringField, optional: true },
+            update: { ...nonEmptyStringField, optional: true }, disk: nonEmptyStringField,
           } } } },
           error: {
             code: { kind: "enum", values: [
@@ -2703,6 +2768,7 @@ export const wireMessageTable = {
       requestId: requestIdField,
       status: { kind: "enum", values: ["confirm", "reusable", "consumed", "replay"] },
       result: { kind: "object", optional: true, fields: spawnedFields, refinements: spawnedRefinements },
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
       offer: { ...managedOfferField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },
@@ -2900,6 +2966,15 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField, ticket: { kind: "string", pattern: LANE_TICKET_PATTERN },
     },
   },
+  // The operator keeps an agent's terminal at one size. The pane ID lets a release give it back at once.
+  "agent.pane-size.set": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set" },
+      requestId: requestIdField, nodeId: nodeIdField, paneId: requiredIdentifier,
+      cairnAgentId: requiredIdentifier, keep: { kind: "boolean" },
+    },
+  },
   "fleet.machine.name.saved": {
     direction: "server-to-client",
     fields: {
@@ -2943,6 +3018,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       epoch: epochField,
       permissionMode: permissionModeField,
+      // A restart for the role set now: the agent's machine reads the mode itself and ignores permissionMode.
+      forRole: { kind: "literal", value: true, optional: true },
     },
   },
   // Forget has no session lease, so terminal, pane, and occurrence identify the starting launch.
@@ -3369,6 +3446,8 @@ export const wireMessageTable = {
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },
       nativeColumns: { kind: "integer", min: 1, optional: true },
+      // Whether the pane keeps one size. Stamped by the host on an agent with a Cairn ID.
+      paneSize: { kind: "enum", values: ["off", "kept", "setting", "cannot-keep", "unavailable"], optional: true },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session
       // only on the first turn, so a ready agent can sit at its prompt in the starting state.
       inputReady: { kind: "boolean", optional: true },
@@ -3420,12 +3499,12 @@ export const wireMessageTable = {
       modelObservation: {
         kind: "object",
         optional: true,
-        fields: { value: { kind: "string", pattern: AGENT_REPORT_MODEL_PATTERN }, source: reportObservationSource },
+        fields: { value: { kind: "string", pattern: AGENT_REPORT_MODEL_PATTERN }, source: changingObservationSource },
       },
       effortObservation: {
         kind: "object",
         optional: true,
-        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: effortObservationSource },
+        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: changingObservationSource },
       },
       // Why the input state is unknown (CAI-2040): waiting needs a recognized empty prompt and a
       // question needs a parsed screen, so every other reading of a sessionful agent names its cause.
@@ -3975,6 +4054,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.spawned" },
       requestId: requestIdField,
       ...spawnedFields,
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
     },
     refinements: spawnedRefinements,
   },
@@ -4001,6 +4081,8 @@ export const wireMessageTable = {
       name: requiredIdentifier,
       paneId: requiredIdentifier,
       waitedMs: { kind: "integer", min: 0 },
+      // Said only when the asked-for Orchestrator role could not be saved.
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
     },
   },
   "agent.spawn.release.result": {
@@ -4332,6 +4414,14 @@ export const wireMessageTable = {
       requestId: requestIdField, nodeId: nodeIdField, agentId: requiredIdentifier,
       occurrenceId: occurrenceIdField, feedDueMs: { kind: "integer", min: 1 },
       outcome: { kind: "enum", values: ["updated", "parent-not-found", "not-orchestrator", "self-parent", "cycle", "agent-starting", "unsupported", "write-failed", "stale-fence", "stale-leg", "stale-daemon-generation", "budget-expired", "budget-too-large", "cancelled"] },
+    },
+  },
+  "agent.pane-size.set.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "unavailable"] },
     },
   },
   // A refusal by the machine and a write it did not confirm travel as error.

@@ -3,9 +3,10 @@ import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
 import type { ReviewCompany } from "@cairn/contract/review-panel";
 import type { FindingMarks } from "@cairn/contract/review-history-tools";
+import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
-const REVIEW_COUNT_VERSION = 1;
+const REVIEW_COUNT_VERSION = 2;
 
 /** `ids` keeps replaced seat IDs, so an older one counts as the same reviewer. `commit` seats read the commit, not the folder. */
 type Reviewer = Readonly<{ company: ReviewCompany; commit?: readonly string[]; folder?: readonly string[]; aside?: true }>;
@@ -40,7 +41,7 @@ for (const [name, reviewer] of Object.entries(REVIEWERS)) {
 const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEWERS, id) ? id : undefined);
 
 /** The model's name without its effort, tier, date and contributor mark. */
-function modelName(model: string): string {
+export function modelName(model: string): string {
   const mark = /(?:-contributor|-(?:low|medium|high|xhigh|max)|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4}|\[[^\]]*\])$/u;
   let name = model.toLowerCase();
   while (mark.test(name)) name = name.replace(mark, "");
@@ -72,13 +73,15 @@ type Tally = { ship: number; hold: number };
 
 export type ReviewCount = Readonly<{
   version: number;
-  result: "passed" | "held" | "no-result" | "findings-not-recorded" | "not-recorded" | "not-read";
+  result: ReviewCountResult;
   missing: readonly string[];
   own: Readonly<Tally>;
   counted: Readonly<Tally>;
   reviewers: readonly Readonly<{ reviewer: string; company: ReviewCompany; models: readonly string[]; own: Word; effective: Effective;
     reasons: readonly string[]; runs: readonly CountKey[] }>[];
   openHolds: readonly Readonly<CountKey & { reviewer: string }>[];
+  /** The commit's runs with a review that no recorded round names. */
+  unrecordedRuns: readonly CountKey[];
   /** Each file that needs a reader, with who read it; an empty list is a file nobody read. */
   files: readonly Readonly<{ path: string; readers: readonly string[] }>[];
   commit?: string; targetBranch?: string; mergeBase?: string;
@@ -88,7 +91,7 @@ export type ReviewCount = Readonly<{
 /** The answer a reader gives where there is nothing to count. */
 export function uncounted(result: "not-recorded" | "not-read", missing: string): ReviewCount {
   return { version: REVIEW_COUNT_VERSION, result, missing: [missing], own: { ship: 0, hold: 0 }, counted: { ship: 0, hold: 0 },
-    reviewers: [], openHolds: [], files: [] };
+    reviewers: [], openHolds: [], unrecordedRuns: [], files: [] };
 }
 
 const needsReader = (path: string) => !harmlessPath(path, generalRiskEntries, new Set()) && !PRODUCED.test(path);
@@ -162,6 +165,11 @@ function judgeFile(readers: readonly Voter[], against: readonly Voter[], compani
   return { missing, passes: ship > [...readers, ...against].filter((voter) => voter.effective === "HOLD").length };
 }
 
+/** Whether a reviewer said something that a recorded round has to judge. */
+export const gaveAnswer = (seat: Readonly<{ status: string }>) => seat.status === "reviewed" || seat.status === "under_delivered";
+/** Whether a run gave a review that a recorded round has to judge. */
+export const gaveReview = (run: Pick<CountRun, "seats">) => run.seats.some(gaveAnswer);
+
 /** What the recorded rounds say about the runs: a critical finding, or what was never judged. */
 function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
   const counted = new Set(runs.map(keyOf));
@@ -170,12 +178,14 @@ function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
   // Which runs are judged comes from the names; what any round of the commit says about findings counts.
   const open = rounds.flatMap((round) => round.findings ?? [])
     .filter(({ assessment }) => assessment !== "false_positive" && assessment !== "hallucination");
+  // A review whose verdict is dropped can still hold a critical finding.
+  const unrecordedRuns = runs.filter((run) => gaveReview(run) && !judged.has(keyOf(run)))
+    .map(({ machine, runId }) => ({ machine, runId }));
   return {
+    unrecordedRuns,
     critical: open.some(({ critical }) => critical === true),
     missing: [
-      // A review whose verdict is dropped can still hold a critical finding.
-      ...runs.filter((run) => run.seats.some((seat) => seat.status === "reviewed" || seat.status === "under_delivered"))
-        .map(keyOf).filter((key) => !judged.has(key)).map((key) => `no recorded round for run ${key}`),
+      ...unrecordedRuns.map((run) => `no recorded round for run ${keyOf(run)}`),
       ...(rounds.some((round) => round.findings === null) ? ["a recorded round without its findings"] : []),
       ...(open.some(({ critical }) => critical === undefined) ? ["an open finding not marked critical or not"] : []),
     ],
@@ -222,6 +232,7 @@ export function countReview(input: CountInput): ReviewCount {
     openHolds: voted.filter((voter) => voter.effective === "HOLD").flatMap((voter) => voter.seats
       .filter((seat) => seat.word === "HOLD" && !declineOf(seat, declined))
       .map(({ machine, runId }) => ({ machine, runId, reviewer: voter.reviewer }))),
+    unrecordedRuns: findings.unrecordedRuns,
     files: files.map(({ path, readers }) => ({ path, readers: readers.filter((voter) => !voter.aside).map((voter) => voter.reviewer) })),
     commit: first.commit, targetBranch: first.targetBranch, mergeBase: first.mergeBase,
     ...(reported && { oneCompany: companies.size <= 1 }),

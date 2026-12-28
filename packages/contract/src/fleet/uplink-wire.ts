@@ -1,4 +1,5 @@
 import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
+import { MODEL_SWITCH_NOTICES, type ModelSwitchNotice } from "../agent-model-switch.ts";
 import {
   PROMPT_DELIVERY_WAYS,
   type PromptDeliveryWay,
@@ -997,6 +998,9 @@ export const MAX_CORPUS_RELAY_REQUEST_BYTES = 2 * 1024 * 1024;
 /** How long the connector waits for its link to be ready before refusing a relayed write as unsent. */
 export const CORPUS_RELAY_READINESS_WAIT_MS = 10_000;
 
+/** How long a member waits for one corpus read before the sidecar answers for the host.
+ * Well over the slowest measured read (a 3.3 s cold search on Windows). */
+export const CORPUS_MEMBER_READ_DEADLINE_MS = 30_000;
 /** What the connector adds to corpus.writeTimeoutMilliseconds while waiting for the host's reply. */
 export const CORPUS_RELAY_REPLY_MARGIN_MS = 5_000;
 
@@ -1674,7 +1678,7 @@ export type PromptActionResult = AcceptedActionResult & Readonly<{
   submission?: PromptSubmission;
   /** Where the transcript ended before a `requireIdleEmpty` prompt was typed. */
   transcriptMark?: number;
-  sessionCommand?: "delivered" | "menu-open" | "unknown";
+  sessionCommand?: "delivered" | "menu-open" | "unknown" | ModelSwitchNotice;
 }>;
 
 export type DirectoryListActionResult = Readonly<{
@@ -2080,7 +2084,7 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
-  /** Per kind, whether starts there get Cairn's tool server, as read when the connector started. */
+  /** Per kind, whether starts there get Cairn's tool server; each heartbeat reads it again. */
   corpusTools?: CorpusToolsReport;
   /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
   os?: MachineOs;
@@ -2268,6 +2272,8 @@ type ConnectorHeartbeatFrame = Readonly<{
   gatewayKey?: GatewayKeyReport;
   /** Carried so the host sees that this machine followed a move, or refused it, without a reconnect. */
   roles?: readonly RoleReport[];
+  /** Carried because setup registers the tool server after the connector started. */
+  corpusTools?: CorpusToolsReport;
 }>;
 
 export type HeartbeatCorpusPublication =
@@ -2492,6 +2498,7 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   slashCommands?: MachineSlashCommands | undefined;
   gatewayKey?: GatewayKeyReport | undefined;
   roles?: readonly RoleReport[] | undefined;
+  corpusTools?: CorpusToolsReport | undefined;
 }>): string {
   const { corpusPublication, reviewCapacityProbe, reviewCapacity, providerUsageProbe, gatewayHealth, laneCredentials, reviewCredentials, signInPairRequest, ...frame } = heartbeat;
   const pair = parseSignInPairRequest(signInPairRequest);
@@ -3612,6 +3619,8 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
     permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context),
     ...(payload.expectedRoute === undefined ? {} : { expectedRoute: managedRouteSchema.parse(payload.expectedRoute) }),
     ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+    ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
+    ...(payload.forRole === true ? { forRole: true as const } : {}),
   };
 }
 
@@ -3624,6 +3633,7 @@ export function parseAgentSwitch(value: unknown): AgentSwitch {
     state: oneOf(record, "state", AGENT_SWITCH_STATES, context),
     ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
     ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
+    ...(record.forRole === true ? { forRole: true as const } : {}),
   };
 }
 
@@ -4664,7 +4674,7 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
   const submission = result.submission;
   const mark = typeof result.transcriptMark === "number" ? { transcriptMark: result.transcriptMark } : {};
   const command = result.sessionCommand;
-  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" ? { sessionCommand: command } as const : {};
+  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" || (typeof command === "string" && Object.hasOwn(MODEL_SWITCH_NOTICES, command)) ? { sessionCommand: command as "delivered" | ModelSwitchNotice } : {};
   if (submission === undefined) {
     return { accepted, ...attachmentPaths, ...mark, ...commandReceipt };
   }
@@ -5989,7 +5999,7 @@ function geminiKindField(record: Record<string, unknown>): { geminiKind?: true }
   return record.geminiKind === true ? { geminiKind: true } : {};
 }
 
-// A report this build cannot read is left out, as not reported, so it never refuses the hello.
+// A report this build cannot read is left out, as not reported, so it never refuses the frame.
 function corpusToolsField(record: Record<string, unknown>): { corpusTools?: CorpusToolsReport } {
   const parsed = corpusToolsReportSchema.safeParse(record.corpusTools);
   return parsed.success ? { corpusTools: parsed.data } : {};
@@ -6240,6 +6250,7 @@ function parseHeartbeatFrame(
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...gatewaysMoveField(record, "gatewaysMovingHeard"),
+    ...corpusToolsField(record),
   } as const;
   if (record.corpusPublication === undefined) {
     return heartbeat;

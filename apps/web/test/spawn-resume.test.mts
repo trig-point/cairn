@@ -385,8 +385,8 @@ void test("the chosen kind's paid keys come from its own list in Settings, and a
       page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
       await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
       await page.route("**/settings/provider-accounts", (route) => route.fulfill({ json: { status: "available", observedAt: "2026-10-07T12:00:00.000Z",
-        accounts: [{ handle: "h".repeat(43), accountState: "active", displayLabel: "key: from-claude", fiveHour: { status: "unavailable" },
-          weekly: { status: "unavailable" }, paidKey: { switchedOn: false } }] } }));
+        accounts: [{ handle: "h".repeat(43), accountState: "active", displayLabel: "key: from-claude",
+          paidKey: { switchedOn: false } }] } }));
       await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "paid", names: ["from-openai"] } }));
       await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
       await page.evaluate(async ({ origin, kind }) => {

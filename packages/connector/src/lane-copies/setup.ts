@@ -14,10 +14,11 @@ type Machine = Readonly<{
   mergedPulls: MergedPulls;
   /** The relay starts after the connector is built, so it is asked for at each fetch. */
   relayRoute: (() => Awaited<ReturnType<CopyRelay["route"]>> | undefined) | undefined;
+  report: (line: string, error: unknown) => void;
 }>;
 
 /** The copy service of one machine: the real Git, not the lane shim, and the connector's own relay. */
-export async function createLaneCopies({ stateRoot, spawnRoot, nodeId, environment, tokenFor, mergedPulls, relayRoute }: Machine): Promise<LaneCopies> {
+export async function createLaneCopies({ stateRoot, spawnRoot, nodeId, environment, tokenFor, mergedPulls, relayRoute, report }: Machine): Promise<LaneCopies> {
   const program = await findRelayGit(stateRoot, environment) ?? "git";
   const git = copyGit(program, environment);
   const route = () => {
@@ -25,7 +26,7 @@ export async function createLaneCopies({ stateRoot, spawnRoot, nodeId, environme
     return running === undefined ? Promise.reject(new Error("GitHub Git relay unavailable.")) : Promise.resolve(running);
   };
   return new LaneCopies({
-    git, store: new LaneCopyStore(laneCopiesPath(stateRoot, nodeId)), spawnRoot, windows: process.platform === "win32",
+    git, store: new LaneCopyStore(laneCopiesPath(stateRoot, nodeId)), spawnRoot, windows: process.platform === "win32", report,
     fetchBase: fetchBase(git, program, environment, { tokenFor, route }),
     merges: { pulls: mergedPulls, fetchPull: fetchPull(git, program, environment, { tokenFor, route }) },
   });

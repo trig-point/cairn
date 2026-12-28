@@ -6,7 +6,7 @@ import { checkSetupPrerequisites } from "./setup-prerequisite-runtime.ts";
 import { checkOlderCorpusInstall, LEGACY_CORPUS_CHANGED, requireLegacySelection, type LegacySetup } from "./corpus-older-install.ts";
 import { type AbsentAgentsReader, askAddedGateway, askSetupSelection, hasUnfinishedSelection, keepInstalledGateways, NEWER_SELECTION, readInstalledGateways, readInstalledValues, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, type InstalledGateways, type JoinDetailsReader } from "./setup-selection.ts";
 import { machineNameSchema, readJoinDestination } from "@cairn/contract/fleet";
-import { readHostStanding } from "@cairn/contract/host-record";
+import { readGatewayMoveRefusal, readHostStanding } from "@cairn/contract/host-record";
 import { setupMcpSteps } from "./setup-mcp.ts";
 import { cloudflareSetup } from "./setup/cloudflare-steps.ts";
 import { setupMemberSteps } from "./setup-member.ts";
@@ -662,6 +662,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
       "Change gateway client ports with cairn setup install.");
     await preflightLegacyCorpus(options, legacySetup);
+    await requireOpenGateway(answers, options.environment);
     if ((options.steps ?? options.partSteps) === undefined) await withOutsideCommands(options,
       () => checkSetupPrerequisites(answers, options.platform, options.environment, signal, undefined, legacySetup),
       { path: join(tmpdir(), `cairn-prerequisites-${randomUUID()}.jsonl`), recordReceipt: false, report: options.print });
@@ -689,6 +690,12 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
       printLeftOut(herdrResume, options.print);
     }
 }
+/** Asked before the prerequisite check, whose Docker call starts WSL and with it old containers. */
+async function requireOpenGateway(answers: SetupAnswers, environment: NodeJS.ProcessEnv): Promise<void> {
+  const closed = answers.nodeId === answers.destination.modelGatewayMachine ? await readGatewayMoveRefusal(environment, answers.nodeId) : undefined;
+  requireSetup(closed === undefined, closed ?? "");
+}
+
 function setupRunPresentation(options: SetupCommandOptions, interactive: boolean, timing: SetupOptions["timing"]): SetupOptions {
   const browser = interactive ? options.browser : undefined;
   return { ...(timing === undefined ? {} : { timing }), ...(browser === undefined ? {} : { browser }),

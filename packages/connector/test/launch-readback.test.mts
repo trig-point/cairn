@@ -889,6 +889,99 @@ void test("an effort key leaves the value unconfirmed until a request started af
   assert.equal(row.live_launch?.effort, "high");
 });
 
+void test("the first answer after a switch settles the model, whatever model it names", async (context) => {
+  const session = await answeringSession(context, []);
+  await session.write(prompted(1_000), answered("running", "xhigh"));
+  await session.until((row) => row.live_launch !== undefined);
+  session.readback.effortKeySent("wM4:pC4");
+  // An unchanged session file is not read again, so each step writes before it waits.
+  const keyed = session.reads();
+  await session.write(prompted(1_200), answered("running", "xhigh"));
+  assert.equal((await session.readsReach(keyed + 1)).live_launch?.switching, undefined);
+  const sessionId = resumedOrchestrator().agent_session!.value;
+  session.readback.modelSwitched("wM4:pC4", sessionId, 2_000);
+  const before = session.reads();
+  await session.write(prompted(1_500), answered("running", "xhigh"));
+  assert.equal((await session.readsReach(before + 2)).live_launch?.switching, true);
+  await session.write(prompted(3_000), answered("next", "high").replace("claude-opus-5-5", "claude-haiku-5-5"));
+  const row = await session.until((shown) => shown.live_launch?.switching === undefined);
+  assert.equal(row.live_launch?.model, "claude-haiku-5-5");
+});
+
+void test("a switch settles on a record that has no version to watch", async () => {
+  let answered = false;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readSessionLaunch: (_target, since) => Promise.resolve({ model: "claude-opus-5-5", ...(answered && since !== undefined ? { answeredSince: true as const } : {}) }) });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().live_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  assert.equal(row().live_launch?.switching, true);
+  answered = true;
+  while (row().live_launch?.switching === true) await settle();
+});
+
+void test("an answer landing between the two reads of a switch is the one the settled row shows", async () => {
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readSessionLaunch: (_target, since) => Promise.resolve(since === undefined
+      ? { model: "claude-opus-5-5" } : { model: "claude-haiku-5-5", answeredSince: true as const }) });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().live_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  let shown = row();
+  while (shown.live_launch?.switching === true) {
+    await settle();
+    shown = row();
+  }
+  assert.equal(shown.live_launch?.model, "claude-haiku-5-5");
+});
+
+void test("a switch on a session with no answer yet holds until the new model is stored", async () => {
+  let answered = false;
+  const held = deferred();
+  let homeReads = 0;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo(["--model", "claude-opus-5-5"])),
+    readSessionLaunch: () => Promise.resolve(answered ? { model: "claude-haiku-5-5", answeredSince: true as const } : {}),
+    // The last thing a first read waits for, held once the answer is in.
+    readHomeFolder: async () => {
+      homeReads += 1;
+      if (answered) await held.promise;
+      return false;
+    } });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().observed_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  answered = true;
+  const before = homeReads;
+  while (homeReads === before) {
+    row();
+    await settle();
+  }
+  assert.equal(row().live_launch?.switching, true);
+  held.resolve(false);
+  let shown = row();
+  while (shown.live_launch?.switching === true) {
+    await settle();
+    shown = row();
+  }
+  assert.equal(shown.live_launch?.model, "claude-haiku-5-5");
+});
+
+void test("a Codex switch holds until an answer to a turn asked after it", () => {
+  let asked: number | undefined = 1_000;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readCodexAsked: () => asked, now: () => 2_000 });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list",
+    agents: [resumedOrchestrator({ agent: "codex" })] }))[0]!;
+  const sessionId = row().agent_session!.value;
+  readback.modelSwitched("wM4:pC4", sessionId, 2_000);
+  assert.equal(row().live_launch?.switching, true);
+  asked = 3_000;
+  assert.equal(row().live_launch?.switching, undefined);
+  // A new conversation in the pane starts without the mark.
+  readback.modelSwitched("wM4:pC4", "an earlier conversation", 4_000);
+  assert.equal(row().live_launch?.switching, undefined);
+});
+
 void test("a prompt queued while Claude works counts as a request start", async (context) => {
   const session = await answeringSession(context, []);
   await session.write(prompted(1_000), answered("running", "xhigh"));

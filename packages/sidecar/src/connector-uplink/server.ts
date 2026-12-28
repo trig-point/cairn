@@ -17,7 +17,7 @@ import { FleetAgentProfiles, type AgentProfileAuthorizationStore, type ApprovedA
 import { spawnRelayReplyForLegacyPeer, type ConnectorAgentSpawnFrame, type SpawnRelayReply } from "@cairn/contract/fleet";
 import type { SelfRevokePowerShellReport, SelfRevokeRequest, SelfRevokeStep } from "./self-revoke.ts";
 import type { ConnectorRevokeSelfRequestFrame } from "@cairn/contract/fleet";
-import type { CorpusHelperReading, MachineSlashCommands } from "@cairn/contract";
+import type { CorpusHelperReading, CorpusToolsReport, MachineSlashCommands } from "@cairn/contract";
 import { createServer, type IncomingMessage } from "node:http";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -147,6 +147,8 @@ import {
 } from "./action-dispatcher.ts";
 import { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import type { Deadline } from "@cairn/herdr-client";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH } from "@cairn/contract/host-move";
+import type { MoveRecordRoute, MoveRecordTurn } from "../move-record-route.ts";
 import { MachineAuthorityRegistry, type AuthorityCaller } from "./machine-authority.ts";
 import { launchStatusChanged } from "./launch-status.ts";
 import type { HarnessReading } from "../harness-status.ts";
@@ -210,6 +212,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   hostNumber?: number | undefined;
   /** Hears that a machine stopped in a role. Undefined while it can't be judged yet. */
   onRoleFault?: ((nodeId: string, report: RoleFaultReport) => RoleFaultReply | undefined) | undefined;
+  /** Serves a machine of an open move at MOVE_RECORD_PATH. Absent refuses that path. */
+  moveRecord?: MoveRecordRoute | undefined;
   helloTimeoutMs: number;
   reviewCapacityClock?: ReviewCapacityClock;
   providerUsage?: ProviderUsageReadings;
@@ -256,6 +260,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   onGatewayCa?: (nodeId: string, bundle: string) => void;
   /** Hears what a machine knows about who holds each role, from its hello and its heartbeats. */
   onRoleReports?: (nodeId: string, reports: readonly RoleReport[]) => void;
+  /** Hears which kinds have Cairn's tool server, from each heartbeat of the current control leg. */
+  onCorpusTools?: (nodeId: string, report: CorpusToolsReport) => void;
   saveMachineName?: (nodeId: string, generation: number, name: string, isDefault: boolean) => Promise<void>;
   /** Hears the system and build of each new control leg, and of a refused connector while no control leg is live. Must not throw. */
   saveMachineReport?: (nodeId: string, generation: number, report: MachineReport) => void;
@@ -486,6 +492,7 @@ type UplinkTransportOptions = Readonly<{
   joinDestination?: HostJoinDestination | undefined;
   hostNumber?: number | undefined;
   onRoleFault?: ConnectorUplinkServerOptions["onRoleFault"];
+  moveRecord?: MoveRecordRoute | undefined;
   onDiagnostic: UplinkDiagnostic;
   revokeReceipt: (secret: string, request: string | string[]) => RevokeReceiptLookup;
   qualifyMember?: (nodeId: string, credentialGeneration: number, launch: MemberLaunchExpectation | null) => MemberQualification | undefined;
@@ -877,6 +884,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly onGatewayKeyReport: ConnectorUplinkServerOptions["onGatewayKeyReport"];
   private readonly onGatewayCa: ConnectorUplinkServerOptions["onGatewayCa"];
   private readonly onRoleReports: ConnectorUplinkServerOptions["onRoleReports"];
+  private readonly onCorpusTools: ConnectorUplinkServerOptions["onCorpusTools"];
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
   private readonly saveMachineReport: ConnectorUplinkServerOptions["saveMachineReport"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
@@ -957,6 +965,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.onGatewayKeyReport = options.onGatewayKeyReport;
     this.onGatewayCa = options.onGatewayCa;
     this.onRoleReports = options.onRoleReports;
+    this.onCorpusTools = options.onCorpusTools;
     this.saveMachineName = options.saveMachineName;
     this.saveMachineReport = options.saveMachineReport;
     this.modelGatewayFor = options.modelGatewayFor;
@@ -1358,6 +1367,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       joinDestination: options.joinDestination,
       hostNumber: options.hostNumber,
       onRoleFault: options.onRoleFault,
+      moveRecord: options.moveRecord,
       onDiagnostic,
       revokeReceipt: (secret, request) => starting.server?.revokeReceipt(secret, request) ?? { check: "unavailable" },
       ...(options.incarnation === undefined || options.localNodeId === undefined ? {} : {
@@ -2582,6 +2592,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     // Every leg of a machine reads the same key file, so any of them may report it, as with launch routes.
     if (frame.gatewayKey !== undefined) this.onGatewayKeyReport?.(nodeId, frame.gatewayKey);
     if (frame.roles !== undefined) this.onRoleReports?.(nodeId, frame.roles);
+    if (currentControl && frame.corpusTools !== undefined) this.onCorpusTools?.(nodeId, frame.corpusTools);
     this.acknowledgeHeartbeat(leg, frame, currentControl);
     if (currentControl && (modelsChanged || !isDeepStrictEqual(presenceBefore, leg.agentCliPresence)
       || slashRevisionBefore !== leg.slashCommands?.revision || launchStatusChanged(launchStatusBefore, leg)
@@ -3111,6 +3122,54 @@ function answerRoleFault(
   answerOnce(request, socket, head, server, reply);
 }
 
+/** One question to a machine of a move and its one answer, on a socket that then closes. */
+async function answerMoveRecord(
+  request: IncomingMessage, socket: Duplex, head: Buffer, server: WebSocketServer, nodeId: string,
+  moveRecord: MoveRecordRoute, onDiagnostic: UplinkDiagnostic,
+): Promise<void> {
+  const reset = () => socket.destroy();
+  socket.on("error", reset);
+  let turn: MoveRecordTurn | undefined;
+  try { turn = await moveRecord(nodeId); }
+  catch (error: unknown) {
+    onDiagnostic("Move record question unavailable", error);
+    refuseUpgrade(socket, UNAVAILABLE_UPGRADE_RESPONSE);
+    return;
+  }
+  // The same answer for a third machine and for a closed move.
+  if (turn === undefined) { refuseUpgrade(socket, FORBIDDEN_UPGRADE_RESPONSE); return; }
+  const { message, take } = turn;
+  server.handleUpgrade(request, socket, head, (webSocket) => {
+    socket.off("error", reset);
+    webSocket.on("error", () => webSocket.terminate());
+    const silent = setTimeout(() => webSocket.terminate(), MOVE_ANSWER_WITHIN_MILLISECONDS);
+    silent.unref();
+    webSocket.once("close", () => clearTimeout(silent));
+    webSocket.once("message", (data: RawData) => {
+      void take(decodeSocketText(data)).then(() => webSocket.close(CLOSE_NORMAL), (error: unknown) => {
+        onDiagnostic("Move record answer not saved", error);
+        webSocket.terminate();
+      });
+    });
+    webSocket.send(JSON.stringify(message), (error) => {
+      if (error) webSocket.terminate();
+      else if (message.question === null) webSocket.close(CLOSE_NORMAL);
+    });
+  });
+}
+
+function upgradeLane(
+  request: IncomingMessage, socket: Duplex, head: Buffer, servers: Readonly<{ plain: WebSocketServer; profile: WebSocketServer }>,
+  admitted: Readonly<{ nodeId: string; credentialGeneration: number }>, admitLane: NonNullable<UplinkTransportOptions["admitLane"]>,
+): void {
+  const requested = request.headers["sec-websocket-protocol"];
+  const profile = typeof requested === "string" && requested.split(",").some((value) => value.trim() === LANE_PROFILE_SUBPROTOCOL);
+  (profile ? servers.profile : servers.plain).handleUpgrade(request, socket, head, (webSocket) => {
+    webSocket.on("error", () => undefined);
+    admitLane(admitted.nodeId, admitted.credentialGeneration, webSocket);
+  });
+}
+
 async function startHttpUplinkTransport(
   options: UplinkTransportOptions,
 ): Promise<UplinkTransport> {
@@ -3150,10 +3209,11 @@ async function startHttpUplinkTransport(
     if (path === JOIN_UPLINK_PATH) { join.upgrade(request, socket, head); return; }
     const qualifyMember = path === MEMBER_QUALIFICATION_PATH ? options.qualifyMember : undefined;
     const onRoleFault = path === ROLE_FAULT_PATH ? options.onRoleFault : undefined;
+    const moveRecord = path === MOVE_RECORD_PATH ? options.moveRecord : undefined;
     const admitLane = options.admitLane;
     const lane = admitLane !== undefined && isLaneUpgrade(request);
     let admission: MachineAdmission;
-    const credentialOnly = lane || qualifyMember !== undefined || onRoleFault !== undefined;
+    const credentialOnly = lane || qualifyMember !== undefined || onRoleFault !== undefined || moveRecord !== undefined;
     const receiptRequest = credentialOnly ? undefined : request.headers[SELF_REVOKE_REQUEST_HEADER];
     let lookup: RevokeReceiptLookup | undefined;
     try {
@@ -3184,14 +3244,12 @@ async function startHttpUplinkTransport(
       answerRoleFault(request, socket, head, webSocketServer, admitted.nodeId, onRoleFault, options.onDiagnostic);
       return;
     }
+    if (moveRecord !== undefined) {
+      void answerMoveRecord(request, socket, head, laneWebSocketServer, admitted.nodeId, moveRecord, options.onDiagnostic);
+      return;
+    }
     if (lane && admitLane !== undefined) {
-      const requested = request.headers["sec-websocket-protocol"];
-      const profile = typeof requested === "string" && requested.split(",").some((value) => value.trim() === LANE_PROFILE_SUBPROTOCOL);
-      const server = profile ? profileWebSocketServer : laneWebSocketServer;
-      server.handleUpgrade(request, socket, head, (webSocket) => {
-        webSocket.on("error", () => undefined);
-        admitLane(admitted.nodeId, admitted.credentialGeneration, webSocket);
-      });
+      upgradeLane(request, socket, head, { plain: laneWebSocketServer, profile: profileWebSocketServer }, admitted, admitLane);
       return;
     }
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {

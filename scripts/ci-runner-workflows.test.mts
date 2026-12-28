@@ -40,7 +40,7 @@ type Job = Readonly<WorkflowJob & {
   strategy?: Readonly<{ "fail-fast"?: boolean; matrix?: Readonly<Record<string, unknown>> }>;
   steps: readonly Step[];
 }>;
-type Workflow = Readonly<{ "run-name"?: string; concurrency: { group: string; "cancel-in-progress": boolean; queue?: string }; env: Record<string, string>; jobs: Record<string, Job>; on: { pull_request?: unknown; schedule: { cron: string }[]; workflow_dispatch: { inputs: Record<string, unknown> }; workflow_call?: { outputs: Record<string, { value: string }> } } }>;
+type Workflow = Readonly<{ "run-name"?: string; concurrency: { group: string; "cancel-in-progress": boolean; queue?: string }; env: Record<string, string>; jobs: Record<string, Job>; on: { pull_request?: unknown; push?: unknown; schedule: { cron: string }[]; workflow_dispatch: { inputs: Record<string, unknown> }; workflow_call?: { outputs: Record<string, { value: string }> } } }>;
 const workflowRoot = process.env.CI_RUNNER_WORKFLOW_DIR ?? join(process.cwd(), ".github", "workflows");
 async function readWorkflow(name: string): Promise<{ source: string; workflow: Workflow }> {
   const source = await readFile(join(workflowRoot, name), "utf8");
@@ -749,6 +749,13 @@ void test("public download secrets reach only two main-only steps in the environ
     needs: { ...dispatch.needs, publish: { result: "success" }, release: { result: "success" } } };
   assert.equal(evaluateJob(build.jobs.page, push), true);
   assert.equal(evaluateJob(build.jobs.page, { ...push, needs: { ...push.needs, publish: { result: "failure" } } }), false);
+});
+void test("main's CI starter asks on each merge, not only by timer, and can start nothing but CI on main", async () => {
+  const { workflow } = await readWorkflow("main-ci-schedule.yml"), job = workflow.jobs.dispatch!;
+  assert.deepEqual(workflow.on.push, { branches: ["main"] });
+  assert.equal(workflow.on.schedule.length, 1);
+  assert.deepEqual([Object.keys(workflow.jobs), job.steps.length, job.if], [["dispatch"], 1, undefined]);
+  assert.deepEqual(job.steps[0]!.run!.match(/gh workflow run .*/gu), ["gh workflow run ci.yml --ref main"]);
 });
 void test("the proof job runs only on main in its environment, where one step reads the private token, and takes no result from outside", async () => {
   const { source, workflow } = await readWorkflow("build-proof.yml"), job = workflow.jobs.prove!;

@@ -781,6 +781,22 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
+  private paneSizes: ((nodeId: string, row: AgentStateMessage) => AgentStateMessage["paneSize"]) | undefined;
+
+  /** Sets where each row's kept size comes from. */
+  public setPaneSizes(read: (nodeId: string, row: AgentStateMessage) => AgentStateMessage["paneSize"]): void {
+    this.paneSizes = read;
+  }
+
+  public restatePaneSize(nodeId: string, cairnAgentId: string, paneId: string | undefined): void {
+    const machine = this.machines.get(nodeId);
+    if (this.closed || machine?.available !== true) return;
+    for (const { message } of machine.agents.values()) {
+      if (message === undefined || (message.cairnAgentId ? message.cairnAgentId !== cairnAgentId : message.paneId !== paneId)) continue;
+      this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
+    }
+  }
+
   /** Sets what the host knows about each ticket, and re-sends the rows whose answer changed. */
   public setTicketStamps(next: TicketStamps): void {
     const previous = this.ticketStamps;
@@ -800,8 +816,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   /** Every delivered or listed row passes here, so none leaves without its label. */
   private attributed(nodeId: string, message: AgentStateMessage): AttributedAgentStateMessage {
     const oneShot = message.role === "lane" && this.reservations?.isOneShot(nodeId, message) === true;
+    const paneSize = this.paneSizes?.(nodeId, message);
     return attributedState(nodeId, { ...message,
-      ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}) });
+      ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}), ...(paneSize === undefined ? {} : { paneSize }) });
   }
 
   public republishStatus(nodeId: string): void {
@@ -2340,8 +2357,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private holdAway(machine: MachineState, agentId: string, record: InternalAgentRecord, open: OpenSwitch): void {
     this.discardQuestionPane(machine, record.paneId);
     this.settlePendingKillDeparture(machine, agentId, record.occurrenceId, "snapshot-absent");
-    const { id, permissionMode, state, reason, detail } = open;
-    const agentSwitch = { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
+    const { id, permissionMode, state, reason, detail, forRole } = open;
+    const agentSwitch = { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }),
+      ...(forRole === undefined ? {} : { forRole }) };
     const shown = (message: AgentStateMessage | undefined) => message === undefined ? undefined : { ...message, agentSwitch, away: true };
     const message = shown(record.message);
     const screenMessage = shown(record.screenMessage);

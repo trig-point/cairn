@@ -1,6 +1,13 @@
 /** GitHub's web origin, for links the browser opens. */
 export const GITHUB_WEB_ORIGIN = "https://github.com";
 export const GITHUB_API_ORIGIN = "https://api.github.com";
+/**
+ * Every name people have seen the product under, oldest first. Append a new name and keep the others:
+ * setup finds its Cloudflare application by them, and writes the first.
+ */
+export const PRODUCT_NAMES = ["Cairn", "Tidewaiter"] as const;
+/** The name people see. No "a", plural or new capitals around it: a later name may not take them. */
+export const PRODUCT_NAME: string = PRODUCT_NAMES.at(-1)!;
 /** The repository Cairn's own source lives in. */
 export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
 /** The agent rules and tools every machine installs. Its default branch is master. */

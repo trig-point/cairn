@@ -47,6 +47,7 @@ import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
 import { DECISION_USAGE, runDecisionCommand } from "./decision-command.ts";
+import { RECEIPT_USAGE, runReceiptCommand } from "./receipt-command.ts";
 import { REPOSITORY_USAGE, runRepositoryCommand } from "./repository-command.ts";
 import { runWorkflowChangeCommand, WORKFLOW_CHANGE_USAGE } from "./workflow-change-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
@@ -91,6 +92,7 @@ const USAGE = [
   REPOSITORY_USAGE,
   WORKFLOW_CHANGE_USAGE,
   DECISION_USAGE,
+  RECEIPT_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
@@ -111,6 +113,7 @@ const USAGE = [
   PATHS_USAGE,
   "  cairn bot-round-sweep (--since <YYYY-MM-DD> | --rolling-days <n>) --operator <login> [--until <YYYY-MM-DD>] [--repo <owner/name>] [--dry-run]",
   "  cairn bot-round-sweep install --operator <login> [--preview]",
+  "  cairn open",
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
   "  cairn model-gateway open gemini",
@@ -125,6 +128,7 @@ const USAGE = [
   "  cairn review-report [YYYY-MM-DD]",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
+  "  cairn review-repair --help",
   "  cairn --version",
 ].join("\n");
 
@@ -387,7 +391,16 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "receipt": return runReceiptCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
     case "review-panel": return reviewPanel(argumentList.slice(1));
+    case "review-repair": {
+      const { runReviewRepairCommand } = await import("./review-panel/repair.ts");
+      return runReviewRepairCommand(argumentList.slice(1));
+    }
     case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
       environment: process.env, stdin: process.stdin,
@@ -399,6 +412,14 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "open": {
+      const { runOpenCommand } = await import("./open-command.ts");
+      return runOpenCommand(argumentList.slice(1), {
+        environment: process.env, signal: commandContext.signal,
+        browser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
+        print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
+      });
+    }
     case "review-report": {
       const { runReviewReport } = await import("./review-request.ts");
       return runReviewReport(argumentList.slice(1));

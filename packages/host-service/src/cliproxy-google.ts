@@ -1,8 +1,9 @@
 import { CLIPROXY_GOOGLE_ACCOUNTS_PATH, CLIPROXY_OAUTH_CONFIG_PATH, CliproxyReadError, cliproxyHttpReadFailure, type CliproxyManagement } from "./cliproxy-management.ts";
 
 type GoogleAccountState = "active" | "sign-in-required" | "refused" | "off" | "unknown";
+export type GooglePause = Readonly<{ until: string | null }>;
 /** `name` is the balancer's file name, which can hold an address: it never leaves the gateway machine. */
-export type GoogleAccount = Readonly<{ name: string; state: GoogleAccountState; stamp: string }>;
+export type GoogleAccount = Readonly<{ name: string; state: GoogleAccountState; pause?: GooglePause; stamp: string }>;
 
 const BAD_LIST = "Invalid Google account list response.";
 const BAD_CONFIG = "Invalid CLIProxyAPI OAuth config response.";
@@ -30,6 +31,13 @@ export function googleAccountState(entry: Record<string, unknown>): GoogleAccoun
   return entry.status === "active" || entry.status === "refreshing" || entry.quota_blocked === true ? "active" : "unknown";
 }
 
+/** The quota pause an otherwise active account is in; one whose time has passed is over. */
+export function googleAccountPause(entry: Record<string, unknown>, now: number): GooglePause | undefined {
+  if (entry.quota_blocked !== true || googleAccountState(entry) !== "active") return undefined;
+  const until = typeof entry.next_retry_after === "string" ? Date.parse(entry.next_retry_after) : Number.NaN;
+  return until <= now ? undefined : { until: Number.isNaN(until) ? null : new Date(until).toISOString() };
+}
+
 /** The one order of the Google accounts, by file name, so a number stays with its account. The name stays on this machine. */
 export function googleAccountOrder(left: Readonly<{ name?: unknown }>, right: Readonly<{ name?: unknown }>): number {
   const [first, second] = [String(left.name), String(right.name)];
@@ -37,14 +45,15 @@ export function googleAccountOrder(left: Readonly<{ name?: unknown }>, right: Re
 }
 
 /** The Google accounts alone: the balancer's list also holds raw Gemini keys, which are dropped here. */
-export async function readGoogleAccounts(manage: CliproxyManagement, signal?: AbortSignal): Promise<readonly GoogleAccount[]> {
+export async function readGoogleAccounts(manage: CliproxyManagement, signal?: AbortSignal, now = Date.now()): Promise<readonly GoogleAccount[]> {
   const result = await manage({ method: "GET", path: CLIPROXY_GOOGLE_ACCOUNTS_PATH }, signal);
   if (result.status !== 200) throw new CliproxyReadError(`CLIProxyAPI refused the account list read (HTTP ${result.status}).`, cliproxyHttpReadFailure(result.status));
   const { files } = object(parsed(result.body, BAD_LIST), BAD_LIST);
   if (!Array.isArray(files)) throw new CliproxyReadError(BAD_LIST, "malformed-response");
   return files.map((file) => object(file, BAD_LIST)).filter((entry) => entry.provider === "antigravity").sort(googleAccountOrder).map((entry) => {
     if (typeof entry.name !== "string" || entry.name === "") throw new CliproxyReadError(BAD_LIST, "malformed-response");
-    return { name: entry.name, state: googleAccountState(entry), stamp: [entry.updated_at, entry.last_refresh, entry.modtime].map((value) => String(value)).join("|") };
+    const pause = googleAccountPause(entry, now);
+    return { name: entry.name, state: googleAccountState(entry), ...(pause === undefined ? {} : { pause }), stamp: [entry.updated_at, entry.last_refresh, entry.modtime].map((value) => String(value)).join("|") };
   });
 }
 

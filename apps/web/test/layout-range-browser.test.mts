@@ -5,7 +5,12 @@ import type { ComponentType, createElement as CreateElement } from "react";
 
 import type { AgentSurfaceProps } from "../src/features/agent/components/AgentSurface.tsx";
 import { NOTICE_VISIBLE_MS } from "../src/features/agent/stopControl.ts";
+import type { StuckStartsClient } from "../src/shared/fleet/stuck-starts.ts";
+import { dashboardStorySnapshot } from "../src/features/fleet/dashboard/dashboardStoryFleet.ts";
+import { LAYOUT_VIEWPORTS } from "./support/layout-viewports.mts";
+import { closeDashboardPage, openDashboardPage } from "./support/fleet-dashboard-page.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { ceiling, resizeAndReadRange, withBrowser, type PageStoryHarnessModule } from "./layout-range-browser-helpers.mts";
 import { mountPageStory, openTouchPage, TOUCH_TARGET_MINIMUM_PX } from "./support/touch-targets.mts";
 
@@ -499,5 +504,84 @@ void test("a photo that returns while a queued question waits to be opened is re
     await returnPhoto(camera);
     await page.getByText("Photo not added").waitFor();
     assert.equal(await page.getByRole("img", { name: "photo.png" }).count(), 0);
+  });
+});
+
+void test("the page never scrolls, however long the Fleet list or the rail is", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const fleet = dashboardStorySnapshot();
+    const source = fleet.agents.find((row) => row.sessionId !== null && row.parentId === null)!;
+    const agents = Array.from({ length: 60 }, (_, index) => ({
+      ...source,
+      id: `long-${String(index)}`,
+      name: `long-${String(index)}`,
+      sessionId: `session-long-${String(index)}`,
+      paneId: `pane-long-${String(index)}`,
+      role: "orchestrator" as const,
+    }));
+    const snapshot = { ...fleet, agents };
+    const narrow = { width: 620, height: 800 };
+    for (const [route, viewports, list] of [
+      ["/", [narrow, ...LAYOUT_VIEWPORTS], "main"],
+      ["/agents/session-long-0", LAYOUT_VIEWPORTS.filter(({ range }) => range !== "phone"), "[data-rail-scroller]"],
+    ] as const) {
+      const page = await openDashboardPage(browser, narrow, { route, snapshot });
+      for (const { width, height } of viewports) {
+        const size = `${route} at ${String(width)}x${String(height)}`;
+        await resizeAndReadRange(page, width, height);
+        await page.locator(list).getByText("long-59", { exact: true }).first().waitFor({ state: "attached" });
+        const reading = await page.evaluate((selector) => {
+          const excess = (element: Element): number => element.scrollHeight - element.clientHeight;
+          const asDrawn = excess(document.documentElement);
+          // Stands for the next hidden element at the end of a row, in the list and in the rail.
+          const probes = [...document.querySelectorAll("main, [data-rail-scroller]")].map((scroller) => {
+            const probe = scroller.appendChild(document.createElement("span"));
+            probe.style.cssText = "position: absolute; top: 200vh; width: 1px; height: 1px";
+            return probe;
+          });
+          const withHiddenText = excess(document.documentElement);
+          probes.forEach((probe) => probe.remove());
+          return { asDrawn, withHiddenText, listScrolls: excess(document.querySelector(selector)!) > 0 };
+        }, list);
+        assert.deepEqual(reading, { asDrawn: 0, withHiddenText: 0, listScrolls: true }, size);
+      }
+      await closeDashboardPage(page);
+    }
+  });
+});
+
+void test("Settings has Stuck starts, open, at its own address, and Home has none at any width", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    const show = (route: string) => page.evaluate(async ({ origin, route }) => {
+      const harness = await import(`${origin}/session-replacement-browser-harness.js`) as unknown as PageStoryHarnessModule & {
+        readonly createPageStory: (entry: string, scenario: "allLive", options: { stuckStarts: StuckStartsClient }) => import("react").ReactNode;
+      };
+      const client: StuckStartsClient = (command) => Promise.resolve({ requestId: "request", nodeId: command.nodeId,
+        type: "agent.spawn.stuck.listed", starts: [] });
+      const container = document.createElement("div");
+      document.body.replaceChildren(container);
+      await harness.act(() => { harness.createRoot(container).render(harness.createPageStory(route, "allLive", { stuckStarts: client })); });
+    }, { origin: sharedWebTestServerUrl(), route });
+
+    for (const { width, height } of LAYOUT_VIEWPORTS) {
+      await page.setViewportSize({ width, height });
+      await show("/");
+      await page.locator("[data-fleet-overview], [data-fleet-dashboard]").first().waitFor();
+      assert.equal(await page.getByText("Stuck starts").count(), 0, `${String(width)} px`);
+    }
+
+    await show("/settings#stuck-starts");
+    const section = page.locator("#stuck-starts");
+    await section.getByText("No stuck starts").first().waitFor();
+    assert.equal(await section.getByRole("heading", { name: "Stuck starts" }).isVisible(), true);
+    assert.equal(await section.locator("details, summary").count(), 0);
+    await page.waitForFunction(() => {
+      const { top } = document.getElementById("stuck-starts")!.getBoundingClientRect();
+      return top >= 0 && top < window.innerHeight;
+    });
   });
 });

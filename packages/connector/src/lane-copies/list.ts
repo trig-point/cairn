@@ -4,6 +4,7 @@ import type { LaneCopyListed } from "@cairn/contract/fleet";
 import { isInsideRoot } from "@cairn/herdr-client";
 import { quotePowerShell } from "@cairn/host-service";
 import { quoteForPosixShell } from "../environment-probe.ts";
+import { EMPTIED_LEFT, onlyEmptied } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { whatWouldBeLost, type Limits, type Loss } from "./holds-nothing.ts";
 import { mergedPullHolding, type FetchPull, type MergedPulls } from "./merge-proof.ts";
@@ -79,7 +80,7 @@ async function placesOf(machine: Machine): Promise<Places | undefined> {
 }
 
 type Unproved = Extract<Loss, { why?: undefined }>;
-type Contents = Readonly<{ why: string; branch?: string; unproved?: Unproved }>;
+type Contents = Readonly<{ why: string; branch?: string; unproved?: Unproved; gone?: true }>;
 
 /** An agent may still work in the repository, so no read may take a lock or refresh its index. */
 const readingOnly = (git: CopyGit, signal: AbortSignal): CopyGit =>
@@ -90,10 +91,12 @@ async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal, limit
   const found = await limits.read(async () => {
     if (await missing(copy.root)) return { why: "Its folder is away." };
     // Without this, Git would answer for a repository above the folder.
-    if (await missing(join(copy.root, ".git"))) return { why: "Its folder is no longer a checkout." };
+    if (await missing(join(copy.root, ".git"))) {
+      return await onlyEmptied(copy, reading) ? { why: `${EMPTIED_LEFT} ${copy.root}`, gone: true as const } : { why: "Its folder is no longer a checkout." };
+    }
     return { head: (await reading(copy.root, ["rev-parse", "--abbrev-ref", "HEAD"])).trim() };
   });
-  if (found.why !== undefined) return { why: found.why };
+  if (found.why !== undefined) return found;
   const { head } = found;
   // A copy whose start failed had no agent, so it is judged as the failed start judged it.
   const lost = await whatWouldBeLost(reading, copy.root, { commit: copy.commit, branch: copy.branch, halfMade: false, used: copy.kept === undefined, limits });
@@ -189,9 +192,14 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   if (places?.agents.some(inside) === true) return { line: { ...listed, why: "Its agent runs." } };
   if (places?.proved !== true) return { line: { ...listed, why: UNTOLD } };
   const kept = copy.kept === undefined ? "" : ` Kept: ${copy.kept}`;
-  if (copy.phase === "adding") return { line: { ...listed, why: `Half made: its start did not finish making it.${kept}` } };
+  if (copy.phase === "adding") {
+    // Only a copy whose removal was tried can have been emptied; a start may still be making the others.
+    const left = copy.kept === undefined ? undefined : await lookInto(copy, git, machine);
+    return { line: { ...listed, why: left?.gone === true ? left.why : `Half made: its start did not finish making it.${kept}` } };
+  }
   const terminal = places.all.some(inside) ? " A terminal is still open there." : "";
-  const { why, branch, unproved } = await lookInto(copy, git, machine);
+  const { why, branch, unproved, gone } = await lookInto(copy, git, machine);
+  if (gone === true) return { line: { ...listed, why } };
   const line = { ...listed, why: `No agent runs there. ${why}${terminal}${kept}`,
     ...(branch === undefined ? {} : { push: pushLine(copy, branch, machine.windows) }) };
   // An open terminal keeps it here, so GitHub is not asked.

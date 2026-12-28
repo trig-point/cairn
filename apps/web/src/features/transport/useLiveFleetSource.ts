@@ -1,3 +1,5 @@
+import { createPaneSizeSender } from "./pane-size.ts";
+import type { SendPaneSize } from "../../shared/paneSize.ts";
 import type { CancelReply } from "../send/index.ts";
 import { SESSION_COMMAND_CAPABILITY, isSessionCommandText } from "@cairn/contract/fleet";
 import type { GlossarySource } from "@cairn/chat-view/glossarySource";
@@ -241,8 +243,9 @@ export interface UseLiveFleetSourceResult {
   killTakeoverAvailable: () => boolean;
   sendForget: (target: ForgetTarget) => boolean;
   sendRename: (target: RenameTarget, epoch: number, name: string) => boolean;
+  sendPaneSize: SendPaneSize;
   sendParent: (target: ParentTarget, epoch: number, parent: ParentChoice) => boolean;
-  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode) => boolean;
+  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true) => boolean;
   restartAvailable: () => boolean;
   requestCorpusStatus: (nodeId: string) => string | null;
   requestCorpusListing: (nodeId: string, prefix?: string, depth?: number) => string | null;
@@ -352,8 +355,9 @@ export interface LiveFleetSocketBridge {
   killTakeoverAvailable: () => boolean;
   sendForget: (target: ForgetTarget) => boolean;
   sendRename: (target: RenameTarget, epoch: number, name: string) => boolean;
+  sendPaneSize: SendPaneSize;
   sendParent: (target: ParentTarget, epoch: number, parent: ParentChoice) => boolean;
-  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode) => boolean;
+  sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true) => boolean;
   restartAvailable: () => boolean;
   requestCorpusStatus: (nodeId: string) => string | null;
   requestCorpusListing: (nodeId: string, prefix?: string, depth?: number) => string | null;
@@ -419,6 +423,7 @@ export function createLiveFleetSocketBridge(
     : keyboardStoreArgument ?? new KeyboardStateStore();
   const directoryResolveStore = directoryResolveStoreArgument;
   const publishApproval = createPublishApproval((payload) => refs.sendRef.current(payload));
+  const paneSize = createPaneSizeSender((payload) => refs.sendRef.current(payload));
   const fleetHealth = createFleetHealthReader((payload) => refs.sendRef.current(payload), refs.usageNow);
   const usage = createUsageReader((payload) => refs.sendRef.current(payload), refs.usageNow);
   const trackedWork = createTrackedWorkReader((payload) => refs.sendRef.current(payload), refs.usageNow);
@@ -780,6 +785,7 @@ export function createLiveFleetSocketBridge(
   function receiveApprovalMessage(message: ServerMessage): boolean {
     if (!authenticatedSocket) return false;
     if (publishApproval.receive(message)) return true;
+    if (paneSize.receive(message)) return true;
     if (message.type === "agent.feed.status" && message.nodeId !== undefined && message.nodeId === approvalNodeId) {
       const { nodeId, corpusApprovalEpoch } = message;
       publishApproval.observe(message.status === "feed-available" && corpusApprovalEpoch !== undefined
@@ -1646,14 +1652,15 @@ export function createLiveFleetSocketBridge(
   const restartAvailable = (): boolean =>
     negotiatedProtocolVersion !== undefined;
 
-  const sendRestart = (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode): boolean => {
+  const sendRestart = (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true): boolean => {
     if (!restartAvailable()) {
       restartStore.fail(target, "not-connected");
       return false;
     }
     const requestId = createClientRequestId("restart");
     restartStore.markSending(target, requestId);
-    const message: AgentRestartMessage = { type: "agent.restart", requestId, ...target, epoch, permissionMode };
+    const message: AgentRestartMessage = { type: "agent.restart", requestId, ...target, epoch, permissionMode,
+      ...(forRole === undefined ? {} : { forRole }) };
     try {
       const sent = refs.sendRef.current(JSON.stringify(message));
       if (!sent) {
@@ -1950,6 +1957,7 @@ export function createLiveFleetSocketBridge(
     killTakeoverAvailable,
     sendForget,
     sendRename,
+    sendPaneSize: paneSize.press,
     sendParent,
     sendRestart,
     restartAvailable,
@@ -2164,6 +2172,7 @@ export function useLiveFleetSource(
     sendForget: bridge.sendForget,
     answerJoin: bridge.answerJoin,
     sendRename: bridge.sendRename,
+    sendPaneSize: bridge.sendPaneSize,
     sendParent: bridge.sendParent,
     sendRestart: bridge.sendRestart,
     restartAvailable: bridge.restartAvailable,

@@ -27,7 +27,7 @@ import {join, relative, sep} from "node:path";
 import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
 import {isKnowledgePath, KNOWLEDGE_PATH_REFUSAL} from "./inbox/knowledge-path.ts";
 import {
-	buildBacklinkIndex,
+	backlinkScan,
 	buildWikiResolver,
 	extractH1,
 	extractJiraKeys,
@@ -39,6 +39,7 @@ import {
 	type ParsedTopic,
 	type TypeSuffix,
 } from "@cairn/core";
+import {runInTurns} from "./turns.ts";
 import {loadCorpus, type Corpus, type CorpusCoverageFailure, type CorpusOptions} from "./corpus.ts";
 import {getAuditTrail, getDocStatus, type AuditRow, type DocStatus} from "./db-read.ts";
 import {formatCorpusCoverageFailures, ReadError, sanitizeFilesystemRefusalMessage} from "./errors.ts";
@@ -49,17 +50,17 @@ import {formatProvenanceLine, readProvenance, type DocProvenance} from "./read-p
 import {redactPinnedSecrets, redactSecrets} from "./redact.ts";
 import {getBm25Index, scoreBm25, tokenize} from "./search.ts";
 import {denseRank, getLastVecBuildStats, getVecIndex, rrfFuseScored, type VecBuildStats} from "./hybrid.ts";
-import {duplicatesOfText, nearDuplicates, type DupHit, type DupPair} from "./dedupe.ts";
+import {duplicatesOfText, nearDuplicatesScan, type DupHit, type DupPair} from "./dedupe.ts";
 import {
 	suggestLabelsForDoc,
-	suggestLabelsScan,
+	labelScan,
 	type DocSuggestion,
 	type SuggestedLabel,
 } from "./labels.ts";
 import {
-	bridgesForDoc,
+	docBridgeScan,
 	getChunkedIndex,
-	suggestBridges as scanBridges,
+	bridgeScan,
 	type BridgeCandidate,
 	type BridgeHit,
 } from "./bridges.ts";
@@ -395,6 +396,7 @@ export interface FindDuplicatesRequest {
 	/** If set, return near-dups of this one existing doc; otherwise full-corpus scan. */
 	relativePath?: string;
 	corpus?: CorpusOptions;
+	signal?: AbortSignal;
 }
 
 export interface FindDuplicatesResult {
@@ -432,7 +434,7 @@ export async function findDuplicates(req: FindDuplicatesRequest): Promise<FindDu
 		return withUnavailableReason<FindDuplicatesResult>({mode: "doc", available: hits !== null, anchor: path, hits: hits ?? []});
 	}
 	if (!index) return withUnavailableReason<FindDuplicatesResult>({mode: "scan", available: false, pairs: []});
-	return withUnavailableReason<FindDuplicatesResult>({mode: "scan", available: true, pairs: nearDuplicates(corpus, index)});
+	return withUnavailableReason<FindDuplicatesResult>({mode: "scan", available: true, pairs: await runInTurns(nearDuplicatesScan(corpus, index), req.signal)});
 }
 
 /** Default scan cap: the corpus-wide gap scan can return hundreds of
@@ -446,6 +448,7 @@ export interface SuggestLabelsRequest {
 	/** scan mode: max suggestions to return (default SUGGEST_SCAN_LIMIT). */
 	limit?: number;
 	corpus?: CorpusOptions;
+	signal?: AbortSignal;
 }
 
 export interface SuggestLabelsResult {
@@ -483,7 +486,7 @@ export async function suggestLabels(req: SuggestLabelsRequest): Promise<SuggestL
 		return withUnavailableReason<SuggestLabelsResult>({mode: "doc", available: suggestions !== null, anchor: path, suggestions: suggestions ?? []});
 	}
 	if (!index) return withUnavailableReason<SuggestLabelsResult>({mode: "scan", available: false, scan: [], total: 0});
-	const all = suggestLabelsScan(corpus, index);
+	const all = await runInTurns(labelScan(corpus, index), req.signal);
 	const limit = req.limit && req.limit > 0 ? req.limit : SUGGEST_SCAN_LIMIT;
 	return withUnavailableReason<SuggestLabelsResult>({mode: "scan", available: true, scan: all.slice(0, limit), total: all.length});
 }
@@ -498,6 +501,7 @@ export interface SuggestBridgesRequest {
 	/** scan mode: max bridges to return (default BRIDGE_SCAN_LIMIT). */
 	limit?: number;
 	corpus?: CorpusOptions;
+	signal?: AbortSignal;
 }
 
 export interface SuggestBridgesResult {
@@ -531,11 +535,11 @@ export async function suggestBridges(req: SuggestBridgesRequest): Promise<Sugges
 			throw new ReadError("NOT_FOUND", `no such doc in corpus: ${path}`);
 		}
 		if (!index) return withUnavailableReason<SuggestBridgesResult>({mode: "doc", available: false, anchor: path, hits: []});
-		const hits = bridgesForDoc(corpus, index, path);
+		const hits = await runInTurns(docBridgeScan(corpus, index, path), req.signal);
 		return withUnavailableReason<SuggestBridgesResult>({mode: "doc", available: hits !== null, anchor: path, hits: hits ?? []});
 	}
 	if (!index) return withUnavailableReason<SuggestBridgesResult>({mode: "scan", available: false, bridges: [], total: 0});
-	const all = scanBridges(corpus, index);
+	const all = await runInTurns(bridgeScan(corpus, index), req.signal);
 	const limit = req.limit && req.limit > 0 ? req.limit : BRIDGE_SCAN_LIMIT;
 	return withUnavailableReason<SuggestBridgesResult>({mode: "scan", available: true, bridges: all.slice(0, limit), total: all.length});
 }
@@ -659,11 +663,11 @@ export interface BacklinksResult {
 	outbound: string[];
 }
 
-export async function getBacklinks(relativePath: string, opts?: CorpusOptions): Promise<BacklinksResult> {
+export async function getBacklinks(relativePath: string, opts?: CorpusOptions, signal?: AbortSignal): Promise<BacklinksResult> {
 	const cleanRel = sanitizeReadPath(relativePath);
 	const corpus = await loadCorpus(opts);
 	assertCorpusComplete(corpus);
-	const index = buildBacklinkIndex(corpus.docs, corpus.bodies, corpus.root);
+	const index = await runInTurns(backlinkScan(corpus.docs, corpus.bodies, corpus.root), signal);
 	const inbound = index.get(cleanRel) ?? [];
 
 	const resolver = buildWikiResolver(corpus.docs);

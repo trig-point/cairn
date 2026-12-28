@@ -1,3 +1,8 @@
+import type { DaemonFeedSource } from "@cairn/contract/fleet";
+import type { HerdrDaemonClient } from "@cairn/herdr-client";
+import type { MuseSessions } from "../src/muse-sessions.ts";
+import { fakeHerdr, museRow } from "./support/fake-herdr.mts";
+import type { MachineDisks } from "@cairn/contract";
 import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -1386,12 +1391,13 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
-void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another", async (context) => {
+// One connector also shows the live tool report: another one passes this file's PowerShell start allowance.
+void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another, and each heartbeat names Claude's tool as the file holds it now", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
   const nodeId = "following-member";
   const credentialPath = join(root, "machine.json");
   await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "following-member-test-secret" }));
-  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
+  const environment = { HOME: root, CLAUDE_CONFIG_DIR: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
   const certificate = (name: string) => readFile(new URL(`./fixtures/${name}.pem`, import.meta.url), "utf8");
   const caA = await certificate("gateway-ca"), caB = await certificate("gateway-ca-b");
   const relayUrl = "ws://127.0.0.1:18454", caPath = join(root, "fleet-ca"), stateRoot = join(root, "connector"), answersPath = resolveSetupAnswersPath(environment);
@@ -1438,7 +1444,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   assert.deepEqual(await parts(), whole("gateway-b", 3));
   connector.start();
   assert.deepEqual((await uplink.waitFor(hello.promise)).roles, [{ role: "gateways", number: 3, machine: "gateway-b" }]);
-  assert.equal(((await hello.promise).corpusTools as { codex?: string } | undefined)?.codex, "missing");
+  assert.deepEqual((await hello.promise).corpusTools, { claude: "missing", codex: "missing" });
   greet!(choice("gateway-a", 4, caA));
   await uplink.until(() => !existsSync(join(stateRoot, "fleet-gateway-change.json")) && readFileSync(join(stateRoot, "fleet-mode.json"), "utf8").includes("gateway-a"));
   assert.deepEqual(await parts(), whole("gateway-a", 4));
@@ -1459,11 +1465,26 @@ void test("the connector finishes an unfinished move at start, follows the host'
   };
   assert.deepEqual(await heard({ gatewaysMoving: true as const }), [true, true]);
   assert.deepEqual(await heard({}), [false, undefined]);
+  const { disks } = heartbeats.at(-1)!.machineLoad as { disks?: MachineDisks };
+  assert.ok(disks?.state !== undefined && disks.state !== null && disks.state.freeBytes <= disks.state.totalBytes, "the program reads the disk that holds its state");
   // A machine connected before the move hears it on a heartbeat's echo, and starts again after it.
   for (const moving of [true, false]) {
     echo(moving);
     await uplink.waitFor(answered!());
     assert.equal(connector.gatewaysMoving(), moving);
+  }
+  for (const [content, expected] of [
+    [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing" }],
+    [JSON.stringify({ mcpServers: {} }), { claude: "missing", codex: "missing" }],
+    ["{", { codex: "missing" }],
+  ] as const) {
+    await writeFile(join(root, ".claude.json"), content);
+    const before = heartbeats.length;
+    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+    await uplink.until(() => heartbeats.length > before);
+    assert.deepEqual(heartbeats.at(-1)!.corpusTools, expected, content);
+    echo(false);
+    await uplink.waitFor(answered!());
   }
 });
 
@@ -1491,6 +1512,57 @@ void test("buildConnector reads agy's conversations from the configured Gemini f
   });
   const { saved } = (connector as unknown as { geminiSessions: { options: { saved: () => ReadonlySet<string> | undefined } } }).geminiSessions.options;
   assert.deepEqual([...saved() ?? []], ["02c4728f-ed12-48d3-a594-12a7e4beaf48"]);
+});
+
+void test("buildConnector adds a Muse row's conversation to the feed and to the client, until Herdr is another one", {
+  skip: process.platform !== "darwin",
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cm-"));
+  const credentialPath = join(root, "machine.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "muse-wiring", secret: "muse-wiring-test-secret" }));
+  const address = socketFixtureAddress(process.platform);
+  let herdr = await fakeHerdr(address.socketPath);
+  const input = connectorConfigInput(0, credentialPath, 22, undefined, join(root, "state"));
+  const config = configSchema.parse({ ...input, daemon: { ...input.daemon, nodeId: "muse-wiring", stateFeedUrl: address.socketUrl } });
+  // The connector's map is made with the data folder of this process.
+  const dataHome = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = join(root, "data");
+  context.after(() => { if (dataHome === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = dataHome; });
+  const connector = await buildConnector(config, () => undefined,
+    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, { ...process.env, PATH: LAUNCHD_SYSTEM_PATH.join(":"), CAIRN_INSTALLED_AGENT_KINDS: "codex" });
+  const { options } = connector as unknown as { options: { feedSource: DaemonFeedSource; daemonClient: HerdrDaemonClient; museSessions: MuseSessions } };
+  const row = museRow();
+  const conversation = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
+  options.museSessions.front(row.pane_id, row.terminal_id, process.pid, 1);
+  options.museSessions.report(row.pane_id, conversation);
+  let listed: (value: string | undefined) => void = () => undefined;
+  const fed = new Promise<string | undefined>((resolve) => { listed = resolve; });
+  const unsubscribe = options.feedSource.subscribe((event) => {
+    if (event.event === "agent.list") listed(event.agents[0]?.agent_session?.value);
+  }, { open: () => undefined, closed: () => undefined, error: () => undefined });
+  context.after(async () => {
+    unsubscribe();
+    await connector.stop();
+    closeOperationStore(connector);
+    await herdr.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  assert.equal(await fed, conversation, "through the feed");
+  const answer = async () => ((await options.daemonClient.request("muse-wiring", "agent.list", {}, "agent_list")).agents as
+    { agent_session?: { value: string } }[])[0]?.agent_session?.value;
+  assert.equal(await answer(), undefined, "the client is not told what Muse's file does not say now");
+  const folder = join(root, "data", "muse", "runtime", "muse", "sessions");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${conversation}.json`), JSON.stringify({ process_generation_hint: `pid=${process.pid}` }));
+  assert.equal(await answer(), conversation, "through the client");
+  connector.daemonGenerationChanged(undefined);
+  connector.daemonGenerationChanged(2);
+  assert.equal(options.museSessions.conversation(row.terminal_id), conversation, "a gap keeps it");
+  await herdr.close();
+  herdr = await fakeHerdr(address.socketPath);
+  connector.daemonGenerationChanged(3);
+  assert.equal(options.museSessions.conversation(row.terminal_id), undefined, "another Herdr does not");
 });
 
 async function startupProbeFixture(context: TestContext, port = 0, presenceError?: Error, admissionAsked?: string[]) {

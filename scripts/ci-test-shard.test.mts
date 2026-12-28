@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { emptyShardLine, readTestShard, reportsEmptyShard, selectShardFiles } from "./ci-test-shard.mts";
+import { emptyShardLine, macosNightlyShards, readTestShard, reportsEmptyShard, selectShardFiles, shardProblems } from "./ci-test-shard.mts";
 
 void test("an unset shard runs every file, and a malformed one refuses and names the variable", () => {
   assert.equal(readTestShard({}), undefined);
@@ -25,4 +25,22 @@ void test("only the runner's own whole line reports an empty shard", () => {
   assert.equal(reportsEmptyShard("echo CAIRN_TEST_SHARD_EMPTY 2/6\n"), false);
   assert.equal(reportsEmptyShard("CAIRN_TEST_SHARD_EMPTY 2/6 trailing\n"), false);
   assert.equal(reportsEmptyShard("CAIRN_TEST_SHARD_EMPTY\n"), false);
+});
+
+void test("only the macOS Nightly splits the cli package's tests, and never a job that already runs one shard", () => {
+  const nightly = { CAIRN_TEST_SELECTION: "nightly" };
+  assert.deepEqual(macosNightlyShards("@cairn/cli", "test", nightly, "darwin"), [{ index: 1, total: 2 }, { index: 2, total: 2 }]);
+  assert.deepEqual(macosNightlyShards("@cairn/sidecar", "test", nightly, "darwin"), []);
+  assert.deepEqual(macosNightlyShards("@cairn/cli", "typecheck", nightly, "darwin"), []);
+  assert.deepEqual(macosNightlyShards("@cairn/cli", "test", nightly, "win32"), []);
+  assert.deepEqual(macosNightlyShards("@cairn/cli", "test", { CAIRN_TEST_SELECTION: "pr" }, "darwin"), []);
+  assert.deepEqual(macosNightlyShards("@cairn/cli", "test", { ...nightly, CAIRN_TEST_SHARD: "1/3" }, "darwin"), []);
+});
+
+void test("a file that finished in no shard or in two, a shard without files, and an unread list are each named", () => {
+  assert.deepEqual(shardProblems(["a", "b"], [["a"], ["b"]]), []);
+  assert.deepEqual(shardProblems(["a", "b", "c"], [["a"], ["b"]]), ["c finished in no part"]);
+  assert.deepEqual(shardProblems(["a", "b"], [["a", "b"], ["b"]]), ["b finished more than once, in parts 1 and 2"]);
+  assert.deepEqual(shardProblems(["a"], [["a"], []]), ["part 2 finished no test file"]);
+  assert.deepEqual(shardProblems(["a", "b"], [["a"], undefined]), ["the list of files that part 2 finished could not be read"]);
 });

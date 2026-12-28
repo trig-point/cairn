@@ -17,9 +17,10 @@ async function fingerprint(root: string): Promise<string | null> {
 			info.mode, info.size, info.mtimeNs, info.ctimeNs, info.dev, info.ino,
 		].map((field) => field.toString())]));
 		if (!info.isDirectory()) return;
-		for (const entry of await readdir(path, {withFileTypes: true})) {
-			if (isRoot && isKnowledgePath(entry.name)) continue;
-			if (entry.isSymbolicLink()) continue;
+		// A folder's entries are walked at once: one after another takes several times as long on Windows.
+		await Promise.all((await readdir(path, {withFileTypes: true})).map(async (entry) => {
+			if (isRoot && isKnowledgePath(entry.name)) return;
+			if (entry.isSymbolicLink()) return;
 			if (entry.isDirectory()) {
 				const topicTree = topics || (isRoot && entry.name.toLowerCase() === "_topics");
 				if (!entry.name.startsWith(".") && (topicTree || !SKIP_DIRECTORIES.has(entry.name))) {
@@ -29,7 +30,7 @@ async function fingerprint(root: string): Promise<string | null> {
 				|| (!topics && isCorpusHtmlPath(relative(root, join(path, entry.name)).split(sep).join("/"))))) {
 				await walk(join(path, entry.name));
 			}
-		}
+		}));
 	}
 	try {
 		await walk(root, true);
@@ -55,6 +56,11 @@ export class CorpusCache<Value extends {coverageFailures: readonly {operation: s
 		this.changed = true;
 		this.signature = null;
 		this.revision++;
+	}
+
+	/** Settles when the comparison running now ends, with the rebuild a change needs; not those waiting to follow. */
+	async settled(): Promise<void> {
+		await Promise.allSettled([this.pending]);
 	}
 
 	/** `forceFresh` compares the files now; the value is built again only when they differ. */

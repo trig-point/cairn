@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   RESUME_SESSION_ID_PATTERN,
   type AgentPermissionMode,
+  type AgentRole,
   type AgentRestartMessage,
   type AgentRestartOutcome,
   type AgentRestartResultMessage,
@@ -21,7 +22,8 @@ import type {
   RosterCompleteListener,
 } from "../feed/index.ts";
 import type { InputOrigin } from "../input/index.ts";
-import type { LeaseRegistry } from "../lease/index.ts";
+import { afterTakeover, type LeaseRegistry, type LeaseTakeover } from "../lease/index.ts";
+import { placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 import { runSavedSwitch, type SavedSwitchDependencies, type SavedSwitchOutcome, type SavedSwitchPort } from "./saved-switch.ts";
@@ -74,7 +76,7 @@ export type AgentInputOrder = <Result>(
 ) => Promise<Result>;
 
 export type RestartHandlerOptions = Readonly<{
-  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
+  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined | Promise<RestartAdmission | undefined>;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
   port: RestartPort;
@@ -89,6 +91,8 @@ export type RestartHandlerOptions = Readonly<{
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   /** Asked before the stop, so an agent is never stopped for a start that would be refused. */
   gatewayStartRefusal?: (nodeId: string, kind: string, paid: boolean) => string | undefined;
+  /** The role set now for a conversation, which every switch starts with. */
+  storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
   /** Why a relaunch on that paid key is refused; without it, every paid switch is. */
   paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
   requireLaunchSlot?: (nodeId: string) => void;
@@ -108,6 +112,8 @@ type Switch = Readonly<{
   sessionId: string;
   workingDirectory: string;
   name: string;
+  /** null is no role; absent is not known. */
+  agentRole?: AgentRole | null;
 }>;
 
 type PhaseEnd =
@@ -125,6 +131,12 @@ function currentMode(snapshot: RawAgentSnapshot): AgentPermissionMode {
 function restartableKind(snapshot: RawAgentSnapshot): RestartableKind | undefined {
   const kind = agentKindForSnapshot(snapshot);
   return kind === "claude" || kind === "gemini" ? kind : undefined;
+}
+
+function claudeLaunchRefusal({ observed_launch: launch }: RawAgentSnapshot): AgentRestartOutcome | undefined {
+  if (launch === undefined) return "not-read-yet";
+  if (launch.profilePinned === true) return "profile-pinned";
+  return launch.homeFolder === true ? "home-folder" : undefined;
 }
 
 /**
@@ -154,24 +166,27 @@ export class AgentRestartHandler {
   }
 
   public async handle(message: AgentRestartMessage, ownerId: string, origin: InputOrigin, operatorCurrent: () => boolean,
-    liveOperator: () => boolean = () => false): Promise<ServerMessage> {
+    liveOperator: () => boolean = () => false, takeover?: LeaseTakeover): Promise<ServerMessage> {
     if (origin !== "operator") return this.#operatorRequired(message);
     // Money is the operator's: a paid row needs the live one on every host, where an ordinary row may need less.
     const paidRow = this.#snapshotOf(message.nodeId, message.agentId)?.paid_key !== undefined;
-    const prepared = this.#prepare(message, ownerId, paidRow ? () => operatorCurrent() && liveOperator() : operatorCurrent);
-    if (prepared.kind === "reply") {
-      return prepared.reply;
-    }
+    // Before the take-over: a click that meets a running switch must leave it the control it writes under.
     const flightKey = `${message.nodeId}\u0000${message.agentId}`;
     if (this.#inFlight.has(flightKey)) {
       return this.#result(message, "in-progress");
     }
+    const prepared = this.#prepare(message, ownerId, paidRow ? () => operatorCurrent() && liveOperator() : operatorCurrent,
+      takeover);
+    if (prepared.kind === "reply") {
+      return prepared.reply;
+    }
     const { target } = prepared;
-    const admitted = this.#admit(target);
-    if (admitted === "refused") return this.#unavailable(message);
-    const { admission } = admitted;
     this.#inFlight.add(flightKey);
+    let admission: RestartAdmission | undefined;
     try {
+      const admitted = await this.#admit(target);
+      if (admitted === "refused") return this.#unavailable(message);
+      admission = admitted.admission;
       // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
       if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, PAID_RECORD_REFUSALS[target.snapshot.paid_record]);
       const refusal = await this.#paidRowRefusal(target);
@@ -187,10 +202,10 @@ export class AgentRestartHandler {
   }
 
   /** A move of the machine refuses a switch before anything is saved or typed. */
-  #admit({ message, record, sessionId, caller }: Switch): Readonly<{ admission: RestartAdmission | undefined }> | "refused" {
+  async #admit({ message, record, sessionId, caller }: Switch): Promise<Readonly<{ admission: RestartAdmission | undefined }> | "refused"> {
     if (this.#options.admitRestart === undefined) return { admission: undefined };
     try {
-      const admission = this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
+      const admission = await this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
       return admission === undefined ? "refused" : { admission };
     } catch (error: unknown) {
       this.#options.onDiagnostic?.(new Error("Source admission failed", { cause: error }));
@@ -214,7 +229,9 @@ export class AgentRestartHandler {
     return paid || snapshot.gemini_route === "gateway" ? undefined : this.#options.accountRefusalFor(nodeId, kind);
   }
 
-  #prepare(message: AgentRestartMessage, ownerId: string, operatorCurrent: () => boolean): Readonly<{ kind: "ready"; target: Switch }> | Extract<PhaseEnd, { kind: "reply" }> {
+  #prepare(request: AgentRestartMessage, ownerId: string, operatorCurrent: () => boolean,
+    takeover: LeaseTakeover | undefined): Readonly<{ kind: "ready"; target: Switch }> | Extract<PhaseEnd, { kind: "reply" }> {
+    let message = request;
     const reply = (response: ServerMessage): Extract<PhaseEnd, { kind: "reply" }> => ({ kind: "reply", reply: response });
     const record = this.#options.feed.lookupKillTarget(message.nodeId, message.agentId);
     const snapshot = this.#snapshotOf(message.nodeId, message.agentId);
@@ -227,6 +244,9 @@ export class AgentRestartHandler {
       return reply(this.#result(message, "no-conversation"));
     }
     const leaseKey = { nodeId: message.nodeId, sessionId };
+    const taken = afterTakeover(message, leaseKey, takeover);
+    if ("code" in taken) return reply(taken);
+    message = taken;
     const authorization = this.#options.leases.authorizeSessionMutation(leaseKey, ownerId, message.epoch);
     if (!authorization.ok) {
       return reply(errorMessage(message.requestId, authorization.reason,
@@ -247,21 +267,15 @@ export class AgentRestartHandler {
     if (!RESUME_SESSION_ID_PATTERN.test(sessionId)) {
       return reply(this.#result(message, "no-conversation"));
     }
-    if (kind === "claude" && currentMode(snapshot) === message.permissionMode) {
+    const role = this.#role(message, snapshot, kind, sessionId);
+    if ("refused" in role) return reply(role.refused);
+    // A restart for the role keeps the mode, which only the agent's machine reads.
+    if (kind === "claude" && message.forRole !== true && currentMode(snapshot) === message.permissionMode) {
       return reply(this.#result(message, "same-mode"));
     }
-    if (kind === "claude" && snapshot.observed_launch === undefined) {
-      return reply(this.#result(message, "not-read-yet"));
-    }
-    if (kind === "claude" && snapshot.observed_launch?.profilePinned === true) {
-      return reply(this.#result(message, "profile-pinned"));
-    }
-    if (kind === "claude" && snapshot.observed_launch?.homeFolder === true) {
-      return reply(this.#result(message, "home-folder"));
-    }
-    if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
-      return reply(this.#result(message, "bypass-not-allowed"));
-    }
+    const unready = kind === "claude" ? claudeLaunchRefusal(snapshot) : undefined;
+    if (unready !== undefined) return reply(this.#result(message, unready));
+    if (this.#bypassRefused(message)) return reply(this.#result(message, "bypass-not-allowed"));
     const paid = snapshot.paid_key !== undefined || snapshot.paid_record !== undefined;
     const routeRefusal = this.#options.gatewayStartRefusal?.(message.nodeId, kind, paid) ?? this.#routeRefusal(message.nodeId, snapshot, kind);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
@@ -276,8 +290,26 @@ export class AgentRestartHandler {
         sessionId,
         workingDirectory,
         name,
+        ...role,
       },
     };
+  }
+
+  #bypassRefused({ nodeId, permissionMode, forRole }: AgentRestartMessage): boolean {
+    return forRole !== true && permissionMode === "bypass" && this.#options.bypassFor(nodeId) !== "allowed";
+  }
+
+  /** A restart for the role needs one set that the agent did not start with, or whose start role is unknown. */
+  #role(message: AgentRestartMessage, snapshot: RawAgentSnapshot, kind: RestartableKind,
+    sessionId: string): Readonly<{ agentRole?: AgentRole | null }> | Readonly<{ refused: ServerMessage }> {
+    const identity = { status: snapshot.cairn_agent_id_status, cairnAgentId: snapshot.cairn_agent_id };
+    const stored = this.#options.storedRoleFor?.(message.nodeId, kind, sessionId, identity);
+    const placed = rolePlacement({ newConversation: false, self: identity, stored });
+    if (message.forRole === true) {
+      if (stored === undefined || stored === "unreadable") return { refused: this.#unavailable(message, "Saved roles unreadable") };
+      if (placed.kind !== "known" || placed.value === snapshot.started_role) return { refused: this.#result(message, "same-mode") };
+    }
+    return placementField("agentRole", placed);
   }
 
   /** The last check of the conversation, then the saved switch carries it from here. */
@@ -285,7 +317,7 @@ export class AgentRestartHandler {
     const { message, caller } = target;
     const refused = await this.#conversationRefusal(target);
     if (refused !== undefined) return refused;
-    if (target.kind === "gemini") {
+    if (target.kind === "gemini" && message.forRole !== true) {
       const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, target.sessionId);
       if (process?.permissionMode === undefined) return this.#unavailable(message, "Cairn can't read this agent's permission mode");
       if (process.permissionMode === message.permissionMode) return this.#result(message, "same-mode");
@@ -300,6 +332,8 @@ export class AgentRestartHandler {
     const expectedRoute = target.kind === "claude" ? this.#options.expectedRouteFor?.(message.nodeId) : undefined;
     const outcome = await runSavedSwitch({ kind: target.kind, switchId, nodeId: message.nodeId, agentId: message.agentId,
       occurrenceId: message.occurrenceId, permissionMode: message.permissionMode, caller,
+      ...(target.agentRole === undefined ? {} : { agentRole: target.agentRole }),
+      ...(message.forRole === undefined ? {} : { forRole: message.forRole }),
       ...(expectedRoute === undefined ? {} : { expectedRoute }) }, {
       feed: this.#options.feed,
       port: this.#options.switchPort,
