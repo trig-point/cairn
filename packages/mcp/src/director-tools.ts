@@ -670,27 +670,44 @@ async function workflowChange(options: SessionToolOptions, {action, checkout, br
 	return ask({action, repository, branch, head, title, ticket, reason, files: [...files]}, workflowCheckoutLines(read));
 }
 
-async function pullRequestAgent(options: SessionToolOptions, {number, repository, checkout, agent, self, machine}: PullRequestAgentToolInput) {
+async function askedPullRequest(environment: NodeJS.ProcessEnv, {number, repository, checkout}: PullRequestAgentToolInput):
+	Promise<{pull: {repository: string; number: number}} | {answer: ReturnType<typeof refusedInput>}> {
+	if (repository === undefined && (checkout === undefined || !isAbsolute(checkout))) return {answer: refusedInput("give repository, or checkout as an absolute path")};
+	const asked = githubPullRequestRequestSchema.safeParse({repository: repository ?? await originRepository(checkout!, environment), number});
+	return asked.success ? {pull: asked.data} : {answer: refusedInput("repository must be owner/name")};
+}
+
+function namingPane(environment: NodeJS.ProcessEnv, {number, agent, machine}: PullRequestAgentToolInput, repository: string):
+	{paneId: string} | {answer: ReturnType<typeof refusedInput> | ReturnType<typeof failure>} {
+	// The shared server of a Mac host cannot prove who asks.
+	if (environment.MCPMUX_ENGINE === "1") {
+		const named = `${agent ?? "--self"}${machine === undefined ? "" : ` --machine ${machine}`} --repository ${repository}`;
+		return {answer: {...line(`[pane-proof-needed] Run \`cairn lane pull-request ${number} ${named}\` instead.`), isError: true as const}};
+	}
+	const caller = callerPane(environment);
+	return "refusal" in caller ? {answer: failure(caller.refusal)} : {paneId: caller.paneId};
+}
+
+function pullRequestOperation(naming: boolean, {agent, machine}: PullRequestAgentToolInput): Parameters<typeof askPullRequestAgent>[0]["operation"] {
+	return naming ? {action: "name", ...agent === undefined ? {} : {agent}, ...machine === undefined ? {} : {machine}} : {action: "read"};
+}
+
+async function pullRequestAgent(options: SessionToolOptions, input: PullRequestAgentToolInput) {
+	const {number, agent, self} = input;
 	const {environment} = options;
 	if (agent !== undefined && self === true) return refusedInput("give agent or self, not both");
 	const naming = agent !== undefined || self === true;
 	let paneId: string | undefined;
 	try {
-		if (repository === undefined && (checkout === undefined || !isAbsolute(checkout))) return refusedInput("give repository, or checkout as an absolute path");
-		const asked = githubPullRequestRequestSchema.safeParse({repository: repository ?? await originRepository(checkout!, environment), number});
-		if (!asked.success) return refusedInput("repository must be owner/name");
+		const asked = await askedPullRequest(environment, input);
+		if ("answer" in asked) return asked.answer;
 		if (naming) {
-			// The shared server of a Mac host cannot prove who asks.
-			if (environment.MCPMUX_ENGINE === "1") {
-				const named = `${agent ?? "--self"}${machine === undefined ? "" : ` --machine ${machine}`} --repository ${asked.data.repository}`;
-				return {...line(`[pane-proof-needed] Run \`cairn lane pull-request ${number} ${named}\` instead.`), isError: true as const};
-			}
-			const caller = callerPane(environment);
-			if ("refusal" in caller) return failure(caller.refusal);
-			paneId = caller.paneId;
+			const pane = namingPane(environment, input, asked.pull.repository);
+			if ("answer" in pane) return pane.answer;
+			paneId = pane.paneId;
 		}
-		const result = await askPullRequestAgent({environment, ...asked.data, paneId, checkPane: options.checkPane,
-			operation: naming ? {action: "name", ...agent === undefined ? {} : {agent}, ...machine === undefined ? {} : {machine}} : {action: "read"},
+		const result = await askPullRequestAgent({environment, ...asked.pull, paneId, checkPane: options.checkPane,
+			operation: pullRequestOperation(naming, input),
 			signal: AbortSignal.timeout(PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS)});
 		const answer = line(pullRequestAgentLines(number, result).join("\n"));
 		return result.kind === "error" ? {...answer, isError: true as const} : answer;
