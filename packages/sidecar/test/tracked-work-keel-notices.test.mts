@@ -715,6 +715,46 @@ void test("CAI-6167: after stop nothing is sent and a late written receipt recor
   assert.equal(live.diagnostics.length, 1);
 });
 
+void test("CAI-6167: the board's outside-keel count equals the confirmed set, triage included, and a sibling that cannot be trusted hides no ticket", async (context) => {
+  const store = storeFor(context);
+  const itemId = register(store);
+  observe(store, "project-1", BOARD);
+  const readPage = () => {
+    const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
+    const page = buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: itemId }, evaluatedAt: READY, items, policyFor: () => POLICY,
+      neglectWindowMs: new Map(), claims: [] });
+    assert.ok(page.selection.kind === "project");
+    return page.selection.detail;
+  };
+  const item = store.item(itemId)!;
+  const outside = outsideKeel(item, loadItemEvidence(store, item), planResolver([{ item, evidence: loadItemEvidence(store, item) }])(item), READY, POLICY.staleAfterMs);
+  assert.ok(outside.kind === "confirmed");
+  assert.deepEqual(outside.members.map(({ issueRef }) => issueRef), readPage().keelNotes.notInKeel);
+  assert.deepEqual(outside.members.map(({ key }) => key), ["CAI-2", "CAI-3", "CAI-5"]);
+  const checkSibling = (inner: TestContext, status: "abandoned" | "stale" | "failed") => {
+    const siblingStore = storeFor(inner);
+    const ownerId = register(siblingStore);
+    const siblingId = register(siblingStore, "project-2");
+    observe(siblingStore, "project-1", { members: BOARD.members, keel: ["CAI-1", "CAI-20"] });
+    const readAt = status === "stale" ? READY - POLICY.staleAfterMs! - MINUTE : NOW;
+    observe(siblingStore, "project-2", { members: [member("CAI-20")], keel: ["CAI-2", "CAI-20"], readAt, keelFails: status === "failed" });
+    if (status === "abandoned") assert.equal(siblingStore.updateInputs(siblingId, siblingStore.item(siblingId)!.version, { abandoned: true }).kind, "updated");
+
+    const items = siblingStore.listItems().map((item) => ({ item, evidence: loadItemEvidence(siblingStore, item) }));
+    const page = buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: ownerId }, evaluatedAt: READY, items, policyFor: () => POLICY,
+      neglectWindowMs: new Map(), claims: [] });
+    assert.ok(page.selection.kind === "project");
+    const detail = page.selection.detail;
+    const ticket = detail.keel?.tasks[1]?.ticket;
+    assert.equal(ticket?.where === "tracked" && ticket.itemId, siblingId, "the sibling still holds CAI-20");
+    assert.deepEqual({ listed: detail.keelNotes.notInKeel, hidden: detail.members?.filter(({ inAnotherKeel }) => inAnotherKeel).map(({ identifier }) => identifier) },
+      { listed: [issue("CAI-2"), issue("CAI-3"), issue("CAI-5")], hidden: [] });
+  };
+  await context.test("an abandoned sibling leaves the owner's ticket listed", (inner) => checkSibling(inner, "abandoned"));
+  await context.test("a stale sibling keel leaves the owner's ticket listed", (inner) => checkSibling(inner, "stale"));
+  await context.test("a failed sibling keel refresh leaves the owner's ticket listed", (inner) => checkSibling(inner, "failed"));
+});
+
 void test("CAI-6167: removing an item deletes its notice records", (context) => {
   const store = storeFor(context);
   const itemId = register(store);
