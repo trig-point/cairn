@@ -117,6 +117,12 @@ export function replaceVaultFile(file: string, value: string, writer: ConfigWrit
   });
 }
 
+/** Writes a file only its owner can read, on every system. */
+export function writeOwnerOnlyFile(file: string, value: string): Promise<void> {
+  return process.platform === "win32" ? nativeOperations.replaceFile(file, value)
+    : writeConfigFileAtomically(file, value, { replaceExisting: true }, nodeConfigWriteOperations);
+}
+
 export async function takeVaultWriteLock(directory: string, label: string, platform: NodeJS.Platform = process.platform): Promise<RunLock | undefined> {
   const file = join(directory, "write.sqlite");
   const attempt = await tryTakeRunLock(file);
