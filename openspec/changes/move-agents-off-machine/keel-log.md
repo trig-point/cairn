@@ -18,3 +18,4 @@
 - 2026-12-28 | 5.1, 5.2, 5.3, 5.4 | added | operator | The same: the lane commands.
 - 2026-12-28 | 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7 | added | operator | The same: status on the page and connections.
 - 2026-12-28 | 1.3, 2.1, 2.2, 2.3, 2.4, 2.5a, 2.6 | dependency | missed | The plan said in words that nothing starts before Web V1; the rows now say it too, and CAI-7063 is merged.
+- 2026-12-28 | 4.17, 4.18, 4.19, 4.20, 6.8, 6.9 | added | missed | Open tickets of the project that no plan had a row for.

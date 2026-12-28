@@ -10,6 +10,8 @@ import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { clientKeyPath } from "./fleet-model-gateway.ts";
 import { configuredGatewayClientKeyPath } from "./gateway-docker-endpoint.ts";
+import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
+import { NETWORK_CHECK_MILLISECONDS, newContainerNetworkProblem } from "./gateway-network-check.ts";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
 import { bindInstallProgress, installWait, type InstallProgress } from "./install-progress.ts";
 import { markInstallReceipt, receiptSite } from "./install-receipt-writes.ts";
@@ -31,8 +33,8 @@ const KEY_POLL_MILLISECONDS = 500;
 /** One Docker call after the pull; a stop may take its whole grace. */
 const DOCKER_LIMIT_MILLISECONDS = STOP_GRACE_SECONDS * 1000 + 30_000;
 const CHECK_MILLISECONDS = TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + 2 * KEY_LIMIT_MILLISECONDS;
-/** The check before, the drain, the stop, the new server's check, then the old one's answer and check on the way back. */
-const LONGEST_MINUTES = Math.ceil((CHECK_MILLISECONDS + DRAIN_LIMIT_MILLISECONDS + STOP_GRACE_SECONDS * 1000 + CHECK_MILLISECONDS
+/** The network check, the check before, the drain, the stop, the new server's check, then the old one's answer and check on the way back. */
+const LONGEST_MINUTES = Math.ceil((NETWORK_CHECK_MILLISECONDS + CHECK_MILLISECONDS + DRAIN_LIMIT_MILLISECONDS + STOP_GRACE_SECONDS * 1000 + CHECK_MILLISECONDS
   + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS + CHECK_MILLISECONDS) / 60_000);
 const COMMAND = "cairn model-gateway update";
 
@@ -189,6 +191,7 @@ async function prepare(run: MoveRun, oldId: string, pin: Readonly<{ reference: s
     const digest = await verifyPinnedImageDigest(adapter, current.reference);
     if (digest !== undefined) throw new MoveProblem(digest);
   });
+  await checkNetwork(run, current.reference);
   await removeHelper(run);
   const status = await readStatus(run.context.adapter, oldId);
   if (status === undefined) throw new MoveProblem("The TeamClaude accounts could not be read; nothing changed.");
@@ -198,6 +201,23 @@ async function prepare(run: MoveRun, oldId: string, pin: Readonly<{ reference: s
   // A server that fails a check now could not pass it on the way back either, and the update would stay open.
   await verify(run, move, move.oldId);
   return whileInterruptible(run, () => forward(run, move));
+}
+
+/** A Docker that can start no new container would otherwise be found only after the old server is gone. */
+async function checkNetwork(run: MoveRun, image: string): Promise<void> {
+  const leftovers: GatewayMoveRefusal[] = [];
+  let problem: string | undefined;
+  try {
+    // A Ctrl+C here must still remove the probe.
+    await whileInterruptible(run, () => installWait(run, "checking a new container's network", run.clock, async () => {
+      problem = await newContainerNetworkProblem({ adapter: run.context.adapter, cleanup: survivingSignals(run), image, clock: run.clock, stopped: () => stopIfInterrupted(run) }, leftovers);
+      return 0;
+    }, () => problem === undefined));
+    stopIfInterrupted(run);
+  } finally {
+    for (const { message } of leftovers) run.context.print(message);
+  }
+  if (problem !== undefined) throw new MoveProblem(problem);
 }
 
 async function consent(run: MoveRun, from: string, to: string): Promise<boolean> {
