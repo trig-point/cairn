@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { columnsPreset, Diagram } from "../../../shared/diagram/index.tsx";
+import { columnsPreset, Diagram, useMeasuredCards } from "../../../shared/diagram/index.tsx";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 
 import { chooseView, mapKeel, mapViews, reasonSaysWaiting, ticketState, unreadNotes, type KeelMapView, type MapInput, type MapTask } from "../../../shared/keel-map/keelMap.ts";
@@ -30,25 +30,21 @@ export const MAP_PRESET = {
   },
 };
 
-/** A folded box that counts both unread and missing tickets needs a second line of chips. */
-const TWO_CHIP_LINES_HEIGHT = 80;
+/** A box that names its open tasks is wider. */
+const NAMING_BOX = { width: 300, margin: 8 };
 
-/** A box that names its open tasks is wider, and taller by one line of small type for each line it shows. */
-const NAMING_BOX = { width: 300, lineHeight: 15, padding: 2, margin: 8 };
-
-/** The type scales with the app's zoom setting, so the boxes do too. */
-export function mapPreset(twoChipLines: boolean, zoomPercent: number, taskLines = 0, stackedIn?: number) {
+/** The type scales with the app's zoom setting, so the boxes do too; each box's height is measured from its content. */
+export function mapPreset(zoomPercent: number, naming = false, stackedIn?: number) {
   const stacked = stackedIn !== undefined;
   const scale = zoomPercent / 100;
-  const height = twoChipLines ? TWO_CHIP_LINES_HEIGHT : MAP_PRESET.nodeHeight;
   return {
     ...MAP_PRESET,
     // A phone has room for one box across, so the waves run downwards there.
     // Simple placement keeps a stacked box under the others; the default shifts it aside to keep a long line straight.
     elkOptions: { ...MAP_PRESET.elkOptions, "elk.direction": stacked ? "DOWN" : "RIGHT", "elk.layered.nodePlacement.strategy": stacked ? "SIMPLE" : "BRANDES_KOEPF" },
     // At the zoom a focused box opens at, a stacked box still leaves a margin inside the canvas.
-    nodeWidth: Math.min(Math.round((taskLines === 0 ? MAP_PRESET.nodeWidth : NAMING_BOX.width) * scale), stacked ? Math.floor((stackedIn - 2 * NAMING_BOX.margin) / MAP_PRESET.focusZoom) : Infinity),
-    nodeHeight: Math.round((taskLines === 0 ? height : height + taskLines * NAMING_BOX.lineHeight + NAMING_BOX.padding) * scale),
+    nodeWidth: Math.min(Math.round((naming ? NAMING_BOX.width : MAP_PRESET.nodeWidth) * scale), stacked ? Math.floor((stackedIn - 2 * NAMING_BOX.margin) / MAP_PRESET.focusZoom) : Infinity),
+    nodeHeight: Math.round(MAP_PRESET.nodeHeight * scale),
   };
 }
 
@@ -61,6 +57,8 @@ const CHOICE_GROUPS = [
   { kind: "section", heading: MAP_STYLE.sectionsHeading },
   { kind: "wave", heading: MAP_STYLE.wavesHeading },
 ] as const;
+
+const allDoneOf = (input: MapInput, view: KeelMapView): boolean => view.kind === "folded" && input.tasks.length > 0 && input.tasks.every((task) => task.state === "done");
 
 /** Keeps the previous value while a refresh reads the same content, so the diagram does not lay out again. */
 function useStable<Value>(next: Value): Value {
@@ -99,8 +97,7 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
   const { nodes, edges } = useStable({ nodes: map.nodes, edges: map.edges });
   const { targets } = map;
   const { percent } = useUiZoom();
-  const twoChipLines = nodes.some(({ kind, chips }) => kind === "group" && (chips?.length ?? 0) > 2);
-  const taskLines = Math.max(0, ...nodes.map(({ description }) => description?.split("\n").length ?? 0));
+  const naming = nodes.some(({ description }) => description !== undefined);
   // Only the view that names the open tasks turns; a section or wave view reads the same on every screen.
   const stacked = useLayoutRange() === "phone" && choices[chosen]!.view.kind === "folded";
   const [width, setWidth] = useState(0);
@@ -112,7 +109,10 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
   }, []);
   // A stacked box is sized from the map's width, so its diagram waits for the first measure.
   const stackedIn = stacked && width > 0 ? width : undefined;
-  const preset = useMemo(() => mapPreset(twoChipLines, percent, taskLines, stackedIn), [twoChipLines, percent, taskLines, stackedIn]);
+  const preset = useMemo(() => mapPreset(percent, naming, stackedIn), [percent, naming, stackedIn]);
+  // Keyed on all done too, so a refresh that finishes the last open work fits what is left.
+  const diagramKey = `${viewKey(choices[chosen]!.view)} ${finishedOpen} ${stacked} ${allDoneOf(input, choices[chosen]!.view)}`;
+  const { measured, layer } = useMeasuredCards(diagramKey, nodes, edges, stacked && width === 0 ? null : preset.nodeWidth);
   // Opening or folding remounts the diagram, which would leave the keyboard on the page body.
   const moveFocus = useRef(false);
   const foldButton = useRef<HTMLButtonElement>(null);
@@ -122,7 +122,7 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
     moveFocus.current = false;
     (finishedOpen ? foldButton : chooser).current?.focus();
   }, [finishedOpen]);
-  const allDone = choices[chosen]!.view.kind === "folded" && input.tasks.length > 0 && input.tasks.every((task) => task.state === "done");
+  const allDone = allDoneOf(input, choices[chosen]!.view);
   if (trayOpen && map.tray.length === 0) setTrayOpen(false);
   const open = useCallback((id: string) => {
     const target = targets.get(id);
@@ -134,8 +134,6 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
   const line = keelLine(notInKeel);
   return (
     <div className="tracked-map">
-      {line !== null && <p className="tracked-map__keel-line" data-keel-line="">{line}</p>}
-      <p className="tracked-map__lanes" role="status" title={MAP_STYLE.freeLanesHint}>{MAP_STYLE.freeLanes(freeLanes?.kind === "known" ? freeLanes.count : null)}</p>
       <div className="tracked-map__controls">
         <label className="tracked-map__choose">
           Show
@@ -161,14 +159,16 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
             </section>
           </>
         )}
+        <p className="tracked-map__lanes" role="status" title={MAP_STYLE.freeLanesHint}>{MAP_STYLE.freeLanes(freeLanes?.kind === "known" ? freeLanes.count : null)}</p>
+        {line !== null && <p className="tracked-map__keel-line" data-keel-line="">{line}</p>}
       </div>
       {allDone && <p className="tracked-map__lanes">{MAP_STYLE.allDone(input.tasks.length)}</p>}
       {nodes.length === 0
         ? <p className="tracked-map__empty">Nothing linked to draw</p>
         : (
           <div ref={measure} className="tracked-map__canvas">
-            {/* Keyed on all done too, so a refresh that finishes the last open work fits what is left. */}
-            {stacked && width === 0 ? null : <Diagram key={`${viewKey(choices[chosen]!.view)} ${finishedOpen} ${stacked} ${allDone}`} nodes={nodes} edges={edges} preset={preset} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />}
+            {layer}
+            {measured === null ? null : <Diagram key={diagramKey} nodes={measured.nodes} edges={measured.edges} preset={preset} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />}
           </div>
         )}
     </div>

@@ -144,17 +144,6 @@ function waitReasons(task: MapTask, tasks: ReadonlyMap<string, MapTask>): readon
   ];
 }
 
-/** Breaks a long reason between words, so the box can grow by whole lines instead of cutting it. */
-function wrap(text: string): readonly string[] {
-  const lines: string[] = [];
-  for (const word of text.split(" ")) {
-    const last = lines.at(-1);
-    if (last !== undefined && last.length + word.length < MAP_STYLE.reasonLineLength) lines[lines.length - 1] = `${last} ${word}`;
-    else lines.push(word);
-  }
-  return lines.map((line) => `  ${line}`);
-}
-
 function foldedShape(drawn: readonly MapTask[], links: readonly Link[], tasks: ReadonlyMap<string, MapTask>, finishedOpen: boolean) {
   const groupId = (task: MapTask): string => `fold:${task.section.id}:${task.wave}`;
   const unfinished = new Set(drawn.filter((task) => task.state !== "done").map(groupId));
@@ -182,7 +171,7 @@ function foldedShape(drawn: readonly MapTask[], links: readonly Link[], tasks: R
     const open = members.filter((member) => member.state !== "done").map((member) => ({ name: `${member.ticket ?? member.task} ${member.name}`, reasons: waitReasons(member, tasks) }));
     const hidden = open.length - MAP_STYLE.tasksPerBox;
     const lines = [
-      ...open.slice(0, MAP_STYLE.tasksPerBox).flatMap(({ name, reasons }) => [name, ...reasons.flatMap(wrap)]),
+      ...open.slice(0, MAP_STYLE.tasksPerBox).flatMap(({ name, reasons }) => [name, ...reasons.map((reason) => `  ${reason}`)]),
       ...(hidden > 0 ? [MAP_STYLE.moreTasks(hidden)] : []),
     ];
     // The hover and spoken text name every open task, also those that do not fit.
@@ -191,7 +180,7 @@ function foldedShape(drawn: readonly MapTask[], links: readonly Link[], tasks: R
     const label = `${MAP_STYLE.waveLabel(first.wave)} · ${first.section.label}`;
     return {
       id, label, hover: [label, count, ...unread.map(({ text }) => text), ...all].join("\n"), ariaLabel: [label, count, ...unread.map(({ text }) => text), ...(all.length === 0 ? [] : [`open: ${all.join(", ")}`])].join(", "), column: first.wave, kind: "group",
-      ...(lines.length === 0 ? {} : { description: lines.join("\n") }),
+      ...(lines.length === 0 ? {} : { description: lines.join("\n"), descriptionByLine: true }),
       chips: [{ text: count, tone: done === members.length ? MAP_STYLE.states.done.tone : "neutral" }, ...unread],
     };
   });

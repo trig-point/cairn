@@ -1,6 +1,7 @@
 import { BOARD_RECORD_LIMITS_TEXT, boardNumberLines, NUMBERS_WINDOW_DAYS, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { formatEastern } from "../../shared/easternTime.ts";
+import { readStoredInteger, writeStoredInteger } from "../../shared/storedInteger.ts";
 import type { BoardReader } from "../transport/index.ts";
 import { boardStopsText, useBoardList } from "./boardList.ts";
 import { RetryButton } from "./NextSteps.tsx";
@@ -28,19 +29,31 @@ interface NumberLine {
   readonly action?: ReactNode;
 }
 
-/** One line for each number over every project, above them all. It opens to the reasons behind it, which a tooltip would hide on a phone. */
+/** 1 while the numbers are unfolded on this computer. */
+const NUMBERS_OPEN_KEY = "cairn.trackedWork.numbersOpen";
+
+/** One line for each number over every project, folded into one row above them all. Each line opens to the reasons behind it, which a tooltip would hide on a phone. */
 export function NumberLines({ numbers, stops }: { readonly numbers: TrackedWorkPage["numbers"]; readonly stops?: NumberLine | null }): React.JSX.Element | null {
+  const [open, setOpen] = useState(() => readStoredInteger(NUMBERS_OPEN_KEY, { minimum: 0, maximum: 1 }, 0) === 1);
+  const listId = useId();
   const lines: readonly NumberLine[] = [...boardNumberLines(numbers, formatEastern), ...(stops ? [stops] : [])];
   if (lines.length === 0) return null;
+  // Folding must not hide a failed read.
+  const unread = lines.filter(({ line }) => line.endsWith(": not read")).length;
   return (
-    <ul className="tracked-work__numbers" aria-label={`Numbers for the last ${NUMBERS_WINDOW_DAYS} days`}>
-      {lines.map(({ line, detail, action }) => (
-        <li key={line} className={action === undefined ? undefined : "tracked-work__numbers-action"}>
-          {detail === null ? <span>{line}</span> : <details><summary>{line}</summary>{detail}</details>}
-          {action}
-        </li>
-      ))}
-    </ul>
+    <div className="tracked-work__numbers">
+      <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => { writeStoredInteger(NUMBERS_OPEN_KEY, open ? 0 : 1); setOpen(!open); }}>
+        {unread === 0 ? "Numbers" : `Numbers, ${unread} not read`}
+      </button>
+      <ul id={listId} hidden={!open} aria-label={`Numbers for the last ${NUMBERS_WINDOW_DAYS} days`}>
+        {lines.map(({ line, detail, action }) => (
+          <li key={line} className={action === undefined ? undefined : "tracked-work__numbers-action"}>
+            {detail === null ? <span>{line}</span> : <details><summary>{line}</summary>{detail}</details>}
+            {action}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

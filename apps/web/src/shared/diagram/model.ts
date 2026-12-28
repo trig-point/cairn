@@ -53,8 +53,12 @@ export type DiagramNode = {
   readonly title?: string;
   /** Hover text for the whole card. */
   readonly hover?: string;
-  /** Drawn under the title and clamped to four lines, so a preset that shows it needs a taller nodeHeight. */
+  /** Drawn under the title, clamped to four lines unless a page restyles it; the card needs the height to show it. */
   readonly description?: string;
+  /** Draws each line of the description as its own block, so a page can wrap and clamp them one by one. */
+  readonly descriptionByLine?: boolean;
+  /** This card's own height; the preset's nodeHeight when absent. */
+  readonly height?: number;
   readonly ariaLabel: string;
   readonly column?: number;
   readonly kind?: "card" | "group";

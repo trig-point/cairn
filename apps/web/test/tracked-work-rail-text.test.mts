@@ -181,6 +181,16 @@ void test("CAI-6971: the closed stops line is written out for every mix of stops
   assert.match(markup, /<span>Stops, 7 days: not read<\/span><button>Retry<\/button>/u);
 });
 
+void test("CAI-7813: the numbers start folded, count what was not read, and open again where they were left open", (context) => {
+  const stops = { line: "Stops, 7 days: not read", detail: null };
+  const markup = () => renderToStaticMarkup(createElement(NumberLines, { numbers: undefined, stops }));
+  assert.match(markup(), /aria-expanded="false"[^>]*>Numbers, 1 not read<\/button><ul[^>]*hidden=""/u);
+  context.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+  Object.assign(globalThis, { window: { localStorage: { getItem: (key: string) => (key === "cairn.trackedWork.numbersOpen" ? "1" : null), setItem: () => {} } } });
+  assert.match(markup(), /aria-expanded="true"/u);
+  assert.doesNotMatch(markup(), /hidden=""/u);
+});
+
 type Status = RailEntry["status"];
 const running = (needYou = 0): Status => ({ word: "in-progress", blocked: 0, needYou });
 const blocked: Status = { word: "blocked", reason: "CAI-2 waits for CAI-1" };

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { TRACKED_WORK_SECTIONS, type RailEntry, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/tabs.tsx";
@@ -26,7 +26,7 @@ export interface ProjectViewProps {
   readonly record?: string | undefined;
   /** Sections shown as not set up instead of empty. */
   readonly notSetUp?: ReadonlySet<TrackedWorkSection>;
-  /** The selected project's owners without access, failed reads and notes, under the header's meta lines. */
+  /** The selected project's owners without access, failed reads and notes. */
   readonly notes?: Readonly<{ noAccess: readonly string[]; failedReads: readonly string[]; notes: readonly string[] }>;
 }
 
@@ -35,23 +35,12 @@ type View = "issues" | "map" | "next";
 const NO_NOTES = { noAccess: [], failedReads: [], notes: [] };
 
 /** A titled list of one-line entries, or nothing when there are none. */
-function NoteList({ title, lines, collapsible = false }: {
-  readonly title: string;
-  readonly lines: readonly string[];
-  readonly collapsible?: boolean;
-}): React.JSX.Element | null {
-  const [expanded, setExpanded] = useState(false);
+function NoteList({ title, lines }: { readonly title: string; readonly lines: readonly string[] }): React.JSX.Element | null {
   if (lines.length === 0) return null;
   return (
     <section className="tracked-work-project__notes" aria-label={title}>
-      <h3 className="tracked-work-project__notes-title">
-        {collapsible ? (
-          <button type="button" className="cursor-pointer hover:underline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            {title} ({lines.length})
-          </button>
-        ) : title}
-      </h3>
-      {(!collapsible || expanded) && <ul>{lines.map((line, index) => <li key={`${index}:${line}`}>{line}</li>)}</ul>}
+      <h3 className="tracked-work-project__notes-title">{title}</h3>
+      <ul>{lines.map((line, index) => <li key={`${index}:${line}`}>{line}</li>)}</ul>
     </section>
   );
 }
@@ -64,35 +53,51 @@ export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapU
   const name = projectName(entry);
   const waiting = TRACKED_WORK_SECTIONS.filter((section) => section !== "lanes" && notSetUp.has(section));
   const [chosen, setChosen] = useState<View>("issues");
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsId = useId();
+  const notSetUpLine = waiting.length === 0 ? null : `Not set up: ${waiting.map((section) => SECTION_LABELS[section]).join(", ")}`;
+  // What needs the operator stays in view; the rest waits in Details.
+  const warnings = [...notes.noAccess, ...notes.failedReads, ...(notSetUpLine === null ? [] : [notSetUpLine]), ...(mapUnavailable === null ? [] : [mapUnavailable])];
+  const hasDetails = warnings.length > 0 || notes.notes.length > 0 || record !== undefined;
   return (
     <Tabs value={shownView(chosen, mapUnavailable)} onValueChange={(next) => { setChosen(next === "map" || next === "next" ? next : "issues"); }} className="tracked-work-project" aria-label={name}>
       <header className="tracked-work-project__header">
-        <div className="tracked-work-project__title-line">
-          <h2 className="tracked-work-project__name">
-            {entry.project === null
-              ? name
-              : <a href={entry.project.url} target="_blank" rel="noreferrer">{name}</a>}
-          </h2>
-          <Badge className="tracked-work-project__status"><StatusLine status={statusText(entry.status, entry.staleness)} /></Badge>
+        <div className="tracked-work-project__row">
+          <div className="tracked-work-project__title-line">
+            <h2 className="tracked-work-project__name">
+              {entry.project === null
+                ? name
+                : <a href={entry.project.url} target="_blank" rel="noreferrer">{name}</a>}
+            </h2>
+            <Badge className="tracked-work-project__status"><StatusLine status={statusText(entry.status, entry.staleness)} /></Badge>
+          </div>
+          <div className="tracked-work-project__meta">
+            {orchestrators === undefined ? orchestratorText(entry) : <OrchestratorPicker key={entry.itemId} entry={entry} choice={orchestrators} />} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}
+          </div>
+          {warnings.length === 0 ? null : (
+            <p className="tracked-work-project__warnings" title={warnings.join("\n")}>
+              {warnings.length === 1 ? warnings[0] : `${warnings.length} warnings: ${warnings.join("; ")}`}
+            </p>
+          )}
+          {!hasDetails ? null : (
+            <button type="button" className="tracked-work-project__details-toggle" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => { setDetailsOpen(!detailsOpen); }}>Details</button>
+          )}
+          <TabsList className="tracked-work-project__views" aria-label="Project views">
+            <TabsTrigger value="issues">Issues</TabsTrigger>
+            <TabsTrigger value="map" disabled={mapUnavailable !== null}>Map</TabsTrigger>
+            {nextSteps === undefined ? null : <TabsTrigger value="next">Next steps</TabsTrigger>}
+          </TabsList>
         </div>
-        <div className="tracked-work-project__meta">
-          {orchestrators === undefined ? orchestratorText(entry) : <OrchestratorPicker key={entry.itemId} entry={entry} choice={orchestrators} />} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}
-        </div>
-        {record === undefined ? null : <p className="tracked-work-project__meta">{record}</p>}
-        {waiting.length === 0 ? null : (
-          <p className="tracked-work-project__meta" data-not-set-up>
-            Not set up: {waiting.map((section) => SECTION_LABELS[section]).join(", ")}
-          </p>
+        {!hasDetails ? null : (
+          <div id={detailsId} className="tracked-work-project__details" hidden={!detailsOpen}>
+            {record === undefined ? null : <p className="tracked-work-project__meta">{record}</p>}
+            {notes.noAccess.map((line) => <p key={line} className="tracked-work-project__meta">{line}</p>)}
+            <NoteList title="Not read for this project" lines={notes.failedReads} />
+            {notSetUpLine === null ? null : <p className="tracked-work-project__meta" data-not-set-up>{notSetUpLine}</p>}
+            {mapUnavailable === null ? null : <p className="tracked-work-project__map-note" data-map-note="">{mapUnavailable}</p>}
+            <NoteList title="Notes" lines={notes.notes} />
+          </div>
         )}
-        {notes.noAccess.map((line) => <p key={line} className="tracked-work-project__meta">{line}</p>)}
-        <NoteList title="Not read for this project" lines={notes.failedReads} />
-        <NoteList title="Notes" lines={notes.notes} collapsible />
-        <TabsList className="tracked-work-project__views" aria-label="Project views">
-          <TabsTrigger value="issues">Issues</TabsTrigger>
-          <TabsTrigger value="map" disabled={mapUnavailable !== null}>Map</TabsTrigger>
-          {nextSteps === undefined ? null : <TabsTrigger value="next">Next steps</TabsTrigger>}
-        </TabsList>
-        {mapUnavailable === null ? null : <p className="tracked-work-project__map-note" data-map-note="">{mapUnavailable}</p>}
       </header>
       <TabsContent value="issues">{issues}</TabsContent>
       <TabsContent value="map">{map}</TabsContent>

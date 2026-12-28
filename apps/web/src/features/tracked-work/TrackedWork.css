@@ -24,8 +24,7 @@
 .tracked-work__silent,
 .tracked-work__numbers {
   margin: 0;
-  padding: var(--spacing-3) var(--spacing-5);
-  list-style: none;
+  padding: var(--spacing-1) var(--spacing-5);
   border-bottom: 1px solid var(--color-border);
   color: var(--color-ink-2);
   font-size: var(--step--1);
@@ -33,6 +32,17 @@
 
 .tracked-work__numbers {
   overflow-wrap: anywhere;
+}
+
+.tracked-work__numbers > button {
+  min-height: 2rem;
+  cursor: pointer;
+}
+
+.tracked-work__numbers ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .tracked-work__numbers-action {
@@ -197,15 +207,45 @@
 }
 
 .tracked-work-project {
-  gap: var(--spacing-4);
-  padding: var(--spacing-6) var(--spacing-5);
+  gap: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-5);
 }
 
 .tracked-work-project__header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+}
+
+.tracked-work-project__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--spacing-2) var(--spacing-4);
-  align-items: start;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__row {
+  flex-wrap: nowrap;
+}
+
+.tracked-work-project__warnings {
+  flex: 1 1 10rem;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--color-caution);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tracked-work-project__details-toggle {
+  min-height: 2rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.tracked-work-project__details[hidden] {
+  display: none;
 }
 
 .tracked-work-project__title-line {
@@ -242,7 +282,7 @@
 }
 
 .tracked-work-project__meta {
-  grid-column: 1;
+  min-width: 0;
   margin: 0;
   color: var(--color-ink-2);
   font-family: var(--font-mono);
@@ -271,17 +311,7 @@
 }
 
 .tracked-work-project__views {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-}
-
-/* Three tabs beside the name squeeze it on a narrow phone. */
-@media (max-width: 40rem) {
-  .tracked-work-project__views {
-    grid-column: 1 / -1;
-    grid-row: auto;
-    justify-self: start;
-  }
+  margin-left: auto;
 }
 
 /* Let the list grow past its fixed height so the 44 px touch tabs sit inside its padding. */
@@ -351,16 +381,7 @@
 }
 
 .tracked-work-project__map-note {
-  grid-column: 2;
   margin: 0;
   color: var(--color-ink-2);
   font-size: var(--step--1);
-  text-align: right;
-}
-
-@media (max-width: 40rem) {
-  .tracked-work-project__map-note {
-    grid-column: 1 / -1;
-    text-align: left;
-  }
 }
