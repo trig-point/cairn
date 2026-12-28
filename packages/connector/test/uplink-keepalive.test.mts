@@ -30,7 +30,7 @@ const CREDENTIAL: MachineCredential = {
   secret: "keepalive-node-secret-value",
 };
 
-void test("a Gemini heartbeat sends the catalog discovered after hello", {
+void test("a heartbeat sends the Gemini and Muse catalogs discovered after hello", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async () => {
   const peer = await edgeShapedPeer();
@@ -41,7 +41,7 @@ void test("a Gemini heartbeat sends the catalog discovered after hello", {
   const connector = connectorForRealUplink(peer.url, diagnostics, {
     keepaliveTimer: timer,
     launchModels: () => { refreshes++; return {}; },
-    readLaunchModels: () => catalog === undefined ? {} : { gemini: catalog },
+    readLaunchModels: () => catalog === undefined ? {} : { gemini: catalog, muse: ["muse-spark-1.3"] },
   });
   const frames = () => peer.received.map((frame) => parseConnectorFrame(frame));
   try {
@@ -63,6 +63,7 @@ void test("a Gemini heartbeat sends the catalog discovered after hello", {
     assert.equal(refreshes, 1);
     const heartbeat = frames().find((frame) => frame.type === "connector.heartbeat");
     assert.deepEqual(heartbeat?.launchModels?.gemini, catalog);
+    assert.deepEqual(heartbeat?.launchModels?.muse, ["muse-spark-1.3"]);
   } finally {
     await connector.stop();
     await closePeer(peer);
