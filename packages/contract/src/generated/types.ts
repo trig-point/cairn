@@ -2084,6 +2084,7 @@ export type AgentSpawnMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  orchestrator?: true | undefined;
   numberTakenName?: boolean | undefined;
   setupCheck?: boolean | undefined;
   paidKey?: string | undefined;
@@ -2103,6 +2104,7 @@ export type AgentSpawnManagedMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  orchestrator?: true | undefined;
   numberTakenName?: boolean | undefined;
   ticket?: string | undefined;
   placement: ({
@@ -2195,6 +2197,7 @@ export type AgentSpawnPlacementMessage = {
     cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
     permissionMode?: "default" | "bypass" | undefined;
   } | undefined;
+  orchestratorRole?: "not-set" | undefined;
   offer?: {
     nodeId: string;
     startId: string;
@@ -3515,6 +3518,7 @@ export type AgentSpawnedMessage = {
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
   cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
+  orchestratorRole?: "not-set" | undefined;
 };
 
 export type AgentSpawnDeliveredMessage = {
@@ -3532,6 +3536,7 @@ export type AgentSpawnPendingMessage = {
   name: string;
   paneId: string;
   waitedMs: number;
+  orchestratorRole?: "not-set" | undefined;
 };
 
 export type AgentSpawnReleaseResultMessage = {
