@@ -1,6 +1,6 @@
 # Tasks
 
-Each section is one piece of work, named by what is there when it is finished. A row that waits names its event. The numbers 7, 8 and 13 are not used any more.
+Each section is one piece of work, named by what is there when it is finished. A row that waits names the ticket, release or day it waits for; a ticket that waits for anything else stands in the project Known issues. The numbers 7, 8 and 13 are not used any more.
 
 ## 1. Every agent is back after an update or a restart
 
@@ -22,8 +22,6 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 1.6 CAI-4997 A Windows member upgrade repairs its own setup-check folder when that folder has an extra access entry
 - [x] 1.7 CAI-5145 A host update leaves no lane dead after its model stream was cut
 - [x] 1.8 CAI-6862 A notice about a stopped lane waits until its orchestrator's machine is connected
-- [ ] 1.9 CAI-4294 Spec: a planned host restart holds fleet work and resumes it afterwards
-- [ ] 1.10 CAI-7380 An agent that was stopped just before the computer went down stays stopped after the next start
 
 ## 2. An update finishes, and can go back
 
@@ -33,16 +31,12 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
   - The way back by hand is `docs/wiki/install/go-back.md`.
 - [x] 2.4 CAI-5963 The deploy watchdog runs on a fleet machine that is always on, not on a VM that is updated itself (depends on: 2.3)
   - Decided on Dec 22: a Mac that is always on, after it has shown that it stays awake by itself (CAI-6613).
-- [ ] 2.5 CAI-5964 No new lane is started on the host during a host update, and the hold ends on every outcome (depends on: 2.4)
-  - Waits for: A lane start is cut by a host update.
 - [x] 2.6 CAI-5999 The host update accepts a Herdr pane without a name
   - It compares panes by their ID.
 - [x] 2.7 CAI-3167 A finished host update deletes old staging folders and keeps the live and the previous one
   - 16 of them were on the host on Dec 22, 212 to 864 MB each.
 - [x] 2.8 CAI-3845 An upgrade on a Mac or a member deletes old release folders and keeps the live and the previous one
   - About 632 MB each. The Windows host already does this; use the same code.
-- [ ] 2.10 CAI-6702 Deleting old releases reads all three launchers, and old Codex hook files no longer keep a release (depends on: 2.8)
-  - Waits for a Mac that keeps more than two release folders after an upgrade, or a process that lost its release folder.
 - [x] 2.12 CAI-6763 The deploy watchdog puts the previous release back by itself (depends on: 2.3)
   - Waits for a host that stayed broken because nobody could go back.
 - [x] 2.13 CAI-6844 After a restart, the Windows sidecar starts although another program has the process ID in its old lock file
@@ -54,14 +48,11 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.16 CAI-6864 A deploy with public downloads off no longer ends with a failure line
 - [x] 2.18 CAI-6947 An update keeps a Herdr that Cairn manages running when the release wants another Herdr version, and finishes (depends on: 17.5)
 - [x] 2.19 CAI-6951 A Mac update keeps Herdr running when only a start script now comes before the same Claude or Codex
-- [ ] 2.20 CAI-6959 With --restart-herdr, an update moves a Herdr that Cairn manages to the version the release wants, and its agents come back (depends on: 2.18)
 - [x] 2.30 CAI-5983 After a failed link-mode install on the Windows host, the install record names the release that is actually running
 - [x] 2.31 CAI-5856 After the runner installs a host release, the go script runs every post-deploy check as one command and writes one clearance file
 - [x] 2.32 CAI-5397 After a macOS member upgrade restores the old service, a timed-out first PID read reports "activation unconfirmed", instead of "not running" while the job runs
 - [ ] 2.33 CAI-5245 Going back to an older release on a member also puts the CLI launcher and the MCP registrations back
   - Probably a docs change: run the old release's installer. Prove it once on a member.
-- [ ] 2.34 CAI-6481 OPS (no PR): Measure the host deploy's start-only canary on a macOS or Linux host, as the second data point for CANARY_CEILING_MS
-- [ ] 2.35 CAI-4496 A Mac connector update keeps the old plist until the new job is confirmed, and reports a cleanup failure without undoing the install
 
 ## 3. A fresh setup works, and names what is wrong
 
@@ -72,7 +63,6 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 3.3 CAI-4986 `cairn setup check` can check one machine
   - A member's last step then starts no agents on other machines.
 - [x] 3.4 CAI-3494 A passing setup check records no false lease warning
-- [ ] 3.5 CAI-4589 A failed Mac install, setup or health stage shows its first error line in the run summary
 - [x] 3.6 CAI-6705 An install says nothing about the corpus registration of an agent that is not installed (depends on: 3.1)
 - [x] 3.7 CAI-6740 `cairn setup check` runs on a host that is updated by the deploy
   - Seen on Dec 23: the check refuses there, because only a full setup writes the record it asks for.
@@ -88,7 +78,6 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 3.19 CAI-7375 `cairn uninstall` and `cairn setup` work when the folder where agents start is a Git checkout or a link
 - [x] 3.20 CAI-4541 Answers-mode setup installs a gateway with verified existing sign-ins; canceled in Linear, setup asks for no sign-in any more
 - [ ] 3.21 CAI-7422 `cairn setup check --machine` says whose fault a failure is, notices an agent kind that vanished, and proves one tool message
-- [ ] 3.22 CAI-3731 Configured Claude routes leave the renderer unset on fresh installs
 
 ## 4. The install pages
 
@@ -102,16 +91,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 5.1 CAI-5347 OPS (no PR): the steps to unlock and sign in to a fleet Mac after a restart are written and proven
   - Closed without more work: the steps are written, and nobody needs them now.
-- [ ] 5.4 CAI-4832 The Enroll machine form stores a pasted 1Password token on that machine
-- [ ] 5.5 CAI-5757 OPS (no PR): enrol one more fleet Mac in the fleet vault (depends on: 5.4)
-- [ ] 5.6 CAI-5348 OPS (no PR): a fleet VM starts its connector and Herdr by itself after a restart
-  - Waits for the next planned restart of the VM (CAI-5324).
-- [ ] 5.7 CAI-5346 OPS (no PR): the operator can reach the login screen of a fleet Mac
-- [ ] 5.9 CAI-6594 OPS (no PR): Codex's sandbox accounts are removed from the remaining places in a fleet machine's user folder
-  - The places that mattered were cleaned on Dec 22.
 - [ ] 5.13 CAI-6900 A fleet machine whose disk is nearly full sends one phone alert and shows it on Fleet Health (depends on: 2.3)
-- [ ] 5.14 CAI-6925 OPS (no PR): find out whether deploys or agent work caused two graphics crashes on one fleet machine
-  - First findings are in: no deploy caused them. A small log runs until Jan 15 in case it happens again.
 - [x] 5.15 CAI-7081 OPS (no PR): one Run button turns Windows search on again on one fleet machine, for the Start menu and four personal folders only
 
 ## 6. The install run tests what a new person gets
@@ -120,8 +100,6 @@ It installs, uses and removes Cairn on clean machines, the way a person with a n
 
 - [ ] 6.1 CAI-3637 Install runs test both directions at once on four disposable machines: Mac host with Windows member, Windows host with Mac member
   - The Windows member test guest is ready (CAI-6486). The same pair run also proves 11.30 and 2.33.
-- [ ] 6.11 CAI-4313 The install run's browser check signs in through Access with an email code, the way a person does
-- [ ] 6.15 CAI-3826 The Windows install nightly fails when any process the install starts shows a visible window on the guest desktop
 - [x] 6.17 CAI-6876 The Windows install run waits until Defender's protection is on
 - [ ] 6.19 CAI-7442 Both Mac install guests bring Codex to Cairn's version before the machine check
 - [ ] 6.22 CAI-7597 The Windows install guests get current agents before setup: the Claude Code that a new person gets that day, and the Codex that Cairn starts agents with
@@ -191,12 +169,10 @@ One click on the page updates the whole fleet, and a failed update goes back.
 - [x] 11.19 CAI-7379 The spawn test on Windows calls an agent stopped only when Herdr's saved session no longer names it
 - [ ] 11.21 CAI-7332 The host updates itself from the page: one click, no second machine, and the page finds the same run again afterwards (depends on: 11.8, 11.6, 11.1, 11.11, 11.12, 11.14, 11.13, 11.10)
 - [ ] 11.22 CAI-4431 After the host's update the members follow by themselves, one after the other, from the operator's one click (depends on: 11.6, 11.21)
-- [ ] 11.23 CAI-7331 Each machine has a setting on the page: Cairn starts when you sign in, or when the computer starts (depends on: 11.4)
-- [ ] 11.24 CAI-5322 A Windows computer's Cairn comes back after a restart without anyone signing in
 - [ ] 11.25 CAI-7374 The nightly build test fails when Cairn names a file that is not on its list of what an update can change (depends on: 11.10)
 - [ ] 11.26 CAI-7451 Update from the app works on a machine whose terminal shell is not zsh or Windows PowerShell
 - [ ] 11.28 CAI-7432 A failed update of a machine that is off still shows after the host restarts
-  - Waits for: Somebody misses a failed update after a restart, or CAI-7329 is built.
+  - Waits for: CAI-7329 is merged.
 - [ ] 11.29 CAI-7444 A first restore can go on over changed stores, and keeps each one beside, when the new release doesn't run either
 - [x] 11.30 CAI-5232 The fleet page shows the command that updates a machine which is behind the host (depends on: 11.31)
 - [x] 11.31 CAI-6723 An installed release says which build is newer, so the fleet page reads behind or ahead
@@ -208,7 +184,6 @@ One click on the page updates the whole fleet, and a failed update goes back.
 - [x] 11.37 CAI-7092 The ask card's terminal box is its own component, so the update page can use it
 - [ ] 11.38 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there (depends on: 11.32, 11.35, 11.36, 11.37)
   - Waits for: The next fleet update: then one click for a Mac member and one for a Windows member.
-- [ ] 11.39 CAI-2441 A machine flagged as drifted can be brought up to date from the web
 
 ## 12. The host moves to another machine
 
@@ -256,14 +231,10 @@ A person with one computer and only a Claude, a Codex or a Gemini account can do
 - [ ] 14.11 CAI-7543 The one-computer run goes from a wish to a merged change, as its last step (depends on: 14.6, 14.5)
   - Waits for: CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7541, CAI-7540 are merged.
 - [ ] 14.12 CAI-7470 OPS (no PR): one whole day on one computer with a real Claude login, once on macOS and once on Windows, before 1.0.0 (depends on: 14.6, 14.9)
-- [ ] 14.13 CAI-7619 OPS (no PR): Renew the GitHub key of the one-computer install run before it ends on Mar 27, 2027
-  - Waits for: Mar 17, 2027, or a one-computer run that GitHub refuses with 401 or 403.
 - [ ] 14.14 CAI-7457 EPIC: One computer, one Claude login: a nightly run does a person's whole first day (depends on: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.9, 14.10, 14.11, 14.12)
 - [ ] 14.15 CAI-7192 Setup accepts a machine whose only agent is Gemini, instead of refusing it with "Claude Code or Codex is required"
 - [ ] 14.16 CAI-7194 Setup gives Gemini agents the Cairn tools too, and uninstall takes them away again (depends on: 14.15)
 - [ ] 14.17 CAI-7641 Setup's check proves that a Gemini agent can use Cairn's tools, as it does for Claude and Codex (depends on: 14.16, 3.21)
-- [ ] 14.18 CAI-7514 An Intel Mac can be the host with only Claude Code
-  - Waits for: Somebody asks for it.
 
 ## 15. Cairn without a web address or the internet
 
@@ -278,7 +249,6 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
 - [ ] 15.7 CAI-7556 A web address can be added to a finished install without a new install, and the page says "Needs a web address" where something needs one (depends on: 15.1)
 - [ ] 15.8 CAI-7552 Lifting a stop, the switch for starts, saving a key and connecting the GitHub app ask for the fingerprint, Windows Hello or the PIN each time, and the host checks it (depends on: 15.3, 15.1)
 - [ ] 15.9 CAI-7584 The guarded actions ask for the fingerprint, Windows Hello or the PIN, each time and in the page (depends on: 15.8)
-- [ ] 15.10 CAI-7286 Machines of a fleet keep talking to each other on the local network when the internet is down
 
 ## 16. Uninstall takes away what is Cairn's, and says what stays
 
@@ -289,7 +259,6 @@ Before the question, uninstall names what stays and what is deleted for good. A 
 - [x] 16.3 CAI-6752 Uninstall removes a gateway data volume only when it is the one Cairn made, not by its name alone
 - [ ] 16.4 CAI-7539 Uninstall keeps the review history, and says before the question what stays and what is deleted for good
 - [ ] 16.5 CAI-7516 `cairn uninstall` takes the saved GitHub and Linear keys away, also from a Mac's Keychain (depends on: 23.7, 16.4)
-- [ ] 16.6 CAI-5292 On Windows, uninstall's detached cleanup holds the review lock until its deletes finish, so a review can't start and lose its files
 
 ## 17. Setup takes over a Herdr that is already there
 
@@ -300,33 +269,19 @@ Its agents come back, and a take-over that stops leaves nothing changed.
 - [x] 17.3 CAI-4907 OPS (no PR): Cairn manages Herdr on the last fleet Mac that still runs its own (depends on: 17.1, 17.2)
 - [x] 17.4 CAI-5908 A cairn install refused at the Herdr consent gate leaves the install record and Herdr config unchanged, even with a recovery pending
 - [x] 17.5 CAI-6948 A setup that refuses because of an older Herdr leaves no new PATH line in the login profile
-- [ ] 17.6 CAI-6866 A successful take-over clears the external Herdr from the record that a stopped uninstall saved
-- [ ] 17.7 CAI-6873 `cairn setup --adopt-connector` started through its own launcher no longer refuses because of itself
-- [ ] 17.8 CAI-4483 cairn sign-herdr repairs an interrupted binary swap from the recorded file identities
 
 ## 18. A failed install run is repaired without a person
 
 The run gives its test machine back, a fix lane starts, and the failed stage runs again.
 
-- [ ] 18.1 CAI-4562 A branch Install run can select the pull request's build, and receipts name it
-- [ ] 18.2 CAI-4573 A failed Install check starts one fix lane, reruns the failed stage, and stops with an alert after one failed rerun (depends on: 18.1)
+- [ ] 18.2 CAI-4573 A failed Install check starts one fix lane, reruns the failed stage, and stops with an alert after one failed rerun
   - Until then the install crew looks at a failed night and starts the fix itself.
-- [ ] 18.3 CAI-4596 A cancelled Install run still uninstalls and releases its test machine
 
 ## 19. The test machines are ready, separate and signed in
 
 A test stage starts at once from a ready machine, and never touches a Cairn that somebody uses.
 
-- [ ] 19.1 CAI-4539 The ready image of the Mac test host is cold-booted, proven and swapped in
-- [ ] 19.2 CAI-4515 The installed browser journey runs on its own from a ready Mac test host, without a fresh install (depends on: 19.1)
-- [ ] 19.3 CAI-4552 The Mac uninstall stage runs on its own from the ready Mac image (depends on: 19.1)
-- [ ] 19.4 CAI-4099 SPIKE (no PR): verify that install runs on the Mac test host touch nothing of the Cairn that is in use there
-- [ ] 19.5 CAI-4157 OPS (no PR): the Mac test host's install runner runs as its own macOS user and needs no login after a restart
-- [ ] 19.6 CAI-3730 The test machines' sign-in status notices a refused Claude refresh token
 - [ ] 19.7 CAI-7159 The Windows test machine's Claude sign-in has a saved copy, and the start test restores it instead of signing in again by mail
-- [ ] 19.8 CAI-6552 OPS (no PR): both Windows install guests are rebuilt before their 90-day Windows evaluation ends, about Feb 5, 2027
-  - First try whether `slmgr /rearm` extends the evaluation.
-- [ ] 19.9 CAI-4001 OPS (no PR): agents can use the desktop of the macOS test machine without a prompt
 
 ## 20. A build becomes a release after it has proved itself
 
@@ -338,8 +293,6 @@ The Releases page and the download links show only builds that were installed on
 - [x] 20.3 CAI-6034 The Releases page shows only real releases: builds of single commits move into one shared "Builds" pre-release (depends on: 20.5)
 - [x] 20.4 CAI-7009 Builds are read only from the shared "Builds" pre-release, and the old "Build <sha>" entries and tags are gone (depends on: 20.3)
 - [x] 20.5 CAI-7013 The bootstrap downloads a build named with `--ref` without a GitHub sign-in
-- [ ] 20.6 CAI-4051 The downloads page and latest links move to a build only after Install runs passes it on Windows and macOS
-- [ ] 20.7 CAI-4055 OPS (no PR): an agent installs by hand on both test machines before a release that changes setup, bootstrap or the install pages
 - [ ] 20.8 CAI-7449 The release candidate run updates the newest earlier release to the candidate, on Windows and macOS
   - Waits for: CAI-4423 is merged and the first release candidate for v1.0.0 is planned.
 
@@ -349,15 +302,12 @@ The corpus and the tracked work come back from a backup, also on another machine
 
 - [ ] 21.1 CAI-7423 The reinstall run also restores a corpus from another machine, on Windows and macOS
 - [ ] 21.2 CAI-2681 A backed-up corpus can be put in place on a new machine, with one command and by the docs (depends on: 21.1)
-- [ ] 21.3 CAI-6818 `cairn tracked-work restore` refuses a backup file that holds no Cairn data
-  - Seen on Dec 23 on scratch stores: an empty file replaced a live store, and the command ended with 0.
 
 ## 22. Linux machines as member and as host
 
 Linux gets what macOS and Windows have, from install to uninstall.
 
-- [ ] 22.1 CAI-3200 cairn uninstall on a Linux member removes its systemd user units and the state the member install wrote
-- [ ] 22.2 CAI-2498 `cairn install --role host` runs on Linux, so a Linux machine can host a fleet
+- [ ] 22.1 CAI-3200 cairn uninstall on a Linux member removes its systemd user units and the state the member install wrote (depends on: 12.23)
 - [ ] 22.3 CAI-7276 OPS (no PR): Cairn on a real Fedora x86 machine as a member, from install to uninstall (depends on: 12.23, 22.1)
 - [ ] 22.4 CAI-7277 One computer with two systems shows as two machines, and the one that is off on purpose raises no alarm (depends on: 22.3)
 
@@ -369,16 +319,9 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
 - [x] 23.2 CAI-7609 The tests' stand-in for Claude never writes the environment's values to disk
 - [x] 23.3 CAI-7636 Flake: connector test "POSIX pane CLI probe in sh" sees the same Windows folder in two spellings (/tmp and /d/a/_temp)
 - [ ] 23.4 CAI-7616 On macOS and Linux too, the test process guard gives each test run a home folder of its own, so no test can reach the person's real settings
-- [ ] 23.5 CAI-6427 On `windows-latest`, find who holds the folder of the connector's concurrent Corepack test when its removal fails with `EBUSY`
-  - The case already waits for its child processes, so they are not the holder.
-- [ ] 23.6 CAI-6920 Flake: the Windows host install test starts PowerShell once more than it may, although every case passes
 - [ ] 23.7 CAI-7022 Flake: the uninstall test for an old corpus failed once on `windows-latest`
-- [ ] 23.8 CAI-7624 Flake: cli setup-questions "public CLI saves host answers, refuses an unsupported POSIX shell and prints join" finds no saved port, once in CI
-  - Waits for: The test fails a second time, or somebody changes this case anyway.
-- [ ] 23.9 CAI-7621 The macOS CI job's type check of the CLI gets the same memory limit as the other jobs, instead of failing with "Reached heap limit"
+- [x] 23.9 CAI-7621 The macOS CI job's type check of the CLI gets the same memory limit as the other jobs, instead of failing with "Reached heap limit"
   - Waits for: A second pull request fails this way, or ci.yml is changed anyway.
-- [ ] 23.10 CAI-7653 Flake: the connector's gateway smoke test prints nothing and fails, once in CI
-  - Waits for: The test fails a second time, or somebody changes this smoke test anyway.
 
 ## Keel
 
@@ -394,16 +337,12 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "1.6", "ticket": "CAI-4997", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.7", "ticket": "CAI-5145", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.8", "ticket": "CAI-6862", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "1.9", "ticket": "CAI-4294", "noPr": null, "dependsOn": [], "waitsFor": "The operator asks for it, or a planned restart of the host loses work again.", "complexity": "judgment", "gate": "none" },
-    { "task": "1.10", "ticket": "CAI-7380", "noPr": null, "dependsOn": [], "waitsFor": "Somebody sees it in daily use, or the restart sweep is changed next.", "complexity": "standard", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-5676", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "2.3", "ticket": "CAI-6258", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.4", "ticket": "CAI-5963", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.5", "ticket": "CAI-5964", "noPr": null, "dependsOn": ["2.4"], "waitsFor": "A lane start is cut by a host update.", "complexity": null, "gate": "none" },
     { "task": "2.6", "ticket": "CAI-5999", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.7", "ticket": "CAI-3167", "noPr": "OPS", "dependsOn": [], "waitsFor": "The next update of the live host.", "complexity": "standard", "gate": "none" },
     { "task": "2.8", "ticket": "CAI-3845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.10", "ticket": "CAI-6702", "noPr": null, "dependsOn": ["2.8"], "waitsFor": "A Mac keeps more than two release folders after an upgrade, or a running process has lost its release folder.", "complexity": "standard", "gate": "none" },
     { "task": "2.12", "ticket": "CAI-6763", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "2.13", "ticket": "CAI-6844", "noPr": null, "dependsOn": [], "waitsFor": "Its proof on the Windows test machine, after the install run of Dec 25.", "complexity": "judgment", "gate": "none" },
     { "task": "2.14", "ticket": "CAI-6845", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -411,18 +350,14 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "2.16", "ticket": "CAI-6864", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.18", "ticket": "CAI-6947", "noPr": null, "dependsOn": ["17.5"], "complexity": "judgment", "gate": "none" },
     { "task": "2.19", "ticket": "CAI-6951", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.20", "ticket": "CAI-6959", "noPr": null, "dependsOn": ["2.18"], "waitsFor": "A release is to bring a Herdr version other than 0.9.5.", "complexity": "judgment", "gate": "none" },
     { "task": "2.30", "ticket": "CAI-5983", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "2.31", "ticket": "CAI-5856", "noPr": null, "dependsOn": [], "waitsFor": "A host update reports DONE, and afterwards a store does not open or two programs do not understand each other.", "complexity": "standard", "gate": "none" },
     { "task": "2.32", "ticket": "CAI-5397", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.33", "ticket": "CAI-5245", "noPr": null, "dependsOn": [], "waitsFor": "A good install night; then the two test machines run once as a pair.", "complexity": "standard", "gate": "none" },
-    { "task": "2.34", "ticket": "CAI-6481", "noPr": "OPS", "dependsOn": [], "waitsFor": "The start test of a new release reaches its 60 second limit, or a macOS or Linux host is installed.", "complexity": null, "gate": "none" },
-    { "task": "2.35", "ticket": "CAI-4496", "noPr": null, "dependsOn": [], "waitsFor": "A connector update on a Mac fails and nobody can tell what was kept.", "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.4", "ticket": "CAI-3494", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.5", "ticket": "CAI-4589", "noPr": null, "dependsOn": [], "waitsFor": "A Mac install run that fails.", "complexity": "judgment", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-6705", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-6740", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.8", "ticket": "CAI-6760", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -436,22 +371,13 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "3.19", "ticket": "CAI-7375", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.20", "ticket": "CAI-4541", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.21", "ticket": "CAI-7422", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.22", "ticket": "CAI-3731", "noPr": null, "dependsOn": [], "waitsFor": "A lane stops at the question for a renderer.", "complexity": "judgment", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.4", "ticket": "CAI-6972", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5347", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.4", "ticket": "CAI-4832", "noPr": null, "dependsOn": [], "waitsFor": "A decision on how a key that several machines share is replaced on all of them.", "complexity": "judgment", "gate": "none" },
-    { "task": "5.5", "ticket": "CAI-5757", "noPr": "OPS", "dependsOn": ["5.4"], "complexity": "standard", "gate": "none" },
-    { "task": "5.6", "ticket": "CAI-5348", "noPr": "OPS", "dependsOn": [], "waitsFor": "The next planned restart of that VM (CAI-5324).", "complexity": "standard", "gate": "none" },
-    { "task": "5.7", "ticket": "CAI-5346", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator wants to reach that login screen; it needs a DNS entry and a few clicks on the machine.", "complexity": "judgment", "gate": "none" },
-    { "task": "5.9", "ticket": "CAI-6594", "noPr": "OPS", "dependsOn": [], "waitsFor": "A cleaned folder has a write entry for a sandbox account again, or Codex is seen changing something in one of the remaining places.", "complexity": "standard", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6900", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
-    { "task": "5.14", "ticket": "CAI-6925", "noPr": "OPS", "dependsOn": [], "waitsFor": "Another graphics crash, or Jan 15, 2027.", "complexity": "standard", "gate": "none" },
     { "task": "5.15", "ticket": "CAI-7081", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-3637", "noPr": null, "dependsOn": [], "waitsFor": "A good install night; then the two test machines run once as a pair.", "complexity": "judgment", "gate": "none" },
-    { "task": "6.11", "ticket": "CAI-4313", "noPr": null, "dependsOn": [], "waitsFor": "A person's sign-in with an emailed code fails while the install checks pass.", "complexity": "standard", "gate": "none" },
-    { "task": "6.15", "ticket": "CAI-3826", "noPr": null, "dependsOn": [], "waitsFor": "The two windows without a known owner in the install run are explained.", "complexity": "standard", "gate": "none" },
     { "task": "6.17", "ticket": "CAI-6876", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.19", "ticket": "CAI-7442", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.22", "ticket": "CAI-7597", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -506,11 +432,9 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "11.19", "ticket": "CAI-7379", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.21", "ticket": "CAI-7332", "noPr": null, "dependsOn": ["11.8", "11.6", "11.1", "11.11", "11.12", "11.14", "11.13", "11.10"], "complexity": "judgment", "gate": "none" },
     { "task": "11.22", "ticket": "CAI-4431", "noPr": null, "dependsOn": ["11.6", "11.21"], "complexity": "judgment", "gate": "none" },
-    { "task": "11.23", "ticket": "CAI-7331", "noPr": null, "dependsOn": ["11.4"], "waitsFor": "Web V1 has shipped.", "complexity": "judgment", "gate": "none" },
-    { "task": "11.24", "ticket": "CAI-5322", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 has shipped.", "complexity": "judgment", "gate": "none" },
     { "task": "11.25", "ticket": "CAI-7374", "noPr": null, "dependsOn": ["11.10"], "complexity": null, "gate": "none" },
     { "task": "11.26", "ticket": "CAI-7451", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "11.28", "ticket": "CAI-7432", "noPr": null, "dependsOn": [], "waitsFor": "Somebody misses a failed update after a restart, or CAI-7329 is built", "complexity": "standard", "gate": "none" },
+    { "task": "11.28", "ticket": "CAI-7432", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7329 is merged", "complexity": "standard", "gate": "none" },
     { "task": "11.29", "ticket": "CAI-7444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "11.30", "ticket": "CAI-5232", "noPr": null, "dependsOn": ["11.31"], "waitsFor": "The real run of CAI-6982 on a Mac and on a Windows member.", "complexity": "judgment", "gate": "none" },
     { "task": "11.31", "ticket": "CAI-6723", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -521,7 +445,6 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "11.36", "ticket": "CAI-7074", "noPr": null, "dependsOn": ["11.34", "10.13", "10.9"], "complexity": "judgment", "gate": "none" },
     { "task": "11.37", "ticket": "CAI-7092", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.38", "ticket": "CAI-6982", "noPr": null, "dependsOn": ["11.32", "11.35", "11.36", "11.37"], "waitsFor": "The next fleet update: then one click for a Mac member and one for a Windows member.", "complexity": "judgment", "gate": "none" },
-    { "task": "11.39", "ticket": "CAI-2441", "noPr": null, "dependsOn": [], "waitsFor": "An old Claude Code or Codex on a fleet machine causes trouble and is updated by hand.", "complexity": "judgment", "gate": "none" },
     { "task": "12.2", "ticket": "CAI-7287", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.3", "ticket": "CAI-7387", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.4", "ticket": "CAI-7289", "noPr": null, "dependsOn": ["12.2"], "complexity": "judgment", "gate": "none" },
@@ -556,12 +479,10 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "14.10", "ticket": "CAI-7468", "noPr": null, "dependsOn": ["14.5"], "waitsFor": "CAI-7440 is merged", "complexity": "standard", "gate": "none" },
     { "task": "14.11", "ticket": "CAI-7543", "noPr": null, "dependsOn": ["14.6", "14.5"], "waitsFor": "CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7541, CAI-7540 are merged", "complexity": "standard", "gate": "none" },
     { "task": "14.12", "ticket": "CAI-7470", "noPr": "OPS", "dependsOn": ["14.6", "14.9"], "complexity": "standard", "gate": "none" },
-    { "task": "14.13", "ticket": "CAI-7619", "noPr": "OPS", "dependsOn": [], "waitsFor": "Mar 17, 2027, or a one-computer run that GitHub refuses with 401 or 403", "complexity": "standard", "gate": "none" },
     { "task": "14.14", "ticket": "CAI-7457", "noPr": "OPS", "dependsOn": ["14.1", "14.2", "14.3", "14.4", "14.5", "14.6", "14.7", "14.8", "14.9", "14.10", "14.11", "14.12"], "complexity": null, "gate": "none" },
     { "task": "14.15", "ticket": "CAI-7192", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.16", "ticket": "CAI-7194", "noPr": null, "dependsOn": ["14.15"], "complexity": "standard", "gate": "none" },
     { "task": "14.17", "ticket": "CAI-7641", "noPr": null, "dependsOn": ["14.16", "3.21"], "complexity": "standard", "gate": "none" },
-    { "task": "14.18", "ticket": "CAI-7514", "noPr": null, "dependsOn": [], "waitsFor": "Somebody asks for it", "complexity": "standard", "gate": "none" },
     { "task": "15.1", "ticket": "CAI-7551", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "15.2", "ticket": "CAI-7586", "noPr": null, "dependsOn": ["15.1"], "complexity": "judgment", "gate": "none" },
     { "task": "15.3", "ticket": "CAI-7587", "noPr": null, "dependsOn": ["15.2"], "complexity": "judgment", "gate": "none" },
@@ -571,58 +492,35 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "15.7", "ticket": "CAI-7556", "noPr": null, "dependsOn": ["15.1"], "complexity": "judgment", "gate": "none" },
     { "task": "15.8", "ticket": "CAI-7552", "noPr": null, "dependsOn": ["15.3", "15.1"], "complexity": "judgment", "gate": "none" },
     { "task": "15.9", "ticket": "CAI-7584", "noPr": null, "dependsOn": ["15.8"], "complexity": "judgment", "gate": "none" },
-    { "task": "15.10", "ticket": "CAI-7286", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants local models.", "complexity": "judgment", "gate": "none" },
     { "task": "16.1", "ticket": "CAI-7042", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
     { "task": "16.2", "ticket": "CAI-4508", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "16.3", "ticket": "CAI-6752", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "16.4", "ticket": "CAI-7539", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "16.5", "ticket": "CAI-7516", "noPr": null, "dependsOn": ["23.7", "16.4"], "complexity": "judgment", "gate": "none" },
-    { "task": "16.6", "ticket": "CAI-5292", "noPr": null, "dependsOn": [], "waitsFor": "A review on Windows loses files to an uninstall.", "complexity": "judgment", "gate": "none" },
     { "task": "17.1", "ticket": "CAI-4909", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "17.2", "ticket": "CAI-6869", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "17.3", "ticket": "CAI-4907", "noPr": "OPS", "dependsOn": ["17.1", "17.2"], "complexity": "standard", "gate": "none" },
     { "task": "17.4", "ticket": "CAI-5908", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "17.5", "ticket": "CAI-6948", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
-    { "task": "17.6", "ticket": "CAI-6866", "noPr": null, "dependsOn": [], "waitsFor": "A real machine shows the wrong message, or a Mac member is uninstalled after a take-over.", "complexity": "standard", "gate": "none" },
-    { "task": "17.7", "ticket": "CAI-6873", "noPr": null, "dependsOn": [], "waitsFor": "The next machine that has to be adopted.", "complexity": "standard", "gate": "none" },
-    { "task": "17.8", "ticket": "CAI-4483", "noPr": null, "dependsOn": [], "waitsFor": "Signing Herdr on a Mac is refused because of an interrupted swap.", "complexity": "judgment", "gate": "none" },
-    { "task": "18.1", "ticket": "CAI-4562", "noPr": null, "dependsOn": [], "waitsFor": "An installer fix cannot be proved without publishing it first.", "complexity": "judgment", "gate": "none" },
-    { "task": "18.2", "ticket": "CAI-4573", "noPr": null, "dependsOn": ["18.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "18.3", "ticket": "CAI-4596", "noPr": null, "dependsOn": [], "waitsFor": "A test guest is found still installed or held after a cancelled run.", "complexity": null, "gate": "none" },
-    { "task": "19.1", "ticket": "CAI-4539", "noPr": null, "dependsOn": [], "waitsFor": "A fault in the browser or uninstall stage costs a second full install run on the Mac.", "complexity": "judgment", "gate": "none" },
-    { "task": "19.2", "ticket": "CAI-4515", "noPr": null, "dependsOn": ["19.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "19.3", "ticket": "CAI-4552", "noPr": null, "dependsOn": ["19.1"], "complexity": "standard", "gate": "none" },
-    { "task": "19.4", "ticket": "CAI-4099", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "An install run touches the Cairn in use on the Mac test host.", "complexity": "judgment", "gate": "none" },
-    { "task": "19.5", "ticket": "CAI-4157", "noPr": "OPS", "dependsOn": [], "waitsFor": "An install run touches the Cairn in use on the Mac test host, or its runner stays offline after a restart.", "complexity": "standard", "gate": "none" },
-    { "task": "19.6", "ticket": "CAI-3730", "noPr": null, "dependsOn": [], "waitsFor": "The status accepts a sign-in and calls with it then fail.", "complexity": "judgment", "gate": "none" },
+    { "task": "18.2", "ticket": "CAI-4573", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "19.7", "ticket": "CAI-7159", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "19.8", "ticket": "CAI-6552", "noPr": "OPS", "dependsOn": [], "waitsFor": "Jan 11, 2027.", "complexity": "standard", "gate": "none" },
-    { "task": "19.9", "ticket": "CAI-4001", "noPr": "OPS", "dependsOn": [], "waitsFor": "A lane needs that desktop and is stopped at the PIN page.", "complexity": "standard", "gate": "none" },
     { "task": "20.1", "ticket": "CAI-6650", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "20.2", "ticket": "CAI-7065", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "20.3", "ticket": "CAI-6034", "noPr": null, "dependsOn": ["20.5"], "complexity": "judgment", "gate": "none" },
     { "task": "20.4", "ticket": "CAI-7009", "noPr": null, "dependsOn": ["20.3"], "complexity": "standard", "gate": "none" },
     { "task": "20.5", "ticket": "CAI-7013", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "20.6", "ticket": "CAI-4051", "noPr": null, "dependsOn": [], "waitsFor": "The public announcement of Cairn, or a broken build that reaches one of the operator's machines.", "complexity": null, "gate": "none" },
-    { "task": "20.7", "ticket": "CAI-4055", "noPr": "OPS", "dependsOn": [], "waitsFor": "A setup change breaks an install by hand although the nightly passed.", "complexity": null, "gate": "none" },
     { "task": "20.8", "ticket": "CAI-7449", "noPr": null, "dependsOn": [], "waitsFor": "CAI-4423 is merged and the first release candidate for v1.0.0 is planned", "complexity": "standard", "gate": "none" },
     { "task": "21.1", "ticket": "CAI-7423", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "21.2", "ticket": "CAI-2681", "noPr": null, "dependsOn": ["21.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "21.3", "ticket": "CAI-6818", "noPr": null, "dependsOn": [], "waitsFor": "A killed backup leaves an empty or cut-short file, or CAI-6763 starts.", "complexity": "standard", "gate": "none" },
-    { "task": "22.1", "ticket": "CAI-3200", "noPr": null, "dependsOn": [], "waitsFor": "The operator adds a Linux machine to the fleet.", "complexity": null, "gate": "none" },
-    { "task": "22.2", "ticket": "CAI-2498", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants a Linux host.", "complexity": "standard", "gate": "none" },
+    { "task": "22.1", "ticket": "CAI-3200", "noPr": null, "dependsOn": ["12.23"], "complexity": null, "gate": "none" },
     { "task": "22.3", "ticket": "CAI-7276", "noPr": "OPS", "dependsOn": ["12.23", "22.1"], "complexity": "standard", "gate": "none" },
     { "task": "22.4", "ticket": "CAI-7277", "noPr": null, "dependsOn": ["22.3"], "complexity": "judgment", "gate": "none" },
     { "task": "23.1", "ticket": "CAI-3169", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "23.2", "ticket": "CAI-7609", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "23.3", "ticket": "CAI-7636", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "23.4", "ticket": "CAI-7616", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "23.5", "ticket": "CAI-6427", "noPr": null, "dependsOn": [], "waitsFor": "The next EBUSY failure of this test, with the name of the process that holds the folder.", "complexity": "standard", "gate": "none" },
-    { "task": "23.6", "ticket": "CAI-6920", "noPr": null, "dependsOn": [], "waitsFor": "The next red run, whose log now names the test case that asked for each start.", "complexity": "standard", "gate": "none" },
     { "task": "23.7", "ticket": "CAI-7022", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "23.8", "ticket": "CAI-7624", "noPr": null, "dependsOn": [], "waitsFor": "The test fails a second time, or somebody changes this case anyway", "complexity": "standard", "gate": "none" },
-    { "task": "23.9", "ticket": "CAI-7621", "noPr": null, "dependsOn": [], "waitsFor": "A second pull request fails this way, or ci.yml is changed anyway", "complexity": "standard", "gate": "none" },
-    { "task": "23.10", "ticket": "CAI-7653", "noPr": null, "dependsOn": [], "waitsFor": "The test fails a second time, or somebody changes this smoke test anyway.", "complexity": "standard", "gate": "none" }
+    { "task": "23.9", "ticket": "CAI-7621", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

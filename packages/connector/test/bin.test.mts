@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -27,6 +27,7 @@ import {
   CONNECTOR_REVOKED_EXIT_CODE,
   FLEET_REFUSAL_HEADER,
   FLEET_REFUSAL_REVOKED,
+  MANAGED_CODEX_VERSION,
   serializeFrame,
 } from "@cairn/contract/fleet";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
@@ -62,6 +63,7 @@ import { canonicalCorpus } from "./support/canonical-corpus.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
 import { FakeBalancers, SteppedClock } from "./support/gateway-balancers.mts";
 import { ShutdownBudget } from "../src/shutdown.ts";
+import { recordAgentIdentity, resolveAgentIdentitiesPath } from "../src/agent-identities.ts";
 import { UplinkTestGuard } from "./support/uplink-test-guard.mts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import type { CodexCatalogRun } from "../src/launch-models.ts";
@@ -2803,4 +2805,247 @@ void test("the connector's gateway parts read this machine's own record for whet
   assert.equal(await moving(), false);
   await recordOpenMove({ role: "gateways", machine: "other", previousMachine: "this", by: "test", how: "terminal" }, environment);
   assert.equal(await moving(), true);
+});
+
+function hiddenSkillsDaemonReply(
+  request: DaemonRequest,
+  codexStartArgs: string[][],
+  claudeSession: string,
+  pane: { pane_id: string; terminal_id: string },
+  codexFixture: { executable: string; cwd: string },
+): Readonly<Record<string, unknown>> | undefined {
+  if (request.method === "agent.start") {
+    codexStartArgs.push((request.params.args as string[]) ?? []);
+    return { id: request.id, result: { type: "agent_started", agent: pane } };
+  }
+  if (request.method === "pane.process_info") {
+    return { id: request.id, result: { type: "pane_process_info",
+      process_info: { shell_pid: 4242, foreground_process_group_id: 4242,
+        foreground_processes: [{ pid: 4242, name: process.platform === "win32" ? "powershell.exe" : "zsh" }] } } };
+  }
+  if (request.method === "pane.send_input") {
+    const text = String(request.params.text);
+    const ready = /'([^']+[\\/]ready)'/u.exec(text)?.[1];
+    if (ready !== undefined) writeFileSync(ready, "");
+    const probeOutput = /(?:>\s*|WriteAllText\()'([^']+)'/u.exec(text)?.[1];
+    if (probeOutput !== undefined) {
+      writeFileSync(probeOutput, ["file", codexFixture.executable, codexFixture.cwd, codexFixture.cwd, "",
+        codexFixture.cwd, "", "0", `codex-cli ${MANAGED_CODEX_VERSION}`, ""].join("\0"));
+    }
+    return { id: request.id, result: { type: "ok" } };
+  }
+  if (request.method === "pane.get") {
+    const isResume = request.params.pane_id === "w-routing:p1";
+    const isClaudeStart = request.params.pane_id === "pane-b";
+    return { id: request.id, result: { type: "pane_info",
+      pane: isResume ? { pane_id: "w-routing:p1", terminal_id: "terminal-routing", agent_session: { value: claudeSession } }
+        : isClaudeStart ? { pane_id: "pane-b", terminal_id: "term-b" }
+        : { ...pane, agent_session: { value: claudeSession } } } };
+  }
+  if (request.method === "pane.report_agent_session") return { id: request.id, result: { type: "ok" } };
+  return daemonResponse(request, []);
+}
+
+function createHiddenSkillsDaemon(
+  codexStartArgs: string[][],
+  claudeSession: string,
+  pane: { pane_id: string; terminal_id: string },
+  codexFixture: { executable: string; cwd: string },
+) {
+  const sockets = new Set<Socket>();
+  const daemon = createUnixServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    socket.on("error", () => undefined);
+    socket.setEncoding("utf8");
+    let buffer = "";
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (line.length === 0) continue;
+        const reply = hiddenSkillsDaemonReply(JSON.parse(line) as DaemonRequest, codexStartArgs, claudeSession, pane, codexFixture);
+        if (reply !== undefined) socket.write(`${JSON.stringify(reply)}\n`);
+      }
+    });
+  });
+  return { daemon, sockets };
+}
+
+void test("buildConnector forwards laneHiddenSkills on agent.start and skillOverrides on pinned Claude resume", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async (context) => {
+  const fixtureRoot = await mkdtemp(join(tmpdir(), "cairn-bin-hidden-skills-"));
+  const address = socketFixtureAddress(process.platform);
+  const credentialPath = join(fixtureRoot, "machine.json");
+  const stateRoot = join(fixtureRoot, "state");
+  const nodeId = "bin-hidden-node";
+  const codexStartArgs: string[][] = [];
+  const resumeTargets: unknown[] = [];
+  const claudeSession = "44444444-4444-4444-8444-444444444444";
+  const pane = { pane_id: "pane-a", terminal_id: "term-a" };
+  const extension = process.platform === "win32" ? ".exe" : "";
+  const claude = join(fixtureRoot, `claude${extension}`);
+  const codex = join(fixtureRoot, `codex${extension}`);
+  const { daemon, sockets: daemonSockets } = createHiddenSkillsDaemon(codexStartArgs, claudeSession, pane, { executable: codex, cwd: fixtureRoot });
+  const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  const codexReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  const claudeStartReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  const workspaceReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  const claudeReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  let control: WebSocket | undefined;
+  const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
+  const listening = listenWebSocketServer(server);
+  server.on("connection", (socket) => socket.on("message", (data) => {
+    const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
+    control = socket;
+    if (frame.type === "connector.hello") {
+      socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0 }));
+      hello.resolve(frame);
+    }
+    if (frame.type === "connector.action.reply") {
+      if (frame.requestId === "codex-start") codexReply.resolve(frame);
+      if (frame.requestId === "claude-start") claudeStartReply.resolve(frame);
+      if (frame.requestId === "ws-create") workspaceReply.resolve(frame);
+      if (frame.requestId === "claude-resume") claudeReply.resolve(frame);
+    }
+  }));
+  await pinWindowsLaneNode(context, fixtureRoot);
+  await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "test-test-test-test" }));
+  await listenUnixServer(daemon, address.socketPath);
+  const port = await listening;
+  const mcpServer = join(fixtureRoot, "mcp-server.mjs");
+  await writeFile(mcpServer, "");
+  const input = connectorConfigInput(port, credentialPath, 22, undefined, stateRoot);
+  const rosterPath = join(fixtureRoot, "dispatch-roster.json");
+  const config = configSchema.parse({
+    ...input,
+    fleet: { dispatchRosterPath: rosterPath },
+    corpus: { canonicalNodeId: "another-node" },
+    daemon: { ...input.daemon, nodeId, stateFeedUrl: address.socketUrl },
+    connector: {
+      ...input.connector,
+      corpusMcpHost: { nodePath: process.execPath, serverPath: mcpServer },
+      transcript: { claudeHome: join(fixtureRoot, "claude-home"), codexHome: join(fixtureRoot, "codex-home") },
+      laneHiddenSkills: { skills: ["alpha-skill"], keepInRepositories: [] },
+    },
+  });
+  await copyFile(process.execPath, claude);
+  await copyFile(process.execPath, codex);
+  const configFile = join(fixtureRoot, "config", "cairn", "config.json");
+  await mkdir(dirname(configFile), { recursive: true });
+  await writeFile(configFile, JSON.stringify({
+    ...input,
+    fleet: { dispatchRosterPath: rosterPath },
+    corpus: { canonicalNodeId: "another-node" },
+    daemon: { ...input.daemon, nodeId, stateFeedUrl: address.socketUrl },
+    connector: { ...input.connector, githubForAgentsWithoutRepository: "machine" },
+  }));
+  const environment = {
+    HOME: fixtureRoot,
+    XDG_CONFIG_HOME: join(fixtureRoot, "config"),
+    XDG_STATE_HOME: join(fixtureRoot, "state-home"),
+    PATH: fixtureRoot,
+  };
+  const uplink = new UplinkTestGuard(context.signal);
+  const connector = await buildConnector(config, () => undefined,
+    () => Promise.resolve({ kind: "failed", reason: "no codex" }), undefined, undefined, environment, undefined, undefined, {
+      onDiagnostic: uplink.onDiagnostic,
+      keepaliveTimer: new ManualTimer(),
+      verifyClaudeResume: () => Promise.resolve({ hostId: "host", epoch: claudeSession, revision: "a".repeat(64) }),
+      prepareClaudeResume: (_config, _credential, target) => {
+        resumeTargets.push(target.skillOverrides);
+        return Promise.resolve({
+          profile: "pinned" as const,
+          start: () => Promise.resolve(0),
+        });
+      },
+      agentCli: {
+        platform: process.platform,
+        resolveCli: fixtureAgentResolution,
+        run: (program, runArgs) => {
+          const name = basename(program);
+          if (name.startsWith("codex") && runArgs.includes("mcp")) {
+            return Promise.resolve({ kind: "exited", code: 0, stdout: "[]" });
+          }
+          if (name.startsWith("claude") && runArgs[0] === "auth") {
+            return Promise.resolve({ kind: "exited", code: 0, stdout: JSON.stringify({ loggedIn: true }) });
+          }
+          if (name.startsWith("claude") || name.startsWith("codex")) {
+            return Promise.resolve({ kind: "exited", code: 0,
+              stdout: name.startsWith("claude") ? "2.1.358" : runArgs[0] === "--version" ? `codex-cli ${MANAGED_CODEX_VERSION}` : "Logged in using ChatGPT" });
+          }
+          return Promise.resolve({ kind: "spawn-error", code: "ENOENT", message: "missing" });
+        },
+      },
+    });
+  context.after(async () => {
+    await connector.stop();
+    closeOperationStore(connector);
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const socket of daemonSockets) socket.destroy();
+    await new Promise<void>((resolve) => daemon.close(() => resolve()));
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  connector.start();
+  await uplink.waitFor(hello.promise);
+  control!.send(serializeFrame({ type: "connector.fence", nodeId, fence: 1 }));
+  await uplink.until(() => connector.executionFence.highestAcknowledgedFence === 1);
+
+  control!.send(serializeFrame({
+    type: "connector.action.request", requestId: "codex-start", nodeId, fence: 1, daemonGeneration: 1,
+    budgetMs: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+    action: "agent.start",
+    payload: {
+      paneId: "pane-a", name: "lane-1", kind: "codex", args: [], workingDirectory: fixtureRoot,
+      agentRole: null, parentAgentId: "11111111-1111-4111-8111-111111111111",
+    },
+  }));
+  const codexOutcome = await uplink.waitFor(codexReply.promise);
+  assert.equal(codexOutcome.outcome, "ok", JSON.stringify(codexOutcome));
+  assert.ok(codexStartArgs[0]?.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(codexStartArgs));
+
+  control!.send(serializeFrame({
+    type: "connector.action.request", requestId: "claude-start", nodeId, fence: 1, daemonGeneration: 1,
+    budgetMs: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+    action: "agent.start",
+    payload: {
+      paneId: "pane-b", name: "lane-2", kind: "claude", args: [], workingDirectory: fixtureRoot,
+      agentRole: null, parentAgentId: "11111111-1111-4111-8111-111111111111",
+    },
+  }));
+  const claudeStartOutcome = await uplink.waitFor(claudeStartReply.promise);
+  assert.equal(claudeStartOutcome.outcome, "ok", JSON.stringify(claudeStartOutcome));
+  const settingsFlagIndex = codexStartArgs[1]?.indexOf("--settings") ?? -1;
+  assert.ok(settingsFlagIndex >= 0, JSON.stringify(codexStartArgs[1]));
+  const writtenSettings = JSON.parse(await readFile(codexStartArgs[1]![settingsFlagIndex + 1]!, "utf8")) as Readonly<Record<string, unknown>>;
+  assert.deepEqual(writtenSettings.skillOverrides, { "alpha-skill": "off" });
+
+  const identitiesPath = resolveAgentIdentitiesPath(rosterPath);
+  assert.equal((await recordAgentIdentity(identitiesPath, {
+    cairnAgentId: "99999999-9999-4999-8999-999999999999", herdrSession: "default", agentKind: "claude",
+    tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: claudeSession },
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+    hiddenSkills: ["alpha-skill"],
+  }, [])).kind, "recorded");
+  control!.send(serializeFrame({
+    type: "connector.action.request", requestId: "ws-create", nodeId, fence: 1, daemonGeneration: 1, budgetMs: 5_000,
+    action: "workspace.create",
+    payload: { workingDirectory: fixtureRoot, label: "lane", profile: null, claudeResume: { sessionId: claudeSession, permissionMode: "default" } },
+  }));
+  const wsOutcome = await uplink.waitFor(workspaceReply.promise);
+  assert.equal(wsOutcome.outcome, "ok", JSON.stringify(wsOutcome));
+  control!.send(serializeFrame({
+    type: "connector.action.request", requestId: "claude-resume", nodeId, fence: 1, daemonGeneration: 1, budgetMs: 5_000,
+    action: "agent.start",
+    payload: {
+      paneId: "w-routing:p1", name: "lane-1", kind: "claude", args: [], workingDirectory: fixtureRoot,
+      resumeSessionId: claudeSession, agentRole: null, cairnAgentId: "99999999-9999-4999-8999-999999999999",
+    },
+  }));
+  const claudeOutcome = await uplink.waitFor(claudeReply.promise);
+  assert.equal(claudeOutcome.outcome, "ok", JSON.stringify(claudeOutcome));
+  assert.deepEqual(resumeTargets, [{ "alpha-skill": "off" }]);
 });

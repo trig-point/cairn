@@ -127,6 +127,14 @@ void test("a build gets no proof while any run is missing, unfinished, not passe
   }
 });
 
+void test("a dispatched CI run on main proves a build, and one on another branch does not", async () => {
+  for (const [head_branch, proven] of [["main", commit(2)], ["agent/example", undefined]] as const) {
+    const ci = { id: 1002, run_attempt: 1, path: ".github/workflows/ci.yml", event: "workflow_dispatch", head_branch, head_sha: commit(2), status: "completed", conclusion: "success" };
+    const job = setUp([privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)], { ci: [ci] });
+    assert.equal(await job.prove(), proven, head_branch);
+  }
+});
+
 void test("a build whose bootstrap was uploaded again counts only runs that started after that", async () => {
   for (const [installDay, startDay, proven] of [[3, 3, undefined], [5, 3, undefined], [3, 5, undefined], [5, 5, commit(2)]] as const) {
     const job = setUp([privateRun(install, 71, 2, installDay), privateRun(start, 81, 2, startDay)]);
