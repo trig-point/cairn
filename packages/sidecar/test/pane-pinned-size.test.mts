@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { PINNED_PANE_SIZE, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
@@ -173,4 +174,23 @@ void test("only the named director reads or changes the setting, and only of an 
   assert.equal(await send("pane-maple", "keep", "one"), "setting");
   assert.deepEqual(forgotten, [PANE]);
   assert.equal(await send("pane-maple", "release", "one"), "off");
+});
+
+void test("a settings file that is broken or locked stops nothing and is reported as unavailable", async (context) => {
+  const { store, state, directory, advance } = await world(context);
+  const locked = store();
+  locked.set(NODE, "cairn-one", true);
+  const other = new DatabaseSync(join(directory, "pinned.sqlite"));
+  other.exec("BEGIN EXCLUSIVE");
+  advance(2 * 60 * 60_000);
+  state(locked, PHONE);
+  assert.deepEqual(locked.sizeFor(NODE, PANE, PHONE), PINNED);
+  other.close();
+
+  await writeFile(join(directory, "pinned.sqlite"), "not a database ".repeat(100));
+  const broken = store();
+  assert.equal(broken.available, false);
+  state(broken, PHONE);
+  assert.equal(broken.sizeFor(NODE, PANE, PHONE), PHONE);
+  assert.throws(() => broken.set(NODE, "cairn-one", true));
 });

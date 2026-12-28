@@ -52,7 +52,8 @@ const matches = ({ rows, columns }: Listed): boolean => rows === PINNED_PANE_SIZ
  */
 export class PinnedSizes {
   readonly #options: PinnedSizesOptions;
-  readonly #database: DatabaseSync;
+  /** Missing when the file could not be opened: the host runs, and every view sizes its pane. */
+  readonly #database: DatabaseSync | undefined;
   /** The stored settings, with when each agent was last listed. */
   readonly #pinned = new Map<string, number>();
   readonly #listed = new Map<string, Listed>();
@@ -60,12 +61,29 @@ export class PinnedSizes {
 
   public constructor(options: PinnedSizesOptions) {
     this.#options = options;
-    mkdirSync(dirname(options.path), { recursive: true, mode: 0o700 });
-    this.#database = new DatabaseSync(options.path);
-    this.#database.exec("CREATE TABLE IF NOT EXISTS pinned_sizes (node_id TEXT NOT NULL, cairn_agent_id TEXT NOT NULL, seen_ms INTEGER NOT NULL, PRIMARY KEY (node_id, cairn_agent_id)) STRICT");
-    this.#database.prepare("DELETE FROM pinned_sizes WHERE seen_ms < ?").run(this.#now() - PINNED_SIZE_KEEP_MS);
-    for (const row of this.#database.prepare("SELECT node_id, cairn_agent_id, seen_ms FROM pinned_sizes").all()) {
-      this.#pinned.set(agentKey(String(row.node_id), String(row.cairn_agent_id)), Number(row.seen_ms));
+    this.#database = this.#open();
+  }
+
+  public get available(): boolean {
+    return this.#database !== undefined;
+  }
+
+  #open(): DatabaseSync | undefined {
+    let database: DatabaseSync | undefined;
+    try {
+      mkdirSync(dirname(this.#options.path), { recursive: true, mode: 0o700 });
+      database = new DatabaseSync(this.#options.path);
+      database.exec("CREATE TABLE IF NOT EXISTS pinned_sizes (node_id TEXT NOT NULL, cairn_agent_id TEXT NOT NULL, seen_ms INTEGER NOT NULL, PRIMARY KEY (node_id, cairn_agent_id)) STRICT");
+      database.prepare("DELETE FROM pinned_sizes WHERE seen_ms < ?").run(this.#now() - PINNED_SIZE_KEEP_MS);
+      for (const row of database.prepare("SELECT node_id, cairn_agent_id, seen_ms FROM pinned_sizes").all()) {
+        this.#pinned.set(agentKey(String(row.node_id), String(row.cairn_agent_id)), Number(row.seen_ms));
+      }
+      return database;
+    } catch (error: unknown) {
+      this.#options.onDiagnostic(`pinned sizes are unavailable: ${String(error)}`);
+      this.#pinned.clear();
+      database?.close();
+      return undefined;
     }
   }
 
@@ -87,6 +105,7 @@ export class PinnedSizes {
 
   public set(nodeId: string, cairnAgentId: string, on: boolean): void {
     const key = agentKey(nodeId, cairnAgentId);
+    if (this.#database === undefined) throw new Error("pinned sizes are unavailable");
     this.#stop(key);
     if (!on) {
       this.#database.prepare("DELETE FROM pinned_sizes WHERE node_id = ? AND cairn_agent_id = ?").run(nodeId, cairnAgentId);
@@ -117,13 +136,20 @@ export class PinnedSizes {
     const key = agentKey(nodeId, listed.cairnAgentId);
     const seen = this.#pinned.get(key);
     if (seen === undefined) return;
-    if (this.#now() - seen >= SEEN_LAG_MS) this.#store(nodeId, listed.cairnAgentId, this.#now());
+    if (this.#now() - seen >= SEEN_LAG_MS) {
+      try {
+        this.#store(nodeId, listed.cairnAgentId, this.#now());
+      } catch (error: unknown) {
+        // A later reading writes it again.
+        this.#options.onDiagnostic(`pinned size last-seen time not saved: ${String(error)}`);
+      }
+    }
     this.#keep(listed);
   }
 
   public close(): void {
     for (const key of [...this.#keeping.keys()]) this.#stop(key);
-    this.#database.close();
+    this.#database?.close();
   }
 
   #now(): number {
@@ -131,7 +157,7 @@ export class PinnedSizes {
   }
 
   #store(nodeId: string, cairnAgentId: string, seenMs: number): void {
-    this.#database.prepare("INSERT OR REPLACE INTO pinned_sizes VALUES (?, ?, ?)").run(nodeId, cairnAgentId, seenMs);
+    this.#database?.prepare("INSERT OR REPLACE INTO pinned_sizes VALUES (?, ?, ?)").run(nodeId, cairnAgentId, seenMs);
     this.#pinned.set(agentKey(nodeId, cairnAgentId), seenMs);
   }
 
@@ -198,6 +224,8 @@ export function directorPaneSizeDisposition(options: DirectorOptions): RouterDis
     try {
       const director = checkNamedDirector(context, paneId, options);
       if ("refused" in director) return refuse(DIRECTOR_REFUSALS[director.refused]);
+      // "off" would be a guess about a file nobody could read.
+      if (!options.pinned.available) return refuse("this setting is unavailable on the host");
       const { nodeId, occurrenceId, action } = operation;
       const target = options.feed.getRoster({ completedOnly: true })
         .find((entry) => entry.nodeId === nodeId && entry.message.occurrenceId === occurrenceId)?.message;
