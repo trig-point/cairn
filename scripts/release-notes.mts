@@ -77,6 +77,34 @@ function readPulls(pulls: readonly ListedPull[], repository: string, command: (a
   return { answers, failure };
 }
 
+type Entries = Record<Kind | "other" | "internal", string[]>;
+
+/** Puts one pull request under its headings. Returns why its own line or files could not be used. */
+function sortPull({ number, title }: ListedPull, answer: Answer | undefined, webRoot: string, entries: Entries): string | undefined {
+  const link = `[#${number}](${webRoot}/pull/${number})`;
+  const titled = `- ${plainText(title)} (${link})`;
+  if (answer === undefined) {
+    entries.other.push(titled);
+    return "no answer";
+  }
+  const { notes, none, wrong } = readNoteLines(answer.body ?? "");
+  const paths = answer.files.nodes.map(file => file.path);
+  const allRead = answer.changedFiles <= paths.length;
+  const internal = allRead && paths.length > 0 && paths.every(path => INTERNAL_PATHS.some(pattern => pattern.test(path)));
+  for (const note of notes) entries[note.kind].push(`- ${plainText(note.text)} (${link})`);
+  if (wrong) {
+    entries.other.push(titled);
+    return "wrong Release note line";
+  }
+  if (notes.length > 0) return undefined;
+  if (internal || none) {
+    entries.internal.push(titled);
+    return undefined;
+  }
+  entries.other.push(titled);
+  return allRead ? undefined : `more than ${paths.length} files`;
+}
+
 /** Returns undefined when no pull request could be read, so the caller keeps GitHub's own list. */
 export function userNotes(pulls: readonly ListedPull[], { repository, webRoot, compare, command, report }: {
   repository: string; webRoot: string; compare: { label: string; url: string };
@@ -88,32 +116,11 @@ export function userNotes(pulls: readonly ListedPull[], { repository, webRoot, c
     report("Release notes: no pull request could be read, so the notes list GitHub's titles." + why);
     return undefined;
   }
-  const entries: Record<Kind | "other" | "internal", string[]> = { action: [], new: [], changed: [], fixed: [], other: [], internal: [] };
+  const entries: Entries = { action: [], new: [], changed: [], fixed: [], other: [], internal: [] };
   const problems: string[] = [];
-  for (const { number, title } of pulls) {
-    const link = `[#${number}](${webRoot}/pull/${number})`;
-    const titled = `- ${plainText(title)} (${link})`;
-    const answer = answers.get(number);
-    if (answer === undefined) {
-      entries.other.push(titled);
-      problems.push(`#${number} (no answer)`);
-      continue;
-    }
-    const { notes, none, wrong } = readNoteLines(answer.body ?? "");
-    const paths = answer.files.nodes.map(file => file.path);
-    const allRead = answer.changedFiles <= paths.length;
-    const internal = allRead && paths.length > 0 && paths.every(path => INTERNAL_PATHS.some(pattern => pattern.test(path)));
-    for (const note of notes) entries[note.kind].push(`- ${plainText(note.text)} (${link})`);
-    if (wrong) {
-      entries.other.push(titled);
-      problems.push(`#${number} (wrong Release note line)`);
-    } else if (notes.length === 0) {
-      if (internal || none) entries.internal.push(titled);
-      else {
-        entries.other.push(titled);
-        if (!allRead) problems.push(`#${number} (more than ${paths.length} files)`);
-      }
-    }
+  for (const pull of pulls) {
+    const problem = sortPull(pull, answers.get(pull.number), webRoot, entries);
+    if (problem !== undefined) problems.push(`#${pull.number} (${problem})`);
   }
   if (problems.length > 0) report(`Release notes: listed under Other changes in the product: ${problems.join(", ")}.${why}`);
   const sections = [...SECTIONS, ["other", "Other changes in the product"] as const].flatMap(([key, heading]) =>
