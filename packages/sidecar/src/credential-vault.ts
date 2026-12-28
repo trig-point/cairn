@@ -7,7 +7,7 @@ import {
   createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity,
   protectInstallLock, tryTakeRunLock, windowsUserData, type NativeFileReading, type RunLock,
 } from "@cairn/host-service";
-import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, linearVaultRowsSchema } from "@cairn/contract";
+import { linearVaultRowsSchema, type VAULT_DIRECTORIES } from "@cairn/contract";
 import { githubAccessVaultSchema } from "@cairn/contract/config";
 import { nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 
@@ -22,7 +22,7 @@ export type CredentialVault = Readonly<{
 }>;
 
 /** Where one vault lives and the word its fixed error strings start with. `keychainName` is the Keychain host before `.invalid`. */
-export type CredentialVaultSpec = Readonly<{ directory: string; fileName: string; keychainName: string; label: string }>;
+export type CredentialVaultSpec = Readonly<{ directory: (typeof VAULT_DIRECTORIES)[number]; fileName: string; keychainName: string; label: string }>;
 
 /** The platform calls a vault makes, replaceable so both platforms' paths run under test on any host. */
 export type CredentialVaultOperations = Readonly<{
@@ -35,29 +35,18 @@ export type CredentialVaultOperations = Readonly<{
   replaceFile(file: string, value: string): Promise<void>;
 }>;
 
-const GITHUB_ACCESS_VAULT: CredentialVaultSpec = {
-  directory: "github-access", fileName: "tokens.dpapi", keychainName: "cairn-github-access", label: "GitHub",
-};
-const LINEAR_CONNECTIONS_VAULT: CredentialVaultSpec = {
-  directory: "linear-connections", fileName: "connections.dpapi", keychainName: "cairn-linear-connections", label: "Linear",
-};
-/** A change that needs both Linear vaults takes the connections' write lock first, then this one's. */
-const LINEAR_WEBHOOKS_VAULT: CredentialVaultSpec = {
-  directory: "linear-webhooks", fileName: "webhooks.dpapi", keychainName: "cairn-linear-webhooks", label: "Linear webhook",
-};
-const GITHUB_APPS_VAULT: CredentialVaultSpec = {
-  directory: GITHUB_APPS_VAULT_DIRECTORY, fileName: "apps.dpapi", keychainName: "cairn-github-apps", label: "GitHub app",
-};
-/** Holds only a throwaway value, so trying the store never touches the saved keys. */
-const GITHUB_APPS_PROBE_VAULT: CredentialVaultSpec = {
-  directory: GITHUB_APPS_VAULT_DIRECTORY, fileName: "probe.dpapi", keychainName: "cairn-github-apps-probe", label: "GitHub app",
-};
-const GITHUB_WORKFLOW_APPS_VAULT: CredentialVaultSpec = {
-  directory: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, fileName: "apps.dpapi", keychainName: "cairn-github-workflow-push", label: "GitHub app",
-};
-const GITHUB_WORKFLOW_APPS_PROBE_VAULT: CredentialVaultSpec = {
-  directory: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, fileName: "probe.dpapi", keychainName: "cairn-github-workflow-push-probe", label: "GitHub app",
-};
+/** Every vault there is. Uninstall erases what this list names, so a vault is only ever opened from it. */
+const VAULTS = {
+  githubAccess: { directory: "github-access", fileName: "tokens.dpapi", keychainName: "cairn-github-access", label: "GitHub" },
+  linearConnections: { directory: "linear-connections", fileName: "connections.dpapi", keychainName: "cairn-linear-connections", label: "Linear" },
+  /** A change that needs both Linear vaults takes the connections' write lock first, then this one's. */
+  linearWebhooks: { directory: "linear-webhooks", fileName: "webhooks.dpapi", keychainName: "cairn-linear-webhooks", label: "Linear webhook" },
+  githubApps: { directory: "github-apps", fileName: "apps.dpapi", keychainName: "cairn-github-apps", label: "GitHub app" },
+  /** Holds only a throwaway value, so trying the store never touches the saved keys. */
+  githubAppsProbe: { directory: "github-apps", fileName: "probe.dpapi", keychainName: "cairn-github-apps-probe", label: "GitHub app" },
+  githubWorkflowApps: { directory: "github-workflow-push", fileName: "apps.dpapi", keychainName: "cairn-github-workflow-push", label: "GitHub app" },
+  githubWorkflowAppsProbe: { directory: "github-workflow-push", fileName: "probe.dpapi", keychainName: "cairn-github-workflow-push-probe", label: "GitHub app" },
+} satisfies Record<string, CredentialVaultSpec>;
 /** The most bytes the Keychain answer may hold; Windows reads cap the file at `WINDOWS_VAULT_MAX_BYTES`. */
 export const KEYCHAIN_MAX_BUFFER = 128 * 1024;
 export const WINDOWS_VAULT_MAX_BYTES = 262144;
@@ -227,31 +216,42 @@ function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, oper
   };
 }
 
-export const githubAccessVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_ACCESS_VAULT, operations);
-export const linearConnectionsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, LINEAR_CONNECTIONS_VAULT, operations);
-export const linearWebhooksVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, LINEAR_WEBHOOKS_VAULT, operations);
+export const githubAccessVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubAccess, operations);
+export const linearConnectionsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.linearConnections, operations);
+export const linearWebhooksVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.linearWebhooks, operations);
 
-export const githubAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_VAULT, operations);
-export const githubAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_PROBE_VAULT, operations);
-export const githubWorkflowAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_WORKFLOW_APPS_VAULT, operations);
-export const githubWorkflowAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_WORKFLOW_APPS_PROBE_VAULT, operations);
+export const githubAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubApps, operations);
+export const githubAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubAppsProbe, operations);
+export const githubWorkflowAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubWorkflowApps, operations);
+export const githubWorkflowAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubWorkflowAppsProbe, operations);
+/** A Keychain entry that may still be there, and the command that removes it by hand. `found`: the last look saw it. */
+export type KeptVaultEntry = Readonly<{ label: string; command: string; found: boolean; cause?: unknown }>;
+export type VaultErasure = Readonly<{ erased: number; kept: readonly KeptVaultEntry[] }>;
+
 /**
- * Erases the Keychain entries uninstall must not leave; the vaults' files go with their folder. No read comes first,
- * because over ssh macOS refuses to read an entry but lets it be erased.
+ * Erases every vault's Keychain entry for this state folder and returns those that may stay; the vaults' files go with their
+ * folder. No value is read, because over ssh macOS refuses to read an entry but lets it be erased.
  */
-export async function eraseUninstallVaults(stateDirectory: string, operations: CredentialVaultOperations = nativeOperations): Promise<void> {
-  const failures: unknown[] = [];
-  for (const spec of [GITHUB_APPS_VAULT, GITHUB_APPS_PROBE_VAULT, GITHUB_WORKFLOW_APPS_VAULT, GITHUB_WORKFLOW_APPS_PROBE_VAULT]) {
+export async function eraseUninstallVaults(stateDirectory: string, operations: CredentialVaultOperations = nativeOperations): Promise<VaultErasure> {
+  const kept: KeptVaultEntry[] = [];
+  let erased = 0;
+  for (const spec of Object.values(VAULTS)) {
     const { account, host, request } = keychainEntry(stateDirectory, spec);
+    const entry = { label: spec.label, command: `security delete-internet-password -s ${host} -a ${account}` };
+    let found = false;
     try {
+      found = await operations.keychainEntryExists(host, account);
+      if (!found) continue;
       await operations.keychain(request, "erase");
-      // Git's helper can stay silent about a locked Keychain; this lookup reads no secret and answers then too.
-      if (await operations.keychainEntryExists(host, account)) failures.push(spec.keychainName);
+      // Git's helper can stay silent about a locked Keychain, so only the entry's absence counts.
+      found = false;
+      if (await operations.keychainEntryExists(host, account)) kept.push({ ...entry, found: true });
+      else erased += 1;
     } catch (error) {
-      failures.push(error);
+      kept.push({ ...entry, found, cause: error });
     }
   }
-  if (failures.length > 0) throw new CredentialVaultError("unavailable", `${GITHUB_APPS_VAULT.label} Keychain store unavailable`);
+  return { erased, kept };
 }
 
 /** The part of a zod schema the reader uses. */
