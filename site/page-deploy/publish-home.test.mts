@@ -8,16 +8,7 @@ import { publishHome } from "./publish-home.mts";
 const page = readFileSync(new URL("home/index.html", new URL("../", import.meta.url)), "utf8");
 const repository = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`;
 
-void test("the front page links only into its repository and itself, loads nothing from outside, and is titled and described", () => {
-  const elements: DefaultTreeAdapterTypes.Element[] = [];
-  function visit(node: DefaultTreeAdapterTypes.Node): void {
-    if ("tagName" in node) elements.push(node);
-    if ("childNodes" in node) node.childNodes.forEach(visit);
-  }
-  visit(parse(page));
-  const attribute = (element: DefaultTreeAdapterTypes.Element, name: string) => element.attrs.find(entry => entry.name === name)?.value;
-  const ids = new Set(elements.map(element => attribute(element, "id")).filter(id => id !== undefined));
-  const assertHere = (target: string) => assert.ok(target.startsWith("#") && ids.has(target.slice(1)), `no such place in the page: ${target}`);
+function assertLinksStay(elements: readonly DefaultTreeAdapterTypes.Element[], assertHere: (target: string) => void): void {
   for (const element of elements) {
     for (const { name, value } of element.attrs) {
       if (!["href", "src", "srcset", "action", "poster", "data"].includes(name)) continue;
@@ -29,6 +20,19 @@ void test("the front page links only into its repository and itself, loads nothi
       }
     }
   }
+}
+
+void test("the front page links only into its repository and itself, loads nothing from outside, and is titled and described", () => {
+  const elements: DefaultTreeAdapterTypes.Element[] = [];
+  function visit(node: DefaultTreeAdapterTypes.Node): void {
+    if ("tagName" in node) elements.push(node);
+    if ("childNodes" in node) node.childNodes.forEach(visit);
+  }
+  visit(parse(page));
+  const attribute = (element: DefaultTreeAdapterTypes.Element, name: string) => element.attrs.find(entry => entry.name === name)?.value;
+  const ids = new Set(elements.map(element => attribute(element, "id")).filter(id => id !== undefined));
+  const assertHere = (target: string) => assert.ok(target.startsWith("#") && ids.has(target.slice(1)), `no such place in the page: ${target}`);
+  assertLinksStay(elements, assertHere);
   for (const [, target] of page.matchAll(/url\(\s*["']?([^"')]+)/gu)) if (!target!.startsWith("data:")) assertHere(target!);
   // Addresses written outside markup, such as in a script. An SVG namespace names a format and is never fetched.
   const written = page.replaceAll(`xmlns='${html.NS.SVG}'`, "").match(/(?:[a-z]+:)?\/\/\w[^\s"'`<>)]*/giu) ?? [];
