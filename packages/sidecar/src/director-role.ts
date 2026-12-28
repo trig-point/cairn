@@ -130,10 +130,7 @@ export function operatorStartRole({ feed, identities, published, onError }: Star
     return listed === undefined ? undefined : stableAgentRef({ ...toGroupable(listed), cairnAgentIdStatus: undefined });
   };
   const saved = (ref: AgentRoleRef) => identities.roleForRef(ref, { explicitOnly: true }) !== undefined;
-  const notSaved = (cause: unknown) => {
-    failed = true;
-    onError(new Error("The role chosen for a new agent was not saved", { cause }));
-  };
+  const notSaved = "The role chosen for a new agent was not saved";
   const write = (ref: AgentRoleRef) => {
     if (saved(ref)) return;
     identities.setRole(ref, "orchestrator");
@@ -152,7 +149,10 @@ export function operatorStartRole({ feed, identities, published, onError }: Star
   return {
     minted: (nodeId: string, cairnAgentId: string): void => {
       try { write({ kind: "cairn", node: nodeId, value: cairnAgentId }); }
-      catch (error: unknown) { notSaved(error); }
+      catch (error: unknown) {
+        failed = true;
+        onError(new Error(notSaved, { cause: error }));
+      }
     },
     started: (spawned: AgentSpawnedMessage): void => {
       try {
@@ -160,7 +160,8 @@ export function operatorStartRole({ feed, identities, published, onError }: Star
         if (ref !== undefined) write(ref);
         else onError(new Error(`The new orchestrator on ${spawned.nodeId} has no recorded Cairn ID and no conversation, so its role is not set`));
       } catch (error: unknown) {
-        notSaved(error);
+        failed = true;
+        onError(new Error(notSaved, { cause: error }));
       }
     },
     answered: (reply: ServerMessage): ServerMessage => {
