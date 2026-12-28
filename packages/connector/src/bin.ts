@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { reportCorpusTools } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind } from "@cairn/contract";
@@ -33,7 +34,8 @@ import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
 import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 import { startSettingsResetServer } from "./settings-reset.ts";
-import { ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
+import {
+  ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 import { configuredReviewRoundWriter } from "./review-round-writer.ts";
@@ -93,6 +95,7 @@ import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } fro
 import { createWindowsHarnessObserver, type WindowsHarnessPort } from "./windows-pane-harness.ts";
 import { resolveCodexHome, type CodexAppServer } from "./transcript/codex/app-server.ts";
 import { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
+import { museTranscriptReaderFromConfig } from "./transcript/muse/mapping.ts";
 import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { transcriptMask } from "./transcript/mask.ts";
 import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts";
@@ -489,6 +492,7 @@ export async function buildConnector(
   const geminiStarts: { at?: (sessionId: string) => number | undefined } = {};
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask,
     (sessionId) => geminiStarts.at?.(sessionId));
+  const museReader = museTranscriptReaderFromConfig(connectorConfig.transcript, onDiagnostic, openMask);
   const sessionSettings = createSessionSettingsReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
@@ -644,11 +648,13 @@ export async function buildConnector(
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
+  const corpusTools = await reportCorpusTools(process.env, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic);
   const laneCopies = await createLaneCopies({
     stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
     environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
   });
   const connector: FleetConnector = new FleetConnector({
+    corpusTools,
     laneCopies,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
     githubLaneCommands,
@@ -903,6 +909,7 @@ export async function buildConnector(
         }),
         claude: claudeReader,
         gemini: geminiReader,
+        muse: museReader,
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,

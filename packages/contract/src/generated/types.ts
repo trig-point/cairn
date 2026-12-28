@@ -1635,7 +1635,7 @@ export type TranscriptReadMessage = {
   requestId: string;
   nodeId: string;
   sessionId: string;
-  vendor: "claude" | "codex" | "gemini";
+  vendor: "claude" | "codex" | "gemini" | "muse";
   cursor?: string | undefined;
   direction: "before" | "after";
   limit: number;
@@ -1646,7 +1646,7 @@ export type TranscriptItemReadMessage = {
   requestId: string;
   nodeId: string;
   sessionId: string;
-  vendor: "claude" | "codex" | "gemini";
+  vendor: "claude" | "codex" | "gemini" | "muse";
   itemId: string;
   offset: number;
 };
@@ -2524,6 +2524,12 @@ export type AgentFeedStatusMessage = {
       };
     };
   } | undefined;
+  build?: string | undefined;
+  corpusTools?: {
+    claude?: "registered" | "missing" | undefined;
+    codex?: "registered" | "missing" | undefined;
+    gemini?: "registered" | "missing" | undefined;
+  } | undefined;
   updateCommand?: string | undefined;
   updateBuild?: string | undefined;
   updateBlocked?: "mac-password" | "no-terminal" | "updating" | undefined;
@@ -2913,6 +2919,7 @@ export type TranscriptPageMessage = {
       totalBytes?: number | undefined;
     };
     abandoned: boolean;
+    noFullOutput?: boolean | undefined;
   } | {
     kind: "divider";
     itemId: string;

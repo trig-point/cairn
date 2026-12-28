@@ -106,16 +106,29 @@ export class TranscriptReadRefusal extends Error {
   }
 }
 
+/** Marks a reader's tool calls, so the page offers no full output it cannot read. */
+function withoutItemReads(reader: TranscriptReader): TranscriptReader {
+  return {
+    ...(reader.readQueue === undefined ? {} : { readQueue: reader.readQueue.bind(reader) }),
+    ...(reader.tookBack === undefined ? {} : { tookBack: reader.tookBack.bind(reader) }),
+    read: async (request) => {
+      const page = await reader.read(request);
+      return { ...page, entries: page.entries.map((entry) => entry.item.kind === "tool"
+        ? { ...entry, item: { ...entry.item, noFullOutput: true as const } } : entry) };
+    },
+  };
+}
+
 /** The vendor readers this connector serves transcript.read with. */
 export class TranscriptReaderRegistry {
   private readonly readers: ReadonlyMap<TranscriptVendor, TranscriptReader>;
 
   public constructor(readers: Readonly<Partial<Record<TranscriptVendor, TranscriptReader>>> = {}) {
     const registered = new Map<TranscriptVendor, TranscriptReader>();
-    for (const vendor of ["claude", "codex", "gemini"] as const) {
+    for (const vendor of ["claude", "codex", "gemini", "muse"] as const) {
       const reader = readers[vendor];
       if (reader !== undefined) {
-        registered.set(vendor, reader);
+        registered.set(vendor, reader.readItem === undefined ? withoutItemReads(reader) : reader);
       }
     }
     this.readers = registered;
