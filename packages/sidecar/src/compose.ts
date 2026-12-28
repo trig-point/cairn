@@ -1794,7 +1794,8 @@ async function composeStartedSidecar(
   const directorRoleOptions = { feed: consumer, identities: senderIdentity,
     asks: { readDirectorDesignation: () => readDesignatedDirector() }, published: agentRoles.published, onError: (error: Error) => diagnostics(error) };
   const trackedTeams: { lacks?: (teamKey: string) => Promise<boolean> } = {};
-  const spawnRelay = new SpawnRelay({ lacksTeam: teamKey => trackedTeams.lacks?.(teamKey) ?? Promise.resolve(false), director: directorStarts(directorRoleOptions), spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+  const lacksTeam = (teamKey: string): Promise<boolean> => trackedTeams.lacks?.(teamKey) ?? Promise.resolve(false);
+  const spawnRelay = new SpawnRelay({ lacksTeam, director: directorStarts(directorRoleOptions), spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
     parentAllowed: (nodeId, paneId, use = "a named parent") => terminals.current?.paneOpenToOthers(nodeId, paneId, use) === true,
     senders: senderIdentity,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
@@ -1830,6 +1831,7 @@ async function composeStartedSidecar(
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
     callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+    geminiDeadlineMs: config.spawn.readinessTimeoutMilliseconds,
   });
   const transcripts = composedTranscriptReader({ config, consumer, uplink, machineAuthority, senderIdentity,
     // Before the record's check is composed, a departure's pane is unknown, so it stays the operator's.
@@ -1914,6 +1916,7 @@ async function composeStartedSidecar(
     ...corpusHandlers,
     spawnHandler,
     readSpawnProfile,
+    lacksTeam,
     killHandler,
     startRelease: reservations,
     listStuckStarts: reservations?.listStuckStarts.bind(reservations),
@@ -2034,7 +2037,7 @@ async function composeStartedSidecar(
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
-  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
@@ -2339,6 +2342,8 @@ async function composeStartedSidecar(
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
+    // A map read under way needs the names in Tracked work's store.
+    await repositoryMaps?.stop();
     await trackedWork.stop();
     await uplink?.close();
     router.close();
@@ -2439,6 +2444,8 @@ async function composeStartedSidecar(
         await provenBuilds?.stop();
         stopActionsPoll();
         await sidecar.close().finally(async () => {
+          // A map read under way needs the names in Tracked work's store.
+          await repositoryMaps?.stop();
           await trackedWork.stop();
           gatewayKeys?.stop();
           removeGatewayKeyReadiness();
@@ -2827,6 +2834,7 @@ function composeLaneReservations(options: Readonly<{
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
   const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: mapSourceFor(options.github), diagnostics: options.diagnostics,
+    repositoryNames: () => options.github?.names(),
     accessReady: async owner => (await options.github?.accessDecision(owner))?.kind === "allowed" });
   return {
     reservations,

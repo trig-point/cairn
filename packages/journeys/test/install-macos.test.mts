@@ -195,7 +195,8 @@ void test("Windows results label only the current attempt's observed edition", a
     assert.equal(await readFile(summary, "utf8"), `${edition === "edition unavailable" ? "Windows (edition unavailable)" : edition}: not tested (machine-ready)\n`);
   }
 });
-import { attachBootstrapFailure, recordInstallStages, bootstrapEnvironment, installBootstrapArguments, clearStaleReplicaState, replicaRunDirectory, checkReplicaSocketPaths, redactStageError, clearReplicaState, journeyFailure, keepMachineCheck, reportBrowserCases, runBrowserCases, verifyExcludedSignIns, parseReplicaInputs, privateBootstrap, restoreBalancerSignIns, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence } from "../support/install-macos.mts";
+import { redactStageError } from "../support/install-download.mts";
+import { attachBootstrapFailure, recordInstallStages, bootstrapEnvironment, installBootstrapArguments, clearStaleReplicaState, replicaRunDirectory, checkReplicaSocketPaths, clearReplicaState, journeyFailure, keepMachineCheck, reportBrowserCases, runBrowserCases, verifyExcludedSignIns, parseReplicaInputs, privateBootstrap, restoreBalancerSignIns, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence } from "../support/install-macos.mts";
 import { installErrorSummary } from "../support/install-macos-error-line.mts";
 
 for (const scenario of [

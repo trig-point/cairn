@@ -11,6 +11,8 @@
  */
 import {CORPUS_READER_MCP_CLIENT_NAME, corpusDocumentHref} from "@cairn/contract";
 import {agentInstructions} from "@cairn/contract/guides";
+import type {Transport} from "@modelcontextprotocol/sdk/shared/transport.js";
+import {withReaderMemory} from "./reader-memory.ts";
 import {canonicalBrowserOrigin, configuredPublicBrowserOrigin, loadConfig} from "@cairn/contract/config";
 import {CorpusHomePolicyError, preflightCorpusHome} from "@cairn/contract/corpus-home-policy";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -104,6 +106,10 @@ server.server.oninitialized = () => {
 async function main(): Promise<void> {
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
+	const send: Transport["send"] = transport.send.bind(transport);
+	const sendWithMemory: Transport["send"] = (message, options) => send(server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME
+		? withReaderMemory(message, process.memoryUsage.rss()) : message, options);
+	transport.send = sendWithMemory;
 	// After connect, so the SDK's own onmessage is in place to delegate to.
 	armBundleStalenessWarning(transport, BUILD_HASH, checkBundleStaleness);
 	console.error(

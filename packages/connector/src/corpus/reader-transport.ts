@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolResultSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
-import { CORPUS_READER_MCP_CLIENT_NAME, wantsTypedCorpusRead, type CorpusReadToolName } from "@cairn/contract";
+import { CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, wantsTypedCorpusRead, type CorpusReadToolName } from "@cairn/contract";
 import type { PublisherCommand } from "./mcp-stdio.ts";
 import { killWindowsTree } from "../launch-models.ts";
 
@@ -13,7 +13,7 @@ const typedReadResult = CallToolResultSchema.omit({ structuredContent: true });
 export interface CorpusReaderSession {
   readonly pid: number | undefined;
   initialize(): Promise<void>;
-  call(tool: CorpusReadToolName, arguments_: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<{ isError: boolean; text: string; structuredContent?: unknown }>;
+  call(tool: CorpusReadToolName, arguments_: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<{ isError: boolean; text: string; structuredContent?: unknown; residentBytes?: number }>;
   close(): Promise<void>;
   onExit: () => void;
 }
@@ -111,7 +111,8 @@ export function createCorpusReaderSession(
         throw new Error("Corpus reader returned a non-text tool reply");
       }
       const isError = result.isError === true;
-      return { isError, text: block.text,
+      const residentBytes = result._meta?.[CORPUS_READER_MEMORY_META_KEY];
+      return { isError, text: block.text, ...(typeof residentBytes === "number" ? { residentBytes } : {}),
         ...(!isError && typed ? { structuredContent: result.structuredContent } : {}) };
     },
     close: () => transport.close(),
