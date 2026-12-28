@@ -1,5 +1,7 @@
 Each task is one Linear ticket in the project "Director tier". A PR task lands in one pull request. OPS tasks, marked in the Keel block, have no PR and end in a recorded result. A container task is an OPS row with no PR of its own: it closes when its children have landed, and its children are its prerequisites in the Keel block.
 
+The roles and launches that wait for the trigger of CAI-5156, and what else waits for an event or for version 1.0.0, stand in the Linear project Known issues with their order as "blocked by" relations.
+
 ## 1. The registry holds each machine's role, and every launch is saved
 
 - [x] 1.1 CAI-5152: registry rows carry role and crew, the fleet revocation document goes to v2, and the host's own node resolves to role host
@@ -7,19 +9,6 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [x] 1.3 CAI-5155: the plane saves every launch it dispatches, and a director or orchestrator node holds at most one launch at a time
 - [x] 1.3a CAI-6319: the plane reconciles launches against registry changes and checks pane occupancy before release
 - [x] 1.3b CAI-6333: the stuck-starts panel shows the release reply and keeps the row while the launch slot is still held
-- [ ] 1.3c CAI-6346: a remote resume's Cairn agent ID is settled before the plane saves its launch. Parked with 1.4, same trigger, because only a machine with a director or orchestrator role holds a launch slot
-- [ ] 1.4 CAI-5156: only the plane's restart, resume and move paths declare a launch's successor, through a saved transfer that recovers after a crash. Parked by the operator on Dec 11; starts again when an agent does something as a director or orchestrator that it should not have been able to do
-- [ ] 1.5 CAI-4948 (container, no PR): registry rows carry a node role and crew fixed at admission, and launches are persisted. Parked with 1.4, same trigger
-- [ ] 1.6 CAI-6307: the sidecar writes the v2 fleet store only once no rollback route can return to a sidecar that reads v1 only. Waits with 1.4, because only a machine with a director or orchestrator role needs the v2 store
-
-## 2. A management node acts only within its role and writes to GitHub through a broker
-
-- [ ] 2.1 CAI-4949: the plane checks every management-node action by role and crew
-- [ ] 2.2 CAI-4950: member nodes refuse management targets, and lanes report through report.post
-- [ ] 2.3 CAI-4951: staged corpus items carry their owner, and management nodes can only stage
-- [ ] 2.4 CAI-4952: a host-side GitHub broker runs typed operations for orchestrator nodes, with merge off
-- [ ] 2.5 CAI-4954: the broker merges only when GitHub enforces the reviewed verdict at the write
-- [ ] 2.6 CAI-4953: cairn setup --add-management builds the management image and opens management joins
 
 ## 3. The crews reach the director through an inbox
 
@@ -29,12 +18,6 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [x] 3.5 CAI-6790: agent-config sends only the Cairn crews' questions to cairn-director; an orchestrator of any other project asks the operator itself (merged: agent-config#720)
 - [x] 3.6 CAI-6891: the operator picks on the asks page which orchestrators the director directs, and a listed name that no orchestrator has is shown as "Not found" (merged: #723)
 - [x] 3.7 CAI-6952: the director's crew list on the asks page shows only orchestrators that are open now, without the director itself (merged: #776)
-- [ ] 3.8 CAI-7315: the operator sees the director inbox on the director's page: who wrote, what it needs, the director's answer, and each orchestrator's last status. Waits for Web V1
-
-## 4. Directors and orchestrators run on a node of their own
-
-- [ ] 4.1 CAI-4926 (container, no PR): directors and orchestrators run on their own node, and the plane checks each node's role and crew
-- [ ] 4.2 CAI-4927: fleet admission through a driver adds a rented cloud pod or a compute provider as a fleet member. Waits: the operator asks for it
 
 ## 5. The operator's rulings live in one store on the host
 
@@ -57,7 +40,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [x] 6.6 CAI-4815 (OPS, no PR): CAI-4794's four changes go live together after the installed comparison
 - [x] 6.7 CAI-4794 (container, no PR): only the operator can take a session away from its holder, and operator-only actions need the operator's verified Access identity
 
-## 7. An agent's role decides its start, its moves and its groups
+## 7. An agent's role and parent decide what it may start, move, group and send
 
 - [x] 7.1 CAI-6169: agent-config director dispatch starts a new orchestrator top-level with no parent, and lane-start.mts accepts a no-parent orchestrator start
 - [x] 7.2 CAI-5912: moving a lane, starting one without a named parent, and the Fleet groups read the director's stored role instead of guessing it from the name
@@ -75,25 +58,12 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "1.3", "ticket": "CAI-5155", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "1.3a", "ticket": "CAI-6319", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "mutation" },
     { "task": "1.3b", "ticket": "CAI-6333", "noPr": null, "dependsOn": ["1.3a"], "complexity": "standard", "gate": "none" },
-    { "task": "1.3c", "ticket": "CAI-6346", "noPr": null, "dependsOn": ["1.3", "1.2"], "waitsFor": "An agent does something as a director or orchestrator that it should not have been able to do.", "complexity": "judgment", "gate": "mutation" },
-    { "task": "1.4", "ticket": "CAI-5156", "noPr": null, "dependsOn": ["1.3a"], "waitsFor": "An agent does something as a director or orchestrator that it should not have been able to do.", "complexity": "judgment", "gate": "mutation" },
-    { "task": "1.5", "ticket": "CAI-4948", "noPr": "OPS", "dependsOn": ["1.1", "1.2", "1.3", "1.3a", "1.3b", "1.3c", "1.4", "1.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "1.6", "ticket": "CAI-6307", "noPr": null, "dependsOn": ["1.2", "1.4"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "2.1", "ticket": "CAI-4949", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "2.2", "ticket": "CAI-4950", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "2.3", "ticket": "CAI-4951", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "2.4", "ticket": "CAI-4952", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "2.5", "ticket": "CAI-4954", "noPr": null, "dependsOn": ["2.4"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "2.6", "ticket": "CAI-4953", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.1", "ticket": "CAI-6099", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-5205", "noPr": null, "dependsOn": ["1.1", "3.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.3", "ticket": "CAI-5886", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.5", "ticket": "CAI-6790", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-6891", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-6952", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
-    { "task": "3.8", "ticket": "CAI-7315", "noPr": null, "dependsOn": ["3.1"], "waitsFor": "Web V1 is out.", "complexity": "standard", "gate": "none" },
-    { "task": "4.1", "ticket": "CAI-4926", "noPr": "OPS", "dependsOn": ["1.5", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "3.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.2", "ticket": "CAI-4927", "noPr": null, "dependsOn": ["4.1"], "waitsFor": "The operator asks for it.", "complexity": "judgment", "gate": "none" },
     { "task": "5.1a", "ticket": "CAI-6612", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "5.1b", "ticket": "CAI-5649", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5942", "noPr": null, "dependsOn": ["5.1a", "5.1b"], "complexity": "judgment", "gate": "none" },

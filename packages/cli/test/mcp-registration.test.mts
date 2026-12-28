@@ -31,7 +31,7 @@ mock.module("../src/install-member.ts", { namedExports: { resolveMemberContext: 
 const { runInstall } = await import("../src/install.ts");
 const { installCommandResult } = await import("../src/install-command-result.ts");
 const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
-const version = { stdout: "2.1.302 (Claude Code)\n" };
+const version = { stdout: "2.1.330 (Claude Code)\n" };
 const ok = { acknowledged: true };
 const duplicate = { exit: 1, stderr: "MCP server cairn-corpus already exists in user config\n" };
 const absent = { exit: 1, stderr: 'No MCP server named "cairn-corpus" in user scope\n' };
@@ -69,6 +69,22 @@ void test("R1 command wiring saves registration and refuses duplicate, version, 
       else assert.match(output.join("\n"), commandRefusal(scenario));
     } finally { lock?.release(); await sample.cleanup(); }
   }
+});
+void test("an update renews the registration it owns on an older Claude Code, and a first registration needs the newer one", { ...options, skip: process.platform === "win32" }, async () => {
+  const sample = await fixture();
+  const output: string[] = [];
+  const context = { ...sample.inputs, environment: { ...sample.inputs.environment, CLAUDE_CONFIG_DIR: sample.prior.claudeTarget }, print: (line: string) => output.push(line), warn: (line: string) => output.push(line) };
+  const install = () => runMcpCommand(["install", "--claude-executable", sample.executable], context);
+  try {
+    await sample.older("2.1.302", ok);
+    assert.equal(await install(), 1);
+    assert.match(output.join("\n"), /Claude Code 2\.1\.302 found; requires clean version output >= 2\.1\.330/u);
+    await saveRegistrationRecord(sample.path, { version: 1, owned: sample.proposed });
+    await sample.older("2.1.302", ok, ok);
+    assert.equal(await install(), 0, output.join("\n"));
+    assert.deepEqual((await sample.calls()).map(call => call.args.slice(0, 2)), [["--version"], ["mcp", "remove"], ["mcp", "add-json"]]);
+    assert.notEqual((await readRegistrationRecord(sample.path))?.owned?.launchDigest, sample.proposed.launchDigest);
+  } finally { await sample.cleanup(); }
 });
 void test("MCP prepare, reset and install refuse a pending handoff and release the lock", { ...options, skip: process.platform === "win32" }, async () => {
   const sample = await fixture();
@@ -116,8 +132,9 @@ async function fixture() {
   const prior = { ...await deriveCorpusLaunch(inputs), claudeTarget: join(base.home, "isolated") };
   const proposed = { ...await deriveCorpusLaunch({ ...inputs, disableDense: "1" }), claudeTarget: prior.claudeTarget };
   const plan = (...steps: Step[]) => fake.plan(version, ...steps);
+  const older = (found: string, ...steps: Step[]) => fake.plan({ stdout: `${found} (Claude Code)\n` }, ...steps);
   const writer = (directory = join(base.home, "isolated")) => claudeWriter({ HOME: base.home, CLAUDE_CONFIG_DIR: directory, ...{ NODE_OPTIONS: "poison", ANTHROPIC_API_KEY: "poison" } }, fake.executable);
-  return { ...base, ...fake, inputs, path, prior, proposed, plan, writer };
+  return { ...base, ...fake, inputs, path, prior, proposed, plan, older, writer };
 }
 void test("R1 launch refusal preserves the endpoint, byte count and limit", { ...options, skip: process.platform === "win32" ? "CAI-3019: fake-Claude executable requires POSIX shebang support" : false }, async () => {
   const sample = await launchFixture(40);
@@ -223,9 +240,9 @@ void test("M3 failures, diagnostic drift, lost output and exact prior restore st
       assert.equal((await sample.calls()).length, 2);
       assert.equal((await readRegistrationRecord(sample.path))?.owned, undefined);
     }
-    await writeFile(join(sample.home, "fake-plan.json"), JSON.stringify([{ stdout: "2.1.301 (Claude Code)" }]));
+    await writeFile(join(sample.home, "fake-plan.json"), JSON.stringify([{ stdout: "2.1.329 (Claude Code)" }]));
     await writeFile(join(sample.home, "fake-claude.jsonl"), "");
-    await assert.rejects(sample.writer(), /Claude Code 2.1.301 found; requires clean version output >= 2.1.302/u);
+    await assert.rejects(sample.writer(), /Claude Code 2.1.329 found; requires clean version output >= 2.1.330/u);
     assert.equal((await sample.calls()).length, 1);
   } finally { await sample.cleanup(); }
 });
