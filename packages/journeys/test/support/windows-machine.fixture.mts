@@ -59,8 +59,9 @@ export async function fakeWindowsMachine(context: TestContext) {
         console.log("Fixture: " + args.slice(2).join(" "));
         rmSync(installedCodex);
       } else if (program !== "powershell.exe") throw new Error("Unexpected fixture command");
-      const source = program === "cmd.exe" ? "codex login" : args.at(-1);
-      if (program !== "cmd.exe" && source.includes("codex login")) console.log("Fixture: codex login");
+      const source = program === "cmd.exe" ? "npm uninstall" : args.at(-1);
+      const codexPath = process.env.LOCALAPPDATA.replaceAll("/", "\\\\") + "\\\\Programs\\\\OpenAI\\\\Codex\\\\bin\\\\codex.exe", signsIn = source.includes("| & '" + codexPath + "' login --with-api-key");
+      if (signsIn) console.log("Fixture: codex login");
       const privateFile = source.includes("ReplicaPrivateFile");
       let output = "", code = 0;
       const defender = source.includes("Get-MpComputerStatus");
@@ -86,14 +87,14 @@ export async function fakeWindowsMachine(context: TestContext) {
         writeFileSync(join(bin, "codex.exe"), "new");
       }
       else if (source.includes("| iex")) {
-        console.log("Claude Code install after stand-in: " + existsSync(join(home, ".claude/settings.json")) + ", old copy there: " + existsSync(claude) + ", token: " + Object.keys(options.env).some(name => /TOKEN$/u.test(name)));
+        console.log("Claude Code install after stand-in: " + existsSync(join(home, ".claude/settings.json")) + ", old copy there: " + existsSync(claude) + ", the run's own names: " + Object.keys(options.env).filter(name => /^(?:GH_|GITHUB_|CAIRN_|MADE_UP_)/u.test(name)).length + ", Windows' names: " + ["PATH", "LOCALAPPDATA"].every(name => options.env[name] !== undefined));
         mkdirSync(join(home, ".local", "bin"), { recursive: true });
         writeFileSync(claude, "new");
         output = "Installation complete!";
       }
       else if (source.includes("Get-Command codex")) output = JSON.stringify({ path: process.env.LOCALAPPDATA.replaceAll("/", "\\\\") + "\\\\Programs\\\\OpenAI\\\\Codex\\\\bin\\\\codex.exe", version: codexVersion });
       else if (source.includes("Get-Command claude")) if (!existsSync(claude)) code = 1; else output = JSON.stringify({ path: home.replaceAll("/", "\\\\") + "\\\\.local\\\\bin\\\\claude.exe", version: "2.1.340 (Claude Code)" });
-      else if (!source.includes("codex login") && !source.includes("DoNotExpandEnvironmentNames")) throw new Error("Unexpected PowerShell fixture command");
+      else if (program !== "cmd.exe" && !signsIn && !source.includes("DoNotExpandEnvironmentNames")) throw new Error("Unexpected PowerShell fixture command");
       const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
       const close = () => { child.stdout.end(output); child.stderr.end(); child.emit("close", defender && output === "fixture-query-error" ? 1 : code, null); };
       if (privateFile) {

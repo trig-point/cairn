@@ -203,14 +203,14 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
   });
   const printed: string[] = [];
   for (const stage of ["preflight", "inventory", "save"]) {
-    const result = run(stage, { ...receiptEnv, GH_TOKEN: "fixture" });
+    const result = run(stage, { ...receiptEnv, GH_TOKEN: "fixture", MADE_UP_SECRET: "fixture" });
     printed.push(result.stdout);
     assert.equal(result.status, 0, `${stage}: ${result.stderr}`);
   }
   const [preflight, inventory, save] = printed as [string, string, string];
   assert.match(save, /Claude status after stand-in: true/u);
   assert.doesNotMatch(preflight + inventory, /Claude status after stand-in/u);
-  assert.match(inventory, /Claude Code install after stand-in: false, old copy there: false, token: false\nClaude Code in a new shell: \S+claude\.exe, 2\.1\.340/u);
+  assert.match(inventory, /Claude Code install after stand-in: false, old copy there: false, the run's own names: 0, Windows' names: true\nClaude Code in a new shell: \S+claude\.exe, 2\.1\.340/u);
   assert.deepEqual(JSON.parse(await readFile(join(receiptFolder, "machine-ready.json"), "utf8")), { ...machine, stage: "machine-ready", outcome: "passed" });
   assert.match(await readFile(join(directory, "cairn-evidence-staging-1-1", "defender.txt"), "utf8"), /1\.451\.2\.0/u);
   const wrongAttempt = run("uninstall", { GITHUB_RUN_ATTEMPT: "2", CAIRN_WINDOWS_INSTALL_ATTEMPT: "1" });

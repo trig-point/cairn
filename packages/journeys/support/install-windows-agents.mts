@@ -6,10 +6,9 @@ import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { captureCommandOutput } from "./install-download.mts";
 import { safeDiagnosticLine } from "./install-helper-diagnostic.mts";
 import { existingPaths } from "./install-inventory.mts";
-import { bootstrapEnvironment } from "./install-macos.mts";
 import { managedCodexWindowsInstall } from "./managed-codex.mts";
 import { stopProcessTree } from "./journey-sign-in-status.mts";
-import { pointAgentsAtStandIn, type SaveCodexKey } from "./stand-in-model.mts";
+import { pointAgentsAtStandIn } from "./stand-in-model.mts";
 
 const INSTALL_CEILING_MS = 10 * 60_000;
 /** The command Claude Code's setup page recommends for Windows. It names no version, so a run meets the one a new person gets that day. */
@@ -28,10 +27,19 @@ const newShell = (command: string) => `$env:Path=[Environment]::GetEnvironmentVa
 
 export type GuestCommand = (source: string) => Promise<{ code: number | null; stdout: string; output: string; timedOut?: boolean }>;
 
-/** The installers are public code, so they get none of the run's tokens. At the ceiling everything they started ends too. */
+/** What Windows itself and the two installers read. */
+const INSTALLER_NAMES = new Set([
+  "SystemRoot", "windir", "SystemDrive", "ComSpec", "PATH", "PATHEXT", "PSModulePath", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+  "PROCESSOR_ARCHITEW6432", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "LOGONSERVER", "APPDATA",
+  "LOCALAPPDATA", "ALLUSERSPROFILE", "PUBLIC", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
+  "CommonProgramFiles(x86)", "CommonProgramW6432",
+].map(name => name.toLowerCase()));
+const installerEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => INSTALLER_NAMES.has(name.toLowerCase())));
+
+/** The installers are public code, so they get only the names above and none of the run's own. At the ceiling everything they started ends too. */
 const guestPowerShell: GuestCommand = source => new Promise((settle, reject) => {
   const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${source}`],
-    { env: bootstrapEnvironment(["--downloads"]), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    { env: installerEnvironment(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   const captured = captureCommandOutput(child.stdout, child.stderr);
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -49,6 +57,7 @@ const guestPowerShell: GuestCommand = source => new Promise((settle, reject) => 
 async function replaceCopy(name: string, old: string, program: string, install: () => Promise<unknown>): Promise<void> {
   const aside = `${old}.before-install`, there = async (path: string) => (await existingPaths([path])).length > 0;
   const reason = (error: NodeJS.ErrnoException) => error.code ?? error.message;
+  if (await there(aside)) throw new Error(`An earlier old ${name} is still at ${aside}`);
   const moved = await there(old);
   if (moved) await rename(old, aside).catch((error: Error) => { throw new Error(`The old ${name} can't be moved aside: ${old}, ${reason(error)}`, { cause: error }); });
   try {
@@ -65,7 +74,8 @@ async function replaceCopy(name: string, old: string, program: string, install: 
 
 export type WindowsGuest = { home: string; localAppData: string; agents: readonly string[]; pathFile: string };
 
-async function installAgents({ home, localAppData, agents, pathFile }: WindowsGuest, run: GuestCommand): Promise<void> {
+/** Returns where Codex is, when the guest chose it. */
+async function installAgents({ home, localAppData, agents, pathFile }: WindowsGuest, run: GuestCommand): Promise<string | undefined> {
   const step = async (name: string, source: string) => {
     const { code, stdout, output, timedOut } = await run(source).catch((error: Error) => { throw new Error(`${name} failed in the guest: ${error.message}`, { cause: error }); });
     if (code === 0) return stdout.trim();
@@ -74,12 +84,14 @@ async function installAgents({ home, localAppData, agents, pathFile }: WindowsGu
     throw new Error(`${name} failed in the guest: ${timedOut ? "timed out" : `exit ${code}`}${reason ? `, ${reason}` : ""}`);
   };
   const versionInNewShell = async (name: string, installed: string) => {
-    const found = JSON.parse(await step(`${name} in a new shell`, newShell(win32.basename(installed, ".exe")))) as { path: string; version: string };
+    const answer = await step(`${name} in a new shell`, newShell(win32.basename(installed, ".exe")));
+    let found: { path: string; version: string };
+    try { found = JSON.parse(answer) as typeof found; } catch (error) { throw new Error(`${name} in a new shell gave no readable answer: ${safeDiagnosticLine(answer, [])?.slice(-200) ?? "nothing"}`, { cause: error }); }
     console.log(`${name} in a new shell: ${found.path}, ${found.version}`);
     if (found.path.toLowerCase() !== installed.toLowerCase()) throw new Error(`A new shell finds ${found.path} before the installed ${installed}`);
     // The runner started before the PATH changed, so its later steps need the folder too.
     await appendFile(pathFile, `${win32.dirname(installed)}\n`);
-    return found.version;
+    return found;
   };
   if (agents.includes("claude")) {
     const program = join(home, ".local", "bin", "claude.exe");
@@ -91,13 +103,16 @@ async function installAgents({ home, localAppData, agents, pathFile }: WindowsGu
     // Without a person to ask, OpenAI's installer refuses to replace the folder that its older versions made.
     const folder = join(localAppData, "Programs", "OpenAI", "Codex", "bin");
     await replaceCopy("Codex", folder, join(folder, "codex.exe"), () => step(`Codex ${MANAGED_CODEX_VERSION} install`, managedCodexWindowsInstall()));
-    const version = await versionInNewShell("Codex", win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"));
+    const { path, version } = await versionInNewShell("Codex", win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"));
     if (version !== `codex-cli ${MANAGED_CODEX_VERSION}`) throw new Error(`A new shell finds ${version}, not Codex ${MANAGED_CODEX_VERSION}`);
+    return path;
   }
+  return undefined;
 }
 
 /** Gives a Windows guest the agents it chose. The stand-in comes last, because an installer may write its agent's own settings. */
-export async function prepareWindowsGuestAgents(guest: WindowsGuest, saveCodexKey: SaveCodexKey, run = guestPowerShell): Promise<void> {
-  await installAgents(guest, run);
-  await pointAgentsAtStandIn(guest.home, saveCodexKey);
+export async function prepareWindowsGuestAgents(guest: WindowsGuest, saveCodexKey: (codex: string) => Promise<boolean>, run = guestPowerShell): Promise<void> {
+  const codex = await installAgents(guest, run);
+  // By its path: this process still has the PATH from before the installs.
+  await pointAgentsAtStandIn(guest.home, codex === undefined ? "no-codex" : () => saveCodexKey(codex));
 }

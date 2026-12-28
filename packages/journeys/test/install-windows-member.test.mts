@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import childProcess, { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile, lstat, realpath, symlink } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile, lstat, realpath, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
@@ -30,8 +30,8 @@ async function madeUpHome(context: TestContext): Promise<string> {
   return home;
 }
 
-async function preparedGuest(context: TestContext, answers: { install?: { code: number | null; output: string; timedOut?: boolean }; writesNothing?: boolean; warning?: string; found?: string; stuck?: boolean; codex?: { path?: string; version?: string; code?: number; writes?: "nothing" | "link"; old?: "link"; stuck?: boolean } }) {
-  const home = await madeUpHome(context), pathFile = join(home, "github-path"), steps: string[] = [];
+async function preparedGuest(context: TestContext, answers: { install?: { code: number | null; output: string; timedOut?: boolean }; writesNothing?: boolean; warning?: string; found?: string; stuck?: boolean; leftover?: boolean; codex?: { path?: string; version?: string; code?: number; writes?: "nothing" | "link"; old?: "link"; stuck?: boolean; leftover?: boolean; answer?: string } }) {
+  const home = await madeUpHome(context), pathFile = join(home, "github-path"), steps: string[] = [], signIns: string[] = [];
   await mkdir(join(home, ".claude"));
   await writeFile(join(home, ".claude/.credentials.json"), "saved sign-in");
   const claude = join(home, ".local/bin/claude.exe");
@@ -42,9 +42,12 @@ async function preparedGuest(context: TestContext, answers: { install?: { code: 
   await mkdir(oldBin, { recursive: true });
   for (const name of ["codex.exe", "rg.exe"]) await writeFile(join(oldBin, name), "old");
   if (oldBin === oldRelease) { await mkdir(codexFolder, { recursive: true }); await symlink(oldRelease, codexBin, "junction"); }
-  if (answers.codex?.stuck) await mkdir(join(`${codexBin}.before-install`, "in use"), { recursive: true });
-  // A folder that isn't empty at the new name makes the move fail, as a locked file does on Windows.
-  if (answers.stuck) await mkdir(join(`${claude}.before-install`, "in use"), { recursive: true });
+  if (answers.codex?.leftover) await mkdir(`${codexBin}.before-install`);
+  if (answers.leftover) await writeFile(`${claude}.before-install`, "older");
+  // Nothing can be moved in a folder without write access, as with a locked file on Windows.
+  const locked = answers.stuck ? dirname(claude) : answers.codex?.stuck ? codexFolder : undefined;
+  if (locked !== undefined) await chmod(locked, 0o500);
+  const unlock = async () => { if (locked !== undefined) await chmod(locked, 0o700); };
   const run: GuestCommand = async source => {
     if (source.includes("CODEX_RELEASE")) {
       steps.push("codex install"); assert.match(source, /^\$env:CODEX_RELEASE='\d+\.\d+\.\d+'; \$env:CODEX_NON_INTERACTIVE='1'; irm https:\/\/\S+\/install\.ps1 \| iex$/u);
@@ -62,7 +65,7 @@ async function preparedGuest(context: TestContext, answers: { install?: { code: 
     if (source.includes("Get-Command codex")) {
       steps.push("codex in a new shell");
       const stdout = JSON.stringify({ path: `${home.toUpperCase().replaceAll("/", "\\")}${NEW_CODEX}`, version: `codex-cli ${MANAGED_CODEX_VERSION}`, ...answers.codex?.path && { path: answers.codex.path }, ...answers.codex?.version && { version: answers.codex.version } });
-      return { code: 0, stdout, output: stdout };
+      return { code: 0, stdout: answers.codex?.answer ?? stdout, output: stdout };
     }
     if (source.includes("| iex")) {
       steps.push("install"); assert.match(source, /irm https:\/\/\S+\/install\.ps1 \| iex$/u);
@@ -75,15 +78,16 @@ async function preparedGuest(context: TestContext, answers: { install?: { code: 
     const stdout = `${JSON.stringify({ path: answers.found ?? home.toUpperCase().replaceAll("/", "\\") + NEW_CLAUDE, version: "2.1.340 (Claude Code)" })}\r\n`;
     return { code: 0, stdout, output: `${answers.warning ?? ""}${stdout}` };
   };
-  const prepare = () => prepareWindowsGuestAgents({ home, localAppData: home, agents: ["claude", "codex"], pathFile }, () => { steps.push("stand-in"); return Promise.resolve(true); }, run);
+  const prepare = () => prepareWindowsGuestAgents({ home, localAppData: home, agents: ["claude", "codex"], pathFile }, codex => { steps.push("stand-in"); signIns.push(codex); return Promise.resolve(true); }, run);
   const text = (name: string) => readFile(join(home, name), "utf8").catch(() => undefined);
-  return { home, steps, prepare, text, codexFolder, codexBin, oldRelease };
+  return { home, steps, signIns, unlock, prepare, text, codexFolder, codexBin, oldRelease };
 }
 
 void test("a Windows guest gets the newest Claude Code and Cairn's Codex before its stand-in model, and keeps its saved sign-in", async context => {
   const log = context.mock.method(console, "log", () => undefined), guest = await preparedGuest(context, { warning: "WARNING: a module is out of date\r\n" });
   await guest.prepare();
   assert.deepEqual(guest.steps, ["install", "path", "new shell", "codex install", "codex in a new shell", "stand-in"]);
+  assert.deepEqual(guest.signIns, [`${guest.home.toUpperCase().replaceAll("/", "\\")}${NEW_CODEX}`]);
   assert.equal(await guest.text(".local/bin/claude.exe"), "new");
   assert.deepEqual(await readdir(join(guest.home, ".local/bin")), ["claude.exe"]);
   assert.equal(await readFile(join(guest.codexBin, "codex.exe"), "utf8"), "new");
@@ -124,7 +128,7 @@ void test("a Windows member that chose Codex alone gets Cairn's Codex before its
       else if (line.includes("Get-ScheduledTask")) output = JSON.stringify({ tasks: [], services: [], processes: [{ pid: 1, ppid: 0, command: "fixture" }] });
       else if (line.includes("CODEX_RELEASE")) { version = "codex-cli " + line.split("'").at(-4); console.log("Codex install"); mkdirSync(join(home, "Programs/OpenAI/Codex/bin"), { recursive: true }); writeFileSync(join(home, "Programs/OpenAI/Codex/bin/codex.exe"), "new"); }
       else if (line.includes("Get-Command codex")) output = JSON.stringify({ path: home.replaceAll("/", "\\\\") + ${JSON.stringify(NEW_CODEX)}, version });
-      else if (line.includes("codex login")) console.log("Stand-in sign-in");
+      else if (line === home.replaceAll("/", "\\\\") + ${JSON.stringify(NEW_CODEX)} + " login --with-api-key") console.log("Stand-in sign-in");
       else if (!/gh --version|\\/groups/.test(line)) throw new Error("Unexpected fixture command");
       const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
       queueMicrotask(() => { child.stdout.end(output); child.stderr.end(); setImmediate(() => child.emit("close", 0, null)); });
@@ -152,14 +156,15 @@ void test("a Windows guest never goes on with an old Claude Code", async context
     [{ install: { code: null, timedOut: true, output: `${"Downloading\r\n".repeat(90)}Waiting for a lock\r\n` } }, /^Claude Code install failed in the guest: timed out, .{0,580}Downloading Waiting for a lock$/u, ["install"]],
     [{ writesNothing: true }, /^The installer left no Claude Code at \S+claude\.exe$/u, ["install"]],
     [{ stuck: true }, /^The old Claude Code can't be moved aside: \S+claude\.exe, E[A-Z]+$/u, []],
+    [{ leftover: true }, /^An earlier old Claude Code is still at \S+claude\.exe\.before-install$/u, []],
     [{ found: old }, /^A new shell finds C:\\Tools\\npm\\claude\.cmd before the installed \S+\\\.local\\bin\\claude\.exe$/u, ["install", "path", "new shell"]],
   ] as const) {
     const guest = await preparedGuest(context, answers);
-    await assert.rejects(guest.prepare(), { message });
+    await assert.rejects(guest.prepare(), { message }).finally(guest.unlock);
     assert.deepEqual(guest.steps, steps);
     assert.equal(await guest.text("github-path"), undefined);
     assert.equal(await guest.text(".local/bin/claude.exe"), "found" in answers ? "new" : "old");
-    if (!("stuck" in answers)) assert.deepEqual(await readdir(join(guest.home, ".local/bin")), ["claude.exe"]);
+    assert.deepEqual(await readdir(join(guest.home, ".local/bin")), ["claude.exe", ..."leftover" in answers ? ["claude.exe.before-install"] : []]);
   }
 });
 
@@ -342,16 +347,18 @@ void test("a Windows guest never goes on with an old Codex", async context => {
     [{ code: 1, writes: "link" }, /exit 1, Release metadata unavailable$/u, [...claude, "codex install"]],
     [{ writes: "nothing" }, /^The installer left no Codex at \S+codex\.exe$/u, [...claude, "codex install"]],
     [{ stuck: true }, /^The old Codex can't be moved aside: \S+bin, E[A-Z]+$/u, claude],
+    [{ leftover: true }, /^An earlier old Codex is still at \S+bin\.before-install$/u, claude],
+    [{ answer: "The system cannot find the file" }, /^Codex in a new shell gave no readable answer: The system cannot find the file$/u, [...claude, "codex install", "codex in a new shell"]],
     [{ path: "C:\\Tools\\npm\\codex.cmd" }, /^A new shell finds C:\\Tools\\npm\\codex\.cmd before the installed \S+\\OpenAI\\Codex\\bin\\codex\.exe$/u, [...claude, "codex install", "codex in a new shell"]],
     [{ version: "codex-cli 0.167.0" }, /^A new shell finds codex-cli 0\.167\.0, not Codex \d+\.\d+\.\d+$/u, [...claude, "codex install", "codex in a new shell"]],
   ] as const) {
     const guest = await preparedGuest(context, { codex });
-    await assert.rejects(guest.prepare(), { message });
+    await assert.rejects(guest.prepare(), { message }).finally(guest.unlock);
     assert.deepEqual(guest.steps, steps);
     const kept = steps.length < 5;
     assert.equal(await readFile(join(guest.codexBin, "codex.exe"), "utf8"), kept ? "old" : "new");
     assert.equal((await lstat(guest.codexBin)).isSymbolicLink(), !kept);
-    if (!("stuck" in codex)) assert.deepEqual(await readdir(guest.codexFolder), ["bin"]);
+    assert.deepEqual(await readdir(guest.codexFolder), ["bin", ..."leftover" in codex ? ["bin.before-install"] : []]);
   }
 });
 

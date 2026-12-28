@@ -362,7 +362,7 @@ async function memberPreflight(): Promise<void> {
   const leftovers = await existingInstall();
   if (leftovers.length > 0) throw new Error(`Existing Cairn install: ${leftovers.join(", ")}`);
   // Meant: a failed agent install reads "not tested", because nothing of Cairn has run yet. Without its member the pair can't pass.
-  await prepareWindowsGuestAgents({ home, localAppData: required("LOCALAPPDATA"), agents: input.agents, pathFile: required("GITHUB_PATH") }, () => command("cmd.exe", ["/d", "/c", "codex", "login", "--with-api-key"], HANG_CEILING_MS, STAND_IN_TOKEN).then(result => result.code === 0, () => false));
+  await prepareWindowsGuestAgents({ home, localAppData: required("LOCALAPPDATA"), agents: input.agents, pathFile: required("GITHUB_PATH") }, codex => command(codex, ["login", "--with-api-key"], HANG_CEILING_MS, STAND_IN_TOKEN).then(result => result.code === 0, () => false));
 }
 
 async function runMember(key: Buffer): Promise<void> {

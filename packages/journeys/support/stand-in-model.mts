@@ -88,7 +88,7 @@ export function claudeState(existing: string | undefined): string {
 export const claudeStatePath = (home: string) => join(home, ".claude.json");
 
 /** Saves the stand-in's key in Codex, or says that this machine has no Codex. */
-export type SaveCodexKey = (() => Promise<boolean>) | "no-codex";
+type SaveCodexKey = (() => Promise<boolean>) | "no-codex";
 
 /** Written before the inventory stage so the pre-install baseline already holds them; setup readiness needs Codex's saved key. */
 export async function pointAgentsAtStandIn(home: string, saveCodexKey: SaveCodexKey): Promise<void> {
