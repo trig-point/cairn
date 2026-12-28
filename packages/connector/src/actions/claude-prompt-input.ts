@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import {
   ATTACHMENT_LINE_PREFIX,
   codexPasteMarker,
@@ -168,6 +169,52 @@ export function readClaudeStopScreen(screen: string): "approval" | "question" | 
   return turnWorking(lines, composer) ? "working" : "unclear";
 }
 
+const GEMINI_TURN_FOOTER = /^(?:esc to cancel|Press up to edit queued messages)\s{2,}\S/u;
+const GEMINI_SPINNER_ACTIVITY = /^[\u2801-\u28FF]+\s+\S/u;
+const GEMINI_QUEUED_ROW = /^▸\s/u;
+/** One row of agy's task strip. */
+export const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] \S/u;
+
+/** What stands above agy's input box, from rows without styling. */
+export function geminiActivity(rows: readonly string[], upperRuleIndex: number) {
+  let hasQueuedRow = false;
+  const activity = rows.slice(0, upperRuleIndex).findLast((text) => {
+    if (GEMINI_QUEUED_ROW.test(text)) {
+      hasQueuedRow = true;
+      return false;
+    }
+    return text !== "";
+  });
+  return {
+    hasSpinner: activity !== undefined && GEMINI_SPINNER_ACTIVITY.test(activity),
+    hasQueuedRow,
+    hasTaskRow: activity !== undefined && GEMINI_TASK_ROW.test(activity),
+  };
+}
+
+export function isGeminiTurnFooter(footer: string): boolean {
+  return GEMINI_TURN_FOOTER.test(footer);
+}
+
+/** Screen rows without styling, their leading spaces kept: agy's task strip is found by them. */
+function plainRows(screen: string): readonly string[] | undefined {
+  const styled = screenLines(screen).map((line) => styledCharacters(line));
+  if (styled.includes(undefined)) return undefined;
+  return styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+}
+
+/** The look before agy is ended: its box and any running turn, from one reading. Without a box it is never ready. */
+export function readGeminiSwitchScreen(screen: string): "ready" | "busy" | "draft" | "question" | "unclear" {
+  const { state } = readDeliveryScreen("gemini", screen);
+  if (state !== "empty") return state === "blocked" ? "question" : state;
+  const rows = plainRows(screen);
+  const box = rows === undefined ? undefined : lowestAgentBox(rows, "gemini");
+  if (rows === undefined || box === undefined) return "unclear";
+  const trimmed = rows.map((row) => row.trim());
+  const { hasSpinner, hasQueuedRow } = geminiActivity(trimmed, box.topRuleIndex);
+  return hasSpinner || hasQueuedRow || isGeminiTurnFooter(trimmed.findLast((row) => row !== "") ?? "") ? "busy" : "ready";
+}
+
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
 
 /** ready only over a composer that holds nothing but Claude's dim suggestion, with no turn on screen. Needs ANSI. */
@@ -279,18 +326,25 @@ function readDeliveryScreenForKind(kind: string | undefined, screen: string): De
   const family = kind === "codex" ? "codex" : kind === "gemini" || kind === "agy" ? "gemini" : undefined;
   if (family === undefined) return { state: "unclear" };
   const styled = screenLines(screen).map((line) => styledCharacters(line));
-  if (styled.includes(undefined)) return { state: "unclear" };
-  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+  const lines = plainRows(screen);
+  if (lines === undefined) return { state: "unclear" };
   const box = lowestAgentBox(lines, family);
   if (box === undefined) {
     const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
     return { state: tail.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line))) ? "blocked" : "unclear" };
   }
-  if (lines.slice(box.bottomRuleIndex + 1).some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
+  const below = lines.slice(box.bottomRuleIndex + 1).filter((line) => line.trim().length > 0);
+  if (!(family === "gemini" && isGeminiSlashMenu(below)) && below.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
     return { state: "blocked" };
   }
   const line = readMarkerBoxContent(lines, styled, box.topRuleIndex + 1, box.bottomRuleIndex, box.markerOffset);
   return line.state === "text" ? { state: "draft", rows: line.rows } : { state: line.state };
+}
+
+/** How many rows Codex's input box holds; typed blank lines are rows with nothing in them. */
+export function codexComposerRows(screen: string): number | undefined {
+  const box = lowestAgentBox(screenLines(screen).map((line) => stripVTControlCharacters(line).trimEnd()), "codex");
+  return box === undefined ? undefined : box.bottomRuleIndex - box.topRuleIndex - 1;
 }
 
 function lowestAgentBox(
@@ -326,6 +380,8 @@ function validBoxFooter(
   hasTaskStrip: boolean,
 ): boolean {
   const below = lines.slice(bottomRuleIndex + 1, lastNonEmpty + 1).filter((line) => line.trim().length > 0);
+  // agy's slash menu marks its chosen row like a box, and the box above still holds what was typed.
+  if (family === "gemini" && !hasTaskStrip && isGeminiSlashMenu(below)) return true;
   if (below.some((line) => /^\s*[›❯>]/u.test(line) || AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) return false;
   if (!hasTaskStrip) return below.length <= 3 && !below.some((line) => RULE_PATTERN.test(line));
   if (family !== "gemini" || below.length > 6) return false;
@@ -333,6 +389,11 @@ function validBoxFooter(
   if (stripRuleIndex < 1 || stripRuleIndex > 4 || below.slice(stripRuleIndex + 1).length > 2) return false;
   return below.slice(0, stripRuleIndex).every((line) => /^\s{2,}●\s/u.test(line))
     && !below.slice(stripRuleIndex + 1).some((line) => RULE_PATTERN.test(line));
+}
+
+function isGeminiSlashMenu(below: readonly string[]): boolean {
+  const keys = below.findIndex((line) => /^\s+↑\/↓ Navigate · enter Select · tab Complete$/u.test(line));
+  return keys > 0 && keys === below.length - 2 && below.slice(0, keys).every((line) => /^(?:> |\s{2})\/\S/u.test(line));
 }
 
 function boxMarkerOffset(contentLines: readonly string[], marker: string): number {

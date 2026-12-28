@@ -22,7 +22,11 @@ export type ReceiptCheck = Readonly<{
   reason?: (typeof RECEIPT_UNREAD_REASONS)[number] | undefined;
 }>;
 /** The whole text the words were compared with; `question` is what an answer answers. */
-export type ReceiptSource = Readonly<{ text?: string | undefined; textLength?: number | undefined; question?: string | undefined }>;
+export type ReceiptSource = Readonly<{
+  text?: string | undefined; textLength?: number | undefined; question?: string | undefined; questionLength?: number | undefined;
+}>;
+/** The list shows this much of each text, so that ten entries fit into an agent's context. */
+export const RECEIPT_LIST_CHARS = 500;
 export const DESIGN_DECISION_TICKET_STATES = ["open", "canceled", "done", "not-found", "unread"] as const;
 export type DesignDecisionTicketState = (typeof DESIGN_DECISION_TICKET_STATES)[number];
 
@@ -200,10 +204,17 @@ export function receiptCheckWords({ result, how, reason }: ReceiptCheck): string
   return detail === undefined ? CHECK_WORDS[result] : `${CHECK_WORDS[result]} (${detail})`;
 }
 
-export function receiptSourceLines({ question, text, textLength }: ReceiptSource): string[] {
-  const kind = question === undefined ? "message" : "answer";
-  const cut = textLength === undefined || text === undefined ? "" : `, first ${text.length} of ${textLength} characters`;
-  return [...(question === undefined ? [] : [`  Question: ${quoted(question)}`]), ...(text === undefined ? [] : [`  Whole ${kind}${cut}: ${quoted(text)}`])];
+// Quoted on one line, so no line of a text can pass for one of the host's.
+export const quoted = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+export function receiptSourceLines({ question, text, textLength, questionLength }: ReceiptSource): string[] {
+  const line = (label: string, shown: string, length: number | undefined) => {
+    if (length === undefined) return `  ${label}: ${quoted(shown)}`;
+    const rest = shown.length === RECEIPT_LIST_CHARS ? " (cairn receipt check shows more)" : "";
+    return `  ${label}, first ${shown.length} of ${length} characters${rest}: ${quoted(shown)}`;
+  };
+  return [...(question === undefined ? [] : [line("Question", question, questionLength)]),
+    ...(text === undefined ? [] : [line(question === undefined ? "Whole message" : "Whole answer", text, textLength)])];
 }
 
 function receiptWords(receipt: DesignDecisionReceipt): string {
@@ -212,9 +223,6 @@ function receiptWords(receipt: DesignDecisionReceipt): string {
   return `no message ID (${receipt.reason}), conversation ${receipt.conversation}`;
 }
 
-/** On one line, so no line of the text can pass for one of the host's. */
-export const quoted = (text: string) =>
-  JSON.stringify(text).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export function designDecisionLines(entry: DesignDecisionView): string[] {
   const checkedAt = entry.check.at === undefined ? "" : ` at ${entry.check.at}`;

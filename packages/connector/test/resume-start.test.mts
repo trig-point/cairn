@@ -1204,9 +1204,9 @@ void test("a saved switch starts on its route under a new revision, and not on a
 
 void test("only a resume that asks for it names the default mode", async (context) => {
   for (const asked of [{ sayDefaultMode: true as const }, {}]) {
-    const harness = await world(context, { gatewayMember: "configured" });
-    const target = restoreTarget(harness.directory);
-    harness.daemon.cwd = target.cwd;
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    const target = claudeResumeTarget(harness.directory);
+    harness.daemon.cwd = harness.directory;
     await harness.resume({ ...target, ...asked, permissionMode: "default" }, 0);
     assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), "sayDefaultMode" in asked);
   }
@@ -1224,6 +1224,38 @@ void test("every start Cairn makes of a conversation switched to default names t
     await harness.resume({ ...claudeResumeTarget(harness.directory), ...extra }, 0);
     assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), way !== "ordinary default record", way);
   }
+});
+
+const AGY_RECORD = { cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: "gemini",
+  tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION },
+  launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID, attached: ATTACHED,
+  launchSettings: { permissionMode: "default" } } as const;
+const agyTarget = (directory: string) => ({ ...restoreTarget(directory), kind: "gemini" as const, sessionId: SESSION,
+  unasked: true as const, name: "lane" });
+
+void test("a Gemini record that says default was chosen resumes without Claude's mode option", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  await recordAgentIdentity(harness.path, { ...AGY_RECORD, defaultModeSession: SESSION }, []);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume(agyTarget(harness.directory), 0);
+  assert.equal(harness.daemon.starts.length, 1);
+  assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), false);
+});
+
+void test("a Gemini switched to default, to bypass and to default again records no chosen mode and starts without it", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, allowBypass: true });
+  await recordAgentIdentity(harness.path, AGY_RECORD, []);
+  for (const [id, permissionMode] of [["switch-1", "default"], ["switch-2", "bypass"], ["switch-3", "default"]] as const) {
+    await saveAgentSwitch(harness.path, { ...AGY_RECORD, switch: { id, permissionMode, state: "starting", sessionId: SESSION,
+      process: { pid: 1, startedAtMs: 1 }, deadlineAtMs: 1, home: { paneId: "w1:p1", terminalId: "term-old", cwd: harness.directory } } });
+    await completeAgentSwitch(harness.path, id, { paneId: "w1:p1", terminalId: "term-old", process: { pid: 2, startedAtMs: 2 } });
+  }
+  const stored = await readAgentIdentities(harness.path);
+  assert.deepEqual(stored.kind === "ok" && stored.records.map((entry) => entry.defaultModeSession), [undefined]);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume(agyTarget(harness.directory), 0);
+  const args = JSON.stringify(harness.daemon.starts);
+  assert.deepEqual([harness.daemon.starts.length, args.includes("--permission-mode"), args.includes("--dangerously-skip-permissions")], [1, false, false]);
 });
 
 void test("a deploy restore carries its parent and ticket to the restored pane", async (context) => {
@@ -2569,7 +2601,8 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     claudeSessions: () => Promise.resolve(new Map()),
     liveClaudeSessions: () => Promise.resolve(new Set()),
     commandLines: () => Promise.resolve([]),
-    agyCommandLines: () => Promise.resolve([]),
+    listAgents: () => Promise.resolve([]),
+    agyProcesses: () => Promise.resolve([]),
     geminiBack: () => Promise.resolve(false),
     geminiHeld: () => Promise.resolve(false),
     herdrSession: "default",
@@ -2827,7 +2860,8 @@ void test("the restart sweep's resume waits for a slow shell as the command line
     claudeSessions: () => Promise.resolve(new Map()),
     liveClaudeSessions: () => Promise.resolve(new Set()),
     commandLines: () => Promise.resolve([]),
-    agyCommandLines: () => Promise.resolve([]),
+    listAgents: () => Promise.resolve([]),
+    agyProcesses: () => Promise.resolve([]),
     geminiBack: () => Promise.resolve(false),
     geminiHeld: () => Promise.resolve(false),
     herdrSession: "default",

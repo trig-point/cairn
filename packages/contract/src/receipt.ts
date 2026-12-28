@@ -4,7 +4,7 @@ const SINGLE_QUOTES = /[\u2018\u2019\u201A\u201B\u2032]/gu;
 const DOUBLE_QUOTES = /[\u201C\u201D\u201E\u201F\u2033\u00AB\u00BB]/gu;
 // What stands around a word without changing it. "%" and "#" change what a number says, and a leading dash does too.
 const OUTSIDE_START = /^[\s\p{Ps}"'*_\u00BF\u00A1]+/u;
-const OUTSIDE_END = /(?:(?![%#])[\s\p{P}])+$/u;
+const OUTSIDE_END = /(?:(?![%#\u066A\uFF05\u2030\u2031\uFF03])[\s\p{P}])+$/u;
 
 const folded = (text: string) => text.normalize("NFC").replace(SINGLE_QUOTES, "'").replace(DOUBLE_QUOTES, '"')
   .replace(/[\s\u2014]+/gu, " ").trim().toLowerCase();

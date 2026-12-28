@@ -968,3 +968,22 @@ void test("a pane that keeps failing reads as not connected, and Retry attaches 
   const requested = reducePaneMachine(authenticatedState(), { type: "detach" }).state;
   assert.deepEqual([paneNotConnected(requested, 0), reducePaneMachine(requested, { type: "retry" }).state], [false, requested]);
 });
+
+void test("a view switched off detaches the pane it leaves and attaches to nothing until it is on again", () => {
+  const attached = attachedPaneState();
+  const config = { nodeId: attached.nodeId, sessionId: attached.sessionId, paneId: attached.paneId };
+  const empty = reducePaneMachine(attached, { type: "config-changed", config: { nodeId: "", sessionId: "", paneId: "", enabled: false } });
+  assert.deepEqual(empty.commands.map((command) => command.type), ["detach", "reset-terminal"]);
+  const back = reducePaneMachine(empty.state, { type: "config-changed", config: { ...config, enabled: true } });
+  assert.deepEqual(back.commands.map((command) => command.type), ["reset-terminal", "attach"]);
+  const off = reducePaneMachine(attached, { type: "config-changed", config: { ...config, enabled: false } });
+  assert.deepEqual(off.commands.map((command) => command.type), ["detach"]);
+  const on = reducePaneMachine(off.state, { type: "config-changed", config: { ...config, enabled: true } });
+  assert.deepEqual(on.commands.map((command) => command.type), ["attach"]);
+  const grid = { width: 90, height: 55 };
+  const kept = reducePaneMachine(off.state, { type: "config-changed", config: { ...config, enabled: true, fixedSize: true, fixedGrid: grid } });
+  assert.deepEqual([kept.state.fixedSize, kept.state.fixedGrid], [true, grid]);
+  assert.deepEqual(kept.commands.map((command) => command.type === "attach" && command.message.geometry), [grid]);
+  const offAgain = reducePaneMachine(kept.state, { type: "config-changed", config: { ...config, enabled: false, fixedSize: false } });
+  assert.deepEqual([offAgain.state.fixedSize, offAgain.state.fixedGrid, offAgain.state.viewPending], [false, undefined, true]);
+});

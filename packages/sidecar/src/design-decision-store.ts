@@ -24,7 +24,7 @@ const SELECT = "SELECT e.record, c.result, c.checked_at, r.id AS replaces, json_
 function checked(row: Record<string, unknown>): CheckedDesignDecision {
   return {
     entry: JSON.parse(String(row.record)) as StoredDesignDecision,
-    check: row.result === null ? { result: "not-checked" } : { ...JSON.parse(String(row.result)) as ReceiptCheck, at: row.checked_at as string },
+    check: row.result === null ? { result: "not-checked" } : { ...JSON.parse(row.result as string) as ReceiptCheck, at: row.checked_at as string },
     ...(row.replaces === null ? {} : { links: { replaces: row.replaces as string, question: row.question as string } }),
   };
 }
@@ -109,7 +109,10 @@ export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, 
       && (Math.abs(Date.parse(entry.saidAt) - Date.parse(draft.saidAt)) <= DAY_MS || sameReceipt(entry.receipt, draft.receipt)));
     // Another decision can have the same words, but one answer saves one entry.
     const answered = draft.receipt.kind !== "ask" ? undefined : savedByAnswer(db, draft.receipt.id);
-    const matches = answered === undefined ? said : [answered];
+    // One that also covers the same goes first, then the oldest.
+    const covers = sameWords(draft.covers);
+    const sameCovers = ({ entry }: CheckedDesignDecision) => Number(sameWords(entry.covers) === covers);
+    const matches = answered === undefined ? [...said].sort((one, other) => sameCovers(other) - sameCovers(one)) : [answered];
     const repeat = matches.find(({ entry }) => endingOf(db, entry.id) === undefined);
     if (repeat !== undefined) return { kind: "same", decision: repeat };
     const refused = endedRepeat(db, matches, draft);

@@ -25,7 +25,7 @@ import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
 import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
 import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_PATTERN } from "./fleet/launch-route.ts";
-import { AGENT_RESTART_OUTCOMES, DROPPED_FLAG_PATTERN } from "./agent-restart.ts";
+import { AGENT_RESTART_OUTCOMES } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
@@ -228,6 +228,7 @@ const receiptCheckFields: FieldTable = {
   text: { ...nonEmptyStringField, optional: true },
   textLength: { kind: "integer", min: 1, optional: true },
   question: { ...nonEmptyStringField, optional: true },
+  questionLength: { kind: "integer", min: 1, optional: true },
 };
 const designDecisionViewFields: FieldTable = {
   id: askIdField,
@@ -2508,6 +2509,15 @@ export const wireMessageTable = {
       senderRef: { ...promptSenderRefField, optional: false },
     },
   },
+  "lane.copies.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane.copies.request" },
+      requestId: requestIdField,
+      nodeId: { ...nodeIdField, optional: true },
+    },
+  },
   "agent.restarts.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2949,6 +2959,15 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.ticket.set" },
       requestId: requestIdField, nodeId: nodeIdField, agentId: requiredIdentifier,
       occurrenceId: occurrenceIdField, ticket: { kind: "string", pattern: LANE_TICKET_PATTERN },
+    },
+  },
+  // The operator keeps an agent's terminal at one size. The pane ID lets a release give it back at once.
+  "agent.pane-size.set": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set" },
+      requestId: requestIdField, nodeId: nodeIdField, paneId: requiredIdentifier,
+      cairnAgentId: requiredIdentifier, keep: { kind: "boolean" },
     },
   },
   "fleet.machine.name.saved": {
@@ -3420,6 +3439,8 @@ export const wireMessageTable = {
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },
       nativeColumns: { kind: "integer", min: 1, optional: true },
+      // Whether the pane keeps one size. Stamped by the host on an agent with a Cairn ID.
+      paneSize: { kind: "enum", values: ["off", "kept", "setting", "cannot-keep", "unavailable"], optional: true },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session
       // only on the first turn, so a ready agent can sit at its prompt in the starting state.
       inputReady: { kind: "boolean", optional: true },
@@ -3445,6 +3466,8 @@ export const wireMessageTable = {
         fields: {
           id: nonEmptyStringField,
           at: nonEmptyStringField,
+          // With an error only: the newest record that shows work, in this turn or an earlier one. Missing means unknown, never "no work".
+          workedAt: { ...nonEmptyStringField, optional: true },
           error: {
             kind: "object",
             optional: true,
@@ -3711,6 +3734,41 @@ export const wireMessageTable = {
       // "refused" means nothing was typed.
       outcome: { kind: "enum", values: ["done", "refused", "not-confirmed"] },
       reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "lane.copies.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "lane.copies.result" },
+      requestId: requestIdField,
+      // The host could not read which machines the fleet has, so no machine is listed.
+      fleetNotRead: { kind: "boolean", optional: true },
+      machines: {
+        kind: "array",
+        items: {
+          kind: "object",
+          fields: {
+            nodeId: nodeIdField,
+            state: { kind: "enum", values: ["listed", "no-answer"] },
+            reason: { ...nonEmptyStringField, optional: true },
+            copies: {
+              kind: "array",
+              optional: true,
+              items: {
+                kind: "object",
+                fields: {
+                  folder: nonEmptyStringField,
+                  agent: nonEmptyStringField,
+                  ticket: nonEmptyStringField,
+                  branch: nonEmptyStringField,
+                  why: nonEmptyStringField,
+                  push: { ...nonEmptyStringField, optional: true },
+                },
+              },
+            },
+          },
+        },
+      },
     },
   },
   "agent.restarts.result": {
@@ -4348,6 +4406,14 @@ export const wireMessageTable = {
       outcome: { kind: "enum", values: ["updated", "parent-not-found", "not-orchestrator", "self-parent", "cycle", "agent-starting", "unsupported", "write-failed", "stale-fence", "stale-leg", "stale-daemon-generation", "budget-expired", "budget-too-large", "cancelled"] },
     },
   },
+  "agent.pane-size.set.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "unavailable"] },
+    },
+  },
   // A refusal by the machine and a write it did not confirm travel as error.
   "agent.ticket.set.result": {
     direction: "server-to-client",
@@ -4378,9 +4444,6 @@ export const wireMessageTable = {
       feedDueMs: { kind: "integer", min: 1 },
     },
   },
-  // The session is present once the switch reached its stop, so an agent left stopped can be resumed
-  // by hand; startCode is the machine's refusal of the relaunch, and droppedFlags the names of the
-  // launch flags the relaunch did not carry, absent when the machine could not say.
   "agent.restart.result": {
     direction: "server-to-client",
     fields: {
@@ -4393,8 +4456,6 @@ export const wireMessageTable = {
       outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
       switchId: { ...nonEmptyStringField, optional: true },
-      startCode: { ...nonEmptyStringField, optional: true },
-      droppedFlags: { kind: "array", items: { kind: "string", pattern: DROPPED_FLAG_PATTERN }, optional: true },
     },
   },
 } as const satisfies WireMessageTable;

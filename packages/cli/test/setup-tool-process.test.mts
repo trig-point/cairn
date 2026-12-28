@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runToolProgram } from "../src/setup-tool-platform.ts";
+import { captureToolProcess } from "../src/setup-tool-process.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { setupProcessTree } from "./support/setup-process-tree.mts";
@@ -26,3 +27,10 @@ for (const mode of ["abort", "deadline"] as const) {
     await tree.waitForStopped();
   });
 }
+
+void test("the plain capture hands standard output on before the tool's result", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const heard: string[] = [];
+  const result = await captureToolProcess({ platform: process.platform, architecture: process.arch, environment: process.env, signal: context.signal },
+    process.execPath, ["-e", "process.stdout.write('waiting')"], process.env, { onStdout: text => heard.push(text), onResult: () => heard.push("ended") });
+  assert.deepEqual([heard, result.stdout], [["waiting", "ended"], "waiting"]);
+});

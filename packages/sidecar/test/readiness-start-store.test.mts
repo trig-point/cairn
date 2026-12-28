@@ -212,3 +212,48 @@ void test("the table takes every answer the next step can give and no other", as
   assert.equal(query("SELECT * FROM readiness_starts").length, 7);
   store.close();
 });
+
+void test("a written start with a ticket is judged once, and the answer goes to its own attempt's row", async context => {
+  const { open, rows } = await world(context);
+  const store = open();
+  const asked: string[] = [];
+  store.judgeWith(start => asked.push(start.startId));
+  store.accepted({ ...FACTS, startId: "judged", attemptId: "first", ticket: "CAI-1" }).ended("started");
+  store.accepted({ ...FACTS, startId: "bare" }).ended("started");
+  store.drain();
+  store.drain();
+  const judgment = { answer: "waits", wouldRefuse: true, factsAt: 2_000, reasons: [{ kind: "wait", words: "a key" }], unread: [] } as const;
+  store.judged({ startId: "judged", attemptId: "first" }, judgment);
+  store.judged({ startId: "judged", attemptId: "an-older-try" }, { ...judgment, answer: "clear", wouldRefuse: false });
+  store.drain();
+  assert.deepEqual([asked, rows("answer, would_refuse, reasons, facts_at_ms").map(row => Object.values(row))],
+    [["judged"], [["waits", 1, '[{"kind":"wait","words":"a key"}]', 2000], ["no-ticket", 0, "[]", null]]]);
+  const ask = (startId: string, keys: string[]) => store.workedOn({ startId, attemptId: undefined, keys, beforeMs: Number.MAX_SAFE_INTEGER });
+  assert.deepEqual([ask("other", ["CAI-1"]), ask("judged", ["CAI-1"]), ask("other", ["CAI-2"])], ["yes", "no", "no"]);
+  store.close();
+});
+
+void test("a start still coming up when another was accepted is not earlier work yet", async context => {
+  const { open } = await world(context);
+  const store = open();
+  const first = store.accepted({ ...FACTS, startId: "first", ticket: "CAI-1" });
+  const second = store.accepted({ ...FACTS, startId: "second", ticket: "CAI-1" });
+  first.ended("started");
+  store.drain();
+  const ask = (beforeMs: number) => store.workedOn({ startId: "second", attemptId: undefined, keys: ["CAI-1"], beforeMs });
+  second.ended("failed");
+  // The clock steps once per read: the first was accepted at 1002, the second at 1003, the first came up at 1004.
+  assert.deepEqual([ask(1_003), ask(1_005)], ["unread", "yes"]);
+  store.close();
+});
+
+void test("a start written before the judge is there is handed to it", async context => {
+  const { open } = await world(context);
+  const store = open();
+  store.accepted({ ...FACTS, startId: "early", ticket: "CAI-1" }).ended("started");
+  store.drain();
+  const asked: string[] = [];
+  store.judgeWith(start => asked.push(start.startId));
+  assert.deepEqual(asked, ["early"]);
+  store.close();
+});

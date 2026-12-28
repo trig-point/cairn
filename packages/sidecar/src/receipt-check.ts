@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  ASK_TEXT_MAX_CHARS, comparedQuote, PROMPT_SENDER_ID_PATTERN, quoteHasGap, quoteStandsIn,
+  ASK_TEXT_MAX_CHARS, comparedQuote, PROMPT_SENDER_ID_PATTERN, quoteHasGap, quoteStandsIn, RECEIPT_LIST_CHARS,
   type DesignDecisionReceipt, type ReceiptCheck, type ReceiptCheckRequestMessage, type ReceiptCheckResultMessage, type ReceiptSource,
 } from "@cairn/contract";
 import { answeredCheck } from "./answer-words.ts";
@@ -47,6 +47,8 @@ function messageCheck(identities: ReceiptCheckOptions["identities"], id: string,
   if (kept === undefined) return { refused: "The host knows no message with that ID. For an older message, say why there is no message ID" };
   if ("missing" in kept) return unread(kept);
   const { text } = kept;
+  // Stored text was scanned with the patterns of that day.
+  if (holdsKey(text)) return { result: "unreadable", reason: "key" };
   return quoteStandsIn(words, text) ? { result: "found", how: "said", ...shown(text) } : { result: "not-in-words", ...shown(text) };
 }
 
@@ -87,7 +89,8 @@ export function recheckReceipts(options: ReceiptCheckOptions): ReturnType<typeof
     const db = options.database();
     for (const { entry, check } of inForce.decisions.filter((decision) => canChange(decision.check))) {
       const next = checkReceipt(options, entry.receipt, checkedWords(entry));
-      if (db === undefined || "refused" in next || (next.result === check.result && next.reason === check.reason)) continue;
+      // A read that failed says nothing, so what was stored stays.
+      if (db === undefined || "refused" in next || next.result === "not-checked" || (next.result === check.result && next.reason === check.reason)) continue;
       saveReceiptCheck(db, entry.id, next, (options.now ?? (() => new Date()))());
     }
   } catch (error) {
@@ -97,8 +100,19 @@ export function recheckReceipts(options: ReceiptCheckOptions): ReturnType<typeof
   return read();
 }
 
+/** For a list: the start of each long text, with its whole length. */
+export function briefSource(check: CheckedDesignDecision["check"] & ReceiptSource): CheckedDesignDecision["check"] & ReceiptSource {
+  const { text, textLength, question } = check;
+  const long = (value: string | undefined): value is string => value !== undefined && value.length > RECEIPT_LIST_CHARS;
+  return {
+    ...check,
+    ...(long(text) ? { text: text.slice(0, RECEIPT_LIST_CHARS), textLength: textLength ?? text.length } : {}),
+    ...(long(question) ? { question: question.slice(0, RECEIPT_LIST_CHARS), questionLength: question.length } : {}),
+  };
+}
+
 /** The entry with the whole message beside it, read from its row; no second copy is kept. */
-export function withSource(options: ReceiptCheckOptions, decision: CheckedDesignDecision): CheckedDesignDecision & { check: ReceiptSource } {
+export function withSource(options: ReceiptCheckOptions, decision: CheckedDesignDecision): CheckedDesignDecision & { check: CheckedDesignDecision["check"] & ReceiptSource } {
   const now = checkReceipt(options, decision.entry.receipt, checkedWords(decision.entry));
   if ("refused" in now) return decision;
   const source = Object.fromEntries(Object.entries({ text: now.text, textLength: now.textLength, question: now.question })

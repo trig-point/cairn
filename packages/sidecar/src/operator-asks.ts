@@ -61,7 +61,7 @@ export type StartupAskPost = Readonly<{ id: string; machine: string; owner: stri
 /** `hostNumber` belongs to a host stop only. */
 export type RoleFaultAsk = Readonly<{ id: string; role: RoleReport["role"]; machine: string; owner: string; hostNumber?: number | undefined }>;
 export type RoleFaultAskPost = RoleFaultAsk & Readonly<{ title: string; body: string }>;
-export type CommandAskPost = Omit<StartupAskPost, "startup"> & Readonly<{ command?: NonNullable<OperatorAsk["command"]> }>;
+type CommandAskPost = Omit<StartupAskPost, "startup"> & Readonly<{ command?: NonNullable<OperatorAsk["command"]> }>;
 const answerSummarySchema = operatorAskResultSchema.shape.result.options[2].shape.answers.element;
 const answerSchema = operatorAskResultSchema.shape.result.options[3].shape.answer;
 const storedAnswerSchema = answerSchema.extend({ owner: answerSchema.shape.machine, postHash: storedAskSchema.shape.postHash });
@@ -503,7 +503,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     })();
   }
 
-  const canSetDirector = (context: RouterHandlerContext) => context.operatorAccess?.assertion !== undefined && isLiveOperator(context);
+  const canSetDirector = (context: RouterHandlerContext) => context.operatorAccess !== undefined && isLiveOperator(context);
 
   /** Why the operator's change to the crew lists was refused, if it was. */
   function applyCrewChange(database: DatabaseSync, operation: DirectorOperation): string | undefined {

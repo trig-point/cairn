@@ -143,3 +143,24 @@ void test("a key in an answer or its question withholds both, an empty text is l
   send(id("a"), `${"word ".repeat(5000)}end`);
   assert.partialDeepStrictEqual(message("end", id("a")), { result: "found", text: "word ".repeat(4000), textLength: 25_003 });
 });
+
+void test("a read that fails leaves the stored reason", { timeout }, async (context) => {
+  const { options, send, entry, results, rolesPath } = await fixture(context);
+  send(MESSAGE);
+  const db = new DatabaseSync(rolesPath);
+  db.exec("UPDATE prompt_deliveries SET text_missing = NULL");
+  db.close();
+  entry({ kind: "message", id: MESSAGE, machine: "jetragon" }, "Muse");
+  recheckReceipts(options);
+  recheckReceipts({ ...options, identities: { keptWords: () => { throw new Error("busy"); } } });
+  assert.deepEqual(results(), [["unreadable", "before-version"]]);
+});
+
+void test("a message stored before its key had a pattern is withheld when it is read", { timeout }, async (context) => {
+  const { send, message, rolesPath } = await fixture(context);
+  send(MESSAGE, "harmless");
+  const db = new DatabaseSync(rolesPath);
+  db.prepare("UPDATE prompt_deliveries SET operator_text = ?").run(`use ${KEY}`);
+  db.close();
+  assert.deepEqual(message("use"), { result: "unreadable", reason: "key" });
+});

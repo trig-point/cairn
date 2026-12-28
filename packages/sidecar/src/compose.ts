@@ -67,6 +67,8 @@ import { hostUpdate, updateCommands } from "./update-command.ts";
 import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
+import { createStartJudge } from "./tracked-work-judge-start.ts";
+import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
@@ -88,7 +90,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -195,6 +197,7 @@ import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
+import { laneCopiesDisposition } from "./lane-copies-read.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
 import { createGlossary } from "./glossary/index.ts";
 import { codexGlossaryModel } from "./glossary/codex-model.ts";
@@ -206,14 +209,13 @@ import {
   type FeedLeaseRouterControllerOptions,
   type RouterHandlerContext,
 } from "./router/index.ts";
-import { directorPaneSizeDisposition, PaneResizeHandler, PaneSizeReconciler, PinnedSizes, type PaneSizeReconcilerOptions } from "./resize/index.ts";
+import { directorPaneSizeDisposition, operatorPaneSizeDisposition, PaneResizeHandler, PaneSizeReconciler, PinnedSizes, type PaneSizeReconcilerOptions } from "./resize/index.ts";
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
 import { AgentTicketHandler } from "./ticket/index.ts";
-import { FailedSwitchAsks } from "./restart/failed-asks.ts";
 import { AgentRestartHandler, type RestartHandlerOptions } from "./restart/index.ts";
-import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
+import { RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";
@@ -980,6 +982,11 @@ function savedStart(store: DurableRevocationStore, statePath: string, diagnostic
   return store.startId;
 }
 
+// A host without an uplink has no lanes, so the board shows nobody's name.
+function agentsForBoard(agents: PullRequestAgents, uplink: unknown): PullRequestAgents | undefined {
+  return uplink === undefined ? undefined : agents;
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -1235,6 +1242,11 @@ async function composeStartedSidecar(
         ...fleetModelGateway,
         gatewaysMoving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env,
           (error) => diagnostics(new Error("The host record can't be read", { cause: error }))),
+        onCorpusTools: (nodeId, report) => {
+          if (isDeepStrictEqual(reportedCorpusTools.get(nodeId), report)) return;
+          reportedCorpusTools.set(nodeId, report);
+          composedConsumer.current?.restateStatuses([nodeId]);
+        },
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
           gatewayRefusalAlerts.current?.hear(nodeId, reports);
@@ -1263,8 +1275,8 @@ async function composeStartedSidecar(
   const machineAuthority = new MachineAuthorityRegistry({
     onStartReply,
     sendOnControlLeg: (nodeId, frame) => uplink?.sendOnControlLeg(nodeId, frame) ?? false,
-    managedStartRefusal: (nodeId, start, effect) =>
-      managedStartRefusal(nodeId, reservations?.bulkMoves, uplink?.sourceHoldFor(nodeId), start, effect),
+    managedStartRefusal: (nodeId, start) =>
+      managedStartRefusal(nodeId, reservations?.bulkMoves, uplink?.sourceHoldFor(nodeId), start),
     onDiagnostic: (message, error) => diagnostics(error ?? message),
   });
   const removeGatewayKeyReadiness = watchGatewayKeyReadiness(machineAuthority, gatewayKeys);
@@ -1666,6 +1678,9 @@ async function composeStartedSidecar(
       if (nodeId === config.daemon.nodeId) void localAppliedPaneGeometry?.track(paneId, PINNED_PANE_SIZE, outcome);
     },
   });
+  consumer.setPaneSizes((nodeId, row) => pinnedSizes.rowState(nodeId, row));
+  pinnedSizes.onPaneReleased((nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId));
+  pinnedSizes.onStateChange((nodeId, cairnAgentId, paneId) => consumer.restatePaneSize(nodeId, cairnAgentId, paneId));
   const paneSizing = composedPaneSizing({
     pinned: pinnedSizes,
     machineAuthority,
@@ -1706,7 +1721,9 @@ async function composeStartedSidecar(
     timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
   const ticketHandler = new AgentTicketHandler({ authority: machineAuthority, feed: consumer,
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
-    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock,
+    onConfirmed: (agent, ticket) => { sessionTickets.confirmed(agent, ticket, Date.now()); },
+    onUnconfirmed: (agent) => { sessionTickets.unconfirmed(agent); } });
   const renameHandler = new AgentRenameHandler({
     authority: machineAuthority,
     feed: consumer,
@@ -1720,8 +1737,6 @@ async function composeStartedSidecar(
   });
   const bulkMoves = BulkMoves.forFleet(reservations?.bulkMoves, machineAuthority,
     (nodeId) => uplink?.sourceHoldFor(nodeId), config.spawn.daemonCallTimeoutMilliseconds);
-  // Built once the asks are, further down.
-  const failedSwitchAsks: { current?: FailedSwitchAsks } = {};
   const restartPort = new RemoteRestartPort({
     authority: machineAuthority,
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
@@ -1733,8 +1748,7 @@ async function composeStartedSidecar(
   const readPaidModel = restartPort.readPaidModel.bind(restartPort);
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
-    onStartFailed: failed => { void failedSwitchAsks.current?.post(failed); },
-    ...bulkMoves?.restartAdmission(leases),
+    ...bulkMoves?.restartAdmission(),
     feed: consumer,
     leases,
     port: restartPort,
@@ -1743,17 +1757,12 @@ async function composeStartedSidecar(
       ? uplink.managedRoutesFor(nodeId)?.claude : undefined,
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
-    storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
-    holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
-    launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
     ...composeRestartLaunches(reservations, launchTarget),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
-    stopWaitMs: RESTART_STOP_WAIT_MS,
-    startWaitMs: config.spawn.startTimeoutMilliseconds,
     inAgentOrder: (nodeId, sessionId, occurrenceId, operation) =>
       inputHandler.runInAgentOrder(nodeId, sessionId, occurrenceId, operation),
   });
@@ -1940,11 +1949,6 @@ async function composeStartedSidecar(
   controller.useTerminalProtection(paneProtection);
   machineAuthority.usePaneWriteCheck((nodeId, paneId, ownerId, action) => paneProtection.writeAllowed(nodeId, paneId, ownerId, action));
   consumer.onPaneEnded(event => { void paneProtection.reconcile(event.nodeId); });
-  const folders = createSpawnDirectoryResolver({ directoryResolver: directoryResolverPort });
-  const rootFolder = async (nodeId: string): Promise<string | undefined> => {
-    const root = await folders.resolve(nodeId, ".", { ownerId: "terminal" });
-    return "absolutePath" in root ? root.absolutePath : undefined;
-  };
   const terminalOperator = createTerminalOperator({
     record: terminalRecord, protection: paneProtection, authority: machineAuthority,
     resolveFolder: (nodeId, path, requestId) => directoryResolverPort.lookUp({ type: "directory.resolve", requestId, nodeId, path }),
@@ -2025,9 +2029,6 @@ async function composeStartedSidecar(
       || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
     onError: error => diagnostics(error.message),
   });
-  failedSwitchAsks.current = new FailedSwitchAsks({ feed: consumer, asks, rootFolder, owner: currentAskOwner,
-    crew: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
-    onError: error => diagnostics(error.message) });
   const railGroups = createRailGroupsDisposition(asks.openDatabase, consumer,
     configuredUplink !== undefined, diagnostics);
   const vaultDirectory = cairnStateDirectory;
@@ -2039,8 +2040,9 @@ async function composeStartedSidecar(
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
+  const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, questions: () => {
+    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
       return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
@@ -2052,6 +2054,7 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
+  judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, diagnostics);
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
   const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
@@ -2068,6 +2071,7 @@ async function composeStartedSidecar(
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
   });
+  boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
@@ -2099,7 +2103,17 @@ async function composeStartedSidecar(
         callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
         diagnostics,
       }),
+      "lane.copies.request": laneCopiesDisposition({
+        authority: machineAuthority,
+        capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+        isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+        members: () => fleetStateReadable ? [hostNodeId, ...machineRegistry.admittedGenerations().keys()] : undefined,
+        callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+        diagnostics,
+      }),
       "director.role.request": directorRoleDisposition(directorRoleOptions),
+      "agent.pane-size.set": operatorPaneSizeDisposition({ pinned: pinnedSizes, onError: (error) => diagnostics(error),
+        sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.pane-size.request": directorPaneSizeDisposition({ ...directorRoleOptions, pinned: pinnedSizes,
         sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
@@ -2288,6 +2302,7 @@ async function composeStartedSidecar(
   let sidecar: SidecarHandle;
   try {
     sidecar = await startSidecar(config.sidecar, {
+      localSignIns: { path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME), onDiagnostic: diagnostics },
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
@@ -2430,7 +2445,6 @@ async function composeStartedSidecar(
         inboxWake.close();
         agentMessages?.close();
         startupAsks.current?.close();
-        failedSwitchAsks.current?.close();
         reportPrompts.close();
         // After the queues close, so a report cut off here is logged as a shutdown rather than a sender leaving.
         router.closeConnections();
@@ -2898,45 +2912,13 @@ function composeLaunchRecords(reservations: LaneReservations | undefined, hostNo
   return { launchGeneration, launchRecords, launchTarget, reconcileRegistryLaunches };
 }
 
-export function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined):
-  Pick<RestartHandlerOptions, "requireLaunchSlot" | "trackLaunch"> {
-  const requireLaunchStore = (nodeId: string) => {
-    const target = targetFor(nodeId);
-    if (target === null || (reservations === undefined && target?.management)) throw new ReservationRefused("Launch storage unavailable");
-    return reservations === undefined || target === undefined ? undefined : { store: reservations, target };
-  };
+function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined):
+  Pick<RestartHandlerOptions, "requireLaunchSlot"> {
   return {
     requireLaunchSlot: nodeId => {
-      const tracking = requireLaunchStore(nodeId);
-      if (tracking?.target.management) tracking.store.requireLaunchSlot(tracking.target);
-    },
-    trackLaunch: (nodeId, payload, terminalId, priorOccurrence) => {
-      const tracking = requireLaunchStore(nodeId);
-      if (tracking === undefined) return undefined;
-      const { store, target } = tracking;
-      const { paneId, name, kind, model, effort, cairnAgentId } = payload;
-      const launch = store.beginLaunch(target, { agentName: name, harness: kind,
-        ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) });
-      if (launch === undefined) return undefined;
-      const bound = store.withLaunchStore(target.management, launches =>
-        launches.bind(launch, paneId, terminalId) && launches.arm(launch, paneId, cairnAgentId, priorOccurrence));
-      if (bound !== true && target.management) {
-        throw new ReservationRefused("Launch changed");
-      }
-      return (identity, launched, refused) => {
-        // The connector chooses the values, so the reply replaces what the start was sent.
-        if (launched !== undefined) {
-          store.describeLaunch(nodeId, paneId, { agentName: name, harness: kind,
-            ...(launched.model === undefined ? {} : { model: launched.model }),
-            ...(launched.effort === undefined ? {} : { effort: launched.effort }) });
-        }
-        store.withLaunchStore(false, launches => {
-          // A refused start runs nothing, so it keeps no slot.
-          if (refused === true) launches.end(launch, paneId, true);
-          else if (identity === undefined) launches.finish(launch);
-          else launches.live(launch, paneId, terminalId, identity);
-        });
-      };
+      const target = targetFor(nodeId);
+      if (target === null || (reservations === undefined && target?.management)) throw new ReservationRefused("Launch storage unavailable");
+      if (target?.management) reservations!.requireLaunchSlot(target);
     },
   };
 }
@@ -3021,6 +3003,27 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   });
   reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
   return starts;
+}
+
+/** Each recorded start with a ticket is judged beside it; nothing waits for the answer. */
+function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => TrackedWorkAccess | undefined, sessions: SessionTicketStore,
+  attempts: LaneReservations | undefined, diagnostics: (message: string) => void): void {
+  const report = (message: unknown) => diagnostics(message instanceof Error ? message.message : String(message));
+  starts.judgeWith(createStartJudge({
+    reasons: () => tracked()?.startReasons,
+    earlier: {
+      attempts: attempts ?? { workedOn: () => "unread" },
+      sessions,
+      starts,
+      pulls: async (issue, beforeMs, signal) => await tracked()?.startPulls?.(issue, beforeMs, signal) ?? "unread",
+    },
+    save: (start, judgment) => { starts.judged(start, judgment); },
+    schedule: (delayMs, callback) => {
+      const timer = setTimeout(callback, delayMs).unref();
+      return () => clearTimeout(timer);
+    },
+    diagnostics: report,
+  }));
 }
 
 function composedSpawnHandler(options: Readonly<{

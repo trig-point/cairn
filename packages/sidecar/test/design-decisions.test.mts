@@ -222,6 +222,28 @@ void test("the host reads a result that can still change again when it starts", 
   assert.deepEqual(inForce.kind === "read" && inForce.decisions.map(({ check }) => check.result), ["unreadable"]);
 });
 
+void test("of two entries with the same words, the one that covers the same takes the receipt", { timeout }, async (context) => {
+  const { add, ask, listed, identities } = await fixture(context);
+  const first = await add({ words: "Yes", covers: "X" });
+  const second = await add({ words: "Yes", covers: "Y", different: true });
+  const message = "b".repeat(32);
+  identities.recordDelivery({ deliveryId: message, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: "Yes" });
+  const again = (await ask({ ...MUSE, message, words: "Yes", covers: "Y" }, "same")).decision;
+  assert.deepEqual([again.id, again.check.result], [second.id, "found"]);
+  assert.deepEqual((await listed())[0]?.receipt, first.receipt);
+});
+
+void test("the list shows the start of a long message with its whole length, and a saved entry all of it", { timeout }, async (context) => {
+  const { add, listed, identities } = await fixture(context);
+  const message = "b".repeat(32);
+  const text = `${MUSE.words} ${"more ".repeat(200)}`;
+  identities.recordDelivery({ deliveryId: message, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: text });
+  assert.equal((await add({ message })).check.text, text);
+  const [entry] = await listed();
+  assert.deepEqual([entry!.check.text, entry!.check.textLength], [text.slice(0, 500), text.length]);
+  assert.match(designDecisionResultLines({ kind: "list", decisions: [entry!], total: 1 }).join("\n"), /first 500 of \d+ characters \(cairn receipt check shows more\)/u);
+});
+
 void test("add refuses a key in every text of an entry", { timeout }, async (context) => {
   const { refusal, listed } = await fixture(context);
   const key = ["ghp", "a".repeat(36)].join("_");

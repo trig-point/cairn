@@ -47,3 +47,11 @@ void test("a required idle empty composer names its Claude session and the reply
     outcome: "ok", result: { accepted: true, transcriptMark: 7 } }));
   assert.deepEqual(reply.type === "connector.action.reply" && reply.outcome === "ok" ? reply.result : reply, { accepted: true, transcriptMark: 7 });
 });
+
+void test("a required failed turn names its session and turn through the parse", () => {
+  const prompt = { paneId: "w1:p1", text: "continue", requireFailedTurn: { sessionId: "session", turnId: "turn" } };
+  assert.deepEqual(parsedPayload(prompt), prompt);
+  for (const value of [true, { sessionId: "session" }, { turnId: "turn" }]) {
+    assert.throws(() => parsedPayload({ ...prompt, requireFailedTurn: value }), JSON.stringify(value));
+  }
+});

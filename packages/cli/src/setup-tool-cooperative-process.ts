@@ -95,7 +95,7 @@ export function captureCooperativeToolProcess(context: SetupToolContext, program
       size += chunk.byteLength;
       if (size > (options.maxOutputBytes ?? 1024 * 1024)) {
         outputLimitExceeded = true; stop(new Error("Tool output limit exceeded"), true);
-      } else if (standard) stdout += chunk.toString("utf8");
+      } else if (standard) { const text = chunk.toString("utf8"); stdout += text; options.onStdout?.(text); }
       else stderr += chunk.toString("utf8").slice(0, 16 * 1024 - stderr.length);
     };
     const collectStdout = (chunk: Buffer): void => collect(chunk, true);
