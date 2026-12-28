@@ -11,7 +11,7 @@ accepts, and what it prints. The install pages link here for details.
 
 - `install` puts Cairn on the machine. On the host it also makes the [corpus](corpus.md). It turns on reviews too, and says why if it can't. A new host also gets its own review database, `cairn/reviews.db` in the `.cache` folder under `~`. A database or review setting that is already there stays as it is.
 - `connect` sets up [Cloudflare](cloudflare.md) and waits for the host's tunnel. Only the host has this part.
-- `agents` adds Cairn's MCP server to Claude Code and Codex if you chose them for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to each agent yourself on every machine before you run the final check.
+- `agents` adds Cairn's MCP server to Claude Code, Codex and Gemini if you chose them for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to each agent yourself on every machine before you run the final check.
 - `check` is the [final check](final-check.md). Plain `cairn setup` never runs it. You run it on the host once every member has joined.
 
 ## Gateway sign-in
@@ -800,7 +800,8 @@ It removes the PATH entries it added, keeps agent CLI folders, and restores reco
 Git credential helpers only if they haven't changed. It names protected files or edits it
 can't check and leaves them alone.
 
-On macOS, uninstall removes the `cairn-corpus` registration setup added to Claude Code or Codex.
+On macOS, uninstall removes the `cairn-corpus` registration setup added to Claude Code, Codex or Gemini.
+The Antigravity app reads the same file as `agy`, so it has these tools too while they are registered.
 If the herdr binary is still the one Cairn signed, uninstall restores the original copy.
 For older GitHub-backed corpus installs, uninstall also removes recorded sync and
 snapshot jobs and their state. It removes a deploy key only if setup created

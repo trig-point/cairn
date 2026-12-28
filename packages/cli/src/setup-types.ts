@@ -2,6 +2,7 @@ import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import { ConfigResolutionError } from "@cairn/contract/config";
 import { CorpusHomePolicyError } from "@cairn/contract/corpus-home-policy";
 import { SetupToolConflict } from "./setup-tool-spec.ts";
+import type { SetupAgent } from "./setup-agent-types.ts";
 import { OutsideCommandFailure, outsideCommandLogReason } from "./outside-command.ts";
 import { HERDR_CONSENT_CODE, type InstallReasonCode } from "./install-shared-types.ts";
 import { codedReason, setupConsentReason } from "./herdr-consent-text.ts";
@@ -36,7 +37,7 @@ export function setupCommandName(platform: NodeJS.Platform, bootstrap?: boolean,
 }
 export class HostLauncherUpdateFailed extends SetupStepFailed {}
 export class McpRegistrationFailed extends SetupStepFailed {
-  public readonly agents: readonly ("claude" | "codex")[];
+  public readonly agents: readonly SetupAgent[];
   public constructor(reason: string, agents: McpRegistrationFailed["agents"]) { super(reason); this.agents = agents; }
 }
 
