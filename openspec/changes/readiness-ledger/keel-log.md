@@ -27,3 +27,6 @@
 - 2026-12-27 | 8.9 | added | operator | The same for Gemini.
 - 2026-12-27 | 8.10 | added | operator | With Gemini alone on Windows there would be no reviewer at all.
 - 2026-12-27 | 9.1 | added | other | The parent ticket had no row, so the board counted it as outside the plan.
+- 2026-12-27 | 2.2 | dependency | other | Linear had it waiting for CAI-7365 on the board's plan; the plan didn't say so.
+- 2026-12-27 | 4.7 | dependency | other | The same wait.
+- 2026-12-27 | 5.4 | dependency | other | It also waits for the trial of the workflow button, CAI-7574.
