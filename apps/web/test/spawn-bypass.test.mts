@@ -128,7 +128,7 @@ void test("a start carries one-shot only when the box is checked, and a stored d
 });
 
 void test("an orchestrator start sends no parent, keeps the one chosen for a lane, and is off where it cannot be", () => {
-  const lane: SpawnDraft = { ...emptySpawnDraft, machine: "mac", name: "boss", kind: "claude", workingDirectory: "~/code",
+  const lane: SpawnDraft = { ...emptySpawnDraft, machine: "mac", name: "boss", kind: "claude", workingDirectory: "code",
     parentAgentId: "term-parent", parentNodeId: "mac" };
   const sent = (draft: SpawnDraft) => {
     const message = agentSpawnMessage(draft, "request");

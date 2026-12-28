@@ -238,7 +238,7 @@ void test("on a host without Access only a connection with the configured token 
   assert.deepEqual(marks, [undefined, true]);
 });
 
-void test("only the operator's own page starts an orchestrator, and its role is saved before an unseen start", async (context) => {
+void test("only the operator's own page starts an orchestrator, and its role is saved as the start is sent", async (context) => {
   const saved: string[] = [];
   let storeFails = false;
   const orchestrators: (true | undefined)[] = [];
@@ -246,7 +246,7 @@ void test("only the operator's own page starts an orchestrator, and its role is 
     orchestrators.push(requester.orchestrator);
     requester.onCairnAgentId?.(message.nodeId, "new-agent");
     const { requestId, nodeId, name } = message;
-    return Promise.resolve<ServerMessage>({ type: "agent.spawn.pending", requestId, nodeId, name, paneId: "pane-new", waitedMs: 1 });
+    return Promise.resolve({ type: "agent.spawned", requestId, nodeId, name, occurrenceId: "occurrence-new" } as ServerMessage);
   } } as unknown as SpawnHandler;
   const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
   const startRole = () => operatorStartRole({ feed: consumer, published: () => undefined, onError: () => undefined,
@@ -272,7 +272,7 @@ void test("only the operator's own page starts an orchestrator, and its role is 
   const said = async (message: AgentSpawnMessage, sender: RouterHandlerContext) => {
     await route.handle(message, sender);
     const reply = replies.at(-1)!;
-    return reply.type === "error" ? reply.message : reply.type === "agent.spawn.pending" ? reply.orchestratorRole ?? "saved" : reply.type;
+    return reply.type === "error" ? reply.message : reply.type === "agent.spawned" ? reply.orchestratorRole ?? "saved" : reply.type;
   };
   for (const sender of [lane, automation]) assert.equal(await said(fresh, sender), "Only your own page can start an orchestrator");
   assert.equal(await said({ ...fresh, setupCheck: true, name: "setup-check-0123456789abcdef0123", workingDirectory: ".cairn/setup-check" }, setup),
