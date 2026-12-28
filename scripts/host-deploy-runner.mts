@@ -1210,7 +1210,7 @@ function requireStopped(names: string[], states: Record<string, string>, stopped
   if (running.length > 0) throw new Error(`tasks did not stop: ${running.join(",")}`);
 }
 
-/** Stops the expected tasks and every other Cairn service that runs by now, which then counts as expected on every way on. */
+/** Stops the expected tasks and every other Cairn service that runs by now, which then counts as expected from there on, also on the way back. */
 async function stopForUpdate(run: Run, io: DeployIo, lookedAt: number): Promise<void> {
   const { go, receipt, left } = run;
   const answer = await io.powershell(TASKS_STOP_SCRIPT, { CAIRN_RUNNER_STOP: cairnTasks(go).join(","), CAIRN_RUNNER_STOP_RUNNING: "1" }, left(90_000));
@@ -1292,7 +1292,7 @@ async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: st
 /**
  * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
  * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
- * Returns undefined, with nothing stopped, when a review judge has started by now.
+ * Returns undefined, with nothing stopped, when a review judge has started in the meantime.
  */
 export async function saveStores(run: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<StoreBackup | undefined> {
   const { go, paths, digest, receipt, left, step } = run;
