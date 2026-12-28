@@ -59,7 +59,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change", "pull_request_agent", "review_findings_record"];
+const EVERY_AGENT_TOOLS = ["design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -912,6 +912,14 @@ void test("design_decision lists without a pane on a Mac host's shared process, 
 	const own = await machine(context, sidecar.port);
 	assert.equal((await own.call({name: "design_decision", arguments: {action: "add", result: "found"}})).isError, true);
 	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("receipt_check asks the host without a pane and shows the result with the whole message", async context => {
+	const sidecar = await host(context, () => ({type: ["receipt-check", "result"].join("."), result: {kind: "checked", check: {result: "found", how: "chosen", text: "Yes"}}}));
+	const shared = await machine(context, sidecar.port, {MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({name: "receipt_check", arguments: {words: "Yes", ask: "one"}}),
+		{text: "found (chosen, not said)\n  Whole message: \"Yes\"", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "receipt-check.request", words: "Yes", ask: "one"});
 });
 
 void test("design_decision lowers a build's ID, and a lost answer to a different entry says to read the list first", async context => {
