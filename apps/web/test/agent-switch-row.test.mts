@@ -12,7 +12,7 @@ void test("each state of a saved switch has its one line, or none once it is don
     [{ state: "starting", permissionMode: "default" }, "Switching to default", true],
     [{ state: "stopped", reason: "start-unconfirmed" }, "Start not confirmed", true],
     [{ state: "stopped", reason: "start-refused", detail: "Pane busy" }, "Did not come back: terminal busy", true],
-    [{ state: "stopped", reason: "start-refused", detail: "Prompt not proved" }, "Did not come back: terminal not ready", true],
+    [{ state: "stopped", reason: "start-refused", detail: "Prompt not proved" }, "Did not come back: terminal not ready, start it in a new pane", true],
     [{ state: "stopped", reason: "no-home-pane" }, "Did not come back: pane gone", true],
     [{ state: "stopped" }, "Did not come back", true],
     [{ state: "closed", reason: "not-stopped" }, "Not switched: the agent did not stop", false],

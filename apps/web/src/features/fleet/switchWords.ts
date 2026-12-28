@@ -5,7 +5,7 @@ import type { AgentRow, RowSwitch } from "../../shared/fleet/model.ts";
 /** The machine's own words that may reach a row, and how a person reads them. */
 const DETAIL_WORDS: ReadonlyMap<string, string> = new Map([
   ["Pane busy", "terminal busy"],
-  ["Prompt not proved", "terminal not ready"],
+  ["Prompt not proved", "terminal not ready, start it in a new pane"],
   ["Pane taken", "terminal in use"],
   ["another session", "terminal in use"],
   ["Pane unread", "terminal unread"],
