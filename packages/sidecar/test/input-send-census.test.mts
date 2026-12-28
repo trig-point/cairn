@@ -109,6 +109,12 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeSessionCommand :: this.requestDaemon :: agent.prompt":
     "operator session command into the named idle Claude with an empty input line",
+  "packages/connector/src/actions/executor.ts :: executeModelSwitch :: this.requestDaemon :: agent.prompt":
+    "/model into the named idle agent with an empty input line",
+  "packages/connector/src/actions/model-switch-action.ts :: switchModel :: pane.write :: pane.send_keys":
+    "a key into the model menu the last reading showed, on the checked terminal",
+  "packages/connector/src/actions/model-switch-action.ts :: switchModel :: pane.write :: pane.send_text":
+    "the menu's own letter or number, on the checked terminal",
   // Test contract corrected because: CAI-7701 adds the retry's write after an API error, checked inside
   // beforeWrite: same session and failed turn, idle, empty input line.
   "packages/connector/src/actions/executor.ts :: executeFailedTurnPrompt :: this.requestDaemon :: agent.prompt":

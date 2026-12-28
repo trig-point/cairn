@@ -10,7 +10,7 @@ Read `openspec/changes/cross-machine-control-plane/proposal.md` for V1 scope and
 
 ## User docs
 
-User docs say what the reader does and sees. No test history, dates, ticket keys or what has not been verified; that belongs in the PR or AIDB.
+PRs need one `Release note:` line (`.github/pull_request_template.md`; `none` if unnoticed). It and user docs say what readers do and see. No test history, dates, ticket keys, unverified claims.
 
 ## Corpus
 
@@ -48,7 +48,7 @@ A CLI wait that can pass two seconds shows its step and elapsed time.
 
 ## Architecture model
 
-What runs, what holds data and what talks to what: `apps/web/src/features/architecture/cairn-architecture.json`. Read it for a question across programs. A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates it in the same PR, texts included. Read each changed box and connection against its code: the nightly `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json` checks only shape and pointers. A lane does not run it before a push.
+What runs, what holds data and what talks to what: `apps/web/src/features/architecture/cairn-architecture.json`. Read it for a question across programs. A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates it in the same PR, texts included. Read each changed box and connection against code. Keep one field per line; GitHub checks nightly. Lanes run `node apps/web/test/support/check-architecture-model.mts --write apps/web/src/features/architecture/cairn-architecture.json` only to restore it.
 
 ## CI runners
 

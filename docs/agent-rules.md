@@ -43,7 +43,7 @@ Existing violations are counted per file in `scripts/no-swallowed-error-allowanc
 
 What runs, what holds data and what talks to what: `apps/web/src/features/architecture/cairn-architecture.json`, a checked map. Read it for a question across programs; skip it when you know the file.
 
-A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates `apps/web/src/features/architecture/cairn-architecture.json` in the same PR, including its description and label text. The nightly `checks` job runs `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`; a lane does not run it before a push. It checks the model's shape and verifies that every code pointer still resolves, not that the text is true, so read each changed box and connection against its code.
+A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates `apps/web/src/features/architecture/cairn-architecture.json` in the same PR, including its description and label text. The nightly `checks` job runs `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`. Keep the file at one field per line. A lane runs `node apps/web/test/support/check-architecture-model.mts --write apps/web/src/features/architecture/cairn-architecture.json` only to restore that form. The check refuses any other form, checks the model's shape and verifies that every code pointer still resolves, not that the text is true, so read each changed box and connection against its code.
 
 ## CI runners
 

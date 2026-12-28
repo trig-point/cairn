@@ -1,6 +1,6 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
-import { ASK_ID_PATTERN } from "./ask-id.ts";
-import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES } from "./design-decision.ts";
+import { ASK_ID_PATTERN, ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
+import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
 import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";
 import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
@@ -229,7 +229,16 @@ const rulingOriginField = { kind: "object", fields: {
 const postedRepositoryField = { ...nonEmptyStringField, optional: true } as const;
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: ASK_ID_PATTERN } as const;
-const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
+const askTextField = { kind: "string", pattern: `^(?=[\\s\\S]{1,${ASK_TEXT_MAX_CHARS}}$)[\\s\\S]*\\S[\\s\\S]*$` } as const;
+const receiptCheckFields: FieldTable = {
+  result: { kind: "enum", values: DESIGN_DECISION_CHECKS },
+  how: { kind: "enum", values: RECEIPT_WORDS_FOUND, optional: true },
+  reason: { kind: "enum", values: RECEIPT_UNREAD_REASONS, optional: true },
+  text: { ...nonEmptyStringField, optional: true },
+  textLength: { kind: "integer", min: 1, optional: true },
+  question: { ...nonEmptyStringField, optional: true },
+  questionLength: { kind: "integer", min: 1, optional: true },
+};
 const designDecisionViewFields: FieldTable = {
   id: askIdField,
   words: nonEmptyStringField,
@@ -244,7 +253,7 @@ const designDecisionViewFields: FieldTable = {
   tickets: { kind: "array", items: { kind: "object", fields: {
     key: nonEmptyStringField, state: { kind: "enum", values: DESIGN_DECISION_TICKET_STATES },
   } } },
-  check: { kind: "object", fields: { result: { kind: "enum", values: DESIGN_DECISION_CHECKS }, at: { ...nonEmptyStringField, optional: true } } },
+  check: { kind: "object", fields: { ...receiptCheckFields, at: { ...nonEmptyStringField, optional: true } } },
   nobodyBuilds: { kind: "boolean" },
   writtenBy: { ...nonEmptyStringField, optional: true },
   node: nonEmptyStringField,
@@ -382,8 +391,7 @@ const agentRoleEntryField = {
   },
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
-const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
-const effortObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
+const changingObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
 const reportDiagnosticCount = { kind: "integer", min: 0, max: MAX_AGENT_REPORT_DIAGNOSTIC_COUNT } as const;
 // What the spawn asked for, reported back. Omitted means a sidecar older than CAI-1879; the
 // literal "unknown" means this sidecar holds no record. The two must stay distinguishable.
@@ -1599,6 +1607,32 @@ export const wireMessageTable = {
       conversation: { kind: "string", optional: true },
       tickets: { kind: "array", items: { kind: "string" }, optional: true },
       different: { kind: "boolean", optional: true },
+    },
+  },
+  "receipt-check.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "receipt-check.request" },
+      requestId: requestIdField,
+      words: { kind: "string" },
+      message: { kind: "string", optional: true },
+      ask: { kind: "string", optional: true },
+    },
+  },
+  "receipt-check.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "receipt-check.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          checked: { check: { kind: "object", fields: receiptCheckFields } },
+          error: { code: { kind: "enum", values: ["unauthenticated", "invalid", "refused", "unavailable"] }, detail: nonEmptyStringField },
+        },
+      },
     },
   },
   "design-decision.result": {
@@ -3441,12 +3475,12 @@ export const wireMessageTable = {
       modelObservation: {
         kind: "object",
         optional: true,
-        fields: { value: { kind: "string", pattern: AGENT_REPORT_MODEL_PATTERN }, source: reportObservationSource },
+        fields: { value: { kind: "string", pattern: AGENT_REPORT_MODEL_PATTERN }, source: changingObservationSource },
       },
       effortObservation: {
         kind: "object",
         optional: true,
-        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: effortObservationSource },
+        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: changingObservationSource },
       },
       // Why the input state is unknown (CAI-2040): waiting needs a recognized empty prompt and a
       // question needs a parsed screen, so every other reading of a sessionful agent names its cause.

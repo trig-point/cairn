@@ -95,6 +95,9 @@ the oldest message go first.
   `Session changed` line once the agent reports the new conversation. After a reload only the new
   conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
   the message box. It is off whenever **Compact** is.
+- A Claude Code or Codex agent's page has a **Model** list on such a machine. A pick switches that
+  agent for this session only, and it is off whenever **Compact** is. An agent on a paid key has none.
+  Until the next answer the page shows the model and effort as `changing`: a switch can move both.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
@@ -454,6 +457,8 @@ including `--template` for saved spawn templates.
 
 When you decide how something is built, the agent that hears it records your words with `cairn decision add`; `cairn decision list` shows them, and no agent can change or remove one.
 
+`cairn receipt check --words <text> --message <id>` (or `--ask <id>`) says whether you wrote those words there, and changes nothing. It ends with 0 when they are found, 1 when they are not in it, 2 on wrong use, 3 when somebody else sent the message, 4 when it could not be read, 5 when it is not checked yet, 6 when the request is refused and 7 when the host cannot be reached.
+
 ## Handing in a workflow change
 
 An agent that can't push files under `.github/workflows/` hands their text to Cairn. Nothing is
@@ -653,6 +658,16 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   says which machine it opens on: it works only in a browser on that machine. For CLIProxyAPI's key,
   first run `cairn model-gateway open gemini` there. With no shared account set up, the page reads
   **No shared accounts in use**.
+- `cairn usage` prints one line for each provider and one line for each account. The provider's line
+  says how many accounts can take requests out of those that share the work, the lowest and highest
+  week used, and either when the first full account has room again or, with none full, when the
+  first week resets. While any account is not known, it gives no time for a full one. An account
+  **can take requests** when it is working and both its week and its 5 hours are under 100%; one
+  with no 5-hour figure is judged by its week. A missing or old reading counts as not known, except
+  that a current week at 100% is full. An account that is turned off, refused or needs a sign-in
+  does not share the work. A Gemini account or key whose state is not known is counted as such, and
+  an old reading says so. The last line names the time zone. `cairn usage --json` prints every
+  reading as JSON. A director or an orchestrator gets both through the `account_usage_read` tool.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**, or

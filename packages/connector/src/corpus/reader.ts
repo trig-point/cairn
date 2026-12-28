@@ -3,6 +3,7 @@ import type { CorpusReadResult } from "@cairn/contract/fleet";
 import type { UplinkTimer } from "../uplink/socket.ts";
 import type { PublisherCommand } from "./mcp-stdio.ts";
 import { createCorpusReaderSession, type CorpusReaderSession } from "./reader-transport.ts";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 // Retry without a tight crash loop, but keep recovery fast.
 const CORPUS_READER_BACKOFF_INITIAL_MS = 1_000;
@@ -41,7 +42,7 @@ export interface CorpusReaderPort {
   call(tool: CorpusReadToolName, arguments_: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<CorpusReaderReply>;
 }
 
-type Generation = { session: CorpusReaderSession; ready: boolean; pending: Set<() => void> };
+type Generation = { session: CorpusReaderSession; ready: boolean; pending: Set<() => void>; asking: boolean };
 const restarting = (): CorpusReaderReply => ({ outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" });
 const systemTimer: UplinkTimer = {
   setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
@@ -110,8 +111,12 @@ export class CorpusReader implements CorpusReaderPort {
     (error: unknown) => {
       signal?.throwIfAborted();
       this.#options.onDiagnostic?.("corpus reader call failed", error);
-      this.#retire(generation);
-      return restarting();
+      if (!(error instanceof McpError && error.code === Number(ErrorCode.RequestTimeout))) {
+        this.#retire(generation);
+        return restarting();
+      }
+      this.#askAfterStall(generation);
+      return { ...restarting(), message: "Corpus reader did not answer in time" };
     });
     let settleLost!: () => void;
     const lost = new Promise<CorpusReaderReply>((resolveLost) => { settleLost = () => resolveLost(restarting()); });
@@ -142,7 +147,7 @@ export class CorpusReader implements CorpusReaderPort {
     let session: CorpusReaderSession;
     try { session = this.#create(); }
     catch (error) { this.#options.onDiagnostic?.("corpus reader launch failed", error); this.#schedule(Promise.resolve()); return; }
-    const generation: Generation = { session, ready: false, pending: new Set() };
+    const generation: Generation = { session, ready: false, pending: new Set(), asking: false };
     this.#generation = generation;
     generation.session.onExit = () => this.#retire(generation);
     let initialized: Promise<void>;
@@ -179,6 +184,16 @@ export class CorpusReader implements CorpusReaderPort {
       this.#wake();
     });
     return closing;
+  }
+
+  /** A slow read says nothing about the helper; one that answers no ping is replaced. */
+  #askAfterStall(generation: Generation): void {
+    if (this.#generation !== generation || generation.asking) return;
+    generation.asking = true;
+    void generation.session.ping().then(() => { generation.asking = false; }, (error: unknown) => {
+      this.#options.onDiagnostic?.("corpus reader answers nothing", error);
+      this.#retire(generation);
+    });
   }
 
   #retire(generation: Generation): void {

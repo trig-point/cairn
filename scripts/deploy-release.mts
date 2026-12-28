@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
 import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
 import { BUILDS_TAG, archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
+import { userNotes } from "./release-notes.mts";
 
 const repository = CAIRN_SOURCE_REPOSITORY;
-const pullLine = new RegExp(String.raw`^\*\s+(.+?)(?: by @\S+)? in https://github\.com/${repository.replaceAll(".", String.raw`\.`)}/pull/\d+\s*$`, "iu");
+const pullLine = new RegExp(String.raw`^\*\s+(.+?)(?: by @\S+)? in https://github\.com/${repository.replaceAll(".", String.raw`\.`)}/pull/(\d+)\s*$`, "iu");
 const apiRoot = "repos/" + repository;
 const webRoot = `https://${GITHUB_HOST}/${repository}`;
 const stableTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
@@ -173,7 +174,8 @@ function confirmFiles(tag: string, files: BuildFiles, command: Command): void {
   if (problems.length > 0) throw new Error(problems.join("; "));
 }
 
-export function publishDeployRelease(target: string, rollback: string, command: Command, packageVersion = rootVersion()): string {
+export function publishDeployRelease(target: string, rollback: string, command: Command, packageVersion = rootVersion(),
+  report: (line: string) => void = console.error): string {
   const releases = publicReleases(command);
   const latest = releases[0]?.tag_name;
   const taggedCommit = (tag: string) => command(["api", "--jq", ".sha", apiRoot + "/commits/" + tag]).trim();
@@ -200,15 +202,26 @@ export function publishDeployRelease(target: string, rollback: string, command: 
   }
   const { tag, pinned } = nextReleaseTag(latest, target, command, packageVersion);
   const ref = "refs/tags/" + tag;
-  let history = ["- No earlier stable release, so there is nothing to compare with."];
+  const commits = ["- Live commit: " + target, "- Kept rollback commit: " + rollback];
+  let body = [...commits, "- No earlier stable release, so there is nothing to compare with."].join("\n");
   // Without a previous tag GitHub picks one itself, possibly a Build pre-release, so the first release asks for no notes.
   if (latest !== undefined) {
     const generated = command(["api", "--method", "POST", "--jq", ".body", "-f", "tag_name=" + tag, "-f", "target_commitish=" + target,
       "-f", "previous_tag_name=" + latest, apiRoot + "/releases/generate-notes"]).trim();
     if (!generated) throw new Error("GitHub returned empty release notes");
-    history = ["- Previous release commit: " + base, "- Compare: " + webRoot + "/compare/" + latest + "..." + tag, "", "## Changes", "", groupedNotes(generated)];
+    const compare = { label: latest + "..." + tag, url: webRoot + "/compare/" + latest + "..." + tag };
+    // GitHub's "New Contributors" lines name a pull request again, after its own line.
+    const titles = new Map<number, string>();
+    for (const line of generated.split("\n")) {
+      const pull = pullLine.exec(line);
+      if (pull && !titles.has(Number(pull[2]))) titles.set(Number(pull[2]), pull[1]!);
+    }
+    const pulls = [...titles].map(([number, title]) => ({ number, title }));
+    const notes = pulls.length === 0 ? undefined : userNotes(pulls, { repository, webRoot, compare, command, report });
+    body = notes === undefined
+      ? [...commits, "- Previous release commit: " + base, "- Compare: " + compare.url, "", "## Changes", "", groupedNotes(generated)].join("\n")
+      : [notes, [...commits, "- Previous release commit: " + base].join("\n")].join("\n\n");
   }
-  const body = ["- Live commit: " + target, "- Kept rollback commit: " + rollback, ...history].join("\n");
   // Downloaded before the tag is written, so a build with a bad or missing file leaves nothing behind.
   return withBuildFiles(target, command, files => {
     if (!pinned) command(["api", "--method", "POST", "-f", "ref=" + ref, "-f", "sha=" + target, apiRoot + "/git/refs"]);

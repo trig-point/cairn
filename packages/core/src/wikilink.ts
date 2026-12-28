@@ -183,9 +183,25 @@ export function buildBacklinkIndex(
 	bodies: ReadonlyMap<string, string>,
 	aidbRoot: string,
 ): Map<string, string[]> {
+	const scan = backlinkScan(docs, bodies, aidbRoot);
+	for (;;) {
+		const step = scan.next();
+		if (step.done) return step.value;
+	}
+}
+
+const BACKLINK_BATCH_DOCS = 64;
+
+/** `buildBacklinkIndex` with a `yield` between batches of documents. */
+export function* backlinkScan(
+	docs: readonly ParsedDoc[],
+	bodies: ReadonlyMap<string, string>,
+	aidbRoot: string,
+): Generator<void, Map<string, string[]>, void> {
 	const resolver = buildWikiResolver(docs);
 	const rev = new Map<string, Set<string>>();
-	for (const d of docs) {
+	for (const [position, d] of docs.entries()) {
+		if (position % BACKLINK_BATCH_DOCS === BACKLINK_BATCH_DOCS - 1) yield;
 		const body = bodies.get(`${aidbRoot}/${d.path}`);
 		if (!body) continue;
 		for (const piece of splitWikilinks(stripCode(body))) {

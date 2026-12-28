@@ -159,7 +159,7 @@ The plane SHALL expire a provider when its last qualifying receipt is older than
 
 ### Requirement: Expose one authenticated usage snapshot
 
-The plane SHALL offer a read-only usage request to authenticated operators and authorized orchestrators. `cairn usage --json` SHALL report both providers' states from that snapshot, in ISO UTC. The reply SHALL also say, beside the snapshot, which balancers are installed and the name of the machine each runs on; after a move of the gateways that is the machine the host record names. The web Usage page SHALL show no accounts and no readings: it SHALL link each installed balancer's own page and name the machine it opens on. When none is installed it SHALL show only the line `No shared accounts in use`, and while it cannot tell it SHALL NOT say that.
+The plane SHALL offer a read-only usage request to authenticated operators and authorized orchestrators. `cairn usage` and the `account_usage_read` tool of a director or an orchestrator SHALL consume that snapshot contract and report both providers' states. `cairn usage` SHALL print one summary line per provider, saying how many of the accounts that share the work can take requests, followed by one indented line per account; `cairn usage --json` SHALL print the snapshot alone. The tool SHALL return the same summary beside the JSON, and a lane SHALL NOT be given the tool. JSON SHALL use ISO UTC. The reply SHALL also say, beside the snapshot, which balancers are installed and the name of the machine each runs on; after a move of the gateways that is the machine the host record names. The web Usage page SHALL show no accounts and no readings: it SHALL link each installed balancer's own page and name the machine it opens on. When none is installed it SHALL show only the line `No shared accounts in use`, and while it cannot tell it SHALL NOT say that.
 
 #### Scenario: A host without a gateway
 
@@ -172,6 +172,11 @@ The plane SHALL offer a read-only usage request to authenticated operators and a
 - **THEN** each has one link to its own page, with the name of the machine it opens on
 - **AND** a balancer that is not installed has none
 
+#### Scenario: An orchestrator reads a pool with one account full
+
+- **WHEN** an orchestrator reads usage while one of a provider's three working accounts is full
+- **THEN** the summary line says that 2 of 3 accounts can take requests and when the full one has room again
+
 #### Scenario: A caller lacks fleet read access
 
 - **WHEN** an unauthenticated, unauthorized or revoked caller requests usage
@@ -180,18 +185,18 @@ The plane SHALL offer a read-only usage request to authenticated operators and a
 #### Scenario: The CLI receives a degraded snapshot
 
 - **WHEN** the plane returns a valid snapshot with an unavailable configured provider, including a provider expired with reason `stale`
-- **THEN** the CLI emits that snapshot as JSON and exits 2
+- **THEN** `cairn usage --json` emits that snapshot as JSON and exits 2
 - **AND** when the plane request fails, it exits 1 with a diagnostic on stderr and no snapshot on stdout
 
 #### Scenario: One account window is unavailable
 
 - **WHEN** all configured providers were read fresh and an account has an unavailable, stale or unknown-age window
-- **THEN** the CLI prints the snapshot with the window state and exits 0
+- **THEN** `cairn usage --json` prints the snapshot with the window state and exits 0
 
 #### Scenario: An account is signed out
 
 - **WHEN** all configured providers were read fresh and an account's state is not `active`
-- **THEN** the CLI prints the snapshot with that state and exits 0
+- **THEN** `cairn usage --json` prints the snapshot with that state and exits 0
 
 #### Scenario: CLI inputs are malformed
 
