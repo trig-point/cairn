@@ -1,0 +1,103 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { LIFT_WHY_MAX_CHARS, type LiftedStops, type TicketStops } from "@cairn/contract/lifted-stops";
+
+import { formatEastern } from "../../shared/easternTime.ts";
+import { Button } from "../../shared/ui/button.tsx";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../shared/ui/dialog.tsx";
+import { Input } from "../../shared/ui/input.tsx";
+import { Textarea } from "../../shared/ui/textarea.tsx";
+import { liftKeys, liftStop, readLiftedStops, readTicketStops, takeBackLift } from "./requests.ts";
+
+const POLL_MILLISECONDS = 30_000;
+
+type Lift = LiftedStops["lifts"][number];
+
+/** Nothing refuses a start yet, so a waiting ticket may well have started. */
+function outcomeText(outcome: LiftedStops["waiting"][number]["outcome"]): string {
+  if (outcome === "started") return "Started anyway, nothing is stopped yet";
+  return outcome === "not-sent" || outcome === "failed" ? "Not started" : "Not known whether it started";
+}
+
+function Lines({ lines }: Readonly<{ lines: readonly string[] }>): React.JSX.Element {
+  return <ul className="m-0 grid list-none gap-1 p-0 break-words text-ink-2">{lines.map((line, index) => <li key={index}>{line}</li>)}</ul>;
+}
+
+function LiftForm({ stops, done }: Readonly<{ stops: TicketStops; done: () => void }>): React.JSX.Element {
+  const queryClient = useQueryClient();
+  const [why, setWhy] = useState("");
+  const lift = useMutation({
+    mutationFn: () => liftStop(stops, why),
+    onSuccess: done,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: liftKeys.all() }),
+  });
+  const liftable = stops.holds.filter((hold) => hold.liftable);
+  const nothing = stops.holds.length === 0 && stops.unread.length === 0;
+  return <>
+    <Lines lines={stops.holds.map((hold) => hold.liftable ? hold.text : `${hold.text} (can't be lifted)`)} />
+    <Lines lines={stops.unread} />
+    <Lines lines={stops.lifted.map((each) => `Already lifted by ${each.by}: ${each.reasons.map(({ text }) => text).join(", ")}`)} />
+    {nothing && <p className="m-0">Nothing to lift</p>}
+    {liftable.length > 0 && <>
+      <p className="m-0">Future starts of {stops.ticket} stop waiting for these until you take it back, and nothing starts now</p>
+      <Textarea aria-label="Reason" placeholder="Reason" maxLength={LIFT_WHY_MAX_CHARS} value={why} onChange={(event) => setWhy(event.target.value)} />
+      <Button disabled={why.trim() === "" || lift.isPending} onClick={() => lift.mutate()}>Lift</Button>
+    </>}
+    {lift.isError && <p className="m-0" role="alert">{lift.error.message}</p>}
+  </>;
+}
+
+function LiftDialog({ ticket, close }: Readonly<{ ticket: string; close: () => void }>): React.JSX.Element {
+  // Read fresh on every open: what gets lifted is what is on the screen.
+  const stops = useQuery({ queryKey: liftKeys.ticket(ticket), queryFn: ({ signal }) => readTicketStops(ticket, signal), gcTime: 0, retry: false, refetchOnWindowFocus: false });
+  return <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
+    <DialogContent>
+      <DialogTitle>Lift stops on {ticket}</DialogTitle>
+      <DialogDescription className="sr-only">What holds the ticket now</DialogDescription>
+      {stops.isError ? <p role="alert">{stops.error.message}</p> : stops.data === undefined ? <p role="status">Reading</p>
+        : <LiftForm stops={stops.data} done={close} />}
+    </DialogContent>
+  </Dialog>;
+}
+
+function LiftEntry({ lift }: Readonly<{ lift: Lift }>): React.JSX.Element {
+  const queryClient = useQueryClient();
+  const takeBack = useMutation({ mutationFn: () => takeBackLift(lift.id), onSettled: () => queryClient.invalidateQueries({ queryKey: liftKeys.all() }) });
+  return <li className="grid min-w-0 gap-1 rounded border border-border p-4 break-words">
+    <strong>{lift.ticket}</strong>
+    <span>{lift.why}</span>
+    <Lines lines={lift.reasons.map(({ text }) => text)} />
+    <span className="text-ink-2">{lift.by}, {formatEastern(lift.at)}</span>
+    <span className="text-ink-2">{lift.agentStarted ? "An agent started with it" : "No agent started with it"}</span>
+    {lift.takenBack === undefined
+      ? <Button variant="outline" title="An agent that already runs isn't stopped" disabled={takeBack.isPending} onClick={() => takeBack.mutate()}>Take back</Button>
+      : <span>Taken back by {lift.takenBack.by}, {formatEastern(lift.takenBack.at)}</span>}
+    {takeBack.isError && <span role="alert">{takeBack.error.message}</span>}
+  </li>;
+}
+
+export function Stops(): React.JSX.Element {
+  const [typed, setTyped] = useState("");
+  const [open, setOpen] = useState<string>();
+  const list = useQuery({ queryKey: liftKeys.all(), queryFn: ({ signal }) => readLiftedStops(signal), refetchInterval: POLL_MILLISECONDS, retry: false });
+  return <section className="grid gap-3">
+    <h2>Stops</h2>
+    {list.isError ? <p role="alert">{list.error.message}</p> : list.data === undefined ? <p role="status">Loading stops</p> : <>
+      {list.data.starts === "not-read" ? <p role="alert">Recorded starts can't be read</p> : list.data.waiting.length === 0 && <p>No ticket waits</p>}
+      <ul className="m-0 grid list-none gap-3 p-0">
+        {list.data.waiting.map((line) => <li className="grid min-w-0 gap-1 rounded border border-border p-4" key={line.ticket}>
+          <strong>{line.ticket}</strong>
+          <span>{outcomeText(line.outcome)}</span>
+          <Lines lines={line.reasons} />
+          <Button variant="outline" onClick={() => setOpen(line.ticket)}>Lift</Button>
+        </li>)}
+      </ul>
+    </>}
+    <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); if (typed.trim() !== "") setOpen(typed.trim().toUpperCase()); }}>
+      <Input aria-label="Ticket key" placeholder="Ticket key" value={typed} onChange={(event) => setTyped(event.target.value)} />
+      <Button type="submit" variant="outline">Check</Button>
+    </form>
+    <ul className="m-0 grid list-none gap-3 p-0">{list.data?.lifts.map((lift) => <LiftEntry key={lift.id} lift={lift} />)}</ul>
+    {open !== undefined && <LiftDialog ticket={open} close={() => setOpen(undefined)} />}
+  </section>;
+}
