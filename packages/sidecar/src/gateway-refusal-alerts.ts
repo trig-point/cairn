@@ -1,4 +1,4 @@
-import { compareRoleNumber, type RoleHolder, type RoleReport } from "@cairn/contract/fleet";
+import { compareRoleNumber, roleFaultCaseSchema, type RoleHolder, type RoleReport } from "@cairn/contract/fleet";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { readAnnouncedRole, readClosingGatewayMachine, readMoveRefusal } from "@cairn/contract/host-record";
 import type { RoleFaultAskPost, RoleFaultCase } from "./operator-asks.ts";
@@ -10,7 +10,7 @@ const RETRY_MILLISECONDS = 60_000;
 /** Two names of this length and the words between them fit a title, which takes 120 characters (askLabelField). */
 const TITLE_NAME_CHARACTERS = 44;
 const FOLLOWED = "followed";
-const CASES = ["gateway-offer", "gateway-containers"] as const;
+const CASES = roleFaultCaseSchema.options;
 
 type Refusal = NonNullable<RoleReport["refused"]>;
 
@@ -42,8 +42,10 @@ type Options = Readonly<{
  * `closedBy` by the host's record. A host restored from an old copy would close the machine that really runs the
  * gateways, so nothing is judged while any machine, this report included, knows a newer entry or another one of the same number.
  */
-export function judgeByHostRecord(statePath: string, environment: ConfigEnvironment): Options["closedBy"] {
+export function judgeByHostRecord(statePath: string, environment: ConfigEnvironment, written: () => Promise<void>): Options["closedBy"] {
   return async (nodeId, reported) => {
+    // Another machine's newer number may still be on its way to the file that is read next.
+    await written();
     if (await readMoveRefusal("gateways", statePath, environment) !== undefined) return null;
     // The report is judged before it is saved, so its own number is counted here.
     if (reported?.number !== undefined && ["newer", "same-number"].includes(compareRoleNumber(await readAnnouncedRole("gateways", environment), reported))) return null;

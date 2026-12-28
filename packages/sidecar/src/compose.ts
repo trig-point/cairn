@@ -1235,8 +1235,10 @@ async function composeStartedSidecar(
           (error) => diagnostics(new Error("The host record can't be read", { cause: error }))),
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
+          // Recorded first, so that the judging below waits for this report's write too.
+          const changed = machineReports.recordRoles(nodeId, reports);
           gatewayRefusalAlerts.current?.hear(nodeId, reports);
-          if (machineReports.recordRoles(nodeId, reports)) sayMoveRefusal();
+          if (changed) sayMoveRefusal();
         },
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
@@ -1975,7 +1977,7 @@ async function composeStartedSidecar(
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
   roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports);
-  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, closedBy: judgeByHostRecord(statePath, options.stateEnvironment ?? process.env), announced: () => {
+  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, closedBy: judgeByHostRecord(statePath, options.stateEnvironment ?? process.env, () => machineReports.written()), announced: () => {
     const fleet = fleetModelGateway.modelGatewayFor();
     return fleet?.mode === "gateway" ? { machine: fleet.gatewayNodeId, number: fleet.recorded?.number } : undefined;
   } });

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
 import { gatewayDockerEndpointSchema, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
-import type { RoleReport } from "@cairn/contract/fleet";
+import { GATEWAY_CONTAINER_NAME_CHARACTERS, REPORTED_GATEWAY_CONTAINERS, type RoleReport } from "@cairn/contract/fleet";
 import { resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
@@ -11,9 +11,6 @@ import { systemDockerRunner, type DockerRunner } from "./docker-exec.ts";
 
 const DOCKER_MILLISECONDS = 30_000;
 const REPEAT_MILLISECONDS = 5 * 60_000;
-/** What a role report takes (roleReportsSchema); one name or entry too many drops the whole report. */
-const NAME_CHARACTERS = 128;
-const REPORTED_CONTAINERS = 32;
 const RUNNING_STATES = new Set(["running", "restarting", "paused"]);
 /** A container's ID or name, as Docker takes it. */
 const REFERENCE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
@@ -180,11 +177,11 @@ export class GatewayLeftoverLook {
       for (const line of listed.stdout.split("\n")) {
         const [id, name = "", state = ""] = line.trim().split("\t");
         const known = recorded.some((container) => container.dockerHost === dockerHost && (container.id === id || container.name === name));
-        if (known && RUNNING_STATES.has(state)) running.add(name.slice(0, NAME_CHARACTERS));
+        if (known && RUNNING_STATES.has(state)) running.add(name.slice(0, GATEWAY_CONTAINER_NAME_CHARACTERS));
       }
     }
     // Silence says nothing: it must not read as "nothing runs".
-    this.containers = silent && running.size === 0 ? undefined : [...running].slice(0, REPORTED_CONTAINERS);
+    this.containers = silent && running.size === 0 ? undefined : [...running].slice(0, REPORTED_GATEWAY_CONTAINERS);
     if (silent) this.say("model gateway: Docker doesn't answer, old gateway containers not checked");
     else this.said = undefined;
   }

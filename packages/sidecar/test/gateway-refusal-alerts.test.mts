@@ -31,6 +31,8 @@ async function host(context: TestContext) {
   const names = new Map<string, string>();
   /** The machine that closes each machine's gateways; none unless a test names one. */
   const closing = new Map<string, string>();
+  /** The host's write of machine reports; done unless a test still holds one. */
+  const saves = { written: () => Promise.resolve() };
   let closedBy: ConstructorParameters<typeof GatewayRefusalAlerts>[0]["closedBy"] = (nodeId) => Promise.resolve(closing.get(nodeId));
   const fleet = { admission: (nodeId: string) => owners.has(nodeId) ? { owner: owners.get(nodeId)! } : null,
     nameOf: (nodeId: string) => names.get(nodeId) ?? `${nodeId} Mac`, onError: (error: Error) => { errors.push(error); } };
@@ -48,7 +50,7 @@ async function host(context: TestContext) {
   let current = start();
   context.after(() => { current.asks.close(); return rm(directory, { recursive: true, force: true }); });
   return {
-    clock, errors, owners, names, file, closing,
+    clock, errors, owners, names, file, closing, saves,
     /** Judges by real record files instead: the given entries, and the host's own saved stop for `stopped`. */
     record: async (entries: readonly HostRecordEntry[], stopped?: string) => {
       const environment = { HOME: await realpath(directory) };
@@ -56,7 +58,7 @@ async function host(context: TestContext) {
       await mkdir(join(environment.HOME, ".local", "state", "cairn"), { recursive: true, mode: 0o700 });
       await writeFile(recordPath, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
       if (stopped !== undefined) await writeFile(gatewayFaultPath, JSON.stringify({ version: 1, machine: stopped, number: 9, at: "2027-01-15T18:30:00.000Z" }), { mode: 0o600 });
-      closedBy = judgeByHostRecord(join(environment.HOME, ".local", "state", "cairn", "fleet-state.json"), environment);
+      closedBy = judgeByHostRecord(join(environment.HOME, ".local", "state", "cairn", "fleet-state.json"), environment, () => saves.written());
     },
     /** Writes what the host saved of one machine: the newest entry that machine knows. */
     saved: (nodeId: string, number: number, machine: string) => realpath(directory).then((home) => writeFile(
@@ -336,9 +338,15 @@ void test("a planned move raises no ask, even beside the host's saved stop, and 
 });
 
 void test("a host restored from an old copy asks nothing and ends nothing while a machine knows a newer entry", { skip: process.platform === "win32" }, async (context) => {
-  const { judge, open, record, saved, errors } = await host(context);
+  const { judge, open, record, saved, saves, errors } = await host(context);
   await record([{ role: "gateways", number: 5, machine: "studio", previousMachine: "other", at: "2027-01-15T18:30:00.000Z",
     by: "operator", how: "button", outcome: "done" }]);
+  // Another machine's newer number is in the file only once its write has ended.
+  saves.written = () => saved("third", 6, "third");
+  await judge("member", { containers: ["teamclaude"] });
+  assert.deepEqual(open(), [], "a number still being saved");
+  saves.written = () => Promise.resolve();
+  await saved("third", 5, "studio");
   await judge("member", { containers: ["teamclaude"] }, 5);
   assert.deepEqual(open(), [], "another machine under the same number");
   await judge("other", { containers: ["teamclaude"] });
