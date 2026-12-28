@@ -1,6 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { geminiWaiting } from "./waiting.ts";
-import type { WaitingQueue } from "../waiting.ts";
 /**
  * Thin Antigravity CLI (`agy`) transcript reader for the `gemini` contract kind: reads
  * `transcript_full.jsonl` (falling back to `transcript.jsonl`) and maps user prompts, assistant
@@ -12,6 +9,7 @@ import type { WaitingQueue } from "../waiting.ts";
  * at step s + 1 + k. A RUNNING record is never written again, so it is that call's final result.
  */
 import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
@@ -28,6 +26,8 @@ import {
   TranscriptReadRefusal, type TranscriptItemOutput, type TranscriptItemReadRequest,
   type TranscriptReader, type TranscriptReaderPage, type TranscriptReadRequest,
 } from "../registry.ts";
+import type { WaitingQueue } from "../waiting.ts";
+import { geminiWaiting } from "./waiting.ts";
 import {
   GEMINI_VENDOR_LABEL, GeminiFileReaderError, readGeminiSessionAfter, readGeminiSessionBackwards,
   type GeminiFileSystem, type GeminiRawRecord, type ReadGeminiSessionAfterResult,
@@ -155,6 +155,7 @@ export class GeminiTranscriptReader implements TranscriptReader {
   private readonly sessions = new Map<string, SessionState>();
   private readonly locks = new SessionLocks();
   private readonly takenBack = new Map<string, ReadonlySet<string>>();
+  private history: Readonly<{ size: number; mtimeMs: number; text: string }> | undefined;
 
   public constructor(options: GeminiTranscriptReaderOptions) { this.options = options; }
 
@@ -190,15 +191,29 @@ export class GeminiTranscriptReader implements TranscriptReader {
     if (since === undefined) return undefined;
     let history: string;
     try {
-      history = await readFile(join(this.options.geminiHome, "history.jsonl"), "utf8");
+      history = await this.readHistory();
     } catch (error: unknown) {
       this.options.onDiagnostic(`gemini transcript ${sessionId}: history.jsonl could not be read (${error instanceof Error ? error.message : String(error)})`);
       return undefined;
     }
     const prompts = state.index.items.flatMap((item) => item.kind === "you" ? [item] : []);
-    const delivered = { sendIds: new Set(prompts.flatMap((item) => (item.sentIds ?? []).map(({ id }) => id))), texts: new Set(prompts.flatMap((item) => item.text === null ? [] : [item.text.text.trim()])) };
+    const delivered = {
+      sendIds: new Set(prompts.flatMap((item) => (item.sentIds ?? []).map(({ id }) => id))),
+      // A prompt with no time may be any line of its text.
+      prompts: prompts.flatMap((item) => item.text === null ? [] : [{ text: item.text.text.trim(), at: item.recordedAt === null ? Infinity : Date.parse(item.recordedAt) }]),
+    };
     const waiting = geminiWaiting(history, sessionId, since, delivered, this.takenBack.get(sessionId) ?? new Set());
     return waiting === undefined ? undefined : { waiting, popped: [], taken: [...delivered.sendIds] };
+  }
+
+  /** The file grows for ever and every poll of an open chat asks, so it is read again only once it changed. */
+  private async readHistory(): Promise<string> {
+    const path = join(this.options.geminiHome, "history.jsonl");
+    const { size, mtimeMs } = await stat(path);
+    if (this.history?.size === size && this.history.mtimeMs === mtimeMs) return this.history.text;
+    const text = await readFile(path, "utf8");
+    this.history = { size, mtimeMs, text };
+    return text;
   }
 
   public async readQueue(sessionId: string): Promise<WaitingQueue | undefined> {

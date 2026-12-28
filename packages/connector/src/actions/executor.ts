@@ -2520,7 +2520,7 @@ export class ActionExecutor {
     return await this.settleByLine(entry, { ...target, sendIds, expected }, reader);
   }
 
-/**
+  /**
    * For a record that names no take-back: "canceled" needs the line to hold exactly the asked texts and the
    * record to show none of them delivered. Anything less leaves the line alone.
    */

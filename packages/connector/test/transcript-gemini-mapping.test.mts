@@ -293,7 +293,8 @@ const capturedPrompts = readFileSync(new URL("fixtures/gemini-queue/transcript-u
   .map((line) => (JSON.parse(line) as { content: string }).content);
 const capturedDelivered = {
   sendIds: new Set(capturedPrompts.flatMap((content) => [...content.matchAll(/id=([0-9a-f]{32})/gu)].map((match) => match[1]!))),
-  texts: new Set(capturedPrompts.map((content) => /<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>/u.exec(content)![1]!.trim())),
+  // No time given, so each may be any line of its text.
+  prompts: capturedPrompts.map((content) => ({ text: /<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>/u.exec(content)![1]!.trim(), at: Infinity })),
 };
 const CONVERSATION = "00000000-0000-4000-8000-000000000000";
 const TAKEN_BACK = "2".repeat(32);
@@ -323,7 +324,16 @@ test("a Gemini reader says nothing waits only with a known process start and a r
     assert.deepEqual(newest.waiting, [TAKEN_BACK], "the newest page names what waits");
     reader.tookBack(SESSION_ID, [TAKEN_BACK]);
     assert.deepEqual((await reader.readQueue(SESSION_ID))?.waiting, []);
+    await writeFile(join(geminiHome, "history.jsonl"), `${JSON.stringify(line)}\n${JSON.stringify({ ...line, display: "typed later" })}\n`);
+    assert.deepEqual((await reader.readQueue(SESSION_ID))?.waiting.map(({ content }) => content), ["typed later"], "a changed history is read again");
     started = undefined;
     assert.equal(await reader.readQueue(SESSION_ID), undefined);
   });
+});
+
+test("a delivered text ends only what was typed before it, so the same text again hides nothing", () => {
+  const line = (display: string, timestamp: number) => `${JSON.stringify({ display, timestamp, conversationId: CONVERSATION })}\n`;
+  const history = line("yes", 1_000) + line(`[cairn-sender: operator id=${"7".repeat(32)}]\nfirst`, 5_000) + line("second", 6_000) + line("yes", 7_000);
+  const waiting = geminiWaiting(history, CONVERSATION, 0, { sendIds: new Set(), prompts: [{ text: "yes", at: 1_000 }] }, new Set());
+  assert.deepEqual(waiting?.map(({ at }) => at), [5_000, 6_000, 7_000]);
 });
