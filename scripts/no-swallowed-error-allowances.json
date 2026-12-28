@@ -973,7 +973,7 @@
   },
   "packages/connector/src/live-permission-mode.ts": {
     "count": 1,
-    "reason": "read: catch without a binding."
+    "reason": "followRecords: catch without a binding."
   },
   "packages/connector/src/local-resume.ts": {
     "count": 1,
@@ -1034,10 +1034,6 @@
   "packages/connector/src/model-gateway/launch-route.ts": {
     "count": 8,
     "reason": "recover: caught error not rethrown, returned or recorded; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
-  },
-  "packages/connector/src/model-gateway/probe.ts": {
-    "count": 1,
-    "reason": "geminiCatalogReading: catch without a binding."
   },
   "packages/connector/src/model-gateway/review-gateway.ts": {
     "count": 1,
@@ -1749,7 +1745,7 @@
   },
   "packages/mcp/src/forward/relay-client.ts": {
     "count": 1,
-    "reason": "exchangeRelay: catch without a binding."
+    "reason": "readReply: catch without a binding."
   },
   "packages/mcp/src/forward/route.ts": {
     "count": 3,

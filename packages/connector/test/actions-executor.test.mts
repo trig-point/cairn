@@ -1737,7 +1737,7 @@ void test("a muse start whose route changed, before the start or at the launch, 
     const lane = museLane(client);
     const world = actionWorld(client, { ...lane, agentCliPresence: () => ({ muse: "present" }), launchRoute: (...request) => {
       const route = lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>;
-      return { ...route, verify: () => Promise.resolve(atLaunch) } as LaunchRouteOutcome;
+      return { ...route, verify: () => Promise.resolve(atLaunch) };
     } });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [],
       expectedRoute: { label: "Muse gateway", revision: expectedRevision } }, "muse-changed"), world.link);
@@ -1762,8 +1762,10 @@ void test("a muse start is checked before the pane is typed and before each try"
     let checks = 0;
     const world = actionWorld(client, { ...lane, startAttempts: store, isAdmittedLink: () => true,
       fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} }, agentCliPresence: () => ({ muse: "present" }),
-      launchRoute: (...request) => ({ ...lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>,
-        verify: () => Promise.resolve(++checks >= refusedFrom ? "Muse gateway route changed." as const : undefined) }) as LaunchRouteOutcome });
+      launchRoute: (...request) => {
+        const route = lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>;
+        return { ...route, verify: () => Promise.resolve(++checks >= refusedFrom ? "Muse gateway route changed." as const : undefined) };
+      } });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", kind: "muse", name: "lane", args: [], attempt }, "muse-retry"), world.link);
     await repliedOnSteppedClock(world);
     const written = client.calls.filter(call => call.method === "agent.start" && call.written).length;

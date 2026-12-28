@@ -152,10 +152,16 @@ export const MUSE_KEY_REJECTED = "Muse client key rejected";
 export const GEMINI_NO_UPSTREAM = "Gemini has no upstream credential";
 export const MUSE_NO_UPSTREAM = "Muse has no upstream credential";
 
+/** The list under `field`, or why the body is not JSON. */
+function catalogList(body: string, field: "models" | "data", name: "Gemini" | "Muse"): { models: unknown } | { failure: GatewayReach } {
+  try { return { models: (JSON.parse(body) as Partial<Record<string, unknown>> | null)?.[field] }; }
+  catch (error) { return { failure: geminiProbeFailure(`invalid ${name} model catalog: ${String(error)}`) }; }
+}
+
 function geminiCatalogReading(body: string): GatewayReach {
-  let models: unknown;
-  try { models = (JSON.parse(body) as { models?: unknown } | null)?.models; }
-  catch { return geminiProbeFailure("invalid Gemini model catalog"); }
+  const list = catalogList(body, "models", "Gemini");
+  if ("failure" in list) return list.failure;
+  const { models } = list;
   if (!Array.isArray(models) || !models.every((model: unknown) =>
     typeof model === "object" && model !== null && "name" in model
     && typeof model.name === "string" && model.name.startsWith("models/"))) {
@@ -172,9 +178,9 @@ function geminiProbeFailure(detail: string): GatewayReach {
 
 // Without a Meta sign-in the balancer still answers 200, with other providers' models, so only a Muse name counts.
 function museCatalogReading(body: string): GatewayReach {
-  let models: unknown;
-  try { models = (JSON.parse(body) as { data?: unknown } | null)?.data; }
-  catch { return geminiProbeFailure("invalid Muse model catalog"); }
+  const list = catalogList(body, "data", "Muse");
+  if ("failure" in list) return list.failure;
+  const { models } = list;
   if (!Array.isArray(models) || !models.every((model: unknown) =>
     typeof model === "object" && model !== null && "id" in model && typeof model.id === "string")) {
     return geminiProbeFailure("invalid Muse model catalog");
