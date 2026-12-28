@@ -21,7 +21,7 @@ export function WaitingDocuments(): React.JSX.Element | null {
 export function WaitingDocumentsNotice({ text }: { text: string }): React.JSX.Element {
   return (
     <p className="m-0 text-step--1 text-ink-2" role="status">
-      <Link className="underline underline-offset-4" to="/corpus/inbox">{text}</Link>
+      <Link className="underline underline-offset-4 pointer-coarse:inline-flex pointer-coarse:min-h-[44px] pointer-coarse:items-center" to="/corpus/inbox">{text}</Link>
     </p>
   );
 }
