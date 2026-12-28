@@ -57,7 +57,7 @@ const DISPATCHERS: Readonly<Record<string, readonly Place[]>> = {
   "profile --lane": [["profile-command.ts", compared("action"), "runProfileCommand"]],
   "profile --member": [["profile-command.ts", compared("action"), "validProfileArgs"]],
   "profile --codex": [["profile-command.ts", compared("action"), "validCodexArgs"]],
-  "model-gateway": [["model-gateway-cli.ts", compared(String.raw`argumentList\[1\]`)], ["commands.ts", compared(String.raw`action|args\[0\]`)]],
+  "model-gateway": [["model-gateway-cli.ts", /argumentList\[1\] === "([a-z-]+)"/gu], ["commands.ts", compared(String.raw`action|args\[0\]`)]],
   "model-gateway endpoint": [["cliproxy-endpoint-command.ts", compared("action")]],
   "review-panel": [["cli-main.ts", compared(String.raw`args\[0\]`), "reviewPanel"], ["review-panel/command.ts", compared(String.raw`args\[0\]`)]],
   "review-panel ship": [["review-panel/ship-review.ts", compared("verb")]],
