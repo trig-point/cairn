@@ -10,6 +10,7 @@ import type { FeedConsumer } from "./feed/index.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { displayNameOf, type AgentRoleRef, type SenderIdentityStore } from "./sender-identity.ts";
+import { isSending, PRESS_SCHEMA } from "./workflow-press-store.ts";
 
 type Operation = WorkflowChangeRequestMessage["operation"];
 type Result = WorkflowChangeResultMessage["result"];
@@ -35,7 +36,9 @@ const schema = `
     state TEXT GENERATED ALWAYS AS (json_extract(record, '$.state')) VIRTUAL
   ) STRICT;
   CREATE UNIQUE INDEX IF NOT EXISTS changes_open ON changes (owner, repository, branch) WHERE state = 'open';
+  ${PRESS_SCHEMA}
 `;
+const SENDING = "This change is being sent";
 const refuse = (code: Refusal["code"], detail: string): Refusal => ({ kind: "error", code, detail });
 const refKey = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
 const parse = (record: unknown) => JSON.parse(String(record)) as StoredWorkflowChange;
@@ -59,6 +62,7 @@ function send(db: DatabaseSync, operation: Extract<Operation, { action: "send" }
       + "AND owner IN (SELECT value FROM json_each(?)) ORDER BY owner = ? DESC")
       .get(change.repository, change.branch, JSON.stringify(owner.keys), owner.keys[0]!);
     const before = row === undefined ? undefined : parse(row.record);
+    if (before !== undefined && isSending(db, before.id)) return refuse("unavailable", SENDING);
     // A repeat after a lost answer must not outdate the version on the operator's open page.
     if (before !== undefined && isDeepStrictEqual(contentOf(before), contentOf(change))) return { kind: "saved", change: summary(before) };
     const saved: StoredWorkflowChange = { ...change, id: before?.id ?? randomUUID(), version: (before?.version ?? 0) + 1,
@@ -83,7 +87,8 @@ function withdraw(db: DatabaseSync, id: string, owner: Owner, now: Date): Result
       .get(id, JSON.stringify(owner.keys));
     if (row === undefined) return refuse("not-found", "You have no change with that ID");
     const before = parse(row.record);
-    if (before.state === "withdrawn") return { kind: "saved", change: summary(before) };
+    if (isSending(db, id)) return refuse("unavailable", SENDING);
+    if (before.state !== "open") return { kind: "saved", change: summary(before) };
     return { kind: "saved", change: summary(markWithdrawn(db, before, now)) };
   });
 }
@@ -92,6 +97,12 @@ export function workflowChangeDisposition(options: Options): Handler & {
   /** The open change with all its bytes, only while it is still at that version. */
   read(id: string, version: number): StoredWorkflowChange | undefined;
   listOpen(): readonly StoredWorkflowChange[];
+  /** Open or sent: what the operator can still look at. */
+  shown(id: string, version: number): StoredWorkflowChange | undefined;
+  listSent(): readonly StoredWorkflowChange[];
+  markSent(id: string, version: number): void;
+  isSending(id: string): boolean;
+  database(): DatabaseSync | undefined;
   /** The operator's withdrawal of the version they were shown, whoever handed it in. */
   discard(id: string, version: number): boolean;
   close(): void;
@@ -100,8 +111,11 @@ export function workflowChangeDisposition(options: Options): Handler & {
   let closed = !options.hosted;
   const now = options.now ?? (() => new Date());
   const store = () => db ??= openWalStore(options.path, "workflow changes", schema);
-  const listOpen = () => closed ? [] : store().prepare("SELECT record FROM changes WHERE state = 'open' ORDER BY rowid")
-    .all().map(row => parse(row.record));
+  const list = (state: StoredWorkflowChange["state"]) => closed ? [] : store().prepare("SELECT record FROM changes WHERE state = ? ORDER BY rowid")
+    .all(state).map(row => parse(row.record));
+  const listOpen = () => list("open");
+  const at = (changes: readonly StoredWorkflowChange[], id: string, version: number) =>
+    changes.find(change => change.id === id && change.version === version);
 
   function dispatch(operation: Operation, node: string, paneId: string): Result {
     const roster = options.feed.getRoster({ completedOnly: true });
@@ -133,14 +147,22 @@ export function workflowChangeDisposition(options: Options): Handler & {
       }
       context.send({ type: "workflow-change.result", requestId, result });
     },
-    read(id, version) {
-      return listOpen().find(change => change.id === id && change.version === version);
-    },
+    read: (id, version) => at(listOpen(), id, version),
     listOpen,
+    shown: (id, version) => at(listOpen(), id, version) ?? at(list("sent"), id, version),
+    listSent: () => list("sent"),
+    markSent(id, version) {
+      const change = at(listOpen(), id, version);
+      if (change === undefined) return;
+      const gone: StoredWorkflowChange = { ...change, state: "sent", updatedAt: now().toISOString() };
+      store().prepare("UPDATE changes SET record = ? WHERE id = ?").run(JSON.stringify(gone), id);
+    },
+    isSending: id => !closed && isSending(store(), id),
+    database: () => closed ? undefined : store(),
     discard(id, version) {
       if (closed) return false;
       return inTransaction(store(), () => {
-        const before = listOpen().find(change => change.id === id && change.version === version);
+        const before = isSending(store(), id) ? undefined : at(listOpen(), id, version);
         if (before !== undefined) markWithdrawn(store(), before, now());
         return before !== undefined;
       });

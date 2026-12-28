@@ -32,7 +32,7 @@ The roles and launches that wait for the trigger of CAI-5156, and what else wait
 
 ## 6. Main changes only through checked pull requests, and agents hold no admin login
 
-- [x] 6.1 CAI-4803 (OPS, no PR): a repo's main is locked with GitHub's own rules, required checks for everyone and the operator's review on workflow changes
+- [x] 6.1 CAI-4803 (OPS, no PR): a repo's main is locked with GitHub's own rules, required checks for everyone, and the operator's press as approval of new workflow text (text already in the repository is excepted)
 - [ ] 6.2 CAI-4792 (container, no PR): main accepts changes only through PRs with green required checks, on any repo, with no merge bot
 - [x] 6.3 CAI-4904 (OPS, no PR): a lane on each machine pushes to the operator's personal repo with the Settings token, not the admin login
 - [ ] 6.4 CAI-4804 (OPS, no PR): every lane machine pushes with no-admin tokens, and the admin logins are revoked
