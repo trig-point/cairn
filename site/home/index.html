@@ -167,6 +167,8 @@ nav { display: flex; align-items: center; gap: 4px; font-weight: 600; font-size:
 nav a { display: inline-flex; align-items: center; justify-content: center; gap: .4em; min-width: 44px; min-height: 44px; padding: 0 5px; text-decoration: none; }
 nav a:hover { text-decoration: underline; text-underline-offset: 5px; }
 nav a .icon { display: none; }
+/* Without the drawn sea a narrow screen has light water behind these links. */
+@media (max-width: 899px) { html:not(.live) nav { border-radius: 99px; background: #04366cd9; box-shadow: 0 0 0 4px #04366cd9; } }
 
 .hero { height: 676px; }
 .claim { position: absolute; left: var(--edge); top: 80px; color: #fff; font-size: 53px; line-height: 1; letter-spacing: -.055em; white-space: nowrap; text-shadow: 0 2px 14px #00396759; }
