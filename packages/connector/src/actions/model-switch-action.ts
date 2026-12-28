@@ -62,7 +62,7 @@ export async function switchModel(request: Target, pane: ModelSwitchPane): Promi
       });
       opened = true;
     },
-    press: async (key: MenuKey) => key === "s"
+    press: async (key: MenuKey) => key === "s" || key === "1"
       ? await pane.write("pane.send_text", { text: key })
       : await pane.write("pane.send_keys", { keys: [key] }),
     pause: pane.pause,

@@ -14,6 +14,7 @@ const captured = (name: string): string => readFileSync(new URL(`fixtures/model-
 const CLAUDE = captured("claude-model-menu");
 const CODEX = captured("codex-model-menu");
 const LEVELS = captured("codex-effort-menu");
+const CONFIRM = captured("claude-switch-confirm");
 const PROMPT = "❯ \n";
 
 /** The captured list with its cursor on the numbered row. */
@@ -60,6 +61,23 @@ void test("Claude: an unknown screen after a key gets no further key", async () 
   const fake = pane(CLAUDE, () => "Switch model?\n❯ 1. Yes\n  2. No\n");
   assert.equal(await switchThroughMenu("claude", target("claude", "claude-haiku-5-5"), fake), "unknown");
   assert.deepEqual(fake.keys, ["down"]);
+});
+
+const confirming = (asked: string) => (key: MenuKey, screen: string): string => {
+  if (screen.includes("Switch model?")) return key === "1" ? `${PROMPT}  ⎿  Set model to Sonnet 5.6 for this session only\n` : PROMPT;
+  return key === "s" ? asked : claudeRows(4)(key, screen);
+};
+
+void test("Claude: the question after s is answered by its number when it names the picked model", async () => {
+  const fake = pane(CLAUDE, confirming(CONFIRM));
+  assert.equal(await switchThroughMenu("claude", target("claude", "claude-sonnet-5-6"), fake), "switched");
+  assert.deepEqual(fake.keys, ["s", "1"]);
+});
+
+void test("Claude: a question that names another model is closed unanswered", async () => {
+  const fake = pane(CLAUDE, confirming(CONFIRM.replaceAll("Sonnet 5.6", "Haiku 5.5")));
+  assert.equal(await switchThroughMenu("claude", target("claude", "claude-sonnet-5-6"), fake), "unknown");
+  assert.deepEqual(fake.keys, ["s", "escape"]);
 });
 
 const codex = (levels: string) => (key: MenuKey, screen: string): string => {

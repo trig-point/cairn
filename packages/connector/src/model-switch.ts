@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ModelMenuName } from "@cairn/contract";
 
 export type MenuKind = "claude" | "codex";
-export type MenuKey = "up" | "down" | "enter" | "escape" | "s";
+export type MenuKey = "up" | "down" | "enter" | "escape" | "s" | "1";
 
 /** The pane the menu stands in. `open` types `/model` behind the idle and empty line check. */
 export interface MenuPane {
@@ -23,7 +23,9 @@ type Row = Readonly<{ name: string; detail: string; cursor: boolean }>;
 /** `choose` is the key the footer itself names for this session only. */
 type Menu =
   | Readonly<{ screen: "models"; rows: readonly Row[] }>
-  | Readonly<{ screen: "levels"; choose: "s" | "enter" }>;
+  | Readonly<{ screen: "levels"; choose: "s" | "enter" }>
+  // Claude asks this after `s` once the conversation is cached for another model.
+  | Readonly<{ screen: "confirm"; rows: readonly Row[] }>;
 
 const ROW = /^\s*([❯›])?\s*\d+\.\s+(.+)$/u;
 const MAX_MOVES = 30;
@@ -41,7 +43,7 @@ function rowsOf(screen: string): readonly Row[] {
 /** The menu on the screen, known by its title and footer together; undefined for anything else. */
 export function readModelMenu(kind: MenuKind, screen: string): Menu | undefined {
   // Only the newest title counts, so an older menu in the scrollback is not read.
-  const title = kind === "claude" ? /^\s*Select model\s*$/u : /^\s*Select (?:Model and Effort|Reasoning Level for .+)$/u;
+  const title = kind === "claude" ? /^\s*(?:Select model|Switch model\?)\s*$/u : /^\s*Select (?:Model and Effort|Reasoning Level for .+)$/u;
   const lines = screen.trimEnd().split("\n");
   const from = lines.findLastIndex((line) => title.test(line));
   if (from === -1) return undefined;
@@ -49,6 +51,9 @@ export function readModelMenu(kind: MenuKind, screen: string): Menu | undefined 
   // A narrow pane wraps the footer.
   const tail = body.replace(/\s+/gu, " ");
   if (kind === "claude") {
+    if (lines[from]!.trim() === "Switch model?") {
+      return tail.endsWith("enter to confirm · esc to cancel") ? { screen: "confirm", rows: rowsOf(body) } : undefined;
+    }
     return tail.endsWith("s to use this session only · enter to save · esc to cancel") ? { screen: "models", rows: rowsOf(body) } : undefined;
   }
   if (lines[from]!.includes("Reasoning Level")) {
@@ -63,6 +68,12 @@ const spelled = (name: string): string => name.toLowerCase().replaceAll(" ", "-"
 function matches(row: Row, target: ModelMenuName): boolean {
   if (spelled(row.name) !== spelled(target.name)) return false;
   return target.version === undefined || row.detail.split(" · ")[0] === `${target.name} ${target.version}`;
+}
+
+/** The cursor stands on the first answer, and it names the picked model. */
+function confirms([yes]: readonly Row[], target: ModelMenuName): boolean {
+  const named = `yes, switch to ${target.name} ${target.version ?? ""}`.trim().toLowerCase();
+  return yes?.cursor === true && `${yes.name.toLowerCase()} `.startsWith(`${named} `);
 }
 
 /** The lines an agent prints for a switch of this session alone. */
@@ -132,6 +143,13 @@ export async function switchThroughMenu(kind: MenuKind, target: ModelMenuName, p
     await pane.press(levels.choose);
   } else {
     await pane.press("s");
+    screen = await readUntil(pane, (next) => readModelMenu(kind, next)?.screen === "confirm" || proofs(kind, next, target) > proofsBefore);
+    const asked = readModelMenu(kind, screen);
+    if (asked?.screen === "confirm") {
+      // The row's number answers it, so Enter, which saves a default in the menu, is never pressed.
+      if (!confirms(asked.rows, target)) return giveUp("unknown");
+      await pane.press("1");
+    }
   }
   screen = await readUntil(pane, (next) => proofs(kind, next, target) > proofsBefore);
   return proofs(kind, screen, target) > proofsBefore ? "switched" : giveUp("unknown");
