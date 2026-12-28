@@ -128,7 +128,8 @@ export function readComposer(screen: string, claudePane = true): ComposerReading
   return listBlock.some((line) => LIST_ITEM_ABOVE_COMPOSER.test(line)) ? "menu" : "ready";
 }
 
-const QUEUED_MESSAGES = /^Press up to edit queued messages$/u;
+export const QUEUED_MESSAGES_TEXT = "Press up to edit queued messages";
+const QUEUED_MESSAGES = new RegExp(`^${QUEUED_MESSAGES_TEXT}$`, "u");
 /** A running turn shows its spinner above the composer or "esc to interrupt" below it. */
 const TURN_SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/u;
 const TURN_FOOTER = /esc to interrupt/iu;

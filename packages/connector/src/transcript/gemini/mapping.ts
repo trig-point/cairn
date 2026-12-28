@@ -65,7 +65,7 @@ type IndexedItem = {
   changedAt: number;
 };
 type FollowCursor = ReadGeminiSessionAfterResult["cursor"];
-type SessionState = { index: GeminiSessionIndex; device: string; inode: string; followCursor: FollowCursor; lastReadAt: number };
+type SessionState = { index: GeminiSessionIndex; device: string; inode: string; followCursor: FollowCursor; lastReadAt: number; heldBytes: number };
 
 class GeminiSessionIndex {
   public readonly items: IndexedItem[] = [];
@@ -146,6 +146,8 @@ type GeminiTranscriptReaderOptions = Readonly<{
   geminiHome: string; inlineClipBytes: number; onDiagnostic: (message: string) => void; openMask: OpenMask;
   maxSessions?: number; idleMilliseconds?: number; replyFrameBytes?: number; recordPageLimit?: number;
   now?: () => number; fileSystem?: GeminiFileSystem;
+  /** When this reader began to remember take-backs; now where not given. */
+  keptSince?: number;
   /** When the conversation's agy started; absent or unknown, nothing is said to wait. */
   processStartedAt?: (sessionId: string) => number | undefined | Promise<number | undefined>;
 }>;
@@ -157,7 +159,13 @@ export class GeminiTranscriptReader implements TranscriptReader {
   private readonly takenBack = new Map<string, ReadonlySet<string>>();
   private history: Readonly<{ size: number; mtimeMs: number; text: string }> | undefined;
 
-  public constructor(options: GeminiTranscriptReaderOptions) { this.options = options; }
+  /** What was taken back is kept in memory only, so from here on. */
+  private readonly keptSince: number;
+
+  public constructor(options: GeminiTranscriptReaderOptions) {
+    this.options = options;
+    this.keptSince = options.keptSince ?? Date.now();
+  }
 
   public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
     const cursor = CURSOR_CODEC.decode(request.cursor);
@@ -188,7 +196,7 @@ export class GeminiTranscriptReader implements TranscriptReader {
   /** Undefined when the running process's start or the history cannot be told. */
   private async queueOf(sessionId: string, state: SessionState): Promise<WaitingQueue | undefined> {
     const since = await this.options.processStartedAt?.(sessionId);
-    if (since === undefined) return undefined;
+    if (since === undefined || state.heldBytes > 0) return undefined;
     let history: string;
     try {
       history = await this.readHistory();
@@ -202,7 +210,7 @@ export class GeminiTranscriptReader implements TranscriptReader {
       // A prompt with no time may be any line of its text.
       prompts: prompts.flatMap((item) => item.text === null ? [] : [{ text: item.text.text.trim(), at: item.recordedAt === null ? Infinity : Date.parse(item.recordedAt) }]),
     };
-    const waiting = geminiWaiting(history, sessionId, since, delivered, this.takenBack.get(sessionId) ?? new Set());
+    const waiting = geminiWaiting(history, sessionId, since, delivered, this.takenBack.get(sessionId) ?? new Set(), this.keptSince);
     return waiting === undefined ? undefined : { waiting, popped: [], taken: [...delivered.sendIds] };
   }
 
@@ -287,6 +295,7 @@ export class GeminiTranscriptReader implements TranscriptReader {
   private async buildOnce(sessionId: string, mask: TextMask): Promise<SessionState | undefined> {
     const parsed: ParsedRecord[] = [];
     let followCursor: FollowCursor | undefined;
+    let heldBytes = 0;
     let beforeCursor: Awaited<ReturnType<typeof readGeminiSessionBackwards>>["beforeCursor"] | undefined;
     for (;;) {
       let page;
@@ -301,6 +310,7 @@ export class GeminiTranscriptReader implements TranscriptReader {
         if (followCursor === undefined && error instanceof GeminiFileReaderError && error.code === "not-found") return undefined;
         throw error;
       }
+      if (followCursor === undefined) heldBytes = page.heldBytes;
       followCursor ??= page.followCursor;
       parsed.push(...page.records.map((record) => parseGeminiRecord(record, this.options.inlineClipBytes, mask)));
       if (page.reachedStart) break;
@@ -310,7 +320,7 @@ export class GeminiTranscriptReader implements TranscriptReader {
     applyAll(index, parsed.reverse(), followCursor.offset);
     this.options.onDiagnostic(`gemini transcript ${sessionId}: indexed ${index.items.length} items; ${describeDrops(index.drops)}`);
     index.sentIdCounts.report(this.options.onDiagnostic, `gemini transcript ${sessionId}`);
-    return { index, device: followCursor.device, inode: followCursor.inode, followCursor, lastReadAt: this.now() };
+    return { index, device: followCursor.device, inode: followCursor.inode, followCursor, lastReadAt: this.now(), heldBytes };
   }
 
   private async follow(sessionId: string, state: SessionState, mask: TextMask): Promise<SessionState | undefined> {
@@ -329,6 +339,7 @@ export class GeminiTranscriptReader implements TranscriptReader {
     const kindsBefore = new Set(state.index.drops.keys());
     applyAll(state.index, result.records.map((record) => parseGeminiRecord(record, this.options.inlineClipBytes, mask)), result.cursor.offset);
     state.followCursor = result.cursor;
+    state.heldBytes = result.heldBytes;
     const newKinds = new Map([...state.index.drops].filter(([kind]) => !kindsBefore.has(kind)));
     if (newKinds.size > 0) this.options.onDiagnostic(`gemini transcript ${sessionId}: new dropped kinds; ${describeDrops(newKinds)}`);
     state.index.sentIdCounts.report(this.options.onDiagnostic, `gemini transcript ${sessionId}`);

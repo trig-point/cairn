@@ -87,7 +87,7 @@ export type TranscriptItemReadRequest = Readonly<{
 export type TranscriptItemOutput = Readonly<{ bytes: MaskedBytes; totalBytes: number }>;
 
 export interface TranscriptReader {
-  /** Present only for a kind whose record proves a take-back. */
+  /** Present only for a kind whose record says what waits. */
   readQueue?(sessionId: string): Promise<WaitingQueue | undefined>;
   /** For a kind whose record keeps a taken-back message: what was taken back, so it stops waiting. */
   tookBack?(sessionId: string, sendIds: readonly string[]): void;

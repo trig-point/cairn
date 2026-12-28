@@ -332,3 +332,10 @@ void test("the start of the agy holding a conversation is known once its lock wa
   sync.reset();
   assert.equal(sync.startedAt(FIRST), undefined);
 });
+
+void test("the start of an agy that has ended is forgotten", async () => {
+  const { sync, list } = pane();
+  await list();
+  await sync.observe([]);
+  assert.equal(sync.startedAt(FIRST), undefined);
+});

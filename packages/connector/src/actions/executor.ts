@@ -53,6 +53,7 @@ import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLa
   type LaunchMarker, type PreparedManagedLauncher,
   CLAUDE_SHIM_REMOVES, isForeignWindowsScript, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading, type PaneShellFamily } from "../pane-cli-probe.ts";
 import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -224,6 +225,7 @@ import {
   type ClaudeImagePrompt,
   type PromptBaseline,
   type PromptScreenReading,
+  QUEUED_MESSAGES_TEXT,
 } from "./claude-prompt-input.ts";
 import type { PromptAttachmentPort, PromptImage } from "./prompt-attachment-store.ts";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
@@ -762,7 +764,12 @@ type ResizeMark = Readonly<{ running: number; latestStart: number }>;
 type PaneResizes = { running: Set<number>; latestStart: number; listeners: Set<() => void> };
 
 /** agy's footer while a message is queued. */
-const GEMINI_QUEUED_FOOTER = "Press up to edit queued messages";
+/** agy's footer under its box; an answer that quotes it stands above. */
+function showsQueuedFooter(screen: string): boolean {
+  const rows = stripVTControlCharacters(screen).split("\n");
+  const under = rows.slice(rows.findLastIndex((row) => row.startsWith("─".repeat(20))) + 1);
+  return under.some((row) => row.trim().startsWith(QUEUED_MESSAGES_TEXT));
+}
 type CancelTarget = Readonly<{ paneId: string; sessionId: string; terminalId: string; kind: "claude" | "gemini" }>;
 /** Row wrapping moves spacing, so it is left out of a comparison. */
 const compactText = (parts: readonly string[]): string => parts.join("").replace(/\s+/gu, "");
@@ -2484,12 +2491,14 @@ export class ActionExecutor {
     }
     const { sessionId, sendIds } = cancelWaiting;
     const registry = this.transcripts?.registry;
-    const kind = registry === undefined ? undefined : deliveryKindOfAgent(await this.paneAgent(entry, paneId, { readOnly: true }));
-    const reader = registry === undefined || (kind !== "claude" && kind !== "gemini") ? undefined : this.transcriptReaderFor(registry, kind);
+    if (registry === undefined) throw new ActionRefusalError("unsupported-action", "Cancel unavailable");
+    const claudeRecord = await this.transcriptReaderFor(registry, "claude")?.readQueue?.(sessionId);
+    const kind = claudeRecord !== undefined ? "claude" : deliveryKindOfAgent(await this.paneAgent(entry, paneId, { readOnly: true }));
+    const reader = kind !== "claude" && kind !== "gemini" ? undefined : this.transcriptReaderFor(registry, kind);
     if (reader?.readQueue === undefined || (kind !== "claude" && kind !== "gemini")) throw new ActionRefusalError("unsupported-action", "Cancel unavailable");
     const target = { paneId, sessionId, terminalId, kind };
     let expected = "";
-    const first = await reader.readQueue(sessionId);
+    const first = kind === "claude" ? claudeRecord : await reader.readQueue(sessionId);
     const held = heldFromCancel(first, sendIds);
     if (held !== undefined) return cancelAnswer(held, await this.currentLine(entry, target));
     let pressedAt = 0;
@@ -2506,7 +2515,7 @@ export class ActionExecutor {
           const since = heldFromCancel(await reader.readQueue!(sessionId), sendIds);
           if (since !== undefined) throw new CancelHeld(since, lineOf(line));
           // With nothing queued, Up in agy brings back typed history instead.
-          if (kind === "gemini" && !screen.includes(GEMINI_QUEUED_FOOTER)) throw new CancelHeld("unknown", lineOf(line));
+          if (kind === "gemini" && !showsQueuedFooter(screen)) throw new CancelHeld("unknown", lineOf(line));
           expected = compactText((first?.waiting ?? []).map(({ content }) => content));
           pressedAt = Date.now();
         },
@@ -2527,16 +2536,25 @@ export class ActionExecutor {
   private async settleByLine(entry: PendingAction, target: CancelTarget & Readonly<{ sendIds: readonly string[]; expected: string }>,
     reader: Readonly<{ readQueue?(sessionId: string): Promise<WaitingQueue | undefined>; tookBack?(sessionId: string, sendIds: readonly string[]): void }>): Promise<AcceptedActionResult> {
     const reading = await this.readingAfterTakeBack(entry, target);
-    await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
-    const queue = await reader.readQueue!(target.sessionId);
+    let queue: WaitingQueue | undefined;
+    const askedAtMs = this.clock();
+    // agy may have taken a message just before Up, which then brings its text back from the typed history.
+    do {
+      await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      queue = await reader.readQueue!(target.sessionId);
+    } while (!target.sendIds.some((id) => queue?.taken.includes(id) === true) && this.clock() - askedAtMs < CANCEL_RECORD_WAIT_MS && this.hasTimeToClear(entry));
     if (queue !== undefined && target.sendIds.every((id) => queue.taken.includes(id))) {
       return cancelAnswer("already-received", await this.leaveHistory(entry, target));
     }
-    const back = queue !== undefined && !target.sendIds.some((id) => queue.taken.includes(id))
-      && reading.state === "text" && compactText(reading.rows) === target.expected;
-    if (!back) return cancelAnswer("unknown", await this.currentLine(entry, target));
+    if (queue === undefined || target.sendIds.some((id) => queue.taken.includes(id)) || reading.state !== "text") {
+      return cancelAnswer("unknown", await this.currentLine(entry, target));
+    }
     reader.tookBack?.(target.sessionId, target.sendIds);
-    return await this.clearTakenBack(entry, target, "canceled", async () => undefined);
+    if (compactText(reading.rows) !== target.expected) return cancelAnswer("partly", inputLineRows(reading.rows));
+    // Only the text that was compared is cleared.
+    return await this.clearTakenBack(entry, target, "canceled", async (rows) => {
+      if (compactText(rows) !== target.expected) throw new MoreCameBack(rows);
+    });
   }
 
   /** Waits for the record to say what the key took, then clears the line only if it took what was asked. */

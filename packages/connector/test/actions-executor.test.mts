@@ -5,7 +5,7 @@ import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import { TranscriptReaderRegistry, type TranscriptReader } from "../src/transcript/registry.ts";
-import type { ClaudeQueue } from "../src/transcript/claude/waiting.ts";
+import type { WaitingQueue } from "../src/transcript/waiting.ts";
 import { renameSync, promises as fsPromises } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
@@ -6840,10 +6840,10 @@ for (const [title, waiting, told] of [
     assert.deepEqual((successfulResult(world.link) as { waiting?: unknown }).waiting, told);
   });
 }
-const cancelCases: readonly Readonly<{
-  title: string; queues: readonly ClaudeQueue[];
+const cancelCases: Readonly<{
+  title: string; queues: readonly WaitingQueue[];
   /** What the read just before the key finds, when it differs from the first. */
-  beforeKey?: ClaudeQueue; kind?: "agy"; raw?: readonly string[]; took?: readonly string[]; sends?: readonly string[]; maxMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
+  beforeKey?: WaitingQueue; kind?: "agy"; raw?: readonly string[]; took?: readonly string[]; sends?: readonly string[]; maxMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
 }>[] = [
   { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
     queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
@@ -6914,8 +6914,14 @@ cancelCases.push(
     result: { accepted: true, cancel: "unknown", inputLine: NONE } },
   { title: "a Gemini Cancel leaves a shortened line alone", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
     raw: [agyScreen([""]), agyScreen(["↑ 3 more lines", "take me"]), agyScreen(["↑ 3 more lines", "take me"])],
-    result: { accepted: true, cancel: "unknown", inputLine: { rows: ["↑ 3 more lines", "take me"] } } },
+    took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: ["↑ 3 more lines", "take me"] } } },
   { title: "a Gemini Cancel that was too late closes the typed history", kind: "agy", keys: ["up", "down"], queues: [agyWaiting, agyDelivered], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "a Gemini Cancel reads no footer in an answer that quotes it", kind: "agy", keys: [], queues: [agyWaiting], screens: [],
+    raw: [`Press up to edit queued messages\n${agyScreen([""], false)}`], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "a Gemini Cancel clears only the text it compared", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me, edited"])], took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me, edited"] } } },
+  { title: "a Gemini Cancel waits for agy's record before it says canceled", kind: "agy", keys: ["up", "down"], queues: [agyWaiting, agyWaiting, agyDelivered], screens: [],
     raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
   { title: "a Gemini Cancel presses nothing while another agent's message waits", kind: "agy", keys: [],
     queues: [{ waiting: [...agyWaiting.waiting, { content: "from another agent", sendId: undefined }], popped: [], taken: [] }], screens: [], raw: [agyScreen([""])],
@@ -6949,7 +6955,7 @@ for (const [title, reply] of [["Cancel never says Not sent once the Up may have 
     client.enqueue("pane.send_keys", { error: new Error(`the reply to ${reply} was lost`) });
     client.enqueue("pane.send_keys", { result: { type: "ok" } });
     class QueueReader extends ListReader {
-      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(stillWaiting); }
+      public readQueue(): Promise<WaitingQueue> { return Promise.resolve(stillWaiting); }
     }
     const world = actionWorld(client, { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } } });
     world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
@@ -6973,12 +6979,12 @@ for (const scenario of cancelCases) {
     for (let index = 0; index <= scenario.keys.length; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
     const queues = [scenario.queues[0]!, scenario.beforeKey ?? scenario.queues[0]!, ...scenario.queues.slice(1)];
     class QueueReader extends ListReader {
-      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
+      public readQueue(): Promise<WaitingQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
       public tookBack(_sessionId: string, sendIds: readonly string[]): void { tookBack.push(...sendIds); }
     }
     const tookBack: string[] = [];
     const clock = new FakeClock();
-    const world = actionWorld(client, { clock, reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader(), gemini: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } },
+    const world = actionWorld(client, { clock, reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: scenario.kind === undefined ? new QueueReader() : new ListReader(), gemini: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } },
       timer: (callback, delayMs) => {
         const cancel = clock.timer(callback, delayMs);
         if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });

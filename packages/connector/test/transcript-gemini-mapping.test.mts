@@ -315,7 +315,7 @@ test("a Gemini reader says nothing waits only with a known process start and a r
     await writeTranscript(geminiHome, []);
     let started: number | undefined = 0;
     const reader = new GeminiTranscriptReader({ openMask: transcriptMask([]), geminiHome, inlineClipBytes: CLIP, onDiagnostic: () => undefined,
-      processStartedAt: () => started });
+      processStartedAt: () => started, keptSince: 0 });
     assert.equal(await reader.readQueue(SESSION_ID), undefined, "no history.jsonl");
     const line = { display: `[cairn-sender: operator id=${TAKEN_BACK}]\nwait`, timestamp: 5, conversationId: SESSION_ID };
     await writeFile(join(geminiHome, "history.jsonl"), `${JSON.stringify(line)}\n`);
@@ -336,4 +336,26 @@ test("a delivered text ends only what was typed before it, so the same text agai
   const history = line("yes", 1_000) + line(`[cairn-sender: operator id=${"7".repeat(32)}]\nfirst`, 5_000) + line("second", 6_000) + line("yes", 7_000);
   const waiting = geminiWaiting(history, CONVERSATION, 0, { sendIds: new Set(), prompts: [{ text: "yes", at: 1_000 }] }, new Set());
   assert.deepEqual(waiting?.map(({ at }) => at), [5_000, 6_000, 7_000]);
+  const after = geminiWaiting(history + line("third", 8_000), CONVERSATION, 0, { sendIds: new Set(), prompts: [{ text: "yes", at: 1_000 }] }, new Set());
+  assert.equal(after?.length, 4, "a repeated text after them");
+});
+
+test("a line older than the reader makes a Gemini queue unknown, and another conversation's broken line does not", () => {
+  const mine = `${JSON.stringify({ display: "wait", timestamp: 5_000, conversationId: CONVERSATION })}\n`;
+  const none = { sendIds: new Set<string>(), prompts: [] };
+  assert.equal(geminiWaiting(mine, CONVERSATION, 0, none, new Set(), 6_000), undefined);
+  assert.equal(geminiWaiting(mine, CONVERSATION, 0, none, new Set(), 5_000)?.length, 1);
+  assert.equal(geminiWaiting(`{"conversationId":"other", broken\n${mine}`, CONVERSATION, 0, none, new Set())?.length, 1);
+  assert.equal(geminiWaiting(`{"conversationId":"${CONVERSATION}", broken\n`, CONVERSATION, 0, none, new Set())?.[0]?.sendId, undefined);
+});
+
+test("a half-written transcript record makes a Gemini queue unknown", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    await writeTranscript(geminiHome, []);
+    await writeFile(join(geminiHome, "history.jsonl"), "");
+    await appendFile(join(geminiHome, "brain", SESSION_ID, ".system_generated", "logs", "transcript_full.jsonl"), '{"step_index":1,');
+    const reader = new GeminiTranscriptReader({ openMask: transcriptMask([]), geminiHome, inlineClipBytes: CLIP, onDiagnostic: () => undefined,
+      processStartedAt: () => 0, keptSince: 0 });
+    assert.equal(await reader.readQueue(SESSION_ID), undefined);
+  });
 });

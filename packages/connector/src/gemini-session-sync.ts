@@ -138,6 +138,9 @@ export class GeminiSessionSync {
 
   private hold(terminalId: string, conversation: string | null): void {
     this.unread.delete(terminalId);
+    const before = this.last.get(terminalId);
+    // The agy that held the one before has let it go.
+    if (before !== conversation) this.started.delete(before ?? "");
     this.last.set(terminalId, conversation);
     if (this.held.get(terminalId) === conversation) return;
     this.held.set(terminalId, conversation);
@@ -205,6 +208,7 @@ export class GeminiSessionSync {
     for (const paneId of this.panes.keys()) if (!listed.has(paneId)) this.panes.delete(paneId);
     const terminals = new Set(agents.map((agent) => agent.terminalId));
     for (const terminalId of this.held.keys()) if (!terminals.has(terminalId)) this.held.delete(terminalId);
+    for (const [terminalId, conversation] of this.last) if (!terminals.has(terminalId)) this.started.delete(conversation ?? "");
   }
 
   /** The panes whose lock is read on this list. */
