@@ -38,8 +38,7 @@ export const CANARY_ROLLBACK_RESERVE_MS = 180_000;
 export const SWITCH_MS = 300_000;
 const CANARY_HERDR_READ_MS = 5_000;
 const CANARY_RETRY_MS = 500;
-/** A started host takes about 25 s until it serves; a task counts as running long before. */
-const SERVED_READS = 45;
+/** A started host takes about 25 s until it serves, longer on a slow disk; a task counts as running long before. */
 const SERVED_RETRY_MS = 1_000;
 const CANARY_KIND = "claude";
 // Match the connector's LANE_CANARY_NAME and LANE_CANARY_FOLDER without importing the candidate.
@@ -711,14 +710,15 @@ foreach($name in $names){ $tasks[$name]=(Get-ScheduledTask -TaskPath '\' -TaskNa
 // locks that `host-state save` and `restore` hold, so if a task restarts this release's sidecar, they refuse rather than copy a live store.
 const TASKS_STOP_SCRIPT = String.raw`Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class CairnRunnerTaskJob{[DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]static extern IntPtr OpenJobObject(uint access,bool inherit,string name);[DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);public static bool Exists(string name){IntPtr job=OpenJobObject(4,false,name);if(job==IntPtr.Zero){return Marshal.GetLastWin32Error()!=2;}CloseHandle(job);return true;}}'
 $names=$env:CAIRN_RUNNER_STOP -split ','
-$present=@(Get-ScheduledTask -TaskPath '\' | ForEach-Object { $_.TaskName })
-foreach($name in $names){ if($present -contains $name){ Stop-ScheduledTask -TaskPath '\' -TaskName $name } }
+$all=@{}; Get-ScheduledTask -TaskPath '\' | ForEach-Object { $all[$_.TaskName]=$_.State.ToString() }
+$present=@($all.Keys)
+foreach($name in $names){ if($present -contains $name -and $all[$name] -notin 'Ready','Disabled'){ Stop-ScheduledTask -TaskPath '\' -TaskName $name } }
 $clock=[Diagnostics.Stopwatch]::StartNew()
 do { Start-Sleep -Milliseconds 500; $tasks=@{}; foreach($name in $names){ $state=$(if($present -contains $name){ (Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }else{'Gone'}); $tasks[$name]=$(if([CairnRunnerTaskJob]::Exists("Global\cairn-task-$name")){'Exiting'}else{$state}) } } while(@($tasks.Values | Where-Object { $_ -notin 'Ready','Disabled','Gone' }).Count -and $clock.ElapsedMilliseconds -lt 60000)
 [pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
 
 /** Runs `change` again while another program holds the file for a moment. */
-function whileHeld<Result>(change: () => Result): Result {
+export function whileHeld<Result>(change: () => Result): Result {
   for (let attempt = 0; ; attempt += 1) {
     try { return change(); } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -1083,11 +1083,11 @@ function removeUnpacked(folder: string): string | undefined {
 type ReleasePaths = { releases: string; recordPath: string };
 
 /** The Windows reads and children `deploy` uses, replaceable so a test drives the real deploy off Windows. */
-export type DeployIo = { powershell: PowerShell; runChild: RunChild; loopbackRead: typeof loopbackRead; pause: (ms: number) => Promise<unknown>; releasePaths?: ReleasePaths };
+export type DeployIo = { powershell: PowerShell; runChild: RunChild; loopbackRead: typeof loopbackRead; pause: (ms: number) => Promise<unknown>; now: () => number; releasePaths?: ReleasePaths };
 const releasePaths = (io: DeployIo, paths: Paths): ReleasePaths => io.releasePaths ?? {
   releases: releasesFolder(process.env.LOCALAPPDATA), recordPath: installRecordFile(paths.profile, process.env.XDG_STATE_HOME),
 };
-const WINDOWS_IO: DeployIo = { powershell, runChild, loopbackRead, pause: (ms) => delay(ms) };
+const WINDOWS_IO: DeployIo = { powershell, runChild, loopbackRead, pause: (ms) => delay(ms), now: Date.now };
 
 /**
  * After install refused a Herdr change, removes the release this run unpacked unless a process still names it, so a
@@ -1154,7 +1154,7 @@ const message = (error: unknown): string => (error instanceof Error ? error.mess
 /** Every Cairn task but cairn.herdr, on both tracks: the backup needs the sidecar stopped, and Herdr's panes must live. */
 const cairnTasks = (go: Pick<Go, "expectedTasks">): string[] => go.expectedTasks.filter((name) => name !== "cairn.herdr");
 
-/** A failed install can leave a task off or take it away, so on the way back that counts as stopped. */
+/** A failed install or a restore that stopped can leave a task off or take it away, so on the way back that counts as stopped. */
 const STOPPED = { before: ["Ready"], wayBack: ["Ready", "Disabled", "Gone"] };
 
 async function stopCairnTasks(io: DeployIo, names: string[], timeoutMs: number, stopped = STOPPED.before): Promise<void> {
@@ -1163,13 +1163,13 @@ async function stopCairnTasks(io: DeployIo, names: string[], timeoutMs: number, 
   if (running.length > 0) throw new Error(`tasks did not stop: ${running.join(",")}`);
 }
 
-/** Starts `start`, then requires every expected task Running and, within the reads, `sha` served healthy. */
+/** Starts `start`, then requires every expected task Running and, before the time is up, `sha` served healthy. */
 async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number) {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = io.now() + timeoutMs;
   const tasks = (await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_TASKS: go.expectedTasks.join(","), CAIRN_RUNNER_START: start.join(",") }, timeoutMs)).tasks as Record<string, string>;
   const notRunning = go.expectedTasks.filter((name) => tasks[name] !== "Running");
   let served = await io.loopbackRead(checked.configPath);
-  for (let read = 1; read < SERVED_READS && notRunning.length === 0 && (served.served !== sha || served.health !== "ok") && Date.now() < deadline; read += 1) {
+  while (notRunning.length === 0 && (served.served !== sha || served.health !== "ok") && io.now() < deadline) {
     await io.pause(SERVED_RETRY_MS);
     served = await io.loopbackRead(checked.configPath);
   }
@@ -1827,11 +1827,9 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO): Pr
     Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     const run = { go, paths, step, receipt }, stopped = cairnTasks(go), byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, stopped);
     if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
-    // The restore may have switched some off already, and one that is off or gone is stopped.
-    const running = stopped.filter((name) => tasks[name] === "Running");
-    if (readJson(planPath).step === undefined && running.length > 0) {
+    if (readJson(planPath).step === undefined) {
       step("rollback-stop");
-      await stopCairnTasks(io, running, budget(90_000));
+      await stopCairnTasks(io, stopped, budget(90_000), STOPPED.wayBack);
     }
     await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);
     step("resumed");

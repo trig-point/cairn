@@ -604,7 +604,7 @@ void test("a held restore that left Cairn off sends a person to the page, never 
     receipt: { outcome, rollbackFailure: { step: "rollback-restore", reason: "tracked-work restore timed out" } } };
   hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), details, () => assert.fail("unexpected live record"));
   const args = ["--publish-only", digest, "--ssh-host", "host", "--watchdog", machineFile(folder)];
-  const recovery = `Cairn may be half restored there. Do not start its tasks. Follow docs/wiki/install/go-back.md. Run --adopt-held ${digest} only once the new release serves, or the old one came back by itself.`;
+  const recovery = `Cairn may be half restored there. Do not start its tasks. Follow docs/wiki/install/go-back.md. Run --adopt-held ${digest} only once the new release or the old one serves again.`;
   assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
     assert.match(error.message, new RegExp(`${recovery}$`, "u"));
     return true;
@@ -638,20 +638,23 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
   const held = readFileSync(statePath);
   const receipt = { digest: goDigest, mode: "run", outcome, target: { sha: target, stage: targetStage },
     rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
-  const reading = { served: target, claimed: true, taskState: "Ready", receipt };
+  const reading = { served: target, health: "ok", unfinishedRestores: 0, claimed: true, taskState: "Ready", receipt };
   assert.throws(() => hostDeploy.adoptHeld(statePath, held, digest, () => assert.fail("unexpected host read")), /held deployment/u);
   const back = { ...reading, served: live, receipt: { ...receipt, outcome: "ROLLED-BACK", earlier: { outcome } } };
-  for (const wrong of [{ ...reading, served: live }, { ...back, served: target }, { ...back, receipt: { ...back.receipt, earlier: undefined } }, { ...reading, receipt: { ...receipt, digest } },
+  const byHand = { ...reading, served: live };
+  for (const wrong of [{ ...byHand, unfinishedRestores: 1 }, { ...byHand, unfinishedRestores: undefined }, ...[reading, back, byHand].flatMap((one) => [{ ...one, health: "HTTP 503" }, { ...one, health: undefined }]), { ...back, served: target }, { ...back, receipt: { ...back.receipt, earlier: undefined } }, { ...reading, receipt: { ...receipt, digest } },
     { ...reading, receipt: { ...receipt, outcome: "DONE" } }, { ...reading, taskState: "Running" }]) {
     assert.throws(() => hostDeploy.adoptHeld(statePath, held, goDigest, () => wrong), /matching held receipt/u);
     assert.deepEqual(readFileSync(statePath), held);
     assert.equal(existsSync(`${statePath}.held.json`), true);
   }
   const hold = readFileSync(`${statePath}.held.json`);
-  hostDeploy.adoptHeld(statePath, held, goDigest, () => back);
-  assert.deepEqual([readFileSync(statePath), existsSync(`${statePath}.held.json`)], [originalState, false], "the old release is the live one again");
-  writeFileSync(statePath, held);
-  writeFileSync(`${statePath}.held.json`, hold);
+  for (const old of [back, byHand]) {
+    hostDeploy.adoptHeld(statePath, held, goDigest, () => old);
+    assert.deepEqual([readFileSync(statePath), existsSync(`${statePath}.held.json`)], [originalState, false], "the old release is the live one again");
+    writeFileSync(statePath, held);
+    writeFileSync(`${statePath}.held.json`, hold);
+  }
   hostDeploy.adoptHeld(statePath, held, goDigest, () => reading);
   const adopted = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
   assert.deepEqual([adopted.expected, adopted.deploy?.previous, adopted.deploy?.mode], [target, live, "live"]);

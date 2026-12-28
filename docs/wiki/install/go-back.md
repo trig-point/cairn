@@ -24,8 +24,9 @@ If a task is not `Running`, or there is no `ok`, first look for a restore that d
 Get-ChildItem "$env:USERPROFILE\.local\cairn-deploy-runner\private\*.stores\restore-plan.json" -ErrorAction SilentlyContinue
 ```
 
-If this prints a file, start no task: go on with [If the restore fails](#if-the-restore-fails). If it prints
-nothing, start each stopped task with
+If this prints a file, start no task. Windows tries that restore again when you sign in, so sign in and wait 15 minutes.
+If the file is still there, run the block in [Find the update and its backup](#find-the-update-and-its-backup), then
+step 3. If it prints nothing, start each stopped task with
 `Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
 again. If Cairn works now, stop here.
 
@@ -68,11 +69,13 @@ An update that died has no receipt, so start from its claim:
 
 ```powershell
 $runner  = "$env:USERPROFILE\.local\cairn-deploy-runner"
+$plan    = Get-ChildItem "$runner\private\*.stores\restore-plan.json" -ErrorAction SilentlyContinue | Select-Object -First 1
 $digest  = (Get-ChildItem "$runner\claims" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).Name
+if ($plan) { $digest = $plan.Directory.Name -replace '\.stores$' }
 $goFile  = "$runner\go-$digest.json"
 if (-not (Test-Path $goFile)) { $goFile = "$runner\go.json" }
 $go      = $null
-if ((Get-FileHash $goFile -Algorithm SHA256).Hash -eq $digest) { $go = Get-Content $goFile -Raw | ConvertFrom-Json } else { 'STOP: this go file belongs to another update' }
+if ($plan) { $go = (Get-Content "$($plan.Directory.FullName)\update.json" -Raw | ConvertFrom-Json).go } elseif ((Get-FileHash $goFile -Algorithm SHA256).Hash -eq $digest) { $go = Get-Content $goFile -Raw | ConvertFrom-Json } else { 'STOP: this go file belongs to another update' }
 $go.target.sha
 $go.rollback.sha
 $backup  = "$runner\private\$digest.stores"
@@ -84,7 +87,8 @@ Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | Conv
 ```
 
 - At `STOP`, or an error instead of a SHA, stop here.
-- `$go.target.sha` must begin with the release named in the alert. If it does not, stop.
+- `$go.target.sha` must begin with the release named in the alert. If it does not, stop. With an unfinished restore, go on:
+  it comes first, and a later alert can name another update.
 - `$go.rollback.sha` is the old release.
 - All four paths must be `True`.
 - **No backup folder:** do not restore. The update stopped before it changed the stored data.
@@ -152,6 +156,13 @@ Use the same window.
    `Running`.
 
 ## If the restore fails
+
+The lines of a restore that Cairn ran by itself are in the update's result and its steps, in the same window:
+
+```powershell
+(Get-Content "$runner\receipts\$digest.json" -Raw | ConvertFrom-Json).reason
+Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | ConvertFrom-Json).reason }
+```
 
 If the restore says `Nothing was changed.`, do what its last lines say.
 

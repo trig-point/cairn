@@ -832,7 +832,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
   const events: string[] = [];
   const disabled = new Set<string>();
   const refusedByInstall: string[] = [];
-  let installed = rollback;
+  let installed = rollback, clock = 0;
   const io: DeployIo = {
     powershell: (script, env) => {
       scripts.push({ script, env });
@@ -872,7 +872,8 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       return Promise.resolve({ code: install.code, stdout: "", timedOut: false, stderr: install.stderr ?? "" });
     },
     loopbackRead: () => Promise.resolve({ served: options.served ?? installed, health: installed === options.unhealthy ? "unhealthy" : "ok" }),
-    pause: () => Promise.resolve(),
+    pause: (ms) => { clock += ms; return Promise.resolve(); },
+    now: () => clock,
   };
   return { io, scripts, children, events, refusedByInstall, started: () => scripts.find((entry) => entry.script.includes("CAIRN_RUNNER_START")) };
 }
@@ -1165,8 +1166,18 @@ void test("the first read of the host is tried once more, and its first failure 
   }
 });
 
+void test("a file that another program holds for a moment is tried again, and any other failure is not", () => {
+  const failing = (code: string, times: number) => { let calls = 0; return { calls: () => calls, change: () => { calls += 1; if (calls <= times) throw Object.assign(new Error(code), { code }); return "changed"; } }; };
+  for (const code of ["EPERM", "EBUSY"]) assert.equal(runner.whileHeld(failing(code, 3).change), "changed", code);
+  for (const [code, calls] of [["EBUSY", 6], ["EEXIST", 1]] as const) {
+    const held = failing(code, 100);
+    assert.throws(() => runner.whileHeld(held.change), { code });
+    assert.equal(held.calls(), calls, code);
+  }
+});
+
 void test("a release that answers late after its start counts as served, one that never does is given up", async (context) => {
-  for (const [lateReads, outcome] of [[20, "ROLLED-BACK"], [1_000, "FAILED"]] as const) {
+  for (const [lateReads, outcome] of [[20, "ROLLED-BACK"], [100, "ROLLED-BACK"], [1_000, "FAILED"]] as const) {
     const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
     const fake = fakeIo({ code: 0 }, { unhealthy: target });
     const read = fake.io.loopbackRead;
@@ -1180,7 +1191,7 @@ void test("a release that answers late after its start counts as served, one tha
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 1);
     assert.equal(receiptOf(paths).outcome, outcome);
-    assert.ok(reads < 100, "it gives up after a fixed number of questions");
+    assert.ok(reads < 130, "it gives up at its two minutes");
   }
 });
 
@@ -1266,7 +1277,7 @@ void test("a restore that a restart of Windows cut off goes on at sign-in, with 
     const after = await resume({ ...step === undefined ? { tasks: halfOff } : {}, child: (args) => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; } });
     assert.equal(after.code, 0, step);
     assert.deepEqual(after.children, [["bin.js", "host-state", "restore", join(planOf(paths), "..")]], "never with --replace-changed");
-    assert.deepEqual(after.events, [...step === undefined ? ["stop cairn.sidecar"] : [], "host-state restore", `start ${allTasks}`], step);
+    assert.deepEqual(after.events, [...step === undefined ? [`stop ${cairnOnly}`] : [], "host-state restore", `start ${allTasks}`], step);
     const receipt = receiptOf(paths);
     assert.deepEqual([receipt.outcome, receipt.restored?.at(-1)], ["ROLLED-BACK", "Cairn was started again."], step);
     assert.deepEqual([Object.values(receipt.tasks ?? {}).join(), receipt.served], [goFields().expectedTasks.map(() => "Running").join(), { served: rollback, health: "ok" }], "as they are after the way back");
@@ -1314,7 +1325,7 @@ void test("a resumed restore that is refused before its first store keeps the ne
     const blocked = { child: () => ({ code: 2, stdout: "", timedOut: false as const, stderr: `${serves ? "" : "cairn: "}Restore blocked by changes in operator-asks.\n` }) };
     const { paths, resume } = await cutOff(context, undefined);
     const after = await resume({ ...blocked, served: target, ...serves ? {} : { notStarted: "cairn.sidecar" } });
-    assert.deepEqual([after.code, after.events], [1, ["host-state restore", `start ${cairnOnly}`]]);
+    assert.deepEqual([after.code, after.events], [1, [`stop ${cairnOnly}`, "host-state restore", `start ${cairnOnly}`]]);
     assert.equal(existsSync(planOf(paths)), !serves);
     assert.match(reasonsIn(paths).at(-1) ?? "", /Restore blocked by changes in operator-asks/u);
   }

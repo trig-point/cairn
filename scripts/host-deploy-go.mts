@@ -500,11 +500,18 @@ export function pollScript(digest: string): string {
 ${hostReading(digest)}`;
 }
 
-function hostReading(digest: string, publication = false): string {
+/** Health as the runner reads it, and the restores that began and did not end. A read that fails is no answer. */
+const ADOPTION_READS = String.raw`try { $body=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz'); $health=$(if($body.status -ceq 'ok' -and $body.accessVerification -ceq 'on'){'ok'}else{'not ok'}) } catch { $health='unreadable: '+$_ }
+$private=Join-Path $root 'private'
+$unfinishedRestores=@(Get-ChildItem -LiteralPath $private -Directory -ErrorAction Stop | Where-Object { @(Get-ChildItem -LiteralPath $_.FullName -Filter 'restore-plan.json' -ErrorAction Stop).Count }).Count`;
+
+export const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$health;unfinishedRestores=$unfinishedRestores")}`;
+
+function hostReading(digest: string, more = ""): string {
   return String.raw`$claimed=Test-Path -LiteralPath (Join-Path $root ${literal(`claims\\${digest}`)})
 $state=(Get-ScheduledTask -TaskPath '\' -TaskName ${literal(TASK_NAME)}).State.ToString()
 $receipt=$null; foreach($folder in @('receipts','receipts-dry')){ $path=Join-Path (Join-Path $root $folder) ${literal(`${digest}.json`)}; if(Test-Path -LiteralPath $path){ $receipt=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json } }
-Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;receipt=$receipt${publication ? ";served=$served" : ""}})`;
+Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;receipt=$receipt${more}})`;
 }
 
 /**
@@ -616,7 +623,7 @@ function requireLiveDeploy(statePath: string, watchdog: WatchdogState): Watchdog
   const hold = readHeldDeploy(statePath, watchdog.expected);
   if (hold === undefined) throw new Error("Watchdog has no live deploy");
   const recovery = hold.restartRequired
-    ? `\nCairn may be half restored there. Do not start its tasks. Follow docs/wiki/install/go-back.md. Run --adopt-held ${hold.digest} only once the new release serves, or the old one came back by itself.` : "";
+    ? `\nCairn may be half restored there. Do not start its tasks. Follow docs/wiki/install/go-back.md. Run --adopt-held ${hold.digest} only once the new release or the old one serves again.` : "";
   throw new Error(`Held deploy ${hold.digest} (${hold.outcome}). Watchdog backup: ${hold.beforePath}${recovery}`);
 }
 
@@ -709,12 +716,13 @@ export function adoptHeld(statePath: string, originalState: Buffer, digest: stri
     || before.expected !== previous.release || basename(previous.stage) !== go.rollback.stage) throw new Error("Held deployment records do not match");
   const reading = readHost();
   const receipt = reading.receipt as PublicationReceipt | undefined;
-  // The restore at sign-in brought the old release back since, and kept the held receipt in its own.
-  const wentBack = receipt?.outcome === "ROLLED-BACK" && receipt.earlier?.outcome === hold.outcome;
-  if (reading.served !== (wentBack ? go.rollback.sha : hold.target) || reading.claimed !== true || !isStopped(reading.taskState)
-    || receipt?.digest !== digest || receipt.mode !== "run" || !wentBack && receipt.outcome !== hold.outcome
+  // The old release came back since: by a person, or by the restore at sign-in, which keeps the held receipt in its own.
+  const wentBack = reading.served === go.rollback.sha && reading.unfinishedRestores === 0;
+  const heldReceipt = wentBack && receipt?.outcome === "ROLLED-BACK" ? receipt.earlier : receipt;
+  if (!wentBack && reading.served !== hold.target || reading.health !== "ok" || reading.claimed !== true || !isStopped(reading.taskState)
+    || receipt?.digest !== digest || receipt.mode !== "run" || heldReceipt?.outcome !== hold.outcome
     || receipt.target?.sha !== hold.target || receipt.target.stage !== go.target.stage
-    || receipt.rollback?.sha !== go.rollback.sha || receipt.rollback.stage !== go.rollback.stage) throw new Error("Adoption requires a matching held receipt and served build");
+    || receipt.rollback?.sha !== go.rollback.sha || receipt.rollback.stage !== go.rollback.stage) throw new Error("Adoption requires a matching held receipt and a healthy served build, and the old one only without an unfinished restore");
   if (!readFileSync(statePath).equals(originalState) || readHeldDeploy(statePath, hold.target)?.digest !== digest) throw new Error("Watchdog hold changed during adoption");
   replaceFile(statePath, wentBack ? readFileSync(hold.beforePath) : watchdogRecord("live", hold.target, go.target.stage, previous, Date.now(), digest));
   rmSync(heldPath(statePath), { force: true });
@@ -795,7 +803,7 @@ function readPublicationFacts(alias: string, watchdog: WatchdogState, digest: st
   if (watchdog.deploy?.mode !== "live" || watchdog.deploy.goDigest !== digest) {
     throw new Error("Publication requires the matching live deploy receipt and served build");
   }
-  return hostJson(alias, "host-deploy-publication-readback", `${RUNNER_ROOT}\n${SERVED_BUILD}\n${hostReading(digest, true)}`, timeout);
+  return hostJson(alias, "host-deploy-publication-readback", `${RUNNER_ROOT}\n${SERVED_BUILD}\n${hostReading(digest, ";served=$served")}`, timeout);
 }
 
 function deployArgs(args: string[]) {
@@ -838,7 +846,7 @@ async function main(): Promise<number> {
     const { digest, alias, machinePath } = readDigestArgs(args, "adopt-held");
     const statePath = readMachine(machinePath).stateFile;
     adoptHeld(statePath, readFileSync(statePath), digest, () =>
-      hostJson(alias, "host-deploy-adopt-readback", `${RUNNER_ROOT}\n${SERVED_BUILD}\n${hostReading(digest, true)}`, PUBLICATION_READ_TIMEOUT_MS));
+      hostJson(alias, "host-deploy-adopt-readback", adoptionScript(digest), PUBLICATION_READ_TIMEOUT_MS));
     console.log(JSON.stringify({ adopted: digest }));
     return 0;
   }
