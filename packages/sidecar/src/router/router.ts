@@ -98,6 +98,7 @@ export type MessageRouterOptions = Readonly<{
   readFleetHealth?: () => Promise<FleetHealthSnapshotMessage["readings"]>;
   readReviewCredentials?: () => NonNullable<FleetHealthSnapshotMessage["reviewCredentials"]>;
   readGatewayKeyFailures?: () => FleetHealthSnapshotMessage["gatewayKeyFailures"];
+  readDisks?: () => NonNullable<FleetHealthSnapshotMessage["disks"]>;
   readLaneCredentials?: () => NonNullable<FleetHealthSnapshotMessage["laneCredentials"]>;
   monotonicNow?: (() => number) | undefined;
 }>;
@@ -531,6 +532,19 @@ export class MessageRouter {
     return { type: "error", code: "internal", requestId, message: "Usage snapshot unavailable" };
   }
 
+  private machineHealth(): Pick<FleetHealthSnapshotMessage, "laneCredentials" | "reviewCredentials" | "gatewayKeyFailures" | "disks"> {
+    const laneCredentials = this.options.readLaneCredentials?.();
+    const reviewCredentials = this.options.readReviewCredentials?.();
+    const gatewayKeyFailures = this.options.readGatewayKeyFailures?.();
+    const disks = this.options.readDisks?.();
+    return {
+      ...(laneCredentials === undefined ? {} : { laneCredentials }),
+      ...(reviewCredentials === undefined ? {} : { reviewCredentials }),
+      ...(gatewayKeyFailures === undefined ? {} : { gatewayKeyFailures }),
+      ...(disks === undefined ? {} : { disks }),
+    };
+  }
+
   private async dispatchFleetHealth(
     parseResult: ReturnType<typeof clientMessageSchema.safeParse>,
     requestId: string | undefined,
@@ -548,13 +562,7 @@ export class MessageRouter {
       let reply: ServerMessage;
       try {
         const readings = await this.options.readFleetHealth();
-        const laneCredentials = this.options.readLaneCredentials?.();
-        const reviewCredentials = this.options.readReviewCredentials?.();
-        const gatewayKeyFailures = this.options.readGatewayKeyFailures?.();
-        reply = { type: "fleet.health.snapshot", requestId: parseResult.data.requestId, version: "1", readings,
-          ...(laneCredentials === undefined ? {} : { laneCredentials }),
-          ...(reviewCredentials === undefined ? {} : { reviewCredentials }),
-          ...(gatewayKeyFailures === undefined ? {} : { gatewayKeyFailures }) };
+        reply = { type: "fleet.health.snapshot", requestId: parseResult.data.requestId, version: "1", readings, ...this.machineHealth() };
       } catch {
         reply = { type: "error", requestId, code: "internal", message: "Fleet Health unavailable" };
       }

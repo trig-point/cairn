@@ -1657,7 +1657,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Uplink: actions, replies, feed",
+      "label": "Uplink: actions, replies, feed, disk space",
       "pointers": [
         {
           "path": "packages/connector/src/uplink/socket.ts",
@@ -1666,6 +1666,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "const webSocketServer = new WebSocketServer("
+        },
+        {
+          "path": "packages/connector/src/machine-disks.ts",
+          "symbol": "export function machineDiskReader("
         }
       ]
     },
