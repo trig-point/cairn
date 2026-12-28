@@ -9517,7 +9517,7 @@ async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void>
 }
 
 /** Asked at the launch itself: the port or the key may have changed since the route was chosen. */
-async function verifyGatewayRoute(verify: () => Promise<string | undefined>): Promise<void> {
+async function verifyGatewayRoute(verify: () => Promise<StartRefusalCause | undefined>): Promise<void> {
   const refusal = await verify();
   if (refusal !== undefined) throw geminiLaunchRefused(refusal);
 }
