@@ -6,12 +6,12 @@ import { inTransaction, openWalStore } from "./director-inbox.ts";
 
 /** Raised with every change to the table, so an older program leaves a newer file alone. */
 const FORM = 1;
-/** Messages that still hold their text. A notice to a sender is not counted: it is the only word they get. */
+/** Limits on messages that still hold their text. A notice to a sender is not counted: it is the only word they get. */
 export const AGENT_MESSAGE_LIMITS = { perTarget: 32, count: 500, bytes: 8 * 1024 * 1024 } as const;
 
 export type AgentMessageState = "held" | "unconfirmed" | "delivered" | "given-up";
 
-/** `text` says whether the message must still hold its text for the move, and whether the move deletes it. */
+/** `needsText`: the message must still hold its text for the move. `dropsText`: the move deletes it. */
 export const AGENT_MESSAGE_MOVES = {
   attempt: { from: "held", to: "unconfirmed", needsText: true, dropsText: false },
   untyped: { from: "unconfirmed", to: "held", needsText: true, dropsText: false },
@@ -134,7 +134,7 @@ export class AgentMessageStore {
     this.#db.prepare("UPDATE messages SET pending = 1 WHERE id = ?").run(id);
   }
 
-  /** Those still to be typed, and those whose try has not ended, oldest first. */
+  /** Messages still to be typed, and those with a try still running, oldest first. */
   public open(): SavedAgentMessage[] {
     return this.#db.prepare("SELECT * FROM messages WHERE text IS NOT NULL ORDER BY rowid").all().map(row);
   }

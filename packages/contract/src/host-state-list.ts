@@ -25,8 +25,8 @@ export type HostStateEntry = Readonly<{
    * What a way back does with a change made after the save.
    * `refuses`: a person's or an agent's words can be in it, so nothing goes back.
    * `stays`: the live one stays; the saved one is used if it is missing, or if the update changed its form.
-   * `kept`: the live one is never written back, also when it is missing or the update changed its form: a saved row
-   * could make a program do again what it has done.
+   * `kept`: the live one is never written back, even if it is missing or the update changed its form. A saved row
+   * could make a program repeat what it already did.
    * `goesBack`: why nothing a person entered is lost. `hostOnly`: only Cairn's programs write it, so a change says nothing about a person.
    */
   after: "refuses" | "stays" | "kept" | Readonly<{ goesBack: string; hostOnly?: true }>;
