@@ -55,6 +55,7 @@ import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
+import { composeMachineCheck } from "./machine-check.ts";
 import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
 import { createTerminalView } from "./terminal-view.ts";
@@ -224,7 +225,7 @@ import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
 import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
 import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
-import { ReportPrompts } from "./router/report-prompts.ts";
+import { ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
@@ -450,6 +451,8 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     spawnRoot: connector.paths.spawnRoot,
     agentRoutes: connector.agentRoutes,
     claudeReader: claudePermissionModeReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    // The host holds no mask of its own: known key shapes are masked.
+    openMask: undefined,
     claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex session files are found by ID.
     codexServer: undefined,
@@ -1204,6 +1207,7 @@ async function composeStartedSidecar(
           const changed = machineReports.record(nodeId, generation, report);
           const said = () => JSON.stringify([reportedBuilds.get(nodeId), reportedCorpusTools.get(nodeId)]);
           const before = said();
+          if (changed && nodeId !== config.daemon.nodeId) composedConsumer.current?.restateStatuses([nodeId]);
           reportedBuilds.set(nodeId, report.build);
           // A refused connector's report names no tools, so the last full hello's stay.
           if (report.corpusTools !== undefined) reportedCorpusTools.set(nodeId, report.corpusTools);
@@ -1362,6 +1366,7 @@ async function composeStartedSidecar(
     },
     heartbeatSilenceMs: config.feed.heartbeatSilenceMilliseconds,
     machineNameFor,
+    osFor: (nodeId: string) => machineReports.read(nodeId)?.os,
     launchRecords,
     turnCheckpoint,
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -1851,7 +1856,8 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
-  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, reservations, leases, input: inputHandler, port: killPort,
+  const inboxAttempts = new ReportAttemptSource(diagnostics);
+  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], reservations, leases, input: inputHandler, port: killPort,
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer });
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
@@ -1931,7 +1937,7 @@ async function composeStartedSidecar(
       ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
-  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
+  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
   const askOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
   const currentReviewAdmission = (nodeId: string) => {
@@ -1962,12 +1968,13 @@ async function composeStartedSidecar(
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
-  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
+  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds, hostBuild: options.releaseBuild,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
-    runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true });
+    runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true,
+    ...composeMachineCheck(hostNodeId, options.stateEnvironment ?? process.env, () => consumer.readFeedStatuses(), diagnostics) });
   paneProtection.useRunHolds({
     holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
     mayClose: terminalId => askRuns.mayClose(terminalId) || updates.mayClose(terminalId),
@@ -1979,7 +1986,7 @@ async function composeStartedSidecar(
     path: `${statePath}.director-inbox.sqlite`,
     hosted: configuredUplink !== undefined, feed: consumer,
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
-    onError: error => diagnostics(error),
+    attempts: inboxAttempts, onError: error => diagnostics(error),
   });
   const workflowChanges = workflowChangeDisposition({
     path: `${statePath}.workflow-changes.sqlite`,
@@ -2375,6 +2382,9 @@ async function composeStartedSidecar(
         trackedWork.stopLookups();
         lookupsStopping.abort();
         laneAutoClose?.close();
+        // While the router still answers: a check's helper needs its connection to end the agent it started.
+        const checksStopped = updates.stopChecks();
+        if (checksStopped !== undefined) await checksStopped;
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.

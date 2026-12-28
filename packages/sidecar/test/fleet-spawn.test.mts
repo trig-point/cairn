@@ -23,6 +23,7 @@ import {
 } from "../src/spawn/index.ts";
 import { LaneReservations, ReservationRefused, rowMatchesReadySettlement, type LaneReservation, type OnboardingClaim } from "../src/spawn/reservations.ts";
 import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
+import { makeOwnCopy } from "../src/spawn/own-copy.ts";
 import { READY_SETTLEMENT_RETRY_MS } from "../src/spawn/remote-port.ts";
 import {
   SPAWN_NODE_ID,
@@ -835,7 +836,7 @@ function remoteStartHandler(
   time: ManualSpawnTime,
   delay?: (delayMs: number) => Promise<void>,
 ): SpawnHandler {
-  return new SpawnHandler({ accountRefusalFor: () => undefined,
+  return new SpawnHandler({ accountRefusalFor: () => undefined, resumeFor: () => true,
     machines: { isConnected: () => true },
     port: harness.port,
     readStartAttempt: (nodeId, id, revoke) => harness.port.recoverAttempt(nodeId, id, revoke),
@@ -1943,4 +1944,163 @@ void test("a Muse resume whose check failed says so instead of naming the conver
   const line = response.type === "error" ? response.message : "";
   assert.match(line, new RegExp(cause, "u"));
   assert.doesNotMatch(line, /Already open/u);
+});
+
+void test("a fresh ticket start runs in its own copy, and a resume, a refusal or a machine without copies opens nothing new", async () => {
+  const copy = { kind: "copy", root: "/copies/a", startFolder: "/copies/a/sub", mainCheckout: "/main", branch: "agent/a", others: ["/copies/b"] };
+  const start = async (answers: readonly unknown[], change: Partial<AgentSpawnMessage> = {}, offered = true, failStart = false, startTakes = 0) => {
+    const time = manualSpawnTime();
+    const harness = spawnHarness(SPAWN_NODE_ID, time);
+    if (offered) { harness.capabilities.add("lane.copy"); harness.offered.add("lane.copy"); }
+    for (const result of answers) harness.dispatcher.queue("lane.copy", { outcome: "ok", result });
+    if (failStart) harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+    harness.dispatcher.onDispatch = action => {
+      if (action !== "agent.start") return;
+      if (startTakes > 0) time.advanceTo(startTakes);
+      if (!failStart) harness.records.emit(harness.observation());
+    };
+    const response = await remoteStartHandler(harness, time).handleClientMessage({ ...spawnMessage(), ...change },
+      { ...SPAWN_REQUESTER, ticket: "CAI-1" });
+    const sent = harness.dispatcher.actions.map((action, at) => [action, harness.dispatcher.payloads[at] as Record<string, unknown>] as const);
+    return { response, actions: harness.dispatcher.actions, sent };
+  };
+  const folderOf = (run: Awaited<ReturnType<typeof start>>) => run.sent.find(([action]) => action === "workspace.create")?.[1].workingDirectory;
+
+  const own = await start([copy]);
+  assert.equal(folderOf(own), "/copies/a/sub");
+  assert.partialDeepStrictEqual(own.response, { type: "agent.spawned",
+    ownCopy: { folder: "/copies/a/sub", branch: "agent/a", mainCheckout: "/main", others: ["/copies/b"] } });
+  assert.partialDeepStrictEqual(own.sent[0], ["lane.copy", { op: "make", ticket: "CAI-1", workingDirectory: spawnMessage().workingDirectory }]);
+
+  const asToday = await start([{ kind: "as-today", line: "No own copy: not a main checkout." }]);
+  assert.equal(folderOf(asToday), spawnMessage().workingDirectory);
+  assert.partialDeepStrictEqual(asToday.response, { type: "agent.spawned", ownCopyLine: "No own copy: not a main checkout." });
+
+  const refused = await start([{ kind: "refused", line: "Could not fetch the main branch from GitHub." }, { kind: "removed" }]);
+  assert.deepEqual(refused.actions, ["lane.copy", "lane.copy"]);
+  assert.partialDeepStrictEqual(refused.response, { type: "error" });
+
+  const failed = await start([copy, { kind: "kept", line: "It holds changes or files.", folder: "/copies/a" }], {}, true, true);
+  assert.partialDeepStrictEqual(failed.sent.at(-1), ["lane.copy", { op: "remove" }]);
+  assert.match((failed.response as { message: string }).message, /Own copy kept: It holds changes or files\. \/copies\/a$/u);
+
+  const late = await start([copy], {}, true, true, 170_000);
+  assert.equal(late.actions.filter(action => action === "lane.copy").length, 1);
+  assert.match((late.response as { message: string }).message, /Own copy may remain: \/copies\/a\/sub$/u);
+
+  for (const run of [await start([], {}, false), await start([copy], { kind: "claude", resumeSessionId: "0b4c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3" })]) {
+    assert.equal(run.actions.includes("lane.copy"), false);
+    assert.equal(folderOf(run), spawnMessage().workingDirectory);
+  }
+});
+
+void test("a copy call asks for no more time than the machine allows, waits out a pending fence, and says why it failed", async () => {
+  const make = { op: "make", attemptId: "attempt", lane: "a", ticket: "CAI-1", kind: "codex", workingDirectory: "/repo" } as const;
+  const ask = async (outcomes: readonly Parameters<SpawnHarness["dispatcher"]["queue"]>[1][], offered = true) => {
+    const time = manualSpawnTime();
+    const harness = spawnHarness(SPAWN_NODE_ID, time);
+    harness.dispatcher.budgetCeilingMs = 60_000;
+    // A pending fence hides the action from the usable list and leaves it in the offered one.
+    if (offered) harness.offered.add("lane.copy");
+    for (const outcome of outcomes) harness.dispatcher.queue("lane.copy", outcome);
+    return await harness.port.laneCopy(SPAWN_NODE_ID, make, SPAWN_REQUESTER, 165_000);
+  };
+  const removed = { outcome: "ok", result: { kind: "removed" } } as const;
+  assert.deepEqual(await ask([removed]), { kind: "removed" });
+  assert.equal(await ask([], false), "unoffered");
+  for (const [outcome, line] of [
+    [{ outcome: "refused", reason: { code: "stale-fence" } }, /did not finish/u],
+    [{ outcome: "refused", reason: { code: "budget-expired" } }, /took too long/u],
+    [{ outcome: "unknown", cause: "leg-closed" }, /^No answer from the machine/u],
+  ] as const) {
+    assert.match((await ask([outcome]) as { line: string }).line, line);
+  }
+});
+
+void test("a make refused after the copy was added, as when its marker cannot be written, asks for the removal", async () => {
+  const refused = { kind: "refused", line: "Could not make the lane's own copy." } as const;
+  for (const [removal, line] of [[{ kind: "removed" }, refused.line],
+    [{ kind: "kept", line: "It holds changes or files.", folder: "/copies/a" }, `${refused.line} Own copy kept: It holds changes or files. /copies/a`],
+    [{ kind: "refused", line: "No answer from the machine. Repeat the start." }, `${refused.line} A copy may remain.`]] as const) {
+    const asked: string[] = [];
+    const made = await makeOwnCopy(payload => { asked.push(payload.op); return Promise.resolve(payload.op === "make" ? refused : removal); },
+      { attemptId: "attempt", lane: "a", ticket: "CAI-1", kind: "codex", workingDirectory: "/repo" }, 1_000, () => 10_000);
+    assert.deepEqual([asked, made], [["make", "remove"], { kind: "refused", line }]);
+  }
+});
+
+void test("a start refused on the machine and repeated runs under a new launch ID, in the same copy", async context => {
+  const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(() => reservations.close());
+  const time = manualSpawnTime();
+  const harness = spawnHarness(SPAWN_NODE_ID, time);
+  harness.capabilities.add("agent.start.attempt");
+  harness.capabilities.add("lane.copy");
+  harness.offered.add("lane.copy");
+  const copy = { kind: "copy", root: "/copies/a", startFolder: "/copies/a", mainCheckout: "/main", branch: "agent/a", others: [] };
+  for (const result of [copy, { kind: "removed" }, copy]) harness.dispatcher.queue("lane.copy", { outcome: "ok", result });
+  harness.dispatcher.queue("workspace.create", { outcome: "refused", reason: { code: "node-version-unavailable", requiredNodeVersion: "22" } });
+  harness.dispatcher.onDispatch = action => { if (action === "agent.start") harness.records.emit(harness.observation()); };
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, reservations,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: REMOTE_START_TIMEOUT_MS,
+    readinessTimeoutMs: REMOTE_READINESS_TIMEOUT_MS, daemonCallTimeoutMs: REMOTE_DAEMON_CALL_TIMEOUT_MS, clock: time.clock, timer: time.timer });
+  const start = () => spawn.handleClientMessage({ ...spawnMessage(), parentAgentId: null },
+    { ...SPAWN_REQUESTER, admissionOwner: "node:operator", ticket: "CAI-1" });
+  assert.equal((await start()).type, "error");
+  const again = await start();
+  assert.equal(again.type, "agent.spawned", JSON.stringify(again));
+  const sent = (wanted: string) => harness.dispatcher.actions.flatMap((action, at) => action === wanted ? [harness.dispatcher.payloads[at] as Record<string, string>] : []);
+  const [first, second] = sent("workspace.create");
+  assert.notEqual(second!.attemptId, first!.attemptId);
+  assert.equal(new Set(sent("lane.copy").map(payload => payload.attemptId)).size, 1);
+  assert.deepEqual(sent("lane.copy").map(payload => payload.startId), [undefined, first!.attemptId, undefined]);
+});
+
+void test("a copy that took the answer's time leaves the start only what is left", async () => {
+  const time = manualSpawnTime();
+  const harness = spawnHarness(SPAWN_NODE_ID, time);
+  harness.capabilities.add("lane.copy");
+  harness.offered.add("lane.copy");
+  harness.dispatcher.queue("lane.copy", { outcome: "ok",
+    result: { kind: "copy", root: "/copies/a", startFolder: "/copies/a", mainCheckout: "/main", branch: "agent/a", others: [] } });
+  harness.dispatcher.queue("lane.copy", { outcome: "ok", result: { kind: "removed" } });
+  harness.dispatcher.onDispatch = action => {
+    if (action === "lane.copy") time.advanceTo(Math.max(time.clock(), 166_000));
+    if (action === "pane.readiness") time.advanceTo(166_002);
+    if (action === "agent.start") harness.records.emit(harness.observation());
+  };
+  const response = await remoteStartHandler(harness, time).handleClientMessage(spawnMessage(), { ...SPAWN_REQUESTER, ticket: "CAI-1" });
+  assert.equal(response.type, "error", JSON.stringify(response));
+  assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
+});
+
+void test("a make that was never sent is asked once, and its line stands alone", async () => {
+  const time = manualSpawnTime();
+  const harness = spawnHarness(SPAWN_NODE_ID, time);
+  harness.offered.add("lane.copy");
+  // A fence that was never acknowledged, so the wait for it runs out.
+  harness.authority.credentialGenerationChanged([SPAWN_NODE_ID]);
+  const asked: string[] = [];
+  const made = makeOwnCopy((payload, budgetMs) => { asked.push(payload.op); return harness.port.laneCopy(SPAWN_NODE_ID, payload, SPAWN_REQUESTER, budgetMs); },
+    { attemptId: "attempt", lane: "a", ticket: "CAI-1", kind: "codex", workingDirectory: "/repo" }, 1_000, () => 10_000);
+  time.advanceTo(2_000);
+  assert.deepEqual(await made, { kind: "refused", line: "The machine could not be asked for the lane's own copy." });
+  assert.deepEqual([asked, harness.dispatcher.actions], [["make"], []]);
+});
+
+void test("a terminal that took the start's time gets no agent, and the person hears why", async () => {
+  const time = manualSpawnTime();
+  const harness = spawnHarness(SPAWN_NODE_ID, time);
+  harness.capabilities.add("lane.copy");
+  harness.offered.add("lane.copy");
+  harness.dispatcher.queue("lane.copy", { outcome: "ok",
+    result: { kind: "copy", root: "/copies/a", startFolder: "/copies/a", mainCheckout: "/main", branch: "agent/a", others: [] } });
+  harness.dispatcher.queue("lane.copy", { outcome: "ok", result: { kind: "removed" } });
+  harness.dispatcher.onDispatch = action => {
+    if (action === "workspace.create") time.advanceTo(150_000);
+    if (action === "agent.start") harness.records.emit(harness.observation());
+  };
+  const response = await remoteStartHandler(harness, time).handleClientMessage(spawnMessage(), { ...SPAWN_REQUESTER, ticket: "CAI-1" });
+  assert.match((response as { message: string }).message, /No time was left to start an agent/u);
+  assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
 });

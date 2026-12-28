@@ -1776,7 +1776,8 @@ void test("CAI-7358: a project is one project by its slug ID, its UUID or its st
 });
 
 void test("CAI-7358: an update from the store version before marks the projects outside an initiative as tracked on their own, and no others", (context) => {
-  const path = versionOneCopy(context, MIGRATIONS.length);
+  // The version before the step that added the mark, not before the newest step.
+  const path = versionOneCopy(context, MIGRATIONS.findIndex((step) => step.includes("ADD COLUMN on_own")) + 1);
   const raw = new DatabaseSync(path);
   raw.exec("INSERT INTO tracked_initiatives VALUES ('initiative-1', 'linear-work', 'a1b2c3d4e5f6', 'Launch 1.0', 'now', '2026-12-05T10:00:00.000Z'); UPDATE tracked_items SET initiative_id = 'initiative-1' WHERE item_id = 'item-1'");
   raw.close();

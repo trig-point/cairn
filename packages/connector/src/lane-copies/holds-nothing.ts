@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CopyGit } from "./git.ts";
@@ -24,6 +24,16 @@ export async function keptForHistory(gitDirectory: string, commit: string, halfM
   return moves.every(line => line.split(" ")[1] === commit) ? undefined : HOLDS_CHANGES;
 }
 
+/** A checkout cut off mid-file leaves it empty or short of the committed content, with nothing of the person's in it. */
+async function cutShort(git: CopyGit, root: string, commit: string, path: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const found = await lstat(join(root, path));
+  if (!found.isFile()) return false;
+  // Latin-1 carries every byte through unchanged.
+  const committed = Buffer.from(await git(root, ["cat-file", "--filters", `${commit}:${path}`], { env, encoding: "latin1" }), "latin1");
+  // Only a shorter file was cut off: all its bytes with another mode is a change somebody made.
+  return found.size < committed.length && committed.subarray(0, found.size).equals(await readFile(join(root, path)));
+}
+
 /**
  * Git's own removal destroys ignored files and changes it was told to assume unchanged, so the folder
  * is compared with the starting commit through a fresh index that carries none of those flags.
@@ -40,7 +50,11 @@ export async function keptForContents(git: CopyGit, root: string, commit: string
     const env = { GIT_INDEX_FILE: join(scratch, "index") };
     await git(root, ["read-tree", commit], { env });
     const found = await git(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored"], { env });
-    if (found.split("\0").some(entry => entry !== "" && !(halfMade && entry.startsWith(" D ")))) return HOLDS_CHANGES;
+    for (const entry of found.split("\0").filter(line => line !== "")) {
+      if (halfMade && entry.startsWith(" D ")) continue;
+      if (halfMade && entry.startsWith(" M ") && await cutShort(git, root, commit, entry.slice(3), env)) continue;
+      return HOLDS_CHANGES;
+    }
     // Status does not look inside a submodule that was never checked out.
     const tree = await git(root, ["ls-tree", "-r", "-z", commit]);
     for (const entry of tree.split("\0").filter(line => line.startsWith("160000 "))) {

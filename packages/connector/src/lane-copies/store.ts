@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
@@ -43,6 +44,15 @@ export class LaneCopyStore {
     return database;
   }
 
+  /** Only a file that is not there means none; one that cannot be looked at throws. */
+  private missing(): boolean {
+    try { statSync(this.path); return false; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      throw error;
+    }
+  }
+
   public read(attemptId: string): LaneCopy | undefined {
     const row = this.open().prepare("SELECT state FROM lane_copies WHERE attempt = ?").get(attemptId);
     return row === undefined ? undefined : JSON.parse(String(row.state)) as LaneCopy;
@@ -51,6 +61,13 @@ export class LaneCopyStore {
   public write(copy: LaneCopy): void {
     this.open().prepare("INSERT INTO lane_copies (attempt, state) VALUES (?, ?) ON CONFLICT(attempt) DO UPDATE SET state = excluded.state")
       .run(copy.attemptId, JSON.stringify(copy));
+  }
+
+  /** Every copy not removed, oldest first. A machine that never made one gets no database file. */
+  public list(): readonly LaneCopy[] {
+    if (this.database === undefined && this.missing()) return [];
+    return this.open().prepare("SELECT state FROM lane_copies ORDER BY rowid").all()
+      .map(row => JSON.parse(String(row.state)) as LaneCopy).filter(copy => copy.phase !== "removed");
   }
 
   public close(): void {

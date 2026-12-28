@@ -9,7 +9,7 @@ import { judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type 
 import {
   easternDay, shiftDay, reportMarkdownFor,
 } from "@cairn/contract/review-report";
-import { approachRecorded, isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV } from "@cairn/contract/review-history-tools";
+import { approachRecorded, isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV, panelRunRecorded, reportStoreError } from "@cairn/contract/review-history-tools";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -332,6 +332,40 @@ export async function storeApproachCheck(operation: ReviewHistoryOperation): Pro
   const exitCode = await runReviewRequest([], { ...io, warn: line => { refused = line; } });
   return exitCode === 0 ? undefined : refused || "no reply";
 }
+
+export type PanelSend = (operation: ReviewHistoryOperation, signal: AbortSignal) =>
+  Promise<{ readonly kind: "stored" } | { readonly kind: "refused" | "unreached"; readonly why: string }>;
+
+/** Only these say the store will never take this write; anything else is tried again. */
+const REFUSED_FOR_GOOD: ReadonlySet<string> = new Set(["BAD_INPUT", "RUN_CONFLICT"]);
+
+export function panelAnswer(reply: RequestReply, runId: unknown): Awaited<ReturnType<PanelSend>> {
+  if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") {
+    return { kind: "unreached", why: JSON.stringify(reply.kind === "fleet" ? reply.result : reply) };
+  }
+  const { isError, content } = reply.result.result;
+  const body = typeof content[0]?.text === "string" ? content[0].text : "";
+  let value: unknown;
+  try { value = JSON.parse(body); }
+  catch (error) { return { kind: "unreached", why: `unreadable reply (${(error as Error).name})` }; }
+  const stored = panelRunRecorded.safeParse(value);
+  if (isError !== true && stored.success && stored.data.runId === runId) return { kind: "stored" };
+  const refusal = reportStoreError.safeParse(value);
+  return { kind: isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached", why: body };
+}
+
+/** Sends one pull request panel's run through this machine's connector. */
+export const sendPanelRun: PanelSend = async (operation, signal) => {
+  const local = await loadInstalledReviewRoute();
+  if ("kind" in local) return { kind: "unreached", why: local.kind };
+  const progress = bindInstallProgress();
+  try {
+    const reply = await waitForHistory(operation.name, () => requestLocalReviewHistory(local, operation, signal), progress);
+    return panelAnswer(reply, "runId" in operation.arguments ? operation.arguments.runId : undefined);
+  } catch (error) {
+    return { kind: "unreached", why: error instanceof Error ? error.message : String(error) };
+  }
+};
 
 export async function runInstalledReviewRequest(args: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
