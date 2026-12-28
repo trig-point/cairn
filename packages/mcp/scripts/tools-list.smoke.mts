@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import {access, mkdir, readFile, rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 
-import {agentInstructions} from "@cairn/contract/guides";
+import {agentInstructions, GUIDES} from "@cairn/contract/guides";
 
 import {cairnConfig} from "../test/support.mts";
 import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
@@ -163,8 +163,10 @@ try {
 	report("SCHEMAS", "PASS");
 
 	assert.equal(client.getInstructions(), agentInstructions());
-	const guide = await client.callTool({name: "guide_read", arguments: {name: "ask"}});
-	assert.match(JSON.stringify(guide.content), /cairn ask post/u);
+	for (const {name, text} of GUIDES) {
+		const guide = await client.callTool({name: "guide_read", arguments: {name}});
+		assert.deepEqual(guide.content, [{type: "text", text}], name);
+	}
 	report("GUIDES", "start text and guide_read passed");
 
 	const conventions = await client.callTool({name: "aidb_conventions", arguments: {}});

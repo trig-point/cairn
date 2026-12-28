@@ -13,12 +13,19 @@ void test("the start text fits its limits and says the essentials first", () => 
   const text = agentInstructions();
   assert.ok(text.length <= INSTRUCTIONS_LIMIT, `${text.length} characters`);
   const head = text.slice(0, INSTRUCTIONS_HEAD_LIMIT);
-  const places = ["Cairn is the tool", "Post a question when", "Read `guide_read` with `ask` first", "ask that agent", "own rules and skills come first"]
+  const places = ["Cairn is the tool", "Post a question when", "Read `guide_read` with `ask` first", "ask that agent", "Read `guide_read` with `plan` first", "own rules and skills come first"]
     .map(phrase => head.indexOf(phrase));
   assert.ok(places.every(place => place >= 0), `missing from the first ${INSTRUCTIONS_HEAD_LIMIT} characters: ${places.join()}`);
   assert.deepEqual(places, [...places].sort((left, right) => left - right));
   const long = agentInstructions([...GUIDES, { name: "later", when: "x".repeat(2_000), text: "" }]);
   assert.ok(long.startsWith(text), "a later guide only adds after the text there is");
+});
+
+void test("the list holds the ask guide and then the plan guide", () => {
+  assert.deepEqual(GUIDES.map(guide => [guide.name, guide.when]), [
+    ["ask", "Before you ask the person to decide something, or need them while they are away"],
+    ["plan", "When the person wants something new built, before you write tickets or code"],
+  ]);
 });
 
 void test("each guide is under 40 lines", () => {
