@@ -21,7 +21,7 @@ import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, REPOSITORY, archiveName } from "./archi
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
-import { agentProblems, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track } from "./host-deploy-runner.mts";
+import { agentProblems, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -205,7 +205,7 @@ export function buildGo(input: GoInput): Go {
     mode: input.mode, nodeId: input.nodeId, issuedAt: new Date(input.now).toISOString(), notAfter: new Date(input.now + GO_VALID_MS).toISOString(),
     target: { sha: input.target, stage: input.targetStage, archiveSha256: input.digest },
     rollback: { sha: live.release, stage: basename(live.stage), archiveSha256: input.rollbackArchiveSha256 },
-    allow: input.track === "herdr" ? allowFrom(input.agents) : [], expectedTasks: Object.keys(input.tasks).filter((name) => input.tasks[name] === "Running").sort(), runnerSha256: input.runnerSha256, track: input.track,
+    allow: input.track === "herdr" ? allowFrom(input.agents) : [], expectedTasks: Object.keys(input.tasks).filter((name) => input.tasks[name] === "Running" && !name.startsWith(BACKUP_TASK_PREFIX)).sort(), runnerSha256: input.runnerSha256, track: input.track,
   };
 }
 

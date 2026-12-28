@@ -19,6 +19,8 @@ import { fileURLToPath } from "node:url";
 
 export const TASK_NAME = "Cairn-deploy-runner";
 export const RESUME_TASK_NAME = "Cairn-deploy-resume";
+/** A backup's task ends by itself, so an update neither stops it nor waits for it to run. Named in packages/host-service/src/backup-job.ts. */
+export const BACKUP_TASK_PREFIX = "cairn.backup-";
 /** The product owns these task prefixes; its time-limit check and uninstall plan would treat the runner as its own. */
 export const PRODUCT_TASK_PREFIXES = ["cairn.", "cairn-corpus-sync-"];
 const STAGE_ROOT = process.env.CAIRN_DEPLOY_STAGING_ROOT || "C:\\work";
@@ -721,7 +723,7 @@ const TASKS_STOP_SCRIPT = String.raw`Add-Type -TypeDefinition 'using System;usin
 $names=$env:CAIRN_RUNNER_STOP -split ','
 $all=@{}; Get-ScheduledTask -TaskPath '\' | ForEach-Object { $all[$_.TaskName]=$_.State.ToString() }
 $present=@($all.Keys)
-if($env:CAIRN_RUNNER_STOP_RUNNING){ $names=@($names)+@($present | Where-Object { $_ -like 'cairn.*' -and $_ -notlike 'cairn.backup-*' -and $_ -ne 'cairn.herdr' -and $names -notcontains $_ -and $all[$_] -eq 'Running' }) }
+if($env:CAIRN_RUNNER_STOP_RUNNING){ $names=@($names)+@($present | Where-Object { $_ -like 'cairn.*' -and $_ -notlike '${BACKUP_TASK_PREFIX}*' -and $_ -ne 'cairn.herdr' -and $names -notcontains $_ -and $all[$_] -eq 'Running' }) }
 $stoppingAt=[DateTime]::UtcNow.ToString('o')
 foreach($name in $names){ if($present -contains $name -and ($all[$name] -ne 'Disabled' -or [CairnRunnerTaskJob]::Exists("Global\cairn-task-$name"))){ Stop-ScheduledTask -TaskPath '\' -TaskName $name } }
 $clock=[Diagnostics.Stopwatch]::StartNew()

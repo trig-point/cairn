@@ -710,6 +710,12 @@ void test("the poll leaves the runner's wait for a judge out of its deadline, al
   assert.equal(judgeWaitMs({ ...wait, until: "never" }, at(20)), 0, "an unreadable wait never holds the poll open");
 });
 
+void test("a backup that runs while the go is written isn't expected to run after the update", () => {
+  const go = buildGo({ mode: "run", track: "cairn", nodeId: "host-a", now: Date.now(), target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
+    agents: [], tasks: { "cairn.herdr": "Running", "cairn.sidecar": "Running", "cairn.backup-canonical": "Running" }, runnerSha256: "d".repeat(64) });
+  assert.deepEqual(go.expectedTasks, ["cairn.herdr", "cairn.sidecar"]);
+});
+
 void test("a go file the runner would refuse stops a dry go and a run before anything is staged", () => {
   const now = Date.parse("2026-12-09T05:00:00.000Z");
   const input = {
