@@ -1,6 +1,5 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
-import { ASK_ID_PATTERN } from "./ask-id.ts";
-import { ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
+import { ASK_ID_PATTERN, ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
 import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";

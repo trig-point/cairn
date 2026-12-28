@@ -130,7 +130,7 @@ const quoted = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\u2028\u20
 
 export function receiptSourceLines({ question, text, textLength }: ReceiptSource): string[] {
   const kind = question === undefined ? "message" : "answer";
-  const cut = textLength === undefined ? "" : `, first ${text?.length} of ${textLength} characters`;
+  const cut = textLength === undefined || text === undefined ? "" : `, first ${text.length} of ${textLength} characters`;
   return [...(question === undefined ? [] : [`  Question: ${quoted(question)}`]), ...(text === undefined ? [] : [`  Whole ${kind}${cut}: ${quoted(text)}`])];
 }
 
