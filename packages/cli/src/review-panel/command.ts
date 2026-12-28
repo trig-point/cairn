@@ -404,9 +404,14 @@ async function pickPanel(options: PanelOptions, commits: Commits, { billing, rou
   }
 }
 
-/** The panel one `--panel auto` request ID keeps, settled before admission. An ID that was admitted without one replays its run. */
-async function settlePanel(options: PanelOptions, prompt: string, admission: ReviewAdmission, choice: RiskChoice) {
-  const { billing, routes, config, signal } = choice;
+/** The panel one `--panel auto` request ID keeps, settled before admission; undefined without the option. An ID that was admitted without one replays its run. */
+async function settlePanel(options: StartOptions, prompt: string, admission: ReviewAdmission, choice: RiskChoice) {
+  const { billing, routes, config, execution, signal } = choice;
+  if (options.mode !== undefined || !options.panel) {
+    // An ID that chose no panel is not in the admission store, so its other use is refused here.
+    if (execution.calibration === undefined && readPanelChoice(options.requestId)) throw new Error("Request ID was used for a different review");
+    return undefined;
+  }
   const commits = await requestedCommits(options);
   const fingerprint = requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config));
   let settled: PanelChoice | undefined = readPanelChoice(options.requestId);
@@ -601,10 +606,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     const config = readReviewConfig();
     admission.panelSlots = reviewPanelSlots(config);
     const routes = providerRoutes();
-    const settled = options.mode === undefined && options.panel
-      ? await settlePanel(options, prompt, admission, { billing, routes, config, execution, signal: abort.signal }) : undefined;
-    // An ID that chose no panel is not in the admission store, so its other use is refused here.
-    if (!settled && execution.calibration === undefined && readPanelChoice(runId)) throw new Error("Request ID was used for a different review");
+    const settled = await settlePanel(options, prompt, admission, { billing, routes, config, execution, signal: abort.signal });
     if (settled?.result !== undefined) {
       output(settled.result);
       return 0;
