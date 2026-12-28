@@ -1,6 +1,7 @@
 import { dispositionActions, dispositionSeverities } from "@cairn/contract/review-history-tools";
 import type { DatabaseSync } from "node:sqlite";
 import { AmbiguousRepoError, repoSpellingForWrite, resolveRepoSpellings } from "./repo-key.ts";
+import { readRepoLinks } from "./repository-links.ts";
 import { isISO8601DateTime } from "@cairn/contract/review-panel";
 import { changeOneReviewRow } from "./write-round.ts";
 
@@ -181,7 +182,8 @@ export function recordDispositionWithin(
   if (!isISO8601DateTime(timestamp)) invalidPatch.unshift("timestamp must be an ISO-8601 timestamp");
   if (invalidPatch.length > 0) return invalid(...invalidPatch);
   const repos = [...counts.keys()];
-  const resolution = resolveRepoSpellings(patch.repo, repos);
+  const links = readRepoLinks(database);
+  const resolution = resolveRepoSpellings(patch.repo, repos, links);
   const spellings = resolution.ok ? resolution.spellings :
     repos.filter((spelling) => spelling.trim().toLowerCase() === patch.repo.toLowerCase());
   const row = database.prepare(`SELECT * FROM review_cluster_disposition
@@ -191,7 +193,7 @@ export function recordDispositionWithin(
 
   let repo: string;
   try {
-    repo = existing?.repo ?? repoSpellingForWrite(patch.repo, counts);
+    repo = existing?.repo ?? repoSpellingForWrite(patch.repo, counts, links);
   } catch (cause) {
     if (!(cause instanceof AmbiguousRepoError)) throw cause;
     return { ok: false, code: "AMBIGUOUS_REPO", problems: [cause.message] };

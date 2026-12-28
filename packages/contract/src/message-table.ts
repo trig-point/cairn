@@ -1369,6 +1369,33 @@ export const wireMessageTable = {
       reason: { ...nonEmptyStringField, optional: true },
     },
   },
+  // The host checks the two names with GitHub before it records them, so the sender needs no proof of its own.
+  "repository.rename.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "repository.rename.request" },
+      requestId: requestIdField,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          renamed: { from: nonEmptyStringField, to: nonEmptyStringField },
+          forget: { name: nonEmptyStringField },
+        },
+      },
+    },
+  },
+  "repository.rename.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "repository.rename.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: nonEmptyStringField,
+    },
+  },
   "director.inbox.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -3038,6 +3065,17 @@ export const wireMessageTable = {
       launchEnvironment: launchEnvironmentField,
       fleetSettings: fleetSettingsField,
       harness: harnessField,
+      // What the machine's newest hello named since the host started; an offline machine keeps it, and after a restart has none.
+      build: { ...nonEmptyStringField, optional: true },
+      // Read when that machine's connector started; an absent kind is not reported.
+      corpusTools: {
+        kind: "object", optional: true,
+        fields: {
+          claude: { kind: "enum", values: ["registered", "missing"], optional: true },
+          codex: { kind: "enum", values: ["registered", "missing"], optional: true },
+          gemini: { kind: "enum", values: ["registered", "missing"], optional: true },
+        },
+      },
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
       // The build that command installs.
@@ -4105,6 +4143,7 @@ export const wireMessageTable = {
       permissionMode: permissionModeField,
       outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
+      switchId: { ...nonEmptyStringField, optional: true },
       startCode: { ...nonEmptyStringField, optional: true },
       droppedFlags: { kind: "array", items: { kind: "string", pattern: DROPPED_FLAG_PATTERN }, optional: true },
     },
