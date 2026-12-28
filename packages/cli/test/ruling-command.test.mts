@@ -238,7 +238,8 @@ void test("the cairn entry exits with the refusal JSON when the stdin writer nev
 });
 
 void test("ruling list without --json asks for the messages and prints each of the operator's texts first", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
-  const receipts = { raw: { result: "found", how: "said", text: "please, no merges on friday" }, earlier: [] } as const;
+  const receipts: Extract<Result, { kind: "list" }>["entries"][number]["receipts"] =
+    { raw: { result: "found", how: "said", text: "please, no merges on friday" }, earlier: [] };
   const { requests, environment } = await rulingHost(context, () => ({ kind: "list", storeId: "store-1", revision: 4, nextOffset: null,
     entries: [{ entry, origin, receipts }, { entry: { ...entry, id: "second", retired: words }, origin, textsLeftOut: true }] }));
   const printed: string[] = [];
