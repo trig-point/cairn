@@ -8,7 +8,7 @@ In the fleet rail, the status sits below the name. Names at the same depth line 
 
 ## What's on a row
 
-- **The status word**: `working`, `idle`, `question`, `blocked`, `starting`, or one of the words
+- **The status word**: `working`, `background`, `idle`, `question`, `blocked`, `starting`, or one of the words
   that mean Cairn can't tell. Hover it for the full sentence, for example `question, read from the
   screen`. A row with a question or a block is tinted, and so is an orchestrator's group row when
   the orchestrator itself is asking.
@@ -50,7 +50,7 @@ lease.
 **`question · 2m`.** Cairn read a question off the agent's screen two minutes ago, and nobody has
 answered it. The row is tinted and the agent is in the Needs you strip. Open it and answer.
 
-**`unknown · as of 15:20`.** You spawned this agent, and its machine stopped reporting at 15:20
+**`stale · as of 15:20`.** You spawned this agent, and its machine stopped reporting at 15:20
 before the agent showed up. The rest of that machine's agents are off the board. Cairn
 doesn't know what this one is doing, so it doesn't guess. Look at the machine first.
 

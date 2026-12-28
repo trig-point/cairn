@@ -246,6 +246,7 @@ export const UPLINK_ACTION_NAMES = [
   "workspace.create",
   "agent.start.attempt",
   "bulk-move.hold",
+  "lane.copy",
   "agent.start",
   "pane.occupancy",
   "pane.readiness",
@@ -678,6 +679,15 @@ export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
 }
 
 type StartAttemptActionPayload = Readonly<{ attemptId: string; revoke: boolean }>;
+
+/** A lane's own Git worktree. `attemptId` names the start: the same one gives the same copy. */
+export type LaneCopyActionPayload = Readonly<{ op: "make"; attemptId: string; lane: string; ticket: string; kind: string; workingDirectory: string }>
+  | Readonly<{ op: "remove"; attemptId: string }>;
+/** `line` is one sentence for the person who started the lane; it never carries Git's text. */
+export type LaneCopyActionResult =
+  | Readonly<{ kind: "copy"; root: string; startFolder: string; mainCheckout: string; branch: string }>
+  | Readonly<{ kind: "as-today" | "refused" | "kept"; line: string }>
+  | Readonly<{ kind: "removed" }>;
 
 /** A bound result is a create receipt. A consumed start may already have reached Herdr. */
 export type StartAttemptActionResult =
@@ -1457,6 +1467,7 @@ export type CorpusApprovalResult =
 type UplinkActionRequest =
   | Readonly<{ action: "bulk-move.hold"; payload: Readonly<{ operationId: string }> }>
   | Readonly<{ action: "agent.start.attempt"; payload: StartAttemptActionPayload }>
+  | Readonly<{ action: "lane.copy"; payload: LaneCopyActionPayload }>
   | Readonly<{ action: "agent.parent.set"; payload: Readonly<{ paneId: string; occupant: PaneOccupant; parent: AgentParentLink | null }> }>
   | Readonly<{ action: "agent.ticket.set"; payload: Readonly<{ paneId: string; occupant: PaneOccupant; ticket: string }> }>
   | Readonly<{ action: "workspace.create"; payload: WorkspaceCreateActionPayload }>
@@ -1795,6 +1806,7 @@ type UplinkActionReplyBase = Readonly<{
 
 type UplinkSuccessfulActionReply =
   | (UplinkActionReplyBase & Readonly<{ action: "bulk-move.hold"; outcome: "ok"; result: BulkMoveHoldResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "lane.copy"; outcome: "ok"; result: LaneCopyActionResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "agent.start.attempt";
       outcome: "ok";
@@ -2998,6 +3010,28 @@ function requiredStartAttemptId(payload: Record<string, unknown>, key: string): 
   return id;
 }
 
+function parseLaneCopyPayload(value: unknown): LaneCopyActionPayload {
+  const payload = asRecord(value, "Lane copy request");
+  const attemptId = requiredString(payload, "attemptId");
+  if (payload.op === "remove") return { op: "remove", attemptId };
+  if (payload.op !== "make") throw new UplinkWireError("Invalid lane copy operation");
+  const ticket = requiredString(payload, "ticket");
+  if (!isLaneTicketKey(ticket)) throw new UplinkWireError("Uplink lane.copy ticket is not a ticket key");
+  return { op: "make", attemptId, ticket, lane: requiredString(payload, "lane"), kind: requiredString(payload, "kind"),
+    workingDirectory: requiredString(payload, "workingDirectory") };
+}
+
+function parseLaneCopyResult(value: unknown): LaneCopyActionResult {
+  const result = asRecord(value, "Lane copy result");
+  switch (result.kind) {
+    case "removed": return { kind: "removed" };
+    case "as-today": case "refused": case "kept": return { kind: result.kind, line: requiredString(result, "line") };
+    case "copy": return { kind: "copy", root: requiredString(result, "root"), startFolder: requiredString(result, "startFolder"),
+      mainCheckout: requiredString(result, "mainCheckout"), branch: requiredString(result, "branch") };
+    default: throw new UplinkWireError("Invalid lane copy result");
+  }
+}
+
 function parseStartAttemptResult(value: unknown): StartAttemptActionResult {
   const result = asRecord(value, "Managed start attempt result");
   const refusal = result.refusal === undefined ? undefined
@@ -3944,6 +3978,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       const payload = asRecord(record.payload, "Bulk move hold request");
       return { ...base, action, payload: { operationId: requiredStartAttemptId(payload, "operationId") } };
     }
+    case "lane.copy":
+      return { ...base, action, payload: parseLaneCopyPayload(record.payload) };
     case "agent.start.attempt": {
       const payload = asRecord(record.payload, "Managed start attempt request");
       return { ...base, action, payload: { attemptId: requiredStartAttemptId(payload, "attemptId"), revoke: requiredBoolean(payload, "revoke") } };
@@ -5388,6 +5424,8 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: { operationId: requiredStartAttemptId(result, "operationId"), inventory: { kind: "unknown", reason } },
       };
     }
+    case "lane.copy":
+      return { type: "connector.action.reply", requestId, action, outcome, result: parseLaneCopyResult(record.result), ...replyTiming };
     case "agent.start.attempt":
       return { type: "connector.action.reply", requestId, action, outcome, result: parseStartAttemptResult(record.result), ...replyTiming };
     case "terminal.open":
