@@ -4,7 +4,7 @@ import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion
 import { isLoopbackBind } from "@cairn/contract";
 import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
-import { readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
@@ -452,7 +452,8 @@ export async function buildConnector(
   const windowsPrivacy = process.platform === "win32" ? powershellPrivacy() : undefined;
   const gatewayPlaces = { route: connectorConfig.modelGateway, recordPath: fleetModeRecordPath(connectorConfig.paths.stateRoot), answersPath: resolveSetupAnswersPath(environment), windowsPrivacy, onDiagnostic: writeDiagnostic };
   await finishFleetGatewayChange(gatewayPlaces);
-  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, ...gatewayPlaces });
+  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, ...gatewayPlaces,
+    recordedMove: () => readGatewaysMovingSync(environment, (error) => onDiagnostic("The host record can't be read.", error)) });
   const corpusInbox = connectorConfig.corpusPublisher === undefined
     ? undefined
     : await canonicalCorpusInbox(config.corpus.canonicalNodeId, credential.nodeId, undefined, {config, environment});
@@ -660,8 +661,8 @@ export async function buildConnector(
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
     judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
-    ...reviewJudge((options) => openReviewCodexRoute(connectorConfig, options),
-      (options) => openReviewClaudeRoute(connectorConfig, options), config.reviewHistory, admissionService,
+    ...reviewJudge(async (options) => await fleetGateway.countedRoute(async () => await openReviewCodexRoute(connectorConfig, options)),
+      async (options) => await fleetGateway.countedRoute(async () => await openReviewClaudeRoute(connectorConfig, options)), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     updateNeedsPassword: await updateNeedsPassword(onDiagnostic),
@@ -869,6 +870,7 @@ export async function buildConnector(
       undefined, managed, requireGateway,
     )),
     onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
+    gatewayMove: fleetGateway,
     roles: (answer) => fleetGateway.roles(answer),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
