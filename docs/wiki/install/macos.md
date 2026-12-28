@@ -32,7 +32,7 @@ shasum -a 256 -c "${sum:-$bundle.sha256}" &&
 
 ## Sign in to your agents
 
-On every machine, install each agent you will choose in setup and sign in to it with `claude auth login` or `codex login`. Setup does not check this, and the [final check](final-check.md) fails if an agent is not signed in.
+On every machine, install each agent you will choose in setup and sign in to it: run `claude auth login`, `codex login`, or `agy` and sign in there. Setup does not check this, and the [final check](final-check.md) fails if an agent is not signed in.
 
 ## Host
 

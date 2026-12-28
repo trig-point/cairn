@@ -32,7 +32,7 @@ import { TEAMCLAUDE_IMAGE, teamClaudeCaPath } from "../src/model-gateway-install
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { runInstall, runInstallCommand, runMemberInstall, type InstallContext, type InstallRequest } from "./support/isolated-install-commands.mts";
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
-import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
+import { agentDesk, memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
 
 const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
 
@@ -1004,6 +1004,20 @@ void test("a Codex-only member route needs no Claude CA and warns about its inst
   assert.equal(existsSync(fleetGatewayCaPath(member.paths.cairnState)), false);
   assert.ok(output.includes("Gateway lacks claude; rerun the gateway install with claude."));
 }));
+
+void test("a member with agy hears that the gateway lacks Gemini only when Gemini is its only agent", { skip: fixtureInstallPlatform !== "darwin" }, async () => {
+  for (const [installed, lacking] of [[{ claude: "a", agy: "g" }, "claude"], [{ agy: "g" }, "gemini"]] as const) await withMember(async (member) => {
+    const desk = agentDesk(member.root);
+    await desk.install(installed);
+    member.launchctl.control.proveAntigravity = true;
+    member.launchctl.control.resolveCli = desk.resolveCli;
+    admitWith(member, { mode: "gateway", relayUrl: RELAY_URL, gatewayNodeId: "gateway-node", balancers: ["codex"] });
+    const output: string[] = [];
+    const outcome = await runMemberInstall(memberRequest, { ...member.context, member: { ...member.context.member, resolveCli: desk.resolveCli }, print: (line) => output.push(line) });
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    assert.deepEqual(output.filter((line) => line.startsWith("Gateway lacks")), [`Gateway lacks ${lacking}; rerun the gateway install with ${lacking}.`]);
+  });
+});
 
 void test("host declaration writes a singleton relay and expands its connector on rerun", async () => withHost(async (host) => {
   const request = hostRequest({ ...gatewayFlags, modelGatewayKinds: ["codex"] });

@@ -15,6 +15,7 @@ import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-stor
 import { UPDATE_RUNS_SCHEMA } from "./machine-update-store.ts";
 import { addCrewByDirector, countingCrews, DIRECTED_CREWS_SCHEMA, directorAddedCrews, readCrewRepositories, removeCrewByDirector,
   setCrewByOperator, writeCrewRepositories, type CrewHolders, type DirectorCrewStore } from "./directed-crews.ts";
+import { repositoryNames, type RepositoryNames } from "./repository-names.ts";
 import { askTransaction } from "./ask-transaction.ts";
 import { ASK_IMAGE_SCHEMA, askImageStore, reconcileAskImages } from "./sent-images.ts";
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
@@ -42,6 +43,8 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   roleFaultOver: askSchema.shape.retryableDelivery,
   /** The number in the host record of the host that took that report. */
   roleFaultHostNumber: askSchema.shape.reviewRound.unwrap().shape.pr.optional(),
+  /** The host's word about a press. Only the signed-in operator may change it. */
+  pressNotice: askSchema.shape.retryableDelivery,
   reviewWriteStarted: askSchema.shape.retryableDelivery,
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewAnsweredAt: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
@@ -68,6 +71,8 @@ export type DirectedPorts = Readonly<{
   holders?: CrewHolders | undefined;
   /** The repositories the host knows from the operator's tracked projects and the given ticked crews. */
   knownRepositories?: ((ticked: readonly string[]) => string[]) | undefined;
+  /** The names of renamed repositories, for approvals of a review round. */
+  repositoryNames?: (() => RepositoryNames) | undefined;
 }>;
 const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 export type DirectorDesignation = NonNullable<DirectorSnapshot["designation"]>;
@@ -344,6 +349,8 @@ type AskDisposition = AskHandler & {
   /** One ask for a case, whatever became of it: an ID already used changes nothing. A refusal comes back as words. */
   postRoleFaultAsk(post: RoleFaultAskPost): string | undefined;
   openRoleFaultAsks(): RoleFaultAsk[];
+  /** One ask for one press; no agent and no local token can change or close it. A refusal comes back as words. */
+  postPressAsk(post: Pick<StartupAskPost, "id" | "machine" | "title" | "body">): string | undefined;
   /** Ends every other fault of that machine in that role, then posts this ask. */
   replaceRoleFaultAsk(post: RoleFaultAskPost): string | undefined;
   endRoleFaults(role: RoleReport["role"], machine: string): void;
@@ -614,7 +621,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     const database = store();
     if (operation.action === "list") return send(listAsks(database, operation.offset));
     const link = origin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, origin).href;
-    const access = { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine };
+    const signedIn = operator && context.operatorAccess !== undefined;
+    const access = { operator, signedIn, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine, repositoryNames: crews.repositoryNames };
     const pendingWrite = operation.action === "answer" && operation.attachments !== undefined
       ? saveImageAnswer(database, operation, operation.attachments, access, () => current() && isLiveOperator(context))
       : saveAskRequest(database, operation, access);
@@ -685,6 +693,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       { roleFaultOwner: owner, roleFaultRole: role, roleFaultHostNumber: hostNumber });
   }
 
+  function postPressAsk(post: Pick<StartupAskPost, "id" | "machine" | "title" | "body">): string | undefined {
+    if (closed) return "Operator asks unavailable";
+    return hasAsk(store(), post.id) ? undefined : insertHostAsk(store(), { ...post, owner: undefined, crew: undefined }, { pressNotice: true });
+  }
+
   function replaceRoleFaultAsk(post: RoleFaultAskPost): string | undefined {
     if (closed) return "Operator asks unavailable";
     return askTransaction(store(), () => {
@@ -738,7 +751,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     }
   },
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
@@ -749,14 +762,15 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   } };
 }
 
-function claimReviewApproval(db: DatabaseSync, ask: StoredAsk): void {
+/** A round approved under another name of the repository is approved. The member's receipt keeps the name it gave. */
+function claimReviewApproval(db: DatabaseSync, ask: StoredAsk, names: RepositoryNames): void {
   const scope = ask.reviewRound!;
-  const existing = db.prepare("SELECT id FROM asks WHERE (" + reviewClaimColumns + ") = (?, ?, ?) AND " + activeReviewClaim)
-    .get(scope.repository.toLowerCase(), scope.pr, scope.round);
-  if (existing !== undefined) ask.reviewReceipt = "already-approved";
+  const claimed = db.prepare("SELECT id FROM asks WHERE (" + reviewClaimColumns + ") = (?, ?, ?) AND " + activeReviewClaim);
+  const known = names.linkOf(scope.repository)?.names ?? [scope.repository];
+  if (known.some(name => claimed.get(name.toLowerCase(), scope.pr, scope.round) !== undefined)) ask.reviewReceipt = "already-approved";
 }
 
-type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine };
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" } | AnswerOperation | DirectorOperation>;
@@ -816,7 +830,7 @@ function endFaults(db: DatabaseSync, role: RoleReport["role"], machine: string, 
 }
 
 function insertHostAsk(db: DatabaseSync, { id, machine, owner, crew, title, body }: Omit<StartupAskPost, "startup">,
-  subject: Pick<StoredAsk, "startup" | "command" | "roleFaultOwner" | "roleFaultRole" | "roleFaultHostNumber">): string | undefined {
+  subject: Pick<StoredAsk, "startup" | "command" | "roleFaultOwner" | "roleFaultRole" | "roleFaultHostNumber" | "pressNotice">): string | undefined {
   return askTransaction(db, () => {
     if (openCount(db) >= maxOpen) return "Too many open asks";
     const now = new Date().toISOString();
@@ -889,7 +903,7 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
     } catch (error: unknown) {
       throw new AskImageStorageError(error);
     }
-    if (answering && outcome.ask.reviewReceipt === "pending") claimReviewApproval(db, outcome.ask);
+    if (answering && outcome.ask.reviewReceipt === "pending") claimReviewApproval(db, outcome.ask, access.repositoryNames?.() ?? repositoryNames());
     saveAsk(db, outcome.ask, row?.position, existing?.status);
     return outcome;
   });
@@ -950,6 +964,9 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   }
   if (existing?.startup !== undefined && operation.action !== "get") {
     return { code: "validation-failed", message: "Answer in the agent's terminal" };
+  }
+  if (existing?.pressNotice === true && operation.action !== "get" && access.signedIn !== true) {
+    return { code: "unauthorized", message: "Only the signed-in operator can close this" };
   }
   if (operation.action === "post") return postAsk(db, operation, access, existing);
   if (existing === undefined) return { code: "not-found", message: "Ask not found" };
