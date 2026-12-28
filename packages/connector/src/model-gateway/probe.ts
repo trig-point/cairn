@@ -4,7 +4,7 @@ import { debuglog } from "node:util";
 import type { ModelBalancerId } from "@cairn/contract/config";
 import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
 import { MODEL_RELAY_BALANCER_PARAMETER, MODEL_RELAY_REFUSALS, MODEL_RELAY_REGISTRY_V2_HEADER, MODEL_RELAY_STREAM_PATH, refusalOf, systemClock, type ModelRelayRefusal, type RelayClock } from "@cairn/model-relay";
-import { GEMINI_CATALOG_PATH, keylessBalancerHead } from "./acceptance.ts";
+import { GEMINI_CATALOG_PATH, MUSE_CATALOG_PATH, keylessBalancerHead } from "./acceptance.ts";
 import { relayWebSocket, RELAY_HANDSHAKE_MILLISECONDS } from "./bridge.ts";
 import { RELAY_REFUSAL_HEADER } from "./gemini-relay.ts";
 
@@ -119,7 +119,8 @@ export async function probeGeminiFilter({ relayUrl, secret, waitMs, signal, cloc
 }
 
 /** On the gateway machine its agents reach the balancer on loopback directly, so that is the one hop. */
-export async function probeBalancerPort(balancer: ModelBalancerId, port: number, clock: RelayClock, waitMs: number): Promise<GatewayReach> {
+export async function probeBalancerPort(balancer: ModelBalancerId, port: number, clock: RelayClock, waitMs: number,
+  name: "Gemini" | "Muse" = "Gemini"): Promise<GatewayReach> {
   const connection = connect({ host: "127.0.0.1", port });
   return await new Promise<GatewayReach>((resolve) => {
     let detail = "closed without an HTTP status";
@@ -135,7 +136,7 @@ export async function probeBalancerPort(balancer: ModelBalancerId, port: number,
       const status = Number(/^HTTP\/1\.[01] (\d{3}) /u.exec(head)?.[1]);
       const reachable = balancer === "gemini" ? status === 401 : status > 0 && status < 500;
       const detail = balancer !== "gemini" ? `answered ${head.slice(0, 12)}`
-        : status > 0 ? `Gemini answered HTTP ${status}` : "invalid Gemini HTTP status";
+        : status > 0 ? `${name} answered HTTP ${status}` : `invalid ${name} HTTP status`;
       settle(reachable ? { reachable: true } : { reachable: false, hop: "balancer", detail });
     });
     connection.once("error", (error: NodeJS.ErrnoException) => { detail = error.code ?? error.message; });
@@ -147,12 +148,20 @@ const MAX_GEMINI_CATALOG_BYTES = 1024 * 1024;
 const GEMINI_CATALOG_NAMES = new Set<string>(GEMINI_GATEWAY_MODELS.map(model => `models/${model}`));
 
 export const GEMINI_KEY_REJECTED = "Gemini client key rejected";
+export const MUSE_KEY_REJECTED = "Muse client key rejected";
 export const GEMINI_NO_UPSTREAM = "Gemini has no upstream credential";
+export const MUSE_NO_UPSTREAM = "Muse has no upstream credential";
+
+/** The list under `field`, or why the body is not JSON. */
+function catalogList(body: string, field: "models" | "data", name: "Gemini" | "Muse"): { models: unknown } | { failure: GatewayReach } {
+  try { return { models: (JSON.parse(body) as Partial<Record<string, unknown>> | null)?.[field] }; }
+  catch (error) { return { failure: geminiProbeFailure(`invalid ${name} model catalog: ${String(error)}`) }; }
+}
 
 function geminiCatalogReading(body: string): GatewayReach {
-  let models: unknown;
-  try { models = (JSON.parse(body) as { models?: unknown } | null)?.models; }
-  catch { return geminiProbeFailure("invalid Gemini model catalog"); }
+  const list = catalogList(body, "models", "Gemini");
+  if ("failure" in list) return list.failure;
+  const { models } = list;
   if (!Array.isArray(models) || !models.every((model: unknown) =>
     typeof model === "object" && model !== null && "name" in model
     && typeof model.name === "string" && model.name.startsWith("models/"))) {
@@ -167,37 +176,55 @@ function geminiProbeFailure(detail: string): GatewayReach {
   return { reachable: false, hop: "balancer", detail };
 }
 
+// Without a Meta sign-in the balancer still answers 200, with other providers' models, so only a Muse name counts.
+function museCatalogReading(body: string): GatewayReach {
+  const list = catalogList(body, "data", "Muse");
+  if ("failure" in list) return list.failure;
+  const { models } = list;
+  if (!Array.isArray(models) || !models.every((model: unknown) =>
+    typeof model === "object" && model !== null && "id" in model && typeof model.id === "string")) {
+    return geminiProbeFailure("invalid Muse model catalog");
+  }
+  const muse = (models as readonly Readonly<{ id: string }>[]).some(model => model.id.startsWith("muse-"));
+  return muse ? { reachable: true } : geminiProbeFailure(MUSE_NO_UPSTREAM);
+}
+
+export type ModelCatalog = Readonly<{ name: "Gemini" | "Muse"; path: string; read: (body: string) => GatewayReach }>;
+export const GEMINI_CATALOG: ModelCatalog = { name: "Gemini", path: GEMINI_CATALOG_PATH, read: geminiCatalogReading };
+export const MUSE_CATALOG: ModelCatalog = { name: "Muse", path: MUSE_CATALOG_PATH, read: museCatalogReading };
+
 /** The pinned server lists its local model registry without calling an upstream provider. */
-export async function probeGeminiCatalog(port: number, key: string, clock: RelayClock, waitMs: number): Promise<GatewayReach> {
-  if (!Number.isFinite(waitMs) || waitMs <= 0) return geminiProbeFailure("Gemini probe timed out");
-  if (!/^[\x21-\x7e]{1,1024}$/u.test(key)) return geminiProbeFailure("Gemini client key is unsafe");
+export async function probeModelCatalog(catalog: ModelCatalog, port: number, key: string, clock: RelayClock, waitMs: number): Promise<GatewayReach> {
+  const { name } = catalog;
+  if (!Number.isFinite(waitMs) || waitMs <= 0) return geminiProbeFailure(`${name} probe timed out`);
+  if (!/^[\x21-\x7e]{1,1024}$/u.test(key)) return geminiProbeFailure(`${name} client key is unsafe`);
   if (["HTTP", "NET", "STREAM"].some(section => debuglog(section).enabled)) {
-    return geminiProbeFailure("Disable NODE_DEBUG for Gemini readiness.");
+    return geminiProbeFailure(`Disable NODE_DEBUG for ${name} readiness.`);
   }
   return await new Promise(resolve => {
     const probe = request({
-      host: "127.0.0.1", port, path: GEMINI_CATALOG_PATH, method: "GET", agent: false,
+      host: "127.0.0.1", port, path: catalog.path, method: "GET", agent: false,
       headers: { authorization: `Bearer ${key}` },
     }, response => {
-      response.on("error", () => settle(geminiProbeFailure("Gemini is unreachable")));
-      if (response.statusCode === 401) return settle(geminiProbeFailure(GEMINI_KEY_REJECTED));
-      if (response.statusCode !== 200) return settle(geminiProbeFailure("Gemini catalog request failed"));
+      response.on("error", () => settle(geminiProbeFailure(`${name} is unreachable`)));
+      if (response.statusCode === 401) return settle(geminiProbeFailure(catalog.name === "Muse" ? MUSE_KEY_REJECTED : GEMINI_KEY_REJECTED));
+      if (response.statusCode !== 200) return settle(geminiProbeFailure(`${name} catalog request failed`));
       const chunks: Buffer[] = [];
       let bytes = 0;
       response.on("data", (chunk: Buffer) => {
         bytes += chunk.length;
         if (bytes > MAX_GEMINI_CATALOG_BYTES) {
-          settle(geminiProbeFailure("Gemini model catalog is too large"));
+          settle(geminiProbeFailure(`${name} model catalog is too large`));
           response.destroy();
           return;
         }
         chunks.push(chunk);
       });
-      response.once("end", () => settle(geminiCatalogReading(Buffer.concat(chunks).toString("utf8"))));
+      response.once("end", () => settle(catalog.read(Buffer.concat(chunks).toString("utf8"))));
     });
     const settle = settleOnce(clock, waitMs, () => probe.destroy(), reach =>
       resolve(reach.reachable ? reach : { ...reach, hop: "balancer" }));
-    probe.on("error", () => settle(geminiProbeFailure("Gemini is unreachable")));
+    probe.on("error", () => settle(geminiProbeFailure(`${name} is unreachable`)));
     probe.end();
   });
 }

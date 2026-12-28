@@ -9,8 +9,18 @@ export const WORKFLOW_CHANGE_DISCARD_API_PATH = "/cairn/workflow-changes/discard
 export const WORKFLOW_CHANGE_PRESS_API_PATH = "/cairn/workflow-changes/press";
 /** The operator confirms that access is gone when handing it back could not be proven. */
 export const WORKFLOW_CHANGE_REMOVED_API_PATH = "/cairn/workflow-changes/removed";
+/** Asks GitHub for one more approval that is only used to delete it. */
+export const WORKFLOW_CHANGE_HAND_BACK_API_PATH = "/cairn/workflow-changes/hand-back";
 
 const kindSchema = z.enum(["added", "changed", "deleted"]);
+
+/** Access that may still be open at GitHub, named so a page clears only what it showed. */
+const unprovenSchema = z.strictObject({
+  pressId: z.string().min(1), settingsUrl: z.url({ protocol: /^https$/u, hostname: /^github\.com$/u }),
+  /** Why the last hand-back failed. */
+  problem: z.string().optional(),
+});
+export type WorkflowUnproven = z.infer<typeof unprovenSchema>;
 const changeFields = {
   id: z.string().min(1),
   version: z.int().positive(),
@@ -24,10 +34,20 @@ const changeFields = {
 
 export const workflowChangeListSchema = z.strictObject({
   changes: z.array(z.strictObject({ ...changeFields, files: z.array(z.strictObject({ path: z.string(), change: kindSchema })) })),
+  /** No longer open, but still readable at its address. */
+  sent: z.array(z.strictObject({ id: changeFields.id, version: changeFields.version })).optional(),
+  unproven: unprovenSchema.optional(),
 });
 export type WorkflowChangeList = z.infer<typeof workflowChangeListSchema>;
 
 export const workflowChangeViewRequestSchema = z.strictObject({ id: z.string().min(1), version: z.int().positive() });
+
+export const workflowChangeAccessRequestSchema = z.strictObject({ pressId: z.string().min(1) });
+export const workflowChangeRemovedResponseSchema = z.discriminatedUnion("outcome", [
+  z.strictObject({ outcome: z.literal("removed") }),
+  z.strictObject({ outcome: z.literal("refused"), reason: z.string() }),
+]);
+export type WorkflowChangeRemovedResponse = z.infer<typeof workflowChangeRemovedResponseSchema>;
 
 export const workflowChangeDiscardResponseSchema = z.strictObject({ outcome: z.literal("discarded") });
 
@@ -43,7 +63,7 @@ const sendingSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("not-set-up") }),
   z.strictObject({ state: z.literal("ready") }),
   z.strictObject({ state: z.literal("running") }),
-  z.strictObject({ state: z.literal("unproven"), settingsUrl: z.url({ protocol: /^https$/u, hostname: /^github\.com$/u }) }),
+  unprovenSchema.extend({ state: z.literal("unproven") }),
 ]);
 export type WorkflowSending = z.infer<typeof sendingSchema>;
 
@@ -54,6 +74,8 @@ const pressSchema = z.strictObject({
   reason: z.string().nullable(),
   commit: z.string().nullable(),
   handedBack: z.boolean(),
+  /** Not proven then, and cleared since. */
+  cleared: z.boolean().optional(),
 });
 export type WorkflowPress = z.infer<typeof pressSchema>;
 
