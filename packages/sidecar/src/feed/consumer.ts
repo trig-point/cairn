@@ -797,6 +797,22 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
+  private compactPresses: ((nodeId: string, sessionId: string) => AgentStateMessage["compactPress"]) | undefined;
+
+  /** Sets where each row's Compact press comes from. */
+  public setCompactPresses(read: (nodeId: string, sessionId: string) => AgentStateMessage["compactPress"]): void {
+    this.compactPresses = read;
+  }
+
+  public restateCompactPress(nodeId: string, sessionId: string): void {
+    const machine = this.machines.get(nodeId);
+    if (this.closed || machine?.available !== true) return;
+    for (const { message } of machine.agents.values()) {
+      if (message?.sessionId !== sessionId) continue;
+      this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
+    }
+  }
+
   /** Sets what the host knows about each ticket, and re-sends the rows whose answer changed. */
   public setTicketStamps(next: TicketStamps): void {
     const previous = this.ticketStamps;
@@ -817,8 +833,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private attributed(nodeId: string, message: AgentStateMessage): AttributedAgentStateMessage {
     const oneShot = message.role === "lane" && this.reservations?.isOneShot(nodeId, message) === true;
     const paneSize = this.paneSizes?.(nodeId, message);
-    return attributedState(nodeId, { ...message,
-      ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}), ...(paneSize === undefined ? {} : { paneSize }) });
+    const compactPress = message.sessionId === null ? undefined : this.compactPresses?.(nodeId, message.sessionId);
+    return attributedState(nodeId, { ...message, ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}),
+      ...(paneSize === undefined ? {} : { paneSize }), ...(compactPress === undefined ? {} : { compactPress }) });
   }
 
   public republishStatus(nodeId: string): void {

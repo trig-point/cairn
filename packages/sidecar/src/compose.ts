@@ -198,6 +198,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
+import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
@@ -2086,6 +2087,14 @@ async function composeStartedSidecar(
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const transportReports = createTransportReports(asks.openDatabase, diagnostics);
+  const compactPresses = new CompactPresses({ feed: consumer, identities: senderIdentity, leases,
+    holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
+    holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
+    input: inputHandler, authority: machineAuthority,
+    capabilitiesFor: nodeId => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
+    diagnostics });
+  consumer.setCompactPresses((nodeId, sessionId) => compactPresses.view(nodeId, sessionId));
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -2105,6 +2114,7 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
+      "agent.compact.request": agentCompactDisposition(compactPresses),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -2397,6 +2407,8 @@ async function composeStartedSidecar(
   void sentImages?.open();
   const recoverLaunches = composeLaunchRecovery(reservations, consumer, machineRegistry, launchGeneration, checkStartPane, () => acceptingUsage);
   const recoverLaneReservations = () => { void recoverReservations().then(recoverLaunches).catch(diagnostics); };
+  // The port is this process's now, so no other host is still running a press it is about to end.
+  compactPresses.settleAfterRestart();
   reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
   recoverLaneReservations();
   const loadTimer = setInterval(() => {
@@ -2453,6 +2465,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
+        compactPresses.close();
         agentMessages?.close();
         startupAsks.current?.close();
         reportPrompts.close();

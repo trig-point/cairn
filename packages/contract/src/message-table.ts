@@ -2483,6 +2483,19 @@ export const wireMessageTable = {
       senderRef: { ...promptSenderRefField, optional: false },
     },
   },
+  // Compact behind a confirmed handoff. The host runs both steps; the agent's row says which one runs.
+  "agent.compact.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.compact.request" },
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      sessionId: requiredIdentifier,
+      // "anyway" sends /compact without asking the agent for its handoff.
+      step: { kind: "enum", values: ["start", "cancel", "anyway"] },
+    },
+  },
   "lane.copies.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -3415,6 +3428,22 @@ export const wireMessageTable = {
       nativeColumns: { kind: "integer", min: 1, optional: true },
       // Whether the pane keeps one size. Stamped by the host on an agent with a Cairn ID.
       paneSize: { kind: "enum", values: ["off", "kept", "setting", "cannot-keep", "unavailable"], optional: true },
+      // The Compact press the host runs, or ran a short while ago, on this conversation.
+      compactPress: {
+        kind: "object",
+        optional: true,
+        fields: {
+          step: { kind: "enum", values: ["handoff", "compacting", "ended"] },
+          reason: {
+            kind: "enum",
+            optional: true,
+            values: ["compacted", "already-compacted", "not-confirmed", "out-of-date", "send-refused", "agent-changed", "cancelled",
+              "not-compacted", "compaction-unconfirmed", "host-restarted"],
+          },
+          // Why the machine refused a send.
+          detail: { ...nonEmptyStringField, optional: true },
+        },
+      },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session
       // only on the first turn, so a ready agent can sit at its prompt in the starting state.
       inputReady: { kind: "boolean", optional: true },
@@ -3707,6 +3736,15 @@ export const wireMessageTable = {
       requestId: requestIdField,
       // "refused" means nothing was typed.
       outcome: { kind: "enum", values: ["done", "refused", "not-confirmed"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "agent.compact.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.compact.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["accepted", "refused"] },
       reason: { ...nonEmptyStringField, optional: true },
     },
   },

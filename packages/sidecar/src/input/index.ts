@@ -331,7 +331,13 @@ class PromptStartWatch {
   }
 }
 
-type IdleEmptyPrompt = Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
+type IdleEmptyPrompt = Readonly<{
+  claudeSessionId: string; onMark?: (transcriptMark: number) => void;
+  sessionCommand?: true; handoffAsk?: true; compact?: Readonly<{ confirmed?: Readonly<{ pressId: string; from: number }> }>;
+}>;
+
+/** A send typed only under the strict guard. */
+const isStrict = (idleEmpty: IdleEmptyPrompt | undefined): boolean => idleEmpty?.sessionCommand === true || idleEmpty?.handoffAsk === true;
 
 type SessionPromptContext = Readonly<{
   reconnectDeadline: number;
@@ -1146,7 +1152,7 @@ export class SessionInputHandler {
             origin,
           );
     };
-    if (dispatch.idleEmpty?.sessionCommand === true && message.occurrenceId !== undefined) {
+    if (isStrict(dispatch.idleEmpty) && message.occurrenceId !== undefined) {
       const reconnectDeadline = this.#now() + this.#deliveryTimeoutMs;
       const send = () => deliver(reconnectDeadline);
       return this.runInAgentOrder(message.nodeId, message.sessionId, message.occurrenceId, send);
@@ -2192,7 +2198,7 @@ export class SessionInputHandler {
         const verdict = admit();
         if (verdict.kind !== "ok") return verdict;
         if (prompt.canDispatch?.() !== false) return verdict;
-        return { kind: prompt.idleEmpty?.sessionCommand === true ? "session-changed" : "operator-session-required" };
+        return { kind: isStrict(prompt.idleEmpty) ? "session-changed" : "operator-session-required" };
       },
       onWriteSent: prompt.onWriteSent,
       beforeDispatch: () => { prompt.beforeDispatch?.(); },
@@ -2326,7 +2332,7 @@ export class SessionInputHandler {
         );
       } catch (failure: unknown) {
         if (releaseRefusedPrompt(failure, askImages, onPromptNotTyped)) claimKept = false;
-        return withInputLine(sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true), failure);
+        return withInputLine(sessionPromptFailure(message.requestId, admission, failure, isStrict(idleEmpty)), failure);
       }
       confirmWrite();
       const deliveredAt = this.#now();

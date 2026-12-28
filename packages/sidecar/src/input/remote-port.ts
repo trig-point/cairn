@@ -203,12 +203,12 @@ export class RemoteInputPort implements DaemonInputPort {
     options?: Readonly<{
       composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean; delivery?: PromptDeliveryWay;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
-      requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
+      requireIdleEmpty?: StrictSend;
     }>,
   ): Promise<void> {
     const idleEmpty = options?.requireIdleEmpty;
-    if (idleEmpty?.sessionCommand === true) {
-      return this.#submitSessionCommand(nodeId, paneId, prompt, admission, idleEmpty.claudeSessionId, options?.requestId);
+    if (idleEmpty !== undefined && (idleEmpty.sessionCommand === true || idleEmpty.handoffAsk === true)) {
+      return this.#submitStrict(nodeId, paneId, prompt, admission, idleEmpty, options?.requestId);
     }
     const requireImageSubmission = attachments !== undefined && options?.requireImageSubmission === true;
     // An older connector would drop the field and type over whatever the box holds.
@@ -285,14 +285,16 @@ export class RemoteInputPort implements DaemonInputPort {
       : {};
   }
 
-  async #submitSessionCommand(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator,
-    claudeSessionId: string, requestId: string | undefined): Promise<void> {
+  /** A session command, a guarded /compact or the handoff question: one write under the strict guard. */
+  async #submitStrict(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator,
+    { onMark, ...requireIdleEmpty }: StrictSend, requestId: string | undefined): Promise<void> {
     const receipt = await this.#dispatch(nodeId, paneId, "agent.prompt", {
-      paneId, text, ...expectedPromptAgent(admission), requireIdleEmpty: { claudeSessionId, sessionCommand: true },
+      paneId, text, ...expectedPromptAgent(admission), requireIdleEmpty,
       ...this.#inputLineCheck(nodeId, admission),
     }, admission, undefined, undefined, requestId,
     modelSwitchTarget(text) === undefined ? undefined : MODEL_SWITCH_DEADLINE_MILLISECONDS) as PromptActionResult | undefined;
-    if (receipt?.sessionCommand === "delivered") return;
+    if (typeof receipt?.transcriptMark === "number") onMark?.(receipt.transcriptMark);
+    if (receipt?.sessionCommand === "delivered" || (requireIdleEmpty.handoffAsk === true && receipt !== undefined)) return;
     const notice = Object.entries(MODEL_SWITCH_NOTICES).find(([receipted]) => receipted === receipt?.sessionCommand)?.[1];
     if (notice !== undefined) throw new RemoteInputPortError(notice, "validation-failed");
     if (receipt?.sessionCommand === "menu-open") {
@@ -452,7 +454,7 @@ export class RemoteInputPort implements DaemonInputPort {
       epoch: inputAdmission.epoch,
     };
     admission.beforeDispatch?.();
-    if ("requireIdleEmpty" in payload && payload.requireIdleEmpty?.sessionCommand === true && !this.#sessionCommandsFor(nodeId)) {
+    if ("requireIdleEmpty" in payload && isStrict(payload.requireIdleEmpty) && !this.#sessionCommandsFor(nodeId)) {
       throw new PromptAttachmentRefusal("Not supported", "validation-failed");
     }
     const outcome = this.#authority.dispatch(
@@ -540,8 +542,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const { outcome } = settlement;
     const reason = outcome === "unknown" ? settlement.cause : settlement.reason;
     const reasonText = describeReason(reason);
-    const requireIdleEmpty = payload.requireIdleEmpty as { sessionCommand?: boolean } | undefined;
-    const sessionCommand = requireIdleEmpty?.sessionCommand === true;
+    const sessionCommand = isStrict(payload.requireIdleEmpty as StrictSend | undefined);
     if (outcome === "refused" && admission.guardedStop) {
       return new RemoteInputPortError(STOP_REFUSAL_NOTICES.get(reasonText) ?? "Not sent", "validation-failed", undefined, true);
     }
@@ -565,6 +566,14 @@ export class RemoteInputPort implements DaemonInputPort {
     return unsettledPortError(nodeId, action, outcome, reasonText, admission);
   }
 }
+
+type StrictSend = Readonly<{
+  claudeSessionId: string; onMark?: (transcriptMark: number) => void;
+  sessionCommand?: true; handoffAsk?: true; compact?: Readonly<{ confirmed?: Readonly<{ pressId: string; from: number }> }>;
+}>;
+
+const isStrict = (required: Readonly<{ sessionCommand?: boolean; handoffAsk?: boolean }> | undefined): boolean =>
+  required?.sessionCommand === true || required?.handoffAsk === true;
 
 /** The refusal for text in the input line, with its rows; undefined for any other reason. */
 function inputLineRefusal(nodeId: string, reason: unknown, sessionCommand: boolean): RemoteInputPortError | undefined {
@@ -702,6 +711,10 @@ const SESSION_COMMAND_REFUSALS = new Map([
   ["prompt-messages-queued", "Messages are queued"],
   ["busy", "Agent is busy"],
   ["not-found", "Agent session changed"],
+  ["handoff-unconfirmed", "Handoff not confirmed"],
+  ["handoff-outdated", "Handoff out of date"],
+  ["handoff-compacted", "Already compacted"],
+  ["handoff-unreadable", "Conversation unreadable"],
   ["unsupported-action", "Not supported"],
   ["prompt-composer-unconfirmed", "Input line unreadable"],
 ]);
