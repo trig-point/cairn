@@ -588,6 +588,15 @@ const agyRefreshTimer: UplinkTimer = {
   clearTimeout: systemTimer.clearTimeout,
 };
 
+/** Writes a problem's line when it begins or changes, not at every read while it lasts. */
+function oncePerProblem(write: (line: string) => void): (problem: string | undefined) => void {
+  let last: string | undefined;
+  return (problem) => {
+    if (problem !== undefined && problem !== last) write(problem);
+    last = problem;
+  };
+}
+
 /** Codex refreshes at startup and hello. Gemini and Muse refresh at most once per interval. */
 export class LaunchModelProbe {
   readonly #runCodex: RunCodexCatalog;
@@ -599,7 +608,8 @@ export class LaunchModelProbe {
   #inFlight: Promise<void> | undefined;
   #agyInFlight: Promise<void> | undefined;
   #agyTimeout: unknown;
-  #agyUnavailableReason: string | undefined;
+  readonly #agyProblem: (problem: string | undefined) => void;
+  readonly #museProblem: (problem: string | undefined) => void;
   readonly #readMuse: ((waitMs: number) => Promise<readonly string[] | undefined>) | undefined;
   #muse: readonly string[] | undefined;
   #museInFlight: Promise<void> | undefined;
@@ -615,6 +625,8 @@ export class LaunchModelProbe {
     onDiagnostic: (message: string) => void;
   }) {
     this.#onDiagnostic = options.onDiagnostic;
+    this.#agyProblem = oncePerProblem(options.onDiagnostic);
+    this.#museProblem = oncePerProblem(options.onDiagnostic);
     this.#agyTimer = options.agyRefreshTimer ?? agyRefreshTimer;
     this.#runCodex = options.runCodex ?? codexCatalogRunner({ onDiagnostic: options.onDiagnostic });
     this.#runAgy = options.agy === undefined ? undefined : agyCatalogRunner({ ...options.agy, onDiagnostic: options.onDiagnostic });
@@ -656,14 +668,16 @@ export class LaunchModelProbe {
     if (this.#stopped || readMuse === undefined || this.#museTimeout !== undefined || this.#museInFlight !== undefined) {
       return this.#museInFlight;
     }
+    let problem: string | undefined;
     this.#museInFlight = readMuse(CODEX_CATALOG_DEADLINE_MS)
       .catch((error: unknown) => {
-        this.#onDiagnostic(`Muse models unavailable (${error instanceof Error ? error.message : String(error)}); Muse launch list absent`);
+        problem = `Muse models unavailable (${error instanceof Error ? error.message : String(error)}); Muse launch list absent`;
         return undefined;
       })
       .then((models) => {
         this.#museInFlight = undefined;
         if (this.#stopped) return;
+        this.#museProblem(problem);
         this.#muse = models;
         this.#museTimeout = this.#agyTimer.setTimeout(() => { this.#museTimeout = undefined; },
           models === undefined ? MUSE_RETRY_MS : AGY_REFRESH_MS);
@@ -689,10 +703,7 @@ export class LaunchModelProbe {
     if (this.#stopped) return;
     this.#gemini = run.kind === "output" ? parseAgyCatalog(run.stdout) : undefined;
     const reason = this.#gemini !== undefined ? undefined : run.kind === "output" ? "unrecognised catalog" : run.reason;
-    if (reason !== undefined && reason !== this.#agyUnavailableReason) {
-      this.#onDiagnostic(`agy models unavailable (${reason}); Gemini launch list absent`);
-    }
-    this.#agyUnavailableReason = reason;
+    this.#agyProblem(reason === undefined ? undefined : `agy models unavailable (${reason}); Gemini launch list absent`);
   }
 
   async #probe(): Promise<void> {

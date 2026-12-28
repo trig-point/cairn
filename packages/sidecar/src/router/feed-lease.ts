@@ -40,7 +40,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
-import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName } from "@cairn/contract";
+import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -2271,7 +2271,7 @@ function oneShotRefusalField({ kind, name }: Readonly<{ kind: string | undefined
 function spawnProfileException(message: AgentSpawnMessage | AgentSpawnManagedMessage, setup: boolean): SpawnRequester["profileException"] {
   if (setup) return "setup";
   // Neither kind takes a profile.
-  if (message.kind === "gemini" || message.kind === "muse") return message.kind;
+  if (isDirectStartKind(message.kind)) return message.kind;
   if (message.resumeSessionId !== undefined) return "resume";
   // Fresh direct Codex uses the target's own configuration after a profile is published.
   if (message.type === "agent.spawn" && message.kind === "codex") return "unmanaged";

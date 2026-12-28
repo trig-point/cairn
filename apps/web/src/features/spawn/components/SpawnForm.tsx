@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ORCHESTRATOR_NOT_SET, oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
+import { DIRECT_START_KINDS, ORCHESTRATOR_NOT_SET, oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
@@ -409,8 +409,9 @@ function AgentKindPresenceNotice({
   machineOptions: readonly SpawnMachineOption[];
 }): React.JSX.Element | null {
   if (automatic) {
-    return machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes("gemini"))
-      ? <span className="text-step--1 text-ink-3" role="status">Choose a machine for gemini.</span>
+    const named = DIRECT_START_KINDS.filter((kind) => machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes(kind)));
+    return named.length > 0
+      ? <span className="text-step--1 text-ink-3" role="status">{`Choose a machine for ${named.join(" or ")}.`}</span>
       : null;
   }
   if (selectedMachineOption?.feed?.feed !== "live" || availableAgentKinds(selectedMachineOption.feed).length > 0) return null;

@@ -111,6 +111,8 @@ void test("Automatic machine shows the gemini note only when a live machine repo
   assert.doesNotMatch(renderForm(withGemini, "", "mac"), /Choose a machine for gemini\./u);
   const withoutGemini = snapshotWith({ agentCliPresence: { claude: "present", codex: "present" } });
   assert.doesNotMatch(renderForm(withoutGemini, "", ""), /Choose a machine for gemini\./u);
+  assert.match(renderForm(snapshotWith({ agentCliPresence: { muse: "present" } }), "", ""), /Choose a machine for muse\./u);
+  assert.match(renderForm(snapshotWith({ agentCliPresence: { gemini: "present", muse: "present" } }), "", ""), /Choose a machine for gemini or muse\./u);
   const offline = reduceFleetMessage(withGemini, parseServerMessage({
     type: "agent.feed.status", nodeId: "mac", status: "feed-unavailable", reason: "offline", unavailable: "offline",
   }) as FleetFeedMessage, OBSERVED_AT);

@@ -476,11 +476,14 @@ void test("connector probes run Codex from the login shell PATH", { skip: proces
 
 void test("muse models are listed once the gateway serves them, and absent while it does not", async () => {
   const timer = new ManualTimer();
-  const answers = [undefined, ["muse-spark-1.3"]];
+  const answers = [undefined, new Error("closed"), new Error("closed"), ["muse-spark-1.3"]];
   const diagnostics: string[] = [];
   const probe = new LaunchModelProbe({
     agyRefreshTimer: timer,
-    readMuse: () => Promise.resolve(answers.shift()),
+    readMuse: () => {
+      const answer = answers.shift();
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+    },
     runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
     onDiagnostic: (message) => diagnostics.push(message),
   });
@@ -488,7 +491,14 @@ void test("muse models are listed once the gateway serves them, and absent while
     assert.equal(probe.reading().muse, undefined);
     await setImmediate();
     assert.equal(probe.reading().muse, undefined);
-    assert.equal(answers.length, 1);
+    assert.equal(answers.length, 3);
+    for (const left of [2, 1]) {
+      timer.runDelay(60_000);
+      probe.reading();
+      await setImmediate();
+      assert.equal(answers.length, left);
+    }
+    assert.deepEqual(diagnostics, ["Muse models unavailable (closed); Muse launch list absent"]);
     timer.runDelay(60_000);
     probe.reading();
     await setImmediate();

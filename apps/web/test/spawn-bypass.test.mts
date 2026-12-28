@@ -41,6 +41,9 @@ void test("muse cannot start in bypass, and choosing it drops a ticked box", () 
   const ticked: SpawnDraft = { ...emptySpawnDraft, machine: "mac", kind: "claude", bypass: true };
   assert.equal(updateSpawnDraft(ticked, "kind", "muse").bypass, undefined);
   assert.equal(updateSpawnDraft(ticked, "kind", "codex").bypass, true);
+  const template = { id: "lane", kind: "muse", folder: "/repo", bypass: true } as const;
+  assert.equal(draftFromTemplate(template).bypass, undefined);
+  assert.equal(draftFromTemplate({ ...template, kind: "claude" }).bypass, true);
 });
 
 const draft: SpawnDraft = {

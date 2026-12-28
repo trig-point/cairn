@@ -376,7 +376,7 @@ export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
     ...emptySpawnDraft,
     machine: template.machine ?? "", name: name || "lane", kind,
     workingDirectory: template.folder ?? "", model: template.model ?? "", effort, numberTakenName: true,
-    ...(template.bypass === true ? { bypass: true } : {}),
+    ...(template.bypass === true && bypassKindRefusal(kind) === undefined ? { bypass: true } : {}),
     ...(template.orchestrator === true ? { orchestrator: true } : {}),
   };
 }
