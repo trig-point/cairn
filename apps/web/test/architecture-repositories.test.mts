@@ -8,7 +8,7 @@ import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { browser, CLOCK_START, listed, onHost, PULL_REQUEST, repositoryRow, useBrowser } from "./support/architecture-repositories-page.mts";
 import {
-  askSentinel, atSearch, capture, type Host, layoutSelect, levelCrumbs, mount, NO_COPY, node, OLD, panel, search, SENTINEL, settled, WINDOW,
+  askSentinel, atSearch, capture, type Host, layoutSelect, levelCrumbs, mount, NO_COPY, node, OLD, panel, search, SENTINEL, WINDOW,
 } from "./support/architecture-page.mts";
 import { BUNDLED_MAP_WAIT_MS, REFRESH_RECHECK_MS } from "../src/features/architecture/repositoryQueries.ts";
 
@@ -230,9 +230,10 @@ void test("a list that cannot be read shows only its line, and a map already nam
 });
 
 void test("Cairn's address draws its bundled map when the host's list cannot be read", async () => {
-  await onHost({ rows: undefined, maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY } }, `/architecture?repo=${encodeURIComponent(CAIRN_SOURCE_REPOSITORY)}`, async (page) => {
+  await onHost({ rows: undefined, maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY } }, `/architecture?repo=${encodeURIComponent(CAIRN_SOURCE_REPOSITORY)}`, async (page, asked) => {
     await node(page, "cairn").waitFor();
     await page.getByRole("banner").getByTitle(CAIRN_SOURCE_REPOSITORY).waitFor();
+    assert.equal(asked.filter((entry) => entry === mapAsk(CAIRN_SOURCE_REPOSITORY)).length, 1);
   });
 });
 
