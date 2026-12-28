@@ -218,28 +218,34 @@ export const githubAppsVault = (stateDirectory: string, operations?: CredentialV
 export const githubAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubAppsProbe, operations);
 export const githubWorkflowAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubWorkflowApps, operations);
 export const githubWorkflowAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, VAULTS.githubWorkflowAppsProbe, operations);
-/** A Keychain entry that could not be erased, and the command that removes it by hand. */
-export type KeptVaultEntry = Readonly<{ label: string; command: string; cause?: unknown }>;
+/** A Keychain entry that may still be there, and the command that removes it by hand. `found`: the last look saw it. */
+export type KeptVaultEntry = Readonly<{ label: string; command: string; found: boolean; cause?: unknown }>;
+export type VaultErasure = Readonly<{ erased: number; kept: readonly KeptVaultEntry[] }>;
 
 /**
- * Erases every vault's Keychain entry for this state folder and returns those that stay; the vaults' files go with their
+ * Erases every vault's Keychain entry for this state folder and returns those that may stay; the vaults' files go with their
  * folder. No value is read, because over ssh macOS refuses to read an entry but lets it be erased.
  */
-export async function eraseUninstallVaults(stateDirectory: string, operations: CredentialVaultOperations = nativeOperations): Promise<KeptVaultEntry[]> {
+export async function eraseUninstallVaults(stateDirectory: string, operations: CredentialVaultOperations = nativeOperations): Promise<VaultErasure> {
   const kept: KeptVaultEntry[] = [];
+  let erased = 0;
   for (const spec of Object.values(VAULTS)) {
     const { account, host, request } = keychainEntry(stateDirectory, spec);
     const entry = { label: spec.label, command: `security delete-internet-password -s ${host} -a ${account}` };
+    let found = false;
     try {
-      if (!await operations.keychainEntryExists(host, account)) continue;
+      found = await operations.keychainEntryExists(host, account);
+      if (!found) continue;
       await operations.keychain(request, "erase");
       // Git's helper can stay silent about a locked Keychain, so only the entry's absence counts.
-      if (await operations.keychainEntryExists(host, account)) kept.push(entry);
+      found = false;
+      if (await operations.keychainEntryExists(host, account)) kept.push({ ...entry, found: true });
+      else erased += 1;
     } catch (error) {
-      kept.push({ ...entry, cause: error });
+      kept.push({ ...entry, found, cause: error });
     }
   }
-  return kept;
+  return { erased, kept };
 }
 
 /** The part of a zod schema the reader uses. */

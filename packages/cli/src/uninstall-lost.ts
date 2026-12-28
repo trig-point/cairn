@@ -2,6 +2,7 @@ import { readdir, readlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { resolveFleetStatePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { VAULT_DIRECTORIES } from "@cairn/contract";
 import { HOST_STATE, LEFT_BY_A_RESTORE } from "@cairn/contract/host-state-list";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import { dockerAvailable } from "./model-gateway-install.ts";
@@ -13,7 +14,7 @@ import { BALANCER_SIGN_OUT, previewGateway } from "./uninstall-gateway.ts";
 import { cacheFolder, KEPT_PICTURES, SENT_IMAGES_SUFFIX, withJournals } from "./uninstall-layout.ts";
 import { removalCommand, type KeptPath, type PersonalPaths, type StateEntry, type StatePlan } from "./uninstall-state.ts";
 import type { ReplayPlan } from "./uninstall-receipt.ts";
-import { lostKeys } from "./uninstall-vaults.ts";
+import { holdsKeys, lostKeys } from "./uninstall-vaults.ts";
 
 /**
  * One of the person's places, looked at once: the path as named, where each link on the way lies, and where the way ends.
@@ -224,6 +225,8 @@ export async function keptAndLostLines(personal: PersonalData, state: StatePlan,
   if (files.length > 0 && noteArrives(state.kept) && !personal.note.place.behind) files.push(personal.note.place.path);
   if (files.length > 0) kept.push(`  To delete them for good: ${removalCommand([...new Set(files)], platform)}`);
   for (const keys of await lostKeys(state, cairnState)) lost.push(`  ${keys}`);
+  const unplanned = VAULT_DIRECTORIES.map((directory) => join(cairnState, directory)).filter((folder) => !state.remove.includes(folder));
+  for (const folder of unplanned) if (await holdsKeys(folder)) unchecked.push(`Could not check for saved keys at ${folder}.`);
   await listGateways(gateways, replay.docker, lists);
   return [...kept.length === 0 ? [] : ["Kept:", ...kept], ...unchecked, ...lost.length === 0 ? [] : ["Deleted for good:", ...lost]];
 }

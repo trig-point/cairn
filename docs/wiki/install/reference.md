@@ -816,11 +816,22 @@ The output names each item it leaves and tells you how to remove it:
 - On older GitHub-backed corpus installs, a member's snapshot key stays if it belongs to another machine.
 - The GitHub tokens and Linear keys themselves stay valid until you revoke them at GitHub and Linear.
   Cairn's webhook in Linear and its GitHub apps on GitHub stay too; delete them there.
-- If macOS doesn't let uninstall erase a saved key, it prints the command that removes it and exits 1.
-  If you deleted Cairn's state folder by hand before uninstalling, no command is printed. Remove each
-  Keychain entry with `security delete-internet-password -s <name>.invalid`, where `<name>` is
-  `cairn-github-access`, `cairn-linear-connections`, `cairn-linear-webhooks`, `cairn-github-apps` or
-  `cairn-github-workflow-push`.
+- If macOS doesn't let uninstall erase a saved key, it prints the command that removes it, stops before
+  removing Cairn's files and exits 1. Run uninstall again to finish.
+- If you deleted Cairn's state folder by hand before uninstalling, the keys may still be in the macOS
+  Keychain. These lines remove this install's entries and no others. macOS says that an item could not
+  be found for each key you never saved.
+
+  ```sh
+  account=$(printf %s "${XDG_STATE_HOME:-$HOME/.local/state}/cairn" | shasum -a 256 | cut -d' ' -f1)
+  for name in cairn-github-access cairn-linear-connections cairn-linear-webhooks \
+    cairn-github-apps cairn-github-apps-probe \
+    cairn-github-workflow-push cairn-github-workflow-push-probe; do
+    security delete-internet-password -s "$name.invalid" -a "$account"
+  done
+  ```
+- On Windows, a folder made by `cairn host-state save` and any copy of Cairn's state folder also hold
+  these keys, and restoring one brings them back. Delete the copies you no longer need.
 - Delete the Cloudflare tunnel, DNS records, and Access application in the Cloudflare dashboard.
   Uninstall names them in the preview and again after it finishes. The Zero Trust organization
   and One-time PIN login stay.

@@ -38,7 +38,7 @@ import { configuredPlaces, keptNote, personalData, personalPaths, type PersonalD
 import { loginsInside, planState, retainedOwnership, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { AfterExitStart } from "./uninstall-after-exit.ts";
-import type { KeptVaultEntry } from "@cairn/sidecar/credential-vault";
+import type { VaultErasure } from "@cairn/sidecar/credential-vault";
 import type { ToolRunner } from "./herdr-signing/mac-tools.ts";
 import { readHerdrSigning, type HerdrSigningPlan } from "./uninstall-herdr-signing.ts";
 import { mcpNotices, mcpSafeState, readMcp, removesMcp, type AgentMcpRemove, type McpPlan } from "./uninstall-mcp.ts";
@@ -63,7 +63,7 @@ export type UninstallContext = ProgressContext & Readonly<{
   /** Only the CLI entry passes the real registry; without it, a User-level value set by install is named, never removed (CAI-5773). */
   userEnvironment?: UserEnvironment;
   /** Only the CLI entry passes the real Keychain; without it, a saved key's entry and folder stay and uninstall fails (CAI-7503). */
-  eraseVaultEntries?: (stateDirectory: string) => Promise<readonly KeptVaultEntry[]>;
+  eraseVaultEntries?: (stateDirectory: string) => Promise<VaultErasure>;
   /** Only the CLI entry runs the real agent CLIs; tests pass a fake. Without it, a server setup registered is named, never removed (CAI-3188). */
   agentMcp?: AgentMcpRemove;
   /** Only the CLI entry runs the real security, codesign and plutil; tests pass a fake. Without it, herdr signing and setup's snapshot job are never checked (CAI-3185, CAI-3251). */

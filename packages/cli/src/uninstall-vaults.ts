@@ -1,14 +1,14 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, VAULT_DIRECTORIES } from "@cairn/contract";
-import type { KeptVaultEntry } from "@cairn/sidecar/credential-vault";
+import type { VaultErasure } from "@cairn/sidecar/credential-vault";
 import { entryAt } from "./uninstall-files.ts";
 import type { StatePlan } from "./uninstall-state.ts";
 
 const APP_VAULTS: readonly string[] = [GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY];
 
 /** Every key is saved beside a lock file, so an empty folder never had one. */
-async function holdsKeys(folder: string): Promise<boolean> {
+export async function holdsKeys(folder: string): Promise<boolean> {
   const entry = await entryAt(folder);
   return entry !== undefined && (!entry.isDirectory() || (await readdir(folder)).length > 0);
 }
@@ -30,11 +30,12 @@ async function mayHoldEntries(state: StatePlan, cairnState: string): Promise<boo
 
 /** Runs before the folders go, so a failed erase leaves what a rerun needs to find it. */
 export async function eraseVaults(state: StatePlan, cairnState: string, platform: NodeJS.Platform,
-  erase: ((stateDirectory: string) => Promise<readonly KeptVaultEntry[]>) | undefined, print: (line: string) => void): Promise<void> {
+  erase: ((stateDirectory: string) => Promise<VaultErasure>) | undefined, print: (line: string) => void): Promise<void> {
   if (platform !== "darwin" || !await mayHoldEntries(state, cairnState)) return;
   if (erase === undefined) throw new Error("cannot reach the Keychain to erase the saved keys");
-  const kept = await erase(cairnState);
-  for (const { label, command } of kept) print(`Kept a saved ${label} key in the Keychain. Remove it with: ${command}`);
-  if (kept.length > 0) throw new Error("saved keys are still in the Keychain; unlock the login Keychain and run uninstall again");
-  print("Erased the saved GitHub and Linear keys from the Keychain.");
+  const { erased, kept } = await erase(cairnState);
+  for (const { label, command, found } of kept) print(found ? `Kept a saved ${label} key in the Keychain. Remove it with: ${command}`
+    : `Could not check for a saved ${label} key in the Keychain. If there is one, remove it with: ${command}`);
+  if (kept.length > 0) throw new Error(`${kept.some(({ found }) => found) ? "saved keys are still in the Keychain" : "the Keychain could not be checked"}; unlock the login Keychain and run uninstall again`);
+  if (erased > 0) print("Erased Cairn's saved keys from the Keychain.");
 }
