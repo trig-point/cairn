@@ -1,25 +1,14 @@
 export type AgentSignInStatus = Readonly<{ exitCode: number; stdout: string; stderr: string }>;
 export type AgentSignIn = "signed-in" | "signed-out" | "unknown";
 
-export function parseAgentSignIn(agent: "claude" | "codex" | "muse", result: AgentSignInStatus): AgentSignIn {
+export function parseAgentSignIn(agent: "claude" | "codex", result: AgentSignInStatus): AgentSignIn {
   if (agent === "codex") return parseCodexSignIn(result);
   let value: unknown;
   try { value = JSON.parse(result.stdout); } catch { return "unknown"; }
   if (typeof value !== "object" || value === null) return "unknown";
-  if (agent === "muse") return parseMuseSignIn(value, result.exitCode);
   if (!("loggedIn" in value)) return "unknown";
   if (value.loggedIn === true && result.exitCode === 0) return "signed-in";
   return value.loggedIn === false && result.exitCode === 1 ? "signed-out" : "unknown";
-}
-
-function parseMuseSignIn(value: object, exitCode: number): AgentSignIn {
-  if (exitCode !== 0 || !("schemaVersion" in value) || value.schemaVersion !== 1 || !("allowance" in value)) {
-    return "unknown";
-  }
-  if (value.allowance === null && "reason" in value && typeof value.reason === "string"
-    && /^not\s+logged\s+in$/iu.test(value.reason.trim())) return "signed-out";
-  const allowance = value.allowance;
-  return typeof allowance === "object" && allowance !== null && "tier" in allowance ? "signed-in" : "unknown";
 }
 
 function parseCodexSignIn(result: AgentSignInStatus): AgentSignIn {

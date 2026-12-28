@@ -16,7 +16,7 @@ import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, isStartRefusalCause, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isStartRefusalCause, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { commandShell, readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -197,6 +197,7 @@ import type {
 } from "../agent-identities.ts";
 import { switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
+import type { MuseLaunch } from "../muse-launch-env.ts";
 import { MuseSessionError, type OpenMuseSession } from "../muse-session.ts";
 import {
   listedTupleOfAgentRecord,
@@ -377,7 +378,7 @@ export type ActionExecutorOptions = Readonly<{
   agentCliPresence?: () => AgentCliPresence | undefined;
   probeAgentCliPresence?: (kind: SupportedAgentKind) => Promise<"present" | "missing" | undefined>;
   /** Resolves true only on a clear signed-out answer; anything unreadable lets the start go on. */
-  probeAgentSignedOut?: (kind: "claude" | "codex" | "muse", waitMs: number) => Promise<boolean>;
+  probeAgentSignedOut?: (kind: "claude" | "codex", waitMs: number) => Promise<boolean>;
   /** Resolves true only when Claude would stop at its first-start screens. */
   probeClaudeNeverOpened?: () => Promise<boolean>;
   client: ActionDaemonRequestClient;
@@ -594,6 +595,7 @@ export type AgentIdentityPort = Readonly<{
     cwd: string;
     remainingMs: () => number;
     signal: AbortSignal;
+    muse?: MuseLaunch | undefined;
   }>): Promise<OpenMuseSession>;
   openGeminiSession?(request: Readonly<{
     cwd: string;
@@ -5689,7 +5691,7 @@ export class ActionExecutor {
   }
 
   private async checkAgentSignedOut(entry: PendingAction, kind: "claude" | "codex" | "muse" | "gemini"): Promise<void> {
-    if (kind === "gemini" || this.isAdmittedLink?.(entry.link) !== true) return;
+    if (kind === "gemini" || kind === "muse" || this.isAdmittedLink?.(entry.link) !== true) return;
     if (await this.probeAgentSignedOut?.(kind, Math.floor(entry.deadline.remainingMs() / 2)) === true) {
       this.onDiagnostic(`agent.start refused: ${kind} is not signed in`);
       throw new ActionRefusalError(`${kind}-signed-out`, `${kind} is not signed in`);
@@ -5721,8 +5723,9 @@ export class ActionExecutor {
     const needsGateway = this.resumeNeedsGateway(local, kind);
     const folder = await this.geminiResumeFolder(entry, request.payload);
     const asksGateway = this.asksGeminiGateway(request.payload, folder);
-    const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway,
-      () => this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway));
+    const resolveRoute = () => this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway);
+    const early = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway, resolveRoute);
+    const gemini = geminiStartOutcome(kind, early);
     const permissionFlags = this.agentPermissionFlags(request);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
       : { accepted: true, flags: [] } as const;
@@ -5738,7 +5741,7 @@ export class ActionExecutor {
     requireSavedOwnLogin(local, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
-    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
+    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, early)
       : { kind: "claude" as const, sessionId: held.sessionId };
     // After the Claude workspace check above, which compares what was sent with what was verified.
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
@@ -5759,7 +5762,7 @@ export class ActionExecutor {
       });
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
-    const route = gemini ?? await this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway,
+    const route = early ?? await this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway,
       claudeSkillOverrideSettings(hiddenSkills ?? []));
     this.requirePaidRoute(account, route, request.requestId, resume !== undefined);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
@@ -5814,7 +5817,8 @@ export class ActionExecutor {
     const gemini = payload.kind === "gemini" ? await this.geminiStartRoute(payload, restoring, asksGateway, resolveRoute) : undefined;
     if (gemini !== undefined && this.unroutedGemini?.tracks(payload.paneId)) await this.requireRoutedGemini(entry, payload.paneId);
     if (gemini?.childEnv === undefined) await this.checkAgentPresence(entry, payload.kind);
-    return gemini;
+    // A Muse route answers here too, since the look for a saved conversation runs through it.
+    return payload.kind === "muse" ? await this.museStartRoute(payload, restoring, resolveRoute) : gemini;
   }
 
   /** The paid key of this start; a Codex resume with none is noted, so that its file is looked at. */
@@ -6051,6 +6055,16 @@ export class ActionExecutor {
     const route = await resolveRoute();
     if (!route.accepted) throw launchRouteRefusal(route, restoring);
     if (route.childEnv === undefined && asksGateway) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-missing"]);
+    assertManagedRoute(route.managedRoute, payload.expectedRoute);
+    return route;
+  }
+
+  private async museStartRoute(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"], restoring: boolean,
+    resolveRoute: () => LaunchRouteOutcome | Promise<LaunchRouteOutcome>) {
+    const route = await resolveRoute();
+    if (!route.accepted) throw launchRouteRefusal(route, restoring);
+    // Without its settings Muse would start on whatever sign-in the machine holds.
+    if (route.muse === undefined) throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["route-missing"]);
     assertManagedRoute(route.managedRoute, payload.expectedRoute);
     return route;
   }
@@ -6832,7 +6846,9 @@ export class ActionExecutor {
     trustSeeded: AgentStartActionResult["trustSeeded"], repo: string | undefined,
     route: Extract<LaunchRouteOutcome, { accepted: true }>, pinned?: CheckedCodexLaunch) {
     const { name, kind, paneId, attempt } = request.payload;
-    const startEnvironment = this.startEnvironment(entry, request.payload);
+    this.requireMusePaneSetup(route);
+    const verifyMuse = museLaunchCheck(route);
+    const startEnvironment = { ...this.startEnvironment(entry, request.payload), ...route.muse?.env };
     const announce = resumeSessionId === undefined;
     const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, repo);
     if (route.childEnv !== undefined) {
@@ -6842,6 +6858,8 @@ export class ActionExecutor {
     const useManagedProbe = attempt !== undefined && (kind === "codex" || kind === "claude")
       && this.supportsMarkedStart(entry);
     const setupBeforeTarget = repo === undefined || (useManagedProbe && pinned === undefined);
+    // A start that is already refused types nothing.
+    await verifyMuse?.();
     if (setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const daemonIdentity = this.daemonSocketIdentity();
     const target = useManagedProbe
@@ -6869,9 +6887,15 @@ export class ActionExecutor {
       paneId, terminalId: attempt.terminalId, name, receipt,
     };
     await this.settleTypedShell(entry, paneId);
-    const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
+    const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, verifyMuse ?? probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
+  }
+
+  /** A Muse start's settings reach it through the pane's shell, which only the lane setup can type. */
+  private requireMusePaneSetup(route: Extract<LaunchRouteOutcome, { accepted: true }>): void {
+    if (route.muse === undefined || this.githubLaneCommands !== undefined) return;
+    throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["pane-shell-unsupported"]);
   }
 
   private async writeResolvedMarkedStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
@@ -7937,7 +7961,8 @@ export class ActionExecutor {
         }
         return refusal;
       },
-      openMuseSession: async (workingDirectory) => await this.openServeSession(entry, identities, workingDirectory, "muse"),
+      openMuseSession: async (workingDirectory) => await this.openServeSession(entry, identities, workingDirectory, "muse",
+        undefined, route.muse),
       museSessionRefusal: (error) => {
         if (route.childEnv !== undefined && error instanceof MuseSessionError) {
           this.onDiagnostic(`Gemini gateway session refused: ${error.reason} ${error.rpcCode ?? ""}`.trimEnd());
@@ -7959,6 +7984,7 @@ export class ActionExecutor {
     workingDirectory: string,
     kind: "muse" | "gemini",
     gatewayRoute?: GeminiGatewayLaunchRoute,
+    muse?: MuseLaunch,
   ): Promise<OpenMuseSession> {
     const open = kind === "muse" ? identities?.openMuseSession : identities?.openGeminiSession;
     if (open === undefined) {
@@ -7973,6 +7999,7 @@ export class ActionExecutor {
         remainingMs: () => entry.deadline.remainingMs(),
         signal: entry.abort.signal,
         gatewayRoute,
+        muse,
       };
       return await open(request);
     } finally {
@@ -8042,7 +8069,8 @@ export class ActionExecutor {
     let found: boolean;
     try {
       const gatewayRoute = route?.childEnv === undefined ? undefined : route;
-      found = await this.checkResume(entry, { kind, sessionId, workingDirectory, gatewayRoute }, verifiedCodex);
+      const muse = route?.muse;
+      found = await this.checkResume(entry, { kind, sessionId, workingDirectory, gatewayRoute, muse }, verifiedCodex);
     } catch (error: unknown) {
       throw error instanceof ActionRefusalError ? error : sessionFindFailure(error);
     }
@@ -8055,7 +8083,7 @@ export class ActionExecutor {
 
   /** Shared by a start and the question a switch asks before it closes the agent. */
   private async checkResume(entry: PendingAction,
-    { kind, sessionId, workingDirectory, gatewayRoute }: Pick<SessionFindRequest, "kind" | "sessionId" | "gatewayRoute"> & { workingDirectory: string },
+    { kind, sessionId, workingDirectory, gatewayRoute, muse }: Pick<SessionFindRequest, "kind" | "sessionId" | "gatewayRoute" | "muse"> & { workingDirectory: string },
     verifiedCodex = false): Promise<boolean> {
     if (!verifiedCodex) await this.assertProfileCanResume(entry, kind, sessionId);
     const sessionLister = this.sessionLister;
@@ -8074,6 +8102,7 @@ export class ActionExecutor {
       signal: entry.abort.signal,
       remainingMs: () => entry.deadline.remainingMs(),
       gatewayRoute,
+      muse,
     });
   }
 
@@ -9574,6 +9603,7 @@ function settleFinalStart(attempts: StartAttempts, attemptId: string, result: un
 }
 
 function startedRouteField(kind: string, route: Extract<LaunchRouteOutcome, { accepted: true }>): Pick<AgentStartActionResult, "route"> {
+  if (kind === "muse") return { route: "gateway" };
   if (kind !== "gemini") return {};
   return { route: route.childEnv === undefined ? "own-login" : "gateway" };
 }
@@ -9703,7 +9733,24 @@ function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
 }
 
 async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void> {
-  const refusal = await route.verify();
+  await verifyGatewayRoute(route.verify);
+}
+
+/** The early route also answers for Muse; only Gemini's own, or a gateway launch, counts for the Gemini steps. */
+function geminiStartOutcome<Route extends Readonly<{ childEnv?: unknown }>>(kind: string, early: Route | undefined): Route | undefined {
+  return early?.childEnv === undefined && kind !== "gemini" ? undefined : early;
+}
+
+/** Run before each write of a Muse start, a retry after a busy pane included. */
+function museLaunchCheck(route: Extract<LaunchRouteOutcome, { accepted: true }>): (() => Promise<void>) | undefined {
+  if (route.muse === undefined || route.verify === undefined) return undefined;
+  const { verify } = route;
+  return () => verifyGatewayRoute(verify);
+}
+
+/** Asked at the launch itself: the port or the key may have changed since the route was chosen. */
+async function verifyGatewayRoute(verify: () => Promise<StartRefusalCause | undefined>): Promise<void> {
+  const refusal = await verify();
   if (refusal !== undefined) throw geminiLaunchRefused(refusal);
 }
 
@@ -9751,6 +9798,7 @@ function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {
   if (expected !== undefined && !(savedSwitch ? sameWayIn : sameManagedRoute)(selected, expected)) {
     if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
+    if (expected.label === "Muse gateway") throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }
 }

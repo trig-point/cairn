@@ -74,3 +74,25 @@ void test("Windows keeps a configured native path and reader settings, and resol
   assert.equal(config.connector.transcript.codexExecutablePath, native);
   assert.equal(config.connector.transcript.codexHome, join(fixture.root, "custom-codex-home"));
 });
+
+void test("a saved codex.exe that is gone stops Windows only where Codex is still here or its lookup failed", async (context) => {
+  const { setWindowsCodexPath } = await import("../src/windows-codex-config.ts");
+  const { buildMemberInstallConfig } = await import("@cairn/contract/install-config");
+  const fixture = await memberFixture();
+  context.after(fixture.close);
+  const gone = join(fixture.root, "gone", "codex.exe");
+  const refusal = ["connector.transcript.codexExecutablePath must name an existing codex.exe"];
+  for (const [answer, expected] of [
+    [{ found: false, absent: true, detail: "not installed" }, []],
+    [{ found: false, deselected: true, detail: "Not selected" }, []],
+    [{ found: false, detail: "shell failed" }, refusal],
+    [{ found: true, directory: fixture.root }, refusal],
+  ] as const) {
+    const config = buildMemberInstallConfig({ nodeId: "member", uplinkUrl: memberRequest.uplinkUrl!,
+      environment: fixture.context.environment, repositoryRoot: fixture.context.repositoryRoot, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+    config.connector!.transcript = { codexExecutablePath: gone };
+    const problems: string[] = [];
+    await setWindowsCodexPath(config, "win32", (command) => Promise.resolve({ command, ...answer }), problems);
+    assert.deepEqual([problems, config.connector!.transcript.codexExecutablePath], [expected, gone]);
+  }
+});
