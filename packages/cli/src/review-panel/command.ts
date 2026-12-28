@@ -875,9 +875,9 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       // Only after the result is out, this command's or its caller's.
       if (execution.artifactRoot === undefined) {
         execution.beforeDelivery?.(exitCode);
-        const saved = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+        const answered = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
         // After delivery, so that this run's own report counts.
-        if (saved) await printCompanies(options.requestId, execution);
+        if (answered) await printCompanies(options.requestId, execution);
       }
     }
   } catch (error: unknown) {

@@ -113,13 +113,15 @@ function unsentRunIds(): string[] {
   }
 }
 
-/** This run first, then the waiting ones, until the host cannot be reached or the time is up. True when this run was saved. */
+/** This run first, then the waiting ones, until the host cannot be reached or the time is up. True when the host answered for this run. */
 export async function deliverPanelRuns(runId: string, send: PanelSend = sendPanelRun): Promise<boolean> {
   const signal = AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS);
   const saved = unsentRunIds();
+  let answered = false;
   for (const id of [...saved.filter(id => id === runId), ...saved.filter(id => id !== runId)]) {
     try {
       const answer = await sendSaved(id, send, signal);
+      answered ||= id === runId && answer.kind !== "unreached";
       if (answer.kind === "refused") warn(`The review store refused run ${id}, so it is not sent again: ${answer.why}`);
       if (answer.kind !== "unreached") continue;
       warn(`Run ${id} is not stored yet: ${answer.why}\nStore it with: cairn review-panel store ${id}`);
@@ -129,7 +131,7 @@ export async function deliverPanelRuns(runId: string, send: PanelSend = sendPane
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") warn(`Saved run ${id} could not be sent: ${words(error)}`);
     }
   }
-  return saved.includes(runId);
+  return answered;
 }
 
 /** `cairn review-panel store <run-id>`: sends the saved write and needs nothing else. */

@@ -2941,12 +2941,15 @@ void test("ship run prints its result before the saved run is sent", posix, asyn
   const fixture = await storedRunFixture(context);
   const printed: string[] = [];
   const printedAtSend: string[][] = [];
+  let asked = 0;
   const exitCode = await runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "ship-run-1", "--prompt-file", fixture.prompt,
     "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], line => printed.push(line),
-    { ...fixture.execution, sendPanelRun: () => { printedAtSend.push([...printed]); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
+    { ...fixture.execution, readCompanies: () => { asked += 1; return Promise.resolve({ state: "unknown" as const }); },
+      sendPanelRun: () => { printedAtSend.push([...printed]); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
   assert.equal(exitCode, 0);
   assert.equal((JSON.parse(printed[0]!) as { ok: boolean }).ok, true);
   assert.deepEqual(printedAtSend, [printed]);
+  assert.equal(asked, 0, "an unreached host is not asked a second time");
 });
 
 void test("each way a run ends badly has its own stop code", () => {
