@@ -838,6 +838,17 @@ void test("a pull request whose workflow runs were not read is listed among the 
   assert.equal(encodeTrackedWorkPage(built).ok, true);
 });
 
+void test("a ready ticket that no tracked project holds has its unread checks listed", () => {
+  const status = row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"), state: "open", draft: false, checks: "failed", headOid: "a".repeat(40),
+    checksUnread: "workflow runs http-403" });
+  const links = row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref("trig-point/cairn#9", "github") }] });
+  const plan = row(keelScope, { ...KEEL_SNAPSHOT, tasks: [{ ...KEEL_SNAPSHOT.tasks[0]!, ticket: "PER-1", checked: false }] });
+  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel([member("CAI-1", "done")], [plan]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [], outsideTickets: () => answeredAt(0, "unstarted"),
+    openTicketReads: (issueRef) => ({ ready: false, links: issueRef.externalId === "uuid-1" ? links : { outcome: "unread" } }), prStatusOf: () => status });
+  assert.deepEqual(detail(built).failedReads, [{ read: "checks", subject: "trig-point/cairn#9", failure: "workflow runs http-403" }]);
+});
+
 void test("CAI-6641: refused PR reads name each owner once and list no failed read, and a real failure beside them stays", () => {
   const prs = ["acme/app#1", "acme/app#2", "acme/web#3", "example-org/app#4", "example-org/app#5"];
   const done = member("CAI-1", "done");
