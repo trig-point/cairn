@@ -161,6 +161,16 @@ function unlistedParent(ref: WireRef): MessageAgent | undefined {
 const inboxText = (message: AgentMessageRequestMessage, { text }: AgentMessageRequest): string =>
   message.question ? `Answer needed.\n${text}` : text;
 
+/** The inbox decides only what goes to it: one that can't be read holds back no message between agents. */
+function inboxTook(options: AgentMessageOptions, ...post: Parameters<AgentMessageOptions["inbox"]["holdsMessage"]>): boolean {
+  try {
+    return options.inbox.holdsMessage(...post);
+  } catch (error: unknown) {
+    options.diagnostics(error);
+    return false;
+  }
+}
+
 /** Into the named director's inbox; stored there is delivered. */
 function postToDirector(send: Send, director: DirectorDesignation, to: number): Answer {
   const { options, message, request, roster, agents, from, unsearched } = send;
@@ -273,7 +283,7 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   const send: Send = { options, message, request, agents, roster, from, unsearched };
   // A post whose record failed is still in the inbox, wherever the sender stands now.
   const ref = stableAgentRef(agents[from]!);
-  if (ref !== undefined && options.inbox.holdsMessage(requestId, ref, inboxText(message, request))) return { outcome: "delivered", unsearched };
+  if (ref !== undefined && inboxTook(options, requestId, ref, inboxText(message, request))) return { outcome: "delivered", unsearched };
   return parent === true ? await toParent(send) : await byName(send, agent!);
 }
 

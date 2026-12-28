@@ -33,7 +33,7 @@ function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-message-"));
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
   context.after(() => { store.close(); rmSync(folder, { recursive: true, force: true }); });
-  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, director: true, inbox: new Set<string>(), rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
+  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
     agentId: agent.name, name: agent.name, agentName: agent.name, paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
@@ -49,7 +49,7 @@ function host(context: TestContext) {
     director: () => (world.director ? { ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" } : null),
     machines: () => MACHINES,
     hidden: (_node: string, pane: string) => (world.recordUnreadable ? undefined : world.hidden.has(pane)) };
-  const handler = agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (world.fail === undefined) throw error; },
+  const handler = agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (world.fail === undefined && !world.inboxUnreadable) throw error; },
     messages: { store, delivery: { submit: (message) => {
       if (world.fail === "before") return Promise.reject(new Error("disk full"));
       const accepted = store.accept(message);
@@ -60,7 +60,10 @@ function host(context: TestContext) {
       return Promise.resolve({ state: "pending" });
     } } },
     inbox: { postMessage: (message) => { world.posted.push(message); return { kind: "entry" } as never; },
-      holdsMessage: (id) => world.inbox.has(id) },
+      holdsMessage: (id) => {
+        if (world.inboxUnreadable) throw new Error("the inbox file can't be read");
+        return world.inbox.has(id);
+      } },
   });
   let ids = 0;
   const send = async (from: string, more: Partial<AgentMessageRequestMessage>): Promise<AgentMessageResultMessage> => {
@@ -354,4 +357,11 @@ void test("an unread dispatch roster is not answered with no parent", async (con
   listed("lane-a").parent = undefined;
   world.rosterUnread.add("lane-a");
   assert.equal((await send("lane-a", { parent: true })).reason, UNTOLD);
+});
+
+void test("an inbox that can't be read holds back no message between agents", async (context) => {
+  const { world, send } = host(context);
+  world.inboxUnreadable = true;
+  assert.equal((await send("a-orch", { agent: "lane-a" })).outcome, "pending");
+  assert.equal(world.sent.length, 1);
 });
