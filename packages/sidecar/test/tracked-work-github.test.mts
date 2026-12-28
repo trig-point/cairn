@@ -366,6 +366,28 @@ void test("a commit's workflow runs are read once until its counts change, and a
   assert.deepEqual([first, kept, refused], [["passed", undefined, 1], ["passed", undefined, 1], ["failed", "workflow runs http-403", 2]]);
 });
 
+void test("an answer with a run still going is read again while the counts show nothing running", async () => {
+  const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
+  const runs = JSON.parse(readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8")) as { workflow_runs: Fields[] };
+  const going = structuredClone(runs);
+  Object.assign(going.workflow_runs[0]!, { status: "in_progress", conclusion: null });
+  let sent = 0;
+  const { reader } = setup({ respond: (call) => call.query === undefined ? Response.json(sent++ === 0 ? going : runs) : Response.json(answer(call, (body) => {
+    Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: {
+      state: "FAILURE", contexts: { totalCount: 28, nodes: [null], checkRunCountsByState: [{ state: "SUCCESS", count: 25 }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
+    } } }] } });
+    body.errors = [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token",
+      path: ["pr0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }];
+    return body;
+  })) });
+  const target = cairn(2710);
+  const read = async () => {
+    const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
+    return [result.outcome === "read" ? result.snapshot.checks : result.outcome, sent];
+  };
+  assert.deepEqual([await read(), await read(), await read()], [["pending", 1], ["passed", 2], ["passed", 2]]);
+});
+
 void test("status reads stop at their sub-cap while merge reads can still use the owner share", async () => {
   const { reader, read, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => {
     const head = "a".repeat(40);

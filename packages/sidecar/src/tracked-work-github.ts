@@ -3,7 +3,7 @@ import { GITHUB_API_ORIGIN, GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/conf
 import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
-import { CHECK_ROLLUP_FIELDS, headChecksOf, isRefusedCheck, needsWorkflowRuns } from "./github-check-runs.ts";
+import { CHECK_ROLLUP_FIELDS, headChecksOf, isRefusedCheck, mayChangeUnderTheSameCounts, needsWorkflowRuns } from "./github-check-runs.ts";
 import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
@@ -507,7 +507,7 @@ export class GitHubMergeReader {
 
   /**
    * Where the key is refused each check and GitHub counts a failure, puts the commit's workflow runs, or why they were not
-   * read, on that rollup as `workflowRuns`. An answer is kept until the commit's counts change.
+   * read, on that rollup as `workflowRuns`. An answer that only new counts can change is kept until they do.
    */
   async #addWorkflowRuns(owner: string, token: string, data: Fields, errors: readonly Fields[], signal: AbortSignal): Promise<void> {
     const paths = new Map(errors.filter(isRefusedCheck).map(({ path }) => [String((path as unknown[])[0]), path as unknown[]]));
@@ -522,7 +522,7 @@ export class GitHubMergeReader {
       const kept = this.#workflowRuns.get(head);
       rollup.workflowRuns = kept?.counts === counts ? kept.answer : await this.#readWorkflowRuns(owner, token, name, commit.oid, signal);
       const { failure } = record(rollup.workflowRuns) ?? {};
-      if (failure !== undefined) continue;
+      if (failure !== undefined || mayChangeUnderTheSameCounts(rollup)) continue;
       if (this.#workflowRuns.size >= KEPT_WORKFLOW_RUNS) this.#workflowRuns.clear();
       this.#workflowRuns.set(head, { counts, answer: rollup.workflowRuns });
     }

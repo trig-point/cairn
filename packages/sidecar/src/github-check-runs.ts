@@ -85,6 +85,16 @@ const countsFailure = (checks: HeadChecks): boolean =>
 /** True where only the workflow runs can say whether the failure GitHub counts is a replaced run's. */
 export const needsWorkflowRuns = (statusCheckRollup: unknown): boolean => countsFailure(combinedChecks(statusCheckRollup));
 
+/** True while a newest run is still going and no count is: it can end without the counts changing. */
+export function mayChangeUnderTheSameCounts(statusCheckRollup: unknown): boolean {
+  const rollup = fields(statusCheckRollup);
+  const contexts = fields(rollup?.contexts);
+  const runs = workflowRunsOf(rollup?.workflowRuns);
+  if (typeof runs === "string" || verdictsIn(contexts?.checkRunCountsByState).has("running") || verdictsIn(contexts?.statusContextCountsByState).has("running")) return false;
+  const ids = newestRunIds(runs);
+  return runs.some(({ id, verdict }) => ids.has(id) && verdict === "running");
+}
+
 function verdictsIn(list: unknown): ReadonlySet<Verdict | undefined> {
   return new Set((Array.isArray(list) ? list : []).map(fields).filter((item) => item?.count !== 0).map((item) => verdictOf(item?.state)));
 }
