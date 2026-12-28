@@ -337,17 +337,17 @@ void test("a Mac guest's one-computer result reaches the results job before the 
   Object.assign(process.env, settings);
   const identity = { run: "1", attempt: "1", sha: "a".repeat(40) };
   const report = { ...identity, image: config.image, desktop: true, finished: true, stages: { install: 0, "machine-check": 0, journey: 1, "cleanup-complete": 0 } };
-  let day: string | undefined = JSON.stringify([{ part: "the day's steps", outcome: "not tested", detail: "not built yet" }]);
+  let day: string | undefined = JSON.stringify([{ part: "page opened", outcome: "failed" }]);
   mockCaptureCommands(context, (_program, args) => {
     const contents = ({ "started.json": "{}", "exit-code": "1", "report.json": JSON.stringify(report), "one-computer.json": day } as Record<string, string | undefined>)[basename(args.at(-1) ?? "")];
     return [contents === undefined ? "ABSENT" : Buffer.from(contents).toString("base64"), 0];
   });
-  for (const detail of ["not built yet", "no result"]) {
+  for (const first of ["failed", "not tested (no result)"]) {
     await writeFile(settings.GITHUB_OUTPUT, "");
     await assert.rejects(finishGuest(guestConfig({ ...config }), identity), /Guest stages failed/u);
     const system = /^one_computer=(.+)$/mu.exec(await readFile(settings.GITHUB_OUTPUT, "utf8"))?.[1];
     assert.deepEqual(oneComputerResults({ ...job, MACOS_SYSTEM: system, MACOS_JOB: "failure" }).summary.split("\n").slice(1, 6), ["claude, macos, setup: passed", "claude, macos, agent started and stopped: passed",
-      "claude, macos, agent started by command: failed", "claude, macos, agent answered in the browser: not tested", `claude, macos, the day's steps: not tested (${detail})`]);
+      "claude, macos, agent started by command: failed", "claude, macos, agent answered in the browser: not tested", `claude, macos, page opened: ${first}`]);
     day = undefined;
   }
 });

@@ -170,6 +170,13 @@ so in **Set role**, with the time, and you change it there.
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
 
+### The director keeps an agent's terminal at one size
+
+With the MCP tool `director_pane_size` the director can have an agent's terminal stay at 120 columns by
+40 rows, whoever views it. `keep` turns it on, `release` turns it off and `read` says how it stands. It
+is off until the director turns it on. If something on that machine, such as an attached Herdr client,
+keeps putting its own size back, the tool says that the size cannot be kept.
+
 ### Running an ask's command
 
 An ask can carry one command. Its page shows a card with the **Machine**, the **Folder**, the whole
@@ -287,7 +294,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 ## Keel wave map
 
 `cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
-earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+earlier task, blocker or outside event it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
 
 A click on a project in the list marks it at once. A project you already opened since you came to the
 page shows its last content at once, and `Read <time>` in the header says how old it is until the new

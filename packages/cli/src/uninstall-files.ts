@@ -34,6 +34,9 @@ export async function resolvedPath(path: string, resolveLinks: (path: string) =>
   }
 }
 
+/** Where an entry itself lies: the links above it are resolved, one at the path is not. */
+export async function entryPlace(path: string): Promise<string> { return join(await resolvedPath(dirname(path), plainRealpath), basename(path)); }
+
 /** Why a path could not be used, in the words of a line to the person. */
 export function pathErrorReason(error: unknown): string {
   if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return "no permission";
