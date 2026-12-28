@@ -5,6 +5,7 @@ import { oneCompanyLine, PROVIDERS_SETTINGS_PATH, REVIEW_COMPANY_NAMES, type Rev
 import type { CompaniesNow } from "@cairn/contract/review-history-tools";
 import { pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { FindingMarks } from "@cairn/contract/review-history-tools";
+import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
 const REVIEW_COUNT_VERSION = 1;
@@ -74,7 +75,7 @@ type Tally = { ship: number; hold: number };
 
 export type ReviewCount = Readonly<{
   version: number;
-  result: "passed" | "held" | "no-result" | "findings-not-recorded" | "not-recorded" | "not-read";
+  result: ReviewCountResult;
   missing: readonly string[];
   own: Readonly<Tally>;
   counted: Readonly<Tally>;
@@ -194,6 +195,9 @@ function judgeFile(readers: readonly Voter[], against: readonly Voter[], compani
   return { missing, passes: ship > [...readers, ...against].filter((voter) => voter.effective === "HOLD").length };
 }
 
+/** Whether a run gave a review that a recorded round has to judge. */
+export const gaveReview = (run: Pick<CountRun, "seats">) => run.seats.some((seat) => seat.status === "reviewed" || seat.status === "under_delivered");
+
 /** What the recorded rounds say about the runs: a critical finding, or what was never judged. */
 function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
   const counted = new Set(runs.map(keyOf));
@@ -206,8 +210,7 @@ function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
     critical: open.some(({ critical }) => critical === true),
     missing: [
       // A review whose verdict is dropped can still hold a critical finding.
-      ...runs.filter((run) => run.seats.some((seat) => seat.status === "reviewed" || seat.status === "under_delivered"))
-        .map(keyOf).filter((key) => !judged.has(key)).map((key) => `no recorded round for run ${key}`),
+      ...runs.filter(gaveReview).map(keyOf).filter((key) => !judged.has(key)).map((key) => `no recorded round for run ${key}`),
       ...(rounds.some((round) => round.findings === null) ? ["a recorded round without its findings"] : []),
       ...(open.some(({ critical }) => critical === undefined) ? ["an open finding not marked critical or not"] : []),
     ],

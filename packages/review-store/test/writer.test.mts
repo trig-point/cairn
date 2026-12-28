@@ -20,6 +20,7 @@ import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCa
 import { refusedMutations } from "../src/mutation-refusal.ts";
 import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
+import type { ReviewRound } from "@cairn/contract/tracked-work";
 import { companiesNowOf, countReview, offeredCompanies, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
 import { loadSql } from "./support.mts";
@@ -894,7 +895,7 @@ void test("replays a lost disposition reply after restart and a later edit", (co
   const digestSql = "SELECT request_digest FROM review_operation_receipt WHERE operation_id = 'receipt'";
   const first = open();
   const lost = first.writeWithReceipt(identity, dispositionRequest);
-  assert.ok(lost.ok && lost.status === "recorded");
+  assert.ok(lost.ok && "status" in lost && lost.status === "recorded");
   const digest = sql.prepare(digestSql).get()?.request_digest;
   assert.match(String(digest), /^v1:[a-f0-9]{64}$/u);
   first.close();
@@ -2238,6 +2239,84 @@ void test("the store counts a commit's runs, keeps a round's declined HOLDs and 
   assert.equal(later.status, "recorded", JSON.stringify(later));
   sql.exec("UPDATE review_round SET payload_json = json_set(payload_json, '$.findings', 'gone')");
   assert.equal(count().result, "not-read");
+});
+
+void test("the board's read answers a head commit from the count of its stored reviews", (context) => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: "review_record" | "review_run_record" | "host_reviews", sent: object, node = "one") => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "host_reviews" && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: node, operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never>;
+    } finally {
+      reader.close();
+    }
+  };
+  const head = "a".repeat(40), unreviewed = "e".repeat(40);
+  const round = (number: number, at: object = {}) => (call("host_reviews", { pullRequests: [{ repository: "owner/repo", number, ...at }], tickets: [] })
+    .pullRequests as unknown as { round: (ReviewRound & { at: string }) | null }[])[0]!.round;
+  assert.equal(round(7, { head }), null, "nothing recorded and nothing stored");
+  const two = [panelSeat(sol, "VERDICT: SHIP"), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet" })];
+  call("review_run_record", panelRun({ seats: two, setUp: [{ seatId: sol, state: "set-up" }] }));
+  const unjudged = round(7, { head, targetBranch: "main", mergeBase: "c".repeat(40) })!;
+  assert.deepEqual([unjudged.number, unjudged.result, unjudged.worst, unjudged.commit], [1, "findings-not-recorded", "not-recorded", head]);
+  assert.match(unjudged.missing!.join(), /no recorded round/u);
+  call("review_record", { correlationId: "pr:7", repo: "owner/repo", targetRef: head, changedFiles: ["a.ts"], findings: [],
+    census: [{ seatId: "sonnet", inspected: [], outcome: { status: "reviewed", text: "VERDICT: HOLD", usage: null } }],
+    roundVerdict: "HOLD", runs: [{ machine: "one", runId: "panel-run-1" }] });
+  const passed = round(7, { head })!;
+  assert.deepEqual([passed.number, passed.result, passed.missing], [1, "SHIP", undefined]);
+  assert.equal(round(7)!.result, "HOLD", "without a head the typed result, as before");
+  assert.equal(round(7, { head, targetBranch: "release" })!.result, "not-recorded");
+  assert.deepEqual(round(7, { head: unreviewed }), round(7, { head }), "a head without a stored run answers with the last reviewed commit's count");
+  // What another commit's round found says nothing about this one.
+  assert.equal(round(7)!.worst, "none");
+  call("review_run_record", panelRun({ runId: "other-commit", commit: unreviewed, seats: two }));
+  assert.equal(round(7, { head: unreviewed })!.worst, "not-recorded");
+  // A run no round names yet is the next number.
+  call("review_run_record", panelRun({ runId: "second", seats: two }));
+  assert.deepEqual([round(7, { head })!.number, round(7, { head })!.result], [2, "findings-not-recorded"]);
+
+  const record = (pr: number, targetRef: string, correlationId: string, more: object = {}) => {
+    const reply = call("review_record", { correlationId, pr, repo: "owner/repo", targetRef, changedFiles: ["a.ts"], findings: [],
+      census: [{ seatId: "sonnet", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }], ...more });
+    assert.equal(reply.status, "recorded", JSON.stringify(reply));
+  };
+  const stored = (runId: string, commit: string, seats: object[] = two) => call("review_run_record", panelRun({ runId, commit, seats }));
+  const named = (...runIds: string[]) => ({ runs: runIds.map((runId) => ({ machine: "one", runId })) });
+  const pushed = "9".repeat(40), other = { mergeBase: "d".repeat(40), targetBranch: "main" };
+  // Nobody typed a verdict: an empty findings list of every round still says that nothing is open.
+  const clean = "6".repeat(40);
+  stored("clean", clean);
+  record(8, clean, "pr:8", named("clean"));
+  const cleared = () => [round(8, { head: clean })!, round(8, { head: pushed, ...other })!].map((own) => [own.result, own.commit, own.worst, own.touches]);
+  assert.deepEqual(cleared(), [["SHIP", clean, "none", []], ["SHIP", clean, "none", []]]);
+  const short = "5".repeat(40);
+  stored("short", short, [two[0]!]);
+  record(9, short, "pr:9", { roundVerdict: "SHIP", ...named("short") });
+  const later = round(9, { head: pushed, ...other })!;
+  assert.deepEqual([later.result, later.commit], ["no-result", short], "a typed SHIP never stands for a count without a result");
+  // A commit without any stored run keeps the typed round.
+  record(10, "4".repeat(40), "pr:10", { roundVerdict: "SHIP" });
+  assert.deepEqual(round(10, { head: pushed }), round(10));
+  const twice = "3".repeat(40);
+  stored("twice", twice);
+  record(11, twice, "first", { ...named("twice"), findings: [{ id: "a", severity: "high", summary: "Found", locations: [], foundBy: "sonnet",
+    corroboratedBy: [], critical: false, touches: ["keys"] }] });
+  record(11, `again@${twice}`, "second", named("twice"));
+  const both = round(11, { head: twice })!;
+  assert.deepEqual([both.worst, both.touches], ["high", ["keys"]], "a finding of the first round stays");
+  // More runs without a round, under longer names, than a round carries.
+  const many = "2".repeat(40), node = "n".repeat(100);
+  for (let index = 0; index < 21; index += 1) call("review_run_record", panelRun({ runId: `${"r".repeat(120)}${index}`, commit: many, seats: two }), node);
+  const lacking = round(12, { head: many })!.missing!;
+  assert.deepEqual([lacking.length, Math.max(...lacking.map((entry) => entry.length))], [20, 200]);
 });
 
 void test("each company that reviews alone is named, with the others that have a vote offered", () => {

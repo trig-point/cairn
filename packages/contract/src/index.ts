@@ -33,6 +33,7 @@ export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";
 export {
   AGENT_RESTART_OUTCOMES,
   AGENT_RESTARTS_REQUEST_MILLISECONDS,
+  LANE_COPIES_REQUEST_MILLISECONDS,
   DROPPED_FLAG_MAX_LENGTH,
   DROPPED_FLAG_PATTERN,
   DROPPED_FLAGS_MAX,
@@ -204,6 +205,7 @@ export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
 export * from "./launchd-missing.ts";
+export * from "./local-sign-in.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
@@ -260,7 +262,7 @@ export {
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
 export { isSafeLaneSkillName } from "./lane-skills.ts";
-export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
+export { AGENT_SWITCH_REASONS, AGENT_SWITCH_REFUSALS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
 
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
 export {

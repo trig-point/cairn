@@ -180,13 +180,6 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const record = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   // The row remounts on the relaunch, so what to claim back lives in the store, not in this hook.
   useEffect(() => {
-    if (machine === undefined || agentId === undefined || record?.status !== "restarted") {
-      return;
-    }
-    const key = store.takeLeaseToReclaim({ nodeId: machine, agentId }, { occurrenceId, sessionId });
-    if (key !== undefined) claimAfterSwitch(leaseTransport, key);
-  }, [agentId, leaseTransport, machine, occurrenceId, record?.status, sessionId, store]);
-  useEffect(() => {
     if (machine === undefined || agentId === undefined || record === undefined || (record.status !== "switching" && !awaitsRow(record))) {
       return;
     }

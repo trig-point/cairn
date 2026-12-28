@@ -1825,7 +1825,7 @@ void test("restart migration checks every container before updating any containe
   const inspect = () => inspectGatewayBalancer({ adapter, record, stateDirectory: directory, balancer: "claude",
     signal: new AbortController().signal });
   adapter.calls.length = 0;
-  for (const policy of ["no", "", "on-failure", "unless-stopped"]) {
+  for (const policy of ["", "on-failure", "unless-stopped"]) {
     claude.restart = policy;
     claude.networkMode = policy === "unless-stopped" ? "host" : "bridge";
     assert.deepEqual(await inspect(), { state: "conflicting", reason: "Gateway container settings differ." });
@@ -1843,6 +1843,18 @@ void test("restart migration checks every container before updating any containe
   assert.deepEqual(restartCalls(adapter), []);
   adapter.containers.delete(helper.name);
   assert.equal(await install(adapter, directory, record, []), undefined);
+}));
+
+void test("an install puts the restart policy back on a container of Cairn's that a stop set to no", async () => withTemporaryDirectory(async directory => {
+  const adapter = new FakeDockerAdapter();
+  const record = emptyRecord();
+  assert.equal(await install(adapter, directory, record, []), undefined);
+  const claude = adapter.containers.get("teamclaude")!;
+  claude.restart = "no";
+  const output: string[] = [];
+  assert.equal(await install(adapter, directory, record, output), undefined);
+  assert.equal(claude.restart, "always");
+  assert.ok(output.includes("teamclaude restart policy changed from no to always."), output.join("\n"));
 }));
 
 void test("signed-in gateway login migrates the restart policy with the usual prompts", async () => withTemporaryDirectory(async directory => {
@@ -4042,7 +4054,7 @@ function earlierTeamClaude(t: TestContext, directory: string) {
   return { pin, adapter, server, record };
 }
 
-for (const [label, state] of [["running", {}], ["stopped", { running: false }], ["on the old restart policy", { restart: "unless-stopped" }]] as const) {
+for (const [label, state] of [["running", {}], ["stopped", { running: false }], ["on the old restart policy", { restart: "unless-stopped" }], ["blocked by a stop", { restart: "no" }]] as const) {
   void test(`an install leaves a TeamClaude ${label} on an earlier pin alone with the registry unreachable`, async (t) => withTemporaryDirectory(async (directory) => {
     const { pin, adapter, server, record } = earlierTeamClaude(t, directory);
     Object.assign(server, state);
@@ -4055,6 +4067,7 @@ for (const [label, state] of [["running", {}], ["stopped", { running: false }], 
     assert.ok(output.includes(`TeamClaude runs 1.0.0; this Cairn has ${MODEL_GATEWAY_IMAGES.claude.reference.split(":").at(-1)}. Update with: cairn model-gateway update`), output.join("\n"));
     assert.equal(output.some((line) => line.startsWith("Ready: none. Not checked: Claude.")), true);
     assert.equal(savedImage(record), pin.reference);
+    assert.equal(output.includes("teamclaude doesn't start with the computer. Run: cairn model-gateway start"), label === "blocked by a stop", output.join("\n"));
   }));
 }
 
@@ -6037,12 +6050,38 @@ for (const { label, arrange, args = ["stop", "--yes"], code, says, up, stopped }
 
 const HELD_MOVE = { role: "gateways", number: 1, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
 const MOVE_LINE = "Gateways are moving to new. See: cairn role-move status";
+/** The record names "new" after a done move, and this machine is `nodeId`. */
+async function recordDoneMove(environment: Parameters<typeof recordOpenMove>[1] & object, number = 1): Promise<void> {
+  const move = number === 1 ? HELD_MOVE : { ...HELD_MOVE, number, machine: "old", previousMachine: "new" };
+  await recordOpenMove(move, environment);
+  await recordMoveOutcome(move, "started", environment);
+  await recordMoveOutcome(move, "done", environment);
+}
+
+/** The config every installed machine has, which names it. */
+async function nameMachine(environment: Parameters<typeof recordOpenMove>[1] & object, nodeId: string): Promise<void> {
+  const path = resolveConfigFilePath(environment);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify({ daemon: { nodeId } }));
+}
+
+/** As above, with the config that names this machine. */
+async function recordMovedGateways(environment: Parameters<typeof recordOpenMove>[1] & object, nodeId: string, number = 1): Promise<void> {
+  await recordDoneMove(environment, number);
+  await nameMachine(environment, nodeId);
+}
+
 const heldRecords: readonly Readonly<{ label: string; line: RegExp; write: (environment: Stoppable["context"]["environment"]) => Promise<void> }>[] = [
-  { label: "an open move", line: new RegExp(`^${MOVE_LINE}$`, "u"), write: async (environment) => { await recordOpenMove(HELD_MOVE, environment); } },
+  { label: "an open move", line: new RegExp(`^${MOVE_LINE}$`, "u"), write: async (environment) => {
+    await nameMachine(environment, "old");
+    await recordOpenMove(HELD_MOVE, environment);
+  } },
   { label: "a started move", line: new RegExp(`^${MOVE_LINE}$`, "u"), write: async (environment) => {
+    await nameMachine(environment, "old");
     await recordOpenMove(HELD_MOVE, environment);
     await recordMoveOutcome(HELD_MOVE, "started", environment);
   } },
+  { label: "another machine's gateways", line: /^new runs the gateways\.$/u, write: (environment) => recordMovedGateways(environment, "old") },
   { label: "an unreadable record", line: /^Can't read .*host-record\.json: /u, write: async (environment) => {
     const { recordPath } = resolveHostRecordPaths(environment);
     await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
@@ -6070,13 +6109,177 @@ for (const { label, line, write } of heldRecords) {
       gateway.codex.restart = "unless-stopped";
       if (!inWsl) gateway.adapter.syncWsl = () => Promise.resolve(undefined);
       await write(gateway.context.environment);
-      assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
+      const unread = label === "an unreadable record";
+      assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), unread ? 1 : 0, gateway.output.join("\n"));
       assert.deepEqual(upNow(gateway), []);
       assert.equal(gateway.output.filter((output) => line.test(output)).length, 1, gateway.output.join("\n"));
+      if (unread) assert.deepEqual([gateway.output.filter((output) => output.includes("stop WSL")), gateway.codex.restart], [["Do not stop WSL."], "unless-stopped"]);
       assert.deepEqual(gateway.output.filter((output) => output.includes("cairn model-gateway start")), []);
     }
   });
 }
+
+for (const [nodeId, policy, where] of [["old", "no", "another machine's"], ["new", "always", "its own"]] as const) {
+  void test(`gateway stop with ${where} gateways leaves restart ${policy}`, async (t) => {
+    const gateway = await stoppable(t);
+    const servers = [gateway.claude, gateway.codex, gateway.gemini];
+    // One already down still comes back with the computer.
+    gateway.gemini.running = false;
+    for (const server of servers) server.restart = "always";
+    await recordMovedGateways(gateway.context.environment, nodeId);
+    assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
+    assert.deepEqual(servers.map((server) => server.restart), [policy, policy, policy]);
+  });
+}
+
+void test("gateway stop on the machine the gateways left reaches the containers a move kept", async (t) => {
+  const gateway = await stoppable(t);
+  const { claude, codex } = gateway;
+  codex.running = false;
+  const kept = gateway.gateway.resources.filter((entry) => entry.kind === "container" && [claude.name, codex.name].includes(entry.name));
+  for (const server of [claude, codex]) Object.assign(server, { restart: "always", name: `${server.name}-moving` });
+  // As a finished move leaves it.
+  await writeInstallRecord(gateway.paths.recordPath, { ...emptyRecord(), movedGateways: [{ resources: kept }] });
+  await recordMovedGateways(gateway.context.environment, "old");
+  const dockerAt = () => gateway.adapter;
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], { ...gateway.context, dockerAt }), 0, gateway.output.join("\n"));
+  assert.deepEqual([claude.restart, codex.restart, claude.running, codex.running], ["no", "no", false, false]);
+  assert.deepEqual(gateway.adapter.calls.filter((call) => call.argumentsList[1] === "start"), []);
+});
+
+for (const broken of ["record", "stop file"] as const) void test(`gateway stop names an unreadable ${broken} that another answer would hide`, async (t) => {
+  const gateway = await stoppable(t);
+  const { recordPath, gatewayFaultPath } = resolveHostRecordPaths(gateway.context.environment);
+  await recordMovedGateways(gateway.context.environment, "old");
+  if (broken === "record") await writeFile(gatewayFaultPath, JSON.stringify({ version: 1, machine: "new", number: 1, at: new Date(0).toISOString() }), { mode: 0o600 });
+  await writeFile(broken === "record" ? recordPath : gatewayFaultPath, "{", { mode: 0o600 });
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1, gateway.output.join("\n"));
+  const named = `Can't read ${broken === "record" ? recordPath : gatewayFaultPath}: `;
+  assert.ok(gateway.output.some((line) => line.startsWith(named)), gateway.output.join("\n"));
+  assert.deepEqual(gateway.output.filter((line) => line.includes("stop WSL")), ["Do not stop WSL."]);
+});
+
+void test("gateway start puts back the restart policy a closed stop took, on Cairn's containers only", async (t) => {
+  const gateway = await stoppable(t);
+  const { claude, codex, gemini } = gateway;
+  for (const server of [claude, codex, gemini]) server.restart = "always";
+  await gateway.save({ resources: gateway.gateway.resources.map((entry) => entry.name === "codex-lb" ? { ...entry, created: false } : entry) });
+  await recordMovedGateways(gateway.context.environment, "old");
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
+  assert.ok(gateway.output.includes("To restore its restart policy: docker update --restart always codex-lb"), gateway.output.join("\n"));
+  await recordMovedGateways(gateway.context.environment, "old", 2);
+  assert.equal(await runModelGatewayStopCommand(["start"], gateway.context), 0, gateway.output.join("\n"));
+  assert.deepEqual([claude.restart, codex.restart, gemini.restart], ["always", "no", "always"]);
+});
+
+void test("gateway stop finds by name the container an owner put in place of the recorded one", async (t) => {
+  const gateway = await stoppable(t);
+  await writeInstallRecord(gateway.paths.recordPath, { ...emptyRecord(), movedGateways: [{ resources: gateway.gateway.resources.map((entry) => entry.name === "codex-lb" ? { ...entry, created: false } : entry) }] });
+  gateway.codex.containerId = fakeContainerId("codex-lb", 2);
+  await recordMovedGateways(gateway.context.environment, "old");
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], { ...gateway.context, dockerAt: () => gateway.adapter }), 0, gateway.output.join("\n"));
+  assert.equal(gateway.codex.running, false);
+});
+
+/** Two recorded Docker addresses on a closed machine, the second answered by `second`. */
+async function twoDockers(t: TestContext, second: FakeDockerAdapter) {
+  const gateway = await stoppable(t);
+  const [claude, codex] = [gateway.claude, gateway.codex].map((server) => gateway.gateway.resources.filter((entry) => entry.name === server.name));
+  await writeInstallRecord(gateway.paths.recordPath, { ...emptyRecord(), movedGateways: [{ resources: claude! }, { resources: codex!, dockerHost: "ssh://made@up" }] });
+  await recordMovedGateways(gateway.context.environment, "old");
+  const dockerAt = (host: string | undefined) => host === undefined ? gateway.adapter : second;
+  return { ...gateway, context: { ...gateway.context, dockerAt } };
+}
+
+for (const emptied of [false, true]) {
+  void test(`gateway stop gives one go-ahead when the second Docker ${emptied ? "lost its containers" : "closes too"}`, async (t) => {
+    const second = new FakeDockerAdapter();
+    const gateway = await twoDockers(t, second);
+    if (!emptied) second.containers.set("codex-lb", gateway.codex);
+    gateway.adapter.syncWsl = () => Promise.resolve({ exitCode: 0, stdout: "" });
+    second.syncWsl = gateway.adapter.syncWsl;
+    assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
+    assert.deepEqual(gateway.output.filter((line) => line.includes("stop WSL")), ["You can stop WSL now."]);
+  });
+}
+
+void test("gateway stop asks no second Docker after a no at the first", async (t) => {
+  const second = new FakeDockerAdapter();
+  const gateway = await twoDockers(t, second);
+  let asked = 0;
+  const loginPrompt = () => { asked += 1; return Promise.resolve("n"); };
+  assert.equal(await runModelGatewayStopCommand(["stop"], { ...gateway.context, stdinIsTerminal: true, loginPrompt }), 1);
+  assert.deepEqual([asked, second.calls], [1, []]);
+});
+
+void test("gateway stop on a closed machine stops both containers of an unfinished update and keeps the update", async (t) => {
+  const gateway = await stoppable(t);
+  const { claude, adapter } = gateway;
+  const newId = fakeContainerId("teamclaude", 2);
+  const oldId = claude.containerId;
+  const old = { ...claude, name: "teamclaude-previous", restart: "always" };
+  adapter.containers.set(old.name, old);
+  const next = Object.assign(claude, { containerId: newId, restart: "always" });
+  const move = { step: "starting", oldId, newId, oldImage: "old:1", oldDigest: "old@sha256:1", newImage: "new:1", newDigest: "new@sha256:1", accounts: [], keyRequired: true } as const;
+  await gateway.save({ move });
+  await recordMovedGateways(gateway.context.environment, "old");
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
+  assert.deepEqual([old.running, next.running, old.restart, next.restart], [false, false, "no", "no"]);
+  assert.deepEqual(adapter.calls.filter((call) => call.argumentsList[1] === "start"), []);
+  assert.deepEqual((JSON.parse(await readFile(gateway.paths.recordPath, "utf8")) as InstallRecord).modelGateway?.move, move);
+});
+
+void test("gateway stop with a second Docker address that doesn't answer stops the first and gives no go-ahead", async (t) => {
+  const silent = Object.assign(new FakeDockerAdapter(), { commandPrefix: "docker --host ssh://made@up", run: () => Promise.resolve({ exitCode: 1, stdout: "" }) });
+  const gateway = await twoDockers(t, silent);
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1, gateway.output.join("\n"));
+  assert.equal(gateway.claude.running, false);
+  assert.ok(gateway.output.some((line) => line.startsWith("Docker at ssh://made@up: ")), gateway.output.join("\n"));
+  assert.deepEqual(gateway.output.filter((line) => line.includes("stop WSL")), ["Do not stop WSL."]);
+});
+
+void test("a member whose record names another gateway machine refuses the gateway install before Docker", async () => {
+  const fixture = await memberFixture();
+  try {
+    const docker = new FakeDockerAdapter();
+    await recordDoneMove(fixture.context.environment);
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: ["codex"] } };
+    const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, docker });
+    assert.equal(outcome.status === "refused" ? outcome.reason : outcome.status, "new runs the gateways. Nothing was written.");
+    assert.equal(docker.containers.size + docker.volumes.size, 0);
+    const paths = resolveHostInstallPaths(fixture.context.environment, "");
+    assert.deepEqual([paths.configPath, paths.recordPath, join(fixture.root, "agents")].map((path) => existsSync(path)), [false, false, false]);
+  } finally { await fixture.close(); }
+});
+
+void test("guided setup refuses a gateway machine its record doesn't name before Docker", async () => {
+  const fixture = await memberFixture();
+  try {
+    const docker = new FakeDockerAdapter();
+    await recordDoneMove(fixture.context.environment);
+    const gateway = { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: ["codex"] } as const;
+    // Guided setup reads the gateway plan only over an installed member, so this one is a client first.
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { ...gateway, gatewayNodeId: "new" } };
+    assert.equal((await runMemberInstall(memberRequest, { ...fixture.context, docker })).status, "written");
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: gateway };
+    const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true, gatewayClientExpected: true },
+      { ...fixture.context, docker, member: { ...fixture.context.member, guidedSetup: true, qualifyGateway: () => Promise.resolve({ nodeId: "member-node", modelGateway: gateway }) } });
+    assert.match(outcome.status === "refused" ? outcome.reason : outcome.status, /new runs the gateways\./u);
+    assert.equal(docker.containers.size + docker.volumes.size, 0);
+  } finally { await fixture.close(); }
+});
+
+void test("a member install on the machine the gateways left goes through and calls no Docker", async () => {
+  const fixture = await memberFixture();
+  try {
+    const docker = new FakeDockerAdapter();
+    await recordDoneMove(fixture.context.environment);
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "new", relayUrl: "wss://localhost", balancers: ["codex"] } };
+    const outcome = await runMemberInstall(memberRequest, { ...fixture.context, docker });
+    assert.equal(outcome.status, "written", JSON.stringify(outcome));
+    assert.deepEqual(docker.calls, []);
+  } finally { await fixture.close(); }
+});
 
 void test("gateway stop during a move leaves a server that is still closing unnamed and says to run stop again", async (t) => {
   const gateway = await stoppable(t);
@@ -6180,7 +6383,7 @@ const PAGE_ON = { "allow-remote": true, "disable-control-panel": false, "disable
 const PAGE_OFF = { "allow-remote": false, "disable-control-panel": true, "disable-auto-update-panel": false };
 
 /** An installed, running Gemini without the page file. `prove` stands for the running connector. */
-async function geminiWithoutPage() {
+async function geminiWithoutPage(home = join(geminiStateDirectory, "home-without-record")) {
   const gateway = fakeGemini("darwin");
   const record = emptyRecord();
   const { adapter, docker, state } = gateway;
@@ -6196,9 +6399,44 @@ async function geminiWithoutPage() {
   };
   const output: string[] = [];
   const prove = () => { state.steps.push("proof"); return Promise.resolve(); };
-  const pageStep = (proof: () => Promise<void> = prove) => addGeminiPage({ adapter, record, environment: {}, print: line => output.push(line), progress: undefined, signal: undefined, prove: proof });
-  return { ...gateway, record, settings, output, prove, pageStep };
+  // Never this computer's home, whose host record the step would read.
+  const environment = { HOME: home };
+  const pageStep = (proof: () => Promise<void> = prove) => addGeminiPage({ adapter, record, environment, print: line => output.push(line), progress: undefined, signal: undefined, prove: proof });
+  return { ...gateway, record, environment, settings, output, prove, pageStep };
 }
+
+void test("the page step leaves Gemini alone on a machine that doesn't run the gateways", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-gemini-page-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { docker, state, environment, pageStep } = await geminiWithoutPage(home);
+  await recordMovedGateways(environment, "old");
+  await pageStep();
+  assert.deepEqual([docker.calls, state.steps], [[], []]);
+});
+
+void test("the page step says why when the record can't be read", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-gemini-page-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { docker, environment, output, pageStep } = await geminiWithoutPage(home);
+  const { recordPath } = resolveHostRecordPaths(environment);
+  await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+  await writeFile(recordPath, "{", { mode: 0o600 });
+  await pageStep();
+  assert.deepEqual(docker.calls, []);
+  assert.match(output.join("\n"), /^Can't read .*host-record\.json: /u);
+});
+
+for (const role of ["member", "host"] as const) void test(`a ${role} install asks the record before Docker`, async () => {
+  const fixture = await memberFixture();
+  try {
+    await recordDoneMove(fixture.context.environment);
+    const docker = Object.assign(new FakeDockerAdapter(), { run: () => assert.fail("Docker was asked") });
+    const request = role === "member" ? { ...memberRequest, modelGateway: true }
+      : { role, nodeId: "old", overwrite: false, modelGatewayMachine: "old", relayHostname: ["relay", "example", "test"].join(".") };
+    const outcome = await runInstall(request, { ...fixture.context, docker });
+    assert.equal(outcome.status === "refused" ? outcome.reason : outcome.status, "new runs the gateways. Nothing was written.");
+  } finally { await fixture.close(); }
+});
 
 void test("the page step puts the file in first, asks for the filter, then changes only the three settings, without a restart", async () => {
   const { adapter, docker, state, record, settings, output, pageStep } = await geminiWithoutPage();

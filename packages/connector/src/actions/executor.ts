@@ -29,7 +29,7 @@ import { windowsAgyExecutable, type WindowsAgyResolver } from "../gemini-windows
 import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
 import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
 import { noAgyUnderShell, type UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "./unrouted-gemini.ts";
-import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
+import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
@@ -178,6 +178,7 @@ import {
   type StartAttemptActionResult,
   type LaneCopyActionPayload,
   type LaneCopyActionResult,
+  type LaneCopiesResult,
   type BulkMoveHoldResult,
   type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
@@ -223,7 +224,7 @@ import {
   codexComposerRows,
   readDeliveryScreen,
   readClaudeStopScreen,
-  readIdleEmptyComposer,
+  readGeminiSwitchScreen, readIdleEmptyComposer,
   readAgentInputLine,
   readInputLine,
   type InputLineReading,
@@ -283,6 +284,9 @@ import {
   type IdentityPlatform,
   type ProcessCapture,
 } from "../process-capture.ts";
+import { geminiElsewhereOnWindows } from "../gemini-restart.ts";
+import type { ProcessLine } from "../windows-command-lines.ts";
+import { geminiSessionOf } from "./unrouted-gemini.ts";
 
 const SWITCH_END_MAX_SCREEN_AGE_MS = 5_000;
 /** Claude takes the second Ctrl+C only shortly after the first, so its hint is not waited for longer. */
@@ -486,6 +490,11 @@ export type ActionExecutorOptions = Readonly<{
     request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; readTrusted?: true; checkOnly?: true }>,
   ) => Promise<TrustSeedOutcome>;
   switchClaudeSessions?: (() => Promise<ReadonlyMap<number, string> | undefined>) | undefined;
+  /** The conversation this agy holds the lock of; undefined where it cannot be read. */
+  switchGeminiConversation?: ((pid: number) => Promise<string | undefined>) | undefined;
+  /** Windows only: every agy but the connector's own, to see whether one may hold a switched conversation. */
+  agyProcesses?: () => Promise<readonly ProcessLine[] | undefined>;
+  switchGeminiRoute?: (() => ManagedRoute | undefined) | undefined;
   switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
   switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
   /**
@@ -665,6 +674,8 @@ type PendingAction = {
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
   composerReading: string | undefined;
   composerReads: number;
+  /** The composer guard read agy in the pane. */
+  guardedGemini?: true;
   /** Aborted when the entry settles, so work outside the daemon client stops with it. */
   readonly abort: AbortController;
   /** A publisher reply that settles the corpus write either way, so a deadline that passes after it cannot make it unknown. */
@@ -679,6 +690,7 @@ type ActionResult =
   | BulkMoveHoldResult
   | StartAttemptActionResult
   | LaneCopyActionResult
+  | LaneCopiesResult
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
   | ProviderEndpointsResult
@@ -997,11 +1009,16 @@ const RECOGNIZED_SHELL_NAMES = new Set([
   "cmd",
 ]);
 
+/** The list of copies reads its panes within this, and keeps this much of its time to answer. */
+const COPY_PANES_MILLISECONDS = 2_000;
+const COPY_ANSWER_MILLISECONDS = 1_500;
+
 const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   Record<UplinkActionName, ReadonlyMap<string, UplinkRefusalCode>>
 > = {
   "agent.start.attempt": new Map(),
   "lane.copy": new Map(),
+  "lane.copies": new Map(),
   "bulk-move.hold": new Map(),
   "workspace.create": new Map(),
   "agent.start": new Map([
@@ -1234,6 +1251,9 @@ export class ActionExecutor {
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly readPaidModel: ActionExecutorOptions["readPaidModel"];
   private readonly switchClaudeSessions: ActionExecutorOptions["switchClaudeSessions"];
+  private readonly switchGeminiConversation: ActionExecutorOptions["switchGeminiConversation"];
+  private readonly switchGeminiRoute: ActionExecutorOptions["switchGeminiRoute"];
+  private readonly agyProcesses: ActionExecutorOptions["agyProcesses"];
   private readonly switchRoute: ActionExecutorOptions["switchRoute"];
   private readonly switchGatewayReady: ActionExecutorOptions["switchGatewayReady"];
   private readonly switchEndWrites: SwitchEndWrites = new Map();
@@ -1359,6 +1379,9 @@ export class ActionExecutor {
     this.readPaidModel = options.readPaidModel;
     this.startProcessReader = options.startProcessReader;
     this.switchClaudeSessions = options.switchClaudeSessions;
+    this.switchGeminiConversation = options.switchGeminiConversation;
+    this.switchGeminiRoute = options.switchGeminiRoute;
+    this.agyProcesses = options.agyProcesses;
     this.switchRoute = options.switchRoute;
     this.switchGatewayReady = options.switchGatewayReady;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
@@ -1389,7 +1412,7 @@ export class ActionExecutor {
         (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
-        && (actionName !== "lane.copy" || this.laneCopies !== undefined)
+        && (!["lane.copy", "lane.copies"].includes(actionName) || this.laneCopies !== undefined)
         && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
@@ -1832,6 +1855,8 @@ export class ActionExecutor {
         return await this.readStartAttempt(entry, entry.request);
       case "lane.copy":
         return await this.executeLaneCopy(entry, entry.request.payload);
+      case "lane.copies":
+        return await this.listLaneCopies(entry);
       case "workspace.create":
       case "agent.start": {
         const earlier = this.earlierStarts(entry);
@@ -3880,11 +3905,18 @@ export class ActionExecutor {
     if (entry.request.action === "agent.prompt" && entry.request.payload.delivery !== undefined) {
       return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
     }
+    // agy shows a question with Yes selected, so a guarded prompt to it is read as strictly as a delivery.
+    const guarded = entry.request.action === "agent.prompt" && entry.request.payload.composerGuard === true;
+    // Once the guard has read agy, a later read that fails must not let the text go in unread.
+    if (guarded && entry.guardedGemini === true) return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
+    let agy = false;
     let screen: string | undefined;
     let line: InputLineReading = { state: "unclear" };
     let outcome: string = "failed";
     try {
       const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
+      agy = guarded && deliveryKindOfAgent(agent) === "gemini";
+      if (agy) return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
       if (deadline.expired() || classifyPaneAgent(agent) !== "claude") return undefined;
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
@@ -3895,6 +3927,7 @@ export class ActionExecutor {
       }
       outcome = line.state;
     } catch (error: unknown) {
+      if (agy) throw error;
       this.onDiagnostic("Could not read the input line before typing", safeErrorName(error));
     }
     this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
@@ -4399,6 +4432,7 @@ export class ActionExecutor {
     let agent: unknown;
     try {
       agent = await this.paneAgent(entry, paneId, { readOnly: true });
+      if (deliveryKindOfAgent(agent) === "gemini") entry.guardedGemini = true;
       const kind = classifyPaneAgent(agent);
       if (kind === "unverified") {
         entry.composerReading = "agent-unverified";
@@ -4631,6 +4665,26 @@ export class ActionExecutor {
       },
       onRefusal: (line, cause) => { this.onDiagnostic(line, cause); },
     });
+  }
+
+  private async listLaneCopies(entry: PendingAction): Promise<LaneCopiesResult> {
+    if (this.laneCopies === undefined) throw new ActionRefusalError("internal", "lane.copies is not served here");
+    // Unread panes make each line say it cannot tell, never that the agent ended.
+    const paneLimit = entry.deadline.earliest(Deadline.after(COPY_PANES_MILLISECONDS, this.clock));
+    const panes = await this.requestDaemon(entry, "pane.list", {}, "pane_list", paneLimit, { readOnly: true }).then(listed => {
+      if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
+      return listed.panes.map(value => {
+        const pane = requireRecord(value, "pane.list");
+        return { folders: [pane.cwd, pane.foreground_cwd].filter(folder => typeof folder === "string"),
+          agent: typeof pane.agent === "string" && pane.agent !== "" };
+      });
+    }).catch((error: unknown) => {
+      this.onDiagnostic("The panes could not be read for the list of copies.", error);
+      return undefined;
+    });
+    const until = AbortSignal.timeout(Math.max(0, Math.floor(entry.deadline.remainingMs()) - COPY_ANSWER_MILLISECONDS));
+    const report = (line: string, error: unknown) => { this.onDiagnostic(line, error); };
+    return { copies: await this.laneCopies.list(panes, entry.abort.signal, { until, report }) };
   }
 
   private requireAdmittedCopy(entry: PendingAction): void {
@@ -5169,11 +5223,21 @@ export class ActionExecutor {
       newAgentId: () => randomUUID(),
       allowBypass: this.allowBypass,
       readMode: async (sessionId) => await this.claudePermissionMode?.(sessionId),
+      geminiRoute: (paneId, sessionId) => this.geminiSwitchRoute(paneId, sessionId),
       // The words go as the cause too, which is what reaches the caller.
       refuse: (code, words) => new ActionRefusalError(code, words, words),
       assertWanted: () => this.assertRunnable(entry),
       ...(this.cancelMissingSwitch === undefined ? {} : { cancelMissing: this.cancelMissingSwitch }),
     });
+  }
+
+  private geminiSwitchRoute(paneId: string, sessionId: string): ManagedRoute | undefined {
+    const conversation = this.geminiConversation(paneId, sessionId);
+    if (conversation === "own-login") return undefined;
+    const route = conversation === "gateway" ? this.switchGeminiRoute?.() : undefined;
+    if (route === undefined) throw new Error(`Gemini conversation route: ${conversation}`);
+    // The table labels it as agy's own login; a switch has to say gateway to wait out a move of the gateways.
+    return { ...route, label: GEMINI_GATEWAY_ROUTE_LABEL };
   }
 
   private async checkSwitchResume(entry: PendingAction, owner: AgentIdentityRecord, saved: SavedSwitch): Promise<void> {
@@ -5191,9 +5255,12 @@ export class ActionExecutor {
     const agents = await this.switchCheck("gone", () => this.listStartAgents(entry));
     const source = agents.find((row) => row.terminal_id === home.terminalId && row.pane_id === home.paneId);
     const others = agents.filter((row) => row !== source);
+    const gemini = owner.agentKind === "gemini";
+    const listed = gemini ? "agy" : "claude";
     if (others.some((row) => row.name === name)) throw switchRefusal("nameTaken");
-    if (others.some((row) => row.agent_session?.agent === "claude" && row.agent_session.value === sessionId)) throw switchRefusal("twoPanes");
-    await this.checkSwitchRoute(entry, saved, cwd);
+    if (others.some((row) => row.agent_session?.agent === listed && row.agent_session.value === sessionId)) throw switchRefusal("twoPanes");
+    if (gemini) await this.checkGeminiSwitch(entry, saved, cwd, name);
+    else await this.checkSwitchRoute(entry, saved, cwd);
     // Outside the check below, so a refusal keeps its own reason before the session ends.
     if (owner.githubRepo === undefined) await this.githubWorktreeStep(() => this.withoutRepository());
     else await this.switchCheck("github", async () => {
@@ -5201,6 +5268,8 @@ export class ActionExecutor {
       if (this.githubLaneCommands === undefined) throw switchRefusal("github");
       await probeGitHubWorktree(cwd, this.githubLaneCommands, entry.abort.signal, owner.githubRepo, this.environment, true);
     });
+    // agy's own start answers for its folder trust.
+    if (gemini) return;
     const trust = await this.switchCheck("trust", async () => await this.seedTrust?.({
       kind: "claude", workingDirectory: cwd, permissionMode, checkOnly: true,
     }));
@@ -5225,6 +5294,86 @@ export class ActionExecutor {
       throw switchRefusal("signIn");
     }
     await this.switchCheck("signIn", () => this.checkAgentPresence(entry, "claude"));
+  }
+
+  /** The route the start will take, asked while the agent still runs. */
+  private async checkGeminiSwitch(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
+    this.checkGeminiSwitchRoute(saved);
+    await this.checkGeminiSwitchStart(entry, saved, cwd, name);
+  }
+
+  private checkGeminiSwitchRoute({ home, sessionId, expectedRoute }: SavedSwitch): void {
+    let now: ManagedRoute | undefined;
+    try { now = this.geminiSwitchRoute(home.paneId, sessionId); }
+    catch (error: unknown) {
+      this.onDiagnostic("Switch check failed: conversationUnreadable", safeErrorName(error));
+      throw switchRefusal("conversationUnreadable");
+    }
+    if (expectedRoute === undefined ? now !== undefined : !sameWayIn(now, expectedRoute)) throw switchRefusal("routeChanged");
+  }
+
+  /** The start would wait or refuse over another agy, so nothing is ended while one may hold the conversation. */
+  private async refuseOtherAgy(entry: PendingAction, { home, sessionId, process: target }: SavedSwitch): Promise<void> {
+    if (this.platform !== "win32") return;
+    const stored = await this.identities?.read();
+    if (stored?.kind !== "ok") throw switchRefusal("unreadable");
+    const holder = await this.switchCheck("process", async () => await geminiElsewhereOnWindows({
+      conversation: sessionId,
+      own: target.pid,
+      otherSaved: new Set(stored.records.filter((record) => record.agentKind === "gemini" && record.tuple.value !== sessionId)
+        .map((record) => record.tuple.value)),
+      processes: await this.agyProcesses?.(),
+      panes: async () => (await this.listStartAgents(entry)).flatMap((row) => {
+        const conversation = row.pane_id === home.paneId ? undefined : geminiSessionOf(row.agent_session);
+        return conversation === undefined ? [] : [{ paneId: row.pane_id, conversation }];
+      }),
+      processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
+        "pane_process_info", undefined, { readOnly: true })).process_info,
+      table: async () => await this.readTable(entry, this.requireProcessTable()),
+      onUnread: (error) => this.onDiagnostic("Could not read the other agy panes", error),
+    }));
+    if (holder === undefined) throw switchRefusal("process");
+    if (holder === "this") throw switchRefusal("twoPanes");
+    if (holder === "another") throw switchRefusal("geminiElsewhere");
+  }
+
+  /** Asks what a Gemini start would refuse on, so that nothing ends which could not be started again. */
+  private async checkGeminiSwitchStart(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
+    const { home: { paneId }, sessionId, permissionMode } = saved;
+    const payload: AgentStartActionPayload = { kind: "gemini", name, paneId, resumeSessionId: sessionId, workingDirectory: cwd,
+      permissionMode, args: [] };
+    const folder = await this.switchCheck("folderUnavailable", async () => await this.geminiResumeFolder(entry, payload)) ?? cwd;
+    const route = await this.switchCheck("signIn", async () => {
+      const asksGateway = this.asksGeminiGateway(payload, folder);
+      return await this.geminiStartRoute(payload, true, asksGateway,
+        () => this.resolveStartRoute(null, entry, payload, true, asksGateway));
+    });
+    try {
+      await this.switchCheck("signIn", async () => await this.checkGeminiProgram(entry, route));
+      // A separate agy answers this, which takes seconds: the last look at the screen comes after.
+      const held = await this.switchCheck("conversationUnreadable", async () => await this.checkResume(entry, { kind: "gemini",
+        sessionId, workingDirectory: folder, gatewayRoute: route.childEnv === undefined ? undefined : route }));
+      if (!held) throw switchRefusal("conversationUnavailable");
+      await this.checkGeminiSwitchTrust(folder, permissionMode);
+    } finally {
+      route.release?.();
+    }
+    // Last, so that the answer is as fresh as it can be after the slow questions.
+    await this.refuseOtherAgy(entry, saved);
+  }
+
+  /** The start of a saved switch is unasked, so it needs a folder agy already trusts. */
+  private async checkGeminiSwitchTrust(workingDirectory: string, permissionMode: SavedSwitch["permissionMode"]): Promise<void> {
+    const trust = await this.switchCheck("geminiTrust", async () => await this.seedTrust?.({ kind: "gemini", workingDirectory,
+      readTrusted: true, ...(permissionMode === "bypass" ? { permissionMode } : {}) }));
+    if (trust !== "seeded" && trust !== "already-trusted" && trust !== "not-applicable") throw switchRefusal("geminiTrust");
+  }
+
+  private async checkGeminiProgram(entry: PendingAction, route: Extract<LaunchRouteOutcome, { accepted: true }>): Promise<void> {
+    if (route.childEnv === undefined) await this.checkAgentPresence(entry, "gemini");
+    else await this.geminiExecutable();
+    const corpus = await this.corpusMcpFlags?.("gemini");
+    if (corpus?.accepted === false) throw new ActionRefusalError("launch-precondition-failed", corpus.reason);
   }
 
   private switchPaidAccount(saved: SavedSwitch): LaunchAccount {
@@ -5258,7 +5407,9 @@ export class ActionExecutor {
       "pane_info", undefined, { readOnly: true }))).pane);
     if (pane?.terminal_id !== terminalId) throw this.switchChanged(saved, "pane terminal other");
     if (pane.cwd !== home.cwd) throw this.switchChanged(saved, "pane folder other");
-    const sessions = await this.switchCheck("process", async () => await this.switchClaudeSessions?.());
+    const gemini = await this.isGeminiSwitch(saved);
+    const sessions = await this.switchCheck("process", async () => gemini
+      ? await this.geminiSwitchSessions(saved, () => Promise.resolve(pane)) : await this.switchClaudeSessions?.());
     const running = sessions?.get(target.pid);
     // Not read is not changed: only another session that was read is another conversation.
     if (sessions === undefined || running === undefined) throw switchRefusal("process");
@@ -5267,7 +5418,8 @@ export class ActionExecutor {
       && (session === sessionId || tree?.targets.some((member) => member.pid === pid)))) throw switchRefusal("twoPanes");
     const info = await this.switchCheck("process", readInfo);
     const account = this.switchPaidAccount(saved);
-    const seenKey = await this.switchCheck("paidUnreadable", () => Promise.resolve(claudePaidKey(info)));
+    // A Gemini agent holds no paid key of its own.
+    const seenKey = gemini ? null : await this.switchCheck("paidUnreadable", () => Promise.resolve(claudePaidKey(info)));
     if (seenKey === undefined) throw switchRefusal("launchUnreadable");
     if (seenKey !== account) throw switchRefusal("paidChanged");
     const birth = await this.switchCheck("process", async () => await this.startProcessReader?.readBirth(target.pid,
@@ -5278,7 +5430,7 @@ export class ActionExecutor {
     if (agentProcessId(finalInfo) !== target.pid || (tree !== undefined && asOptionalRecord(finalInfo)?.shell_pid !== tree.shellPid)) {
       throw switchRefusal("processChanged");
     }
-    const lastLookAtMs = await this.requireSwitchIdleAndEmpty(entry, saved);
+    const lastLookAtMs = await this.requireSwitchIdleAndEmpty(entry, saved, gemini);
     if (this.admit(entry).kind !== "ok") throw switchRefusal("waiting");
     const deadlineAtMs = Math.min(lastLookAtMs + SWITCH_END_MAX_SCREEN_AGE_MS,
       this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
@@ -5288,17 +5440,18 @@ export class ActionExecutor {
     dispatch(tree === undefined ? undefined : latestWriteAtMs);
     entry.sent = true;
     if (tree === undefined) return this.signalSwitchClaude(entry, target.pid);
-    return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs);
+    return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs, gemini, latestWriteAtMs);
   }
 
   private async endSwitchTreeOnWindows(entry: PendingAction, saved: SavedSwitch,
-    targets: readonly WindowsProcessIdentity[], deadlineAtMs: number): Promise<boolean | "endLate"> {
+    targets: readonly WindowsProcessIdentity[], deadlineAtMs: number, gemini: boolean, latestWriteAtMs: number): Promise<boolean | "endLate"> {
     const { process: target } = saved;
     // A killed Claude leaves the pane's terminal in its own input modes, so on Windows it is first asked to leave.
     if (this.wallClock().getTime() >= deadlineAtMs) {
       entry.sent = false;
       return "endLate";
     }
+    if (gemini) return await this.endSwitchGeminiOnWindows(entry, saved, targets, latestWriteAtMs);
     await this.askSwitchClaudeToLeave(entry, saved);
     const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
     // A Claude that stays and is not idle may be asking about its background work.
@@ -5319,6 +5472,15 @@ export class ActionExecutor {
     const unconfirmed = targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
     if (unconfirmed.length > 0) this.onDiagnostic(`Claude end left descendants unconfirmed: ${unconfirmed.join(", ")}`);
     return true;
+  }
+
+  /** A hard end leaves the pane's keys broken for good, so an agy that stays is left alone. */
+  private async endSwitchGeminiOnWindows(entry: PendingAction, saved: SavedSwitch,
+    targets: readonly WindowsProcessIdentity[], latestWriteAtMs: number): Promise<true | "endLate"> {
+    if (await this.askSwitchGeminiToLeave(entry, saved, latestWriteAtMs) === "endLate") return "endLate";
+    const { pid } = saved.process;
+    if (this.processAlive(pid)) throw switchRefusal("endUnconfirmed");
+    return this.endLeftBySwitchClaude(entry, targets, pid);
   }
 
   /** Claude is gone: what it left running is ended, within what the action has left. */
@@ -5353,6 +5515,54 @@ export class ActionExecutor {
     while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
   }
 
+  /** /exit, and Enter only once the box is read holding exactly that. */
+  private async askSwitchGeminiToLeave(entry: PendingAction, { home, process: target }: SavedSwitch,
+    latestWriteAtMs: number): Promise<"endLate" | undefined> {
+    // Past the time the switch allows for writing, the pane may already be someone else's.
+    const late = () => this.wallClock().getTime() >= latestWriteAtMs;
+    const wait = () => Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
+    try {
+      if (late()) return "endLate";
+      await this.requestDaemon(entry, "pane.send_text", { pane_id: home.paneId, text: "/exit" }, "ok", undefined, { readOnly: true });
+      const typed = wait();
+      let entered = false;
+      while (this.processAlive(target.pid) && !(entered = await this.holdsExitText(entry, home.paneId, typed)) && !typed.expired()) {
+        await this.waitForLaunchPoll(typed);
+      }
+      if (!entered || !this.processAlive(target.pid)) return undefined;
+      if (late()) return "endLate";
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["enter"] }, "ok", undefined, { readOnly: true });
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not ask agy to leave", safeErrorName(error));
+      return undefined;
+    }
+    const gone = wait();
+    while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
+    return undefined;
+  }
+
+  private async holdsExitText(entry: PendingAction, paneId: string, deadline: Deadline): Promise<boolean> {
+    const screen = await this.readSwitchScreen(entry, paneId, deadline, "ansi");
+    const read = screen === undefined ? undefined : readDeliveryScreen("gemini", screen);
+    return read?.state === "draft" && read.rows.join("").replace(/^\s*>/u, "").trim() === "/exit";
+  }
+
+  /** The conversation the checked agy holds. Windows names no lock, so what Herdr lists in the pane stands for it. */
+  private async geminiSwitchSessions({ process: target }: SavedSwitch,
+    readPane: () => Promise<Record<string, unknown> | undefined>): Promise<ReadonlyMap<number, string> | undefined> {
+    const held = await this.switchGeminiConversation?.(target.pid);
+    if (held !== undefined) return new Map([[target.pid, held]]);
+    if (this.platform !== "win32") return undefined;
+    const listed = geminiSessionOf((await readPane())?.agent_session);
+    return listed === undefined ? undefined : new Map([[target.pid, listed]]);
+  }
+
+  private async isGeminiSwitch({ id }: SavedSwitch): Promise<boolean> {
+    const stored = await this.identities?.read();
+    if (stored?.kind !== "ok") throw switchRefusal("unreadable");
+    return stored.records.some((record) => record.switch?.id === id && record.agentKind === "gemini");
+  }
+
   /** With background work Claude asks before it leaves. The person was told that the work stops. */
   private async answerBackgroundWorkDialog(entry: PendingAction, { home, process: target }: SavedSwitch): Promise<void> {
     const lookedAtMs = this.wallClock().getTime();
@@ -5384,9 +5594,10 @@ export class ActionExecutor {
     return screen === undefined ? undefined : readBackgroundWorkQuestion(screen);
   }
 
-  private async readSwitchScreen(entry: PendingAction, paneId: string, deadline?: Deadline): Promise<string | undefined> {
+  private async readSwitchScreen(entry: PendingAction, paneId: string, deadline?: Deadline,
+    format: "text" | "ansi" = "text"): Promise<string | undefined> {
     try {
-      const reply = await this.requestDaemon(entry, "pane.read", { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "text" },
+      const reply = await this.requestDaemon(entry, "pane.read", { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format },
         "pane_read", deadline, { readOnly: true });
       return requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
     } catch (error: unknown) {
@@ -5404,7 +5615,7 @@ export class ActionExecutor {
     try {
       // The screen is as old as the request for it, however late the answer comes.
       const lookedAtMs = this.wallClock().getTime();
-      await this.requireSwitchIdleAndEmpty(entry, saved);
+      await this.requireSwitchIdleAndEmpty(entry, saved, false);
       return this.admit(entry).kind === "ok" ? lookedAtMs : undefined;
     } catch (error: unknown) {
       this.onDiagnostic("Claude did not leave", error instanceof ActionRefusalError ? error.message : safeErrorName(error));
@@ -5429,11 +5640,14 @@ export class ActionExecutor {
     return switchRefusal("changed");
   }
 
-  private async requireSwitchIdleAndEmpty(entry: PendingAction, saved: SavedSwitch): Promise<number> {
+  private async requireSwitchIdleAndEmpty(entry: PendingAction, saved: SavedSwitch, gemini: boolean): Promise<number> {
     const { home, sessionId } = saved;
     const { paneId, terminalId } = home;
     const current = await this.switchCheck("paneUnread", () => this.paneAgent(entry, paneId, { readOnly: true }));
-    if (!sameClaudeOccupant(current, { sessionId, terminalId, paneId })) {
+    const agy = asOptionalRecord(current);
+    const same = gemini ? agy?.terminal_id === terminalId && asOptionalRecord(agy.agent_session)?.value === sessionId
+      : sameClaudeOccupant(current, { sessionId, terminalId, paneId });
+    if (!same) {
       const listed = asOptionalRecord(asOptionalRecord(current)?.agent_session)?.value;
       throw this.switchChanged(saved, `pane conversation ${conversationKind(listed, sessionId)}, terminal ${
         asOptionalRecord(current)?.terminal_id === terminalId ? "same" : "other"}`);
@@ -5443,9 +5657,10 @@ export class ActionExecutor {
     const screen = await this.switchCheck("input", async () => {
       const reply = await this.requestDaemon(entry, "pane.read",
         { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
-      return readIdleEmptyComposer(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+      const text = requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
+      return gemini ? readGeminiSwitchScreen(text) : readIdleEmptyComposer(text);
     });
-    if (screen !== "ready") throw switchRefusal(screen === "busy" ? "busy" : screen === "draft" || screen === "queued" ? "draft" : "input");
+    if (screen !== "ready") throw switchRefusal(lookRefusal(screen));
     return this.wallClock().getTime();
   }
 
@@ -6161,7 +6376,7 @@ export class ActionExecutor {
   private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
     folder: string | undefined): boolean {
     if (payload.kind !== "gemini") return false;
-    const requested = payload.expectedRoute?.label === "Gemini gateway";
+    const requested = payload.expectedRoute?.label === GEMINI_GATEWAY_ROUTE_LABEL;
     if (payload.resumeSessionId === undefined) {
       const start = this.newGeminiStart?.();
       if (start === undefined) return requested;
@@ -6699,7 +6914,9 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${launchArgs.reason}`);
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
-    const defaultFlags = namesDefaultMode(this.localResumes.get(request.requestId)) ? ["--permission-mode", "default"] : [];
+    // Claude's option: agy prints its usage and exits on it.
+    const namesDefault = request.payload.kind === "claude" && namesDefaultMode(this.localResumes.get(request.requestId));
+    const defaultFlags = namesDefault ? ["--permission-mode", "default"] : [];
     const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
@@ -10004,6 +10221,11 @@ function pinnedResumeRefusal(error: unknown, written: boolean): ActionRefusalErr
   return new ActionRefusalError(moving ? "gateway-unreachable" : written ? "daemon-refused" : "profile-unverified", cause, cause);
 }
 
+function lookRefusal(look: string): keyof typeof SWITCH_WORDS {
+  if (look === "busy" || look === "question") return look;
+  return look === "draft" || look === "queued" ? "draft" : "input";
+}
+
 function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
   return startRefusal(SWITCH_WORDS[words]);
 }
@@ -10030,7 +10252,7 @@ function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {
   if (expected !== undefined && !(savedSwitch ? sameWayIn : sameManagedRoute)(selected, expected)) {
-    if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
+    if (expected.label === GEMINI_GATEWAY_ROUTE_LABEL) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
     if (expected.label === "Muse gateway") throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }
