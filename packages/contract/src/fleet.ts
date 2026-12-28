@@ -45,6 +45,7 @@ export type {
   RawAgentSnapshot,
   RawFeedEvent,
   OpenSwitch,
+  RawLiveLaunch,
   RawObservedLaunch,
   RawCairnAgentIdStatus,
   RawPaneAgentDetected,
@@ -312,6 +313,7 @@ export {
   type FleetSettings,
   isFleetRelayUrl,
   isRefusalLastFolder,
+  MAX_CORPUS_REQUESTS_PER_MACHINE,
 } from "./fleet/uplink-wire.ts";
 export { ROLE_FAULT_PATH, parseRoleFaultReply, readRoleFaultTarget, roleFaultTarget, type RoleFaultReply, type RoleFaultReport } from "./fleet/role-fault.ts";
 export {
@@ -371,7 +373,6 @@ export {
   type AgentProfileRequestFrame,
   type AgentProfileResult,
 } from "./fleet/agent-profile-wire.ts";
-export { type PushCheckCount, type PushCheckSample, type PushCheckObservation, type PushCheckUnavailable } from "./fleet/push-checks.ts";
 export { parseMachineLoad, type MachineLoadSample } from "./fleet/machine-load.ts";
 export {
   REVIEW_HISTORY_PROTOCOL_VERSION, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,

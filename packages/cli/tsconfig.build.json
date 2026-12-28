@@ -21,7 +21,8 @@
       "@cairn/host-service/cliproxy-gemini-pool": ["../host-service/dist/cliproxy-gemini-pool.d.ts"],
       "@cairn/host-service/gemini-key-errors": ["../host-service/dist/gemini-key-errors.d.ts"],
       "@cairn/host-service/plane-client": ["../host-service/dist/plane-client.d.ts"],
-      "@cairn/sidecar/registry-install": ["../sidecar/dist/registry-install.d.ts"]
+      "@cairn/sidecar/registry-install": ["../sidecar/dist/registry-install.d.ts"],
+      "@cairn/sidecar/credential-vault": ["../sidecar/dist/credential-vault.d.ts"]
     },
     "rootDir": "src",
     "sourceMap": true

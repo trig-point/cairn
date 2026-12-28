@@ -24,7 +24,7 @@ export type NewGeminiStart =
   | Readonly<{ route: "refused"; reason: GeminiGatewayRefusalReason }>;
 type GatewayChoice = Extract<FleetModelGateway, { mode: "gateway" }>;
 type RoleRefusal = NonNullable<RoleReport["refused"]>["reason"];
-type LaunchRouteFunction = (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
+type LaunchRouteFunction = (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean, extraSettings?: Readonly<Record<string, unknown>>) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
 
 export type FleetGatewayFollowerOptions = Readonly<{
   /** This machine's configured route, or undefined when its install wrote none. */
@@ -183,12 +183,12 @@ export class FleetGatewayFollower {
 
   /** Wraps a launch route so a gateway fleet never falls back to own logins and never launches Claude on an untrusted CA. */
   public launchRoute(inner: LaunchRouteFunction): LaunchRouteFunction {
-    return (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
+    return (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => {
       const model = kind === "claude" || kind === "codex";
       if (kind === "gemini" && requireGateway === true) {
         if (this.gatewaysMoving()) return movingRefusal();
         const reason = this.#geminiRefusalReason();
-        if (reason === undefined) return inner(account, kind, paneId, waitMs, workingDirectory, managed, requireGateway);
+        if (reason === undefined) return inner(account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings);
         this.#options.onDiagnostic(`Gemini gateway start refused: ${reason}`);
         return geminiRefusal(reason);
       }
@@ -199,7 +199,7 @@ export class FleetGatewayFollower {
       if (throughGateway && this.gatewaysMoving()) return movingRefusal();
       const problem = paidCodex ? this.#paidCodexProblem() : this.#spawnProblem(kind, requireGateway === true);
       return problem === undefined
-        ? inner(account, kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)
+        ? inner(account, kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway, extraSettings)
         : refusal(problem);
     };
   }

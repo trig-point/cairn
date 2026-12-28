@@ -13,10 +13,10 @@ import {lstatSync, mkdirSync, realpathSync} from "node:fs";
 import {basename, dirname, join, resolve} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 
+import {corpusWriteLockPath} from "@cairn/contract/config";
 import {
 	CORPUS_WRITE_LOCK_BUSY_TIMEOUT_MS,
 	CORPUS_WRITE_LOCK_DB_ENV,
-	CORPUS_WRITE_LOCK_RELATIVE_PATH,
 	CORPUS_WRITE_LOCK_SCHEMA_SQL,
 	CorpusWriteLockError,
 	type CorpusWriteLock,
@@ -63,7 +63,7 @@ export function resolveCorpusWriteLockPath(env: NodeJS.ProcessEnv = process.env)
 			`$HOME is unset, so the corpus write lock path is unknown. Set ${CORPUS_WRITE_LOCK_DB_ENV} to name it explicitly.`,
 		);
 	}
-	return join(home, ...CORPUS_WRITE_LOCK_RELATIVE_PATH.split("/"));
+	return corpusWriteLockPath(home);
 }
 
 /** True when the path itself is there, without following it. A dangling symlink answers true. */

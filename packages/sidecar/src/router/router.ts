@@ -273,14 +273,15 @@ export class MessageRouter {
       if (admission.kind === "refused") {
         return;
       }
-      // A waiting prompt releases the socket queue but keeps its ingress slot until it settles.
-      let promptCompletion: Promise<void> | undefined;
+      // A waiting prompt or Cancel releases the socket queue but keeps its ingress slot until it settles.
+      let waitingCompletion: Promise<void> | undefined;
       const dispatchPromise = corpusCancel === undefined
         ? dispatcher.dispatch(() => {
             const dispatchContext = invalidWebSpawn === undefined ? context : this.logInvalidWebSpawn(invalidWebSpawn, context);
             const completion = this.dispatchFrame(parsedFrame, dispatchContext, receivedAt);
-            if (parsedFrame.ok && parsedFrame.value.type === "session.prompt") {
-              promptCompletion = completion;
+            if (parsedFrame.ok && (parsedFrame.value.type === "session.prompt"
+              || (parsedFrame.value.type === "session.keys" && parsedFrame.value.cancelWaiting !== undefined))) {
+              waitingCompletion = completion;
               return;
             }
             return completion;
@@ -292,7 +293,7 @@ export class MessageRouter {
             context,
             receivedAt,
           );
-      const settled = dispatchPromise.then(() => promptCompletion).finally(() => {
+      const settled = dispatchPromise.then(() => waitingCompletion).finally(() => {
         if (admission.kind === "admitted") {
           admission.release();
         }

@@ -1,11 +1,11 @@
-import { StrictMode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { StrictMode, useEffect, useRef, useState, useSyncExternalStore, useContext } from "react";
 
 import { AgentSurface } from "./AgentSurface.tsx";
 import { ComposerDraftReleaser } from "../composerDrafts.ts";
 import type { AgentRow, DepartedAgent, FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.ts";
 import { FleetSourceProvider, type FleetSource } from "../../../shared/fleet/source.ts";
 import type { LeaseState } from "../../lease/index.ts";
-import { SendStateStore } from "../../send/index.ts";
+import { CancelWaitingContext, SendStateStore, type CancelReply, type CanceledSend } from "../../send/index.ts";
 import { Toaster } from "../../../shared/ui/index.ts";
 
 /**
@@ -176,6 +176,22 @@ function refuse(store: SendStateStore, requestId: string): void {
   store.receive({ type: "error", requestId, code: "internal", message });
 }
 
+const PICTURE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpV0AAAAABJRU5ErkJggg==";
+
+/** Stands in for the chat's Cancel buttons, which reach the message box the same way. */
+function FixtureChat({ sent }: Readonly<{ sent: () => readonly CanceledSend[] }>): React.JSX.Element {
+  const cancel = useContext(CancelWaitingContext);
+  return (
+    <div>
+      Fixture chat
+      <button onClick={() => cancel?.current?.(sent())} type="button">Cancel A&apos;s sends</button>
+      <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }])} type="button">Cancel one waiting</button>
+      <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }, { sendId: "two", text: "second waiting", images: [PICTURE] }])} type="button">Cancel two waiting</button>
+      <button onClick={() => cancel?.current?.([{ sendId: "five", text: "five pictures", images: Array.from({ length: 5 }, () => PICTURE) }, { sendId: "six", text: "no picture" }])} type="button">Cancel five pictures</button>
+    </div>
+  );
+}
+
 function ComposerDraftsPage(): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<FleetSnapshot>({
     agents: [agentA, agentB],
@@ -189,6 +205,11 @@ function ComposerDraftsPage(): React.JSX.Element {
   const [sends, setSends] = useState<readonly string[]>([]);
   const [sendStore] = useState(() => new SendStateStore());
   const sentFromA = useRef<string[]>([]);
+  const answerCancel = useRef<(reply: CancelReply) => void>(() => undefined);
+  const [cancelAsked, setCancelAsked] = useState(false);
+  const [cancelRequests, setCancelRequests] = useState(0);
+  const [takenBack] = useState(() => () => sendStore.receivePage({ nodeId: agentA.machine, sessionId: agentA.sessionId ?? "",
+    items: [{ kind: "you", itemId: "taken-back", revision: 1, recordedAt: "2026-12-27T10:00:00.000Z", text: "taken back", clip: { clipped: false }, abandoned: false, canceled: true, sends: sentFromA.current }] }));
   const source = useFixtureSource(snapshot);
   const openAgent = openAgentId === null ? undefined : snapshot.agents.find((agent) => agent.id === openAgentId);
   const readRecords = () => sendStore.list(openAgent?.machine ?? "", openAgent?.sessionId ?? "");
@@ -219,6 +240,20 @@ function ComposerDraftsPage(): React.JSX.Element {
           <button onClick={() => waitingFromA().slice(-1).forEach((requestId) => refuse(sendStore, requestId))} type="button">Refuse A's newest send</button>
           <button onClick={() => waitingFromA().forEach((requestId) => sendStore.markRequestUnknown(requestId, "connection lost"))} type="button">Lose A's sends</button>
           <button onClick={() => setAsked(true)} type="button">Ask A a question</button>
+          {/* Only once a Cancel is out: the other cases' phone layouts have no room for them. */}
+          {cancelAsked ? (
+            <>
+              <button onClick={() => answerCancel.current({ cancel: "canceled", inputLine: { rows: [] } })} type="button">Answer the Cancel</button>
+              <button onClick={() => answerCancel.current({ failed: "Cancel unconfirmed" })} type="button">Lose the Cancel answer</button>
+              <button onClick={() => answerCancel.current({ failed: "Not sent" })} type="button">Answer the Cancel not sent</button>
+              <output data-story-cancel-requests>{cancelRequests}</output>
+              <button onClick={() => answerCancel.current({ cancel: "refused", inputLine: { rows: ["half a draft"] } })} type="button">Refuse the Cancel over line text</button>
+              <button onClick={() => answerCancel.current({ cancel: "refused", inputLine: { unread: true } })} type="button">Refuse the Cancel over an unread line</button>
+              <button onClick={() => answerCancel.current({ cancel: "unknown", inputLine: { unread: true } })} type="button">Lose the record, line unread</button>
+              <button onClick={() => answerCancel.current({ cancel: "partly", inputLine: { rows: ["more than asked"] } })} type="button">Answer the Cancel partly</button>
+              <button onClick={takenBack} type="button">The record shows A&apos;s sends taken back</button>
+            </>
+          ) : null}
           <button onClick={() => waitingFromA().forEach((requestId) => sendStore.receive({ type: "error", requestId, code: "operator-session-required",
             message: "Failed to deliver session prompt to pane p1: Prompt not typed on machine orbit: Input line has text",
             inputLine: { rows: ["half a draft"] } }))} type="button">Hold back A's send over line text</button>
@@ -244,6 +279,15 @@ function ComposerDraftsPage(): React.JSX.Element {
             sends={sessionRecords}
             sendStore={sendStore}
             // The first press finds other rows, the second fails, the third empties the line.
+            onCancelWaiting={(sendIds) => {
+              // A real send is answered by hand; the made-up ones at once.
+              if (sendIds[0]?.startsWith("fixture-") === true) {
+                setCancelAsked(true);
+                setCancelRequests((count) => count + 1);
+                return new Promise((resolve) => { answerCancel.current = resolve; });
+              }
+              return Promise.resolve(sendIds.length > 1 ? { cancel: "canceled", inputLine: { rows: [] } } : { cancel: "refused", inputLine: { rows: [] } });
+            }}
             onClearLine={(rows) => {
               setCleared((previous) => [...previous, rows]);
               if (holdClear.current) {
@@ -260,7 +304,7 @@ function ComposerDraftsPage(): React.JSX.Element {
               droppedOutput: false,
               paneContent: <div tabIndex={0}>terminal</div>,
               protocolError: null,
-              chat: { tabLabel: "Chat", initialView: "terminal", render: () => <div>Fixture chat</div> },
+              chat: { tabLabel: "Chat", initialView: "terminal", render: () => <FixtureChat sent={() => sentFromA.current.map((sendId) => ({ sendId, text: sendStore.get(sendId)?.text ?? "" }))} /> },
             }}
             onSendPrompt={(prompt, attachments) => {
               setSends((previous) => [...previous, `${openAgent.name}:${prompt}:${String(attachments?.length ?? 0)} images`]);

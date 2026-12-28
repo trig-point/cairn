@@ -9,7 +9,7 @@ People set up, update and remove Cairn on Windows and macOS, and most of it work
 - Setup and install name the command that failed and its error.
 - The install pages list what a person needs before starting and which dialogs appear.
 
-The first four sections of `tasks.md` are build work, in that order. Section 5 is work on the fleet's own machines. The tickets in sections 6 to 8 wait: each names the event that starts it, and nobody works on it before that. Section 9 is canceled together with the AWS install route.
+Each section of `tasks.md` is one piece of work, named by what is there when it is finished. A ticket that waits stands with the work it belongs to and names the event that starts it. The AWS install route is canceled, and its section stays as the record.
 
 Out of scope: checks or protections against faults that nobody has met, support for old Cairn versions, and an uninstall that restores a machine exactly.
 

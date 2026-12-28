@@ -44,6 +44,8 @@ type AnswerFields = Readonly<Record<string, unknown>>;
 type StoredAnswer = Readonly<{ notJudged: readonly string[]; oldestReadMs: number | null }> & (
   | Readonly<{ kind: "step"; step: string; target: AnswerFields }>
   | Readonly<{ kind: "stop"; type: string; group: string; action: string; facts: AnswerFields; cause: string }>);
+export const laterCommitsOf = ({ notJudged }: StoredAnswer): Readonly<{ laterCommits?: true }> =>
+  notJudged.includes("commits-since-review") ? { laterCommits: true } : {};
 /** What an answer is about: a ticket by its issue, or a whole project that could not be judged. */
 export type BoardSubject = Readonly<{ kind: "ticket" | "project"; ref: ExternalRef }>;
 /** `ticketKey` is null for a project. `projects` are the tracked projects that hold the ticket, or the project itself. */
@@ -405,6 +407,7 @@ export function readBoardList(database: Database, { nowMs, projects, unreadable,
         entries: project.entries.slice(0, take).map(({ ticketKey, answer, firstSeenMs }) => ({
           ticket: ticketKey, kind: answer.kind, since: new Date(firstSeenMs).toISOString(),
           ...answer.kind === "stop" ? { name: answer.type, action: answer.action } : { name: answer.step, action: null },
+          ...laterCommitsOf(answer),
         })),
       }),
     }),

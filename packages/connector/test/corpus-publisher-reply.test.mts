@@ -493,6 +493,17 @@ void test("a topic published live reads as written only when its audit line reco
   for (const wrong of [{...audit, outcome: "created"}, {...audit, bytesWritten: 41}]) assert.equal(parse(wrong).outcome, "unreadable");
 });
 
+void test("a staged topic proposal keeps the line that says why it waits", () => {
+  const path = "_inbox/_topics/macro.md";
+  const why = "Waiting for approval, because Cairn could not confirm that approval is off: rights unproven";
+  const result = interpretPublisherReply("topic-proposal", {isError: false,
+    text: `${why}\n\nStaged new-topic proposal to ${path} (42 bytes). Promote it in the Inbox to mint _topics/macro.md (or discard).`,
+    stderr: `[cairn-mcp audit] ${JSON.stringify({tool: "aidb_propose_topic", requested: "_topics/macro.md", resolved: `/corpus/${path}`,
+      sha256: "a".repeat(64), outcome: "created"})}`});
+  assert.ok(result.outcome === "written" && result.written.kind === "topic-proposal", JSON.stringify(result));
+  assert.deepEqual(result.written.writeResult, {topicWarning: why});
+});
+
 void test("a root document named like its topic is read from its own audit line", () => {
   const path = "macro.md";
   const [sha256, other] = ["a".repeat(64), "b".repeat(64)];
