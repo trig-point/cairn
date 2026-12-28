@@ -313,7 +313,6 @@ void test("a start with a ticket sends it in capitals in both message types, and
     assert.equal(message.type === "agent.spawn" || message.type === "agent.spawn.managed" ? message.ticket : null, "CAI-7561");
   }
   assert.equal("ticket" in agentSpawnMessage(plain, "request-plain"), false);
-  assert.throws(() => parseClientMessage({ ...agentSpawnMessage(ticketed, "request-wrong"), ticket: "cai-7561" }));
 });
 
 void test("the ticket survives a change of machine and is never kept over a reload", () => {

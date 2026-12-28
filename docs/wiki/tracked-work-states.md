@@ -129,6 +129,18 @@ A started ticket gets no time. Its task shows Stalled, with "No lane or PR", onl
 - **Time.** The host gives up after 10 seconds, and the command after 15.
 - **What a lane start does with it.** The lane check of agent-config asks this command for `cairn lane start` and `cairn lane set-ticket`. It refuses on `waits-for-task`, `waits-for-blocker` and `waits-for-event`, and on an open blocker that it reads in Linear itself. For `not-in-plan`, the start goes on with one line that says so. For `not-read`, an older Cairn or no answer in time, the start goes on with one line that says why the plan was not checked.
 
+## Recorded agent starts
+
+The host records every agent it starts, and every resume into a new pane: the ticket, who started it, how it ended, and the readiness answer. A relaunch in the same pane and the check that only starts an agent are not recorded. Recording never refuses or delays a start.
+
+Read the records with `cairn tracked-work starts`, or with the MCP tool `tracked_work_starts_read` (director and orchestrators). Both work without Linear.
+
+- `--start <id>` shows one start, also by the ID of one still pending.
+- `--ticket <key>` shows one ticket's starts.
+- `--would-refuse` shows the starts that would have been refused.
+
+Newest comes first. A line under the list says how many rows did not fit. "No ticket" means the start had none; "not read" means Cairn could not tell, with the reason in brackets. "Recording since" is when the host last began to record.
+
 ## Where Needs you comes from
 
 - **Lane questions.** Every read with lanes set up maps a question lane to Needs you, whoever reads the page, signed-in automation included.
