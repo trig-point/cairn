@@ -6136,7 +6136,7 @@ void test("gateway stop on a closed machine stops both containers of an unfinish
   assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
   assert.deepEqual([old.running, next.running, old.restart, next.restart], [false, false, "no", "no"]);
   assert.deepEqual(adapter.calls.filter((call) => call.argumentsList[1] === "start"), []);
-  assert.deepEqual(JSON.parse(await readFile(gateway.paths.recordPath, "utf8")).modelGateway.move, move);
+  assert.deepEqual((JSON.parse(await readFile(gateway.paths.recordPath, "utf8")) as InstallRecord).modelGateway?.move, move);
 });
 
 void test("gateway stop with a second Docker address that doesn't answer stops the first and gives no go-ahead", async (t) => {

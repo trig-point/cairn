@@ -393,7 +393,7 @@ async function findServers({ adapter, gateway, byId: moved }: StopRun): Promise<
     if (entry.kind !== "container") continue;
     const helper = entry.created && entry.name.endsWith("-login");
     const byId = (entry.created || moved === true) && entry.containerId !== undefined;
-    const state = await readState(adapter, byId ? entry.containerId! : entry.name, byId);
+    const state = await readState(adapter, byId ? entry.containerId : entry.name, byId);
     if (state === undefined) throw new MoveProblem(`Docker could not read ${entry.name}.`);
     if (state === "gone" || !state.volumes.includes(entry.volume)) {
       if (!helper) gone.push(entry.name);
