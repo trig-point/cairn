@@ -218,7 +218,7 @@ for (const present of ["claude", "codex", "agy", "neither"]) void test(`Windows 
   const before = await treeBytes(state.root);
   const outcome = await runHostInstall(present === "neither" ? state.request : gateway, { ...state.context, host: { ...host,
     resolveCli: (command) => Promise.resolve(["claude", "codex", "agy"].includes(command) && command !== present
-      ? { found: false, command, detail: "not installed" }
+      ? { found: false, command, absent: true, detail: "not installed" }
       : { found: true, command, directory: dirname(process.execPath) }),
   } });
   if (present === "neither") {
@@ -239,7 +239,7 @@ for (const present of ["claude", "codex", "agy", "neither"]) void test(`Windows 
         : { found: true, command, directory: dirname(process.execPath) }),
     } });
     assert.equal(rerun.status, "written", rerun.status === "refused" ? rerun.reason : "");
-    assert.deepEqual((JSON.parse(await readFile(state.paths.recordPath, "utf8")) as InstallRecord).agentKinds, ["claude", "codex", ...(present === "agy" ? ["gemini"] : [])]);
+    assert.deepEqual((JSON.parse(await readFile(state.paths.recordPath, "utf8")) as InstallRecord).agentKinds, ["claude", "codex"]);
     for (const spec of state.rendered.filter((spec) => /\.(herdr|connector)$/u.test(serviceName(spec.target)))) assert.deepEqual(spec.agentCommands, ["codex", "claude"]);
   }
 }));
