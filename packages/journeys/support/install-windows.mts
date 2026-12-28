@@ -29,7 +29,7 @@ import { deployedSignInEnabled, inspectJourneyOutput, signInHistoryDirectory, si
 import { readSignInEvidenceHistory } from "./journey-sign-in.mts";
 import { createInterface } from "node:readline";
 import { STAND_IN_TOKEN, standInFailures, startStandIn } from "./stand-in-model.mts";
-import { prepareWindowsGuestAgents, type GuestCommand } from "./install-windows-claude.mts";
+import { prepareWindowsGuestAgents } from "./install-windows-claude.mts";
 import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
@@ -80,7 +80,7 @@ async function commandWithOutput(program: string, args: string[], env = process.
     const captured = captureCommandOutput(child.stdout, child.stderr);
     child.once("error", error => reject(Object.assign(error, { privateOutput: captured().output })));
     child.once("close", (code, signal) => {
-      if (code !== 0 || signal !== null) reject(Object.assign(new Error(`${program} exited ${code}; output withheld to protect sign-ins`), { exitCode: code, privateOutput: captured().output }));
+      if (code !== 0 || signal !== null) reject(Object.assign(new Error(`${program} exited ${code}; output withheld to protect sign-ins`), { privateOutput: captured().output }));
       else resolveResult({ code, ...captured() });
     });
   });
@@ -88,10 +88,6 @@ async function commandWithOutput(program: string, args: string[], env = process.
 async function command(program: string, args: string[], env?: NodeJS.ProcessEnv, ceiling?: number): Promise<string> {
   return (await commandWithOutput(program, args, env, ceiling)).output.trim();
 }
-const guestCommand: GuestCommand = (program, args, ceiling) => commandWithOutput(program, args, process.env, ceiling).catch((error: Error & { exitCode?: number | null; privateOutput?: string }) => {
-  if (error.exitCode === undefined) throw error;
-  return { code: error.exitCode, output: error.privateOutput ?? "" };
-});
 const powershellArgs = (source: string) => ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${source}`];
 const powershell = (source: string, ceiling = HANG_CEILING_MS) => command("powershell.exe", powershellArgs(source), process.env, ceiling);
 
@@ -173,7 +169,7 @@ async function inventory(): Promise<State> {
   const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string } };
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
   if (withoutCodex()) await removeCodex(home, (program, args) => command("cmd.exe", ["/d", "/c", program, ...args]));
-  await prepareWindowsGuestAgents({ home, agents: installedAgents(), pathFile: required("GITHUB_PATH") }, guestCommand, withoutCodex() ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
+  await prepareWindowsGuestAgents({ home, agents: installedAgents(), pathFile: required("GITHUB_PATH") }, withoutCodex() ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
   const planted = await plantOwnedFiles(home, attemptStorageName(run), await powershell("[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1'"), keysBefore);
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[planted.profile.path, ...planted.files.map(file => file.path)].join("; ")}\n`);
   await privateDirectory(owned);

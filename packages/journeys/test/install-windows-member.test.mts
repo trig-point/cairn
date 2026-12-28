@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import childProcess, { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { joinArtifactReady, memberCleanup, memberCommandEnvironment, memberKeyPaths, memberLifecycle, memberUninstallReceipt, memberVerify, requireWindowsMemberHandoff, runWindowsMemberBootstrap, verifyWindowsMemberReinstall,
@@ -14,33 +17,39 @@ import { prepareWindowsGuestAgents, type GuestCommand } from "../support/install
 import { STAND_IN_TOKEN } from "../support/stand-in-model.mts";
 
 const NEW_CLAUDE = "\\.local\\bin\\claude.exe";
-async function preparedGuest(context: TestContext, answers: { install?: { code: number | null; output: string } | Error; found?: string }) {
+async function preparedGuest(context: TestContext, answers: { install?: { code: number | null; output: string; timedOut?: boolean }; writesNothing?: boolean; warning?: string; found?: string; stuck?: boolean }) {
   const home = await mkdtemp(join(tmpdir(), "windows-guest-")), pathFile = join(home, "github-path"), steps: string[] = [];
   context.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(join(home, ".claude"));
   await writeFile(join(home, ".claude/.credentials.json"), "saved sign-in");
-  const run: GuestCommand = async (program, args) => {
-    const source = args.at(-1)!;
-    assert.equal(program, "powershell.exe");
+  const claude = join(home, ".local/bin/claude.exe");
+  await mkdir(dirname(claude), { recursive: true });
+  await writeFile(claude, "old");
+  // A folder that isn't empty at the new name makes the move fail, as a locked file does on Windows.
+  if (answers.stuck) await mkdir(join(`${claude}.before-install`, "in use"), { recursive: true });
+  const run: GuestCommand = async source => {
     if (source.includes("| iex")) {
       steps.push("install"); assert.match(source, /irm https:\/\/\S+\/install\.ps1 \| iex$/u);
       await writeFile(join(home, ".claude.json"), JSON.stringify({ installMethod: "native" }));
-      if (answers.install instanceof Error) throw answers.install;
-      return answers.install ?? { code: 0, output: "Installation complete!" };
+      if (!answers.install && !answers.writesNothing) await writeFile(claude, "new");
+      return { stdout: "", ...answers.install ?? { code: 0, output: "Installation complete!" } };
     }
-    if (source.includes("SetEnvironmentVariable")) { steps.push("path"); return { code: 0, output: "" }; }
+    if (source.includes("DoNotExpandEnvironmentNames")) { steps.push("path"); return { code: 0, stdout: "", output: "" }; }
     steps.push("new shell");
-    return { code: 0, output: `${JSON.stringify({ path: answers.found ?? home.toUpperCase().replaceAll("/", "\\") + NEW_CLAUDE, version: "2.1.340 (Claude Code)" })}\r\n` };
+    const stdout = `${JSON.stringify({ path: answers.found ?? home.toUpperCase().replaceAll("/", "\\") + NEW_CLAUDE, version: "2.1.340 (Claude Code)" })}\r\n`;
+    return { code: 0, stdout, output: `${answers.warning ?? ""}${stdout}` };
   };
-  const prepare = () => prepareWindowsGuestAgents({ home, agents: ["claude", "codex"], pathFile }, run, () => { steps.push("stand-in"); return Promise.resolve(true); });
+  const prepare = () => prepareWindowsGuestAgents({ home, agents: ["claude", "codex"], pathFile }, () => { steps.push("stand-in"); return Promise.resolve(true); }, run);
   const text = (name: string) => readFile(join(home, name), "utf8").catch(() => undefined);
   return { home, steps, prepare, text };
 }
 
 void test("a Windows guest gets the newest Claude Code before its stand-in model, and keeps its saved sign-in", async context => {
-  const log = context.mock.method(console, "log", () => undefined), guest = await preparedGuest(context, {});
+  const log = context.mock.method(console, "log", () => undefined), guest = await preparedGuest(context, { warning: "WARNING: a module is out of date\r\n" });
   await guest.prepare();
   assert.deepEqual(guest.steps, ["install", "path", "new shell", "stand-in"]);
+  assert.equal(await guest.text(".local/bin/claude.exe"), "new");
+  assert.deepEqual(await readdir(join(guest.home, ".local/bin")), ["claude.exe"]);
   assert.match(String(log.mock.calls[0]?.arguments[0]), /^Claude Code in a new shell: \S+\\claude\.exe, 2\.1\.340 \(Claude Code\)$/iu);
   assert.match((await guest.text("github-path"))!, /\\\.local\\bin\n$/u);
   assert.deepEqual(JSON.parse((await guest.text(".claude.json"))!), { installMethod: "native", hasCompletedOnboarding: true });
@@ -93,13 +102,18 @@ void test("a Windows guest never goes on with an old Claude Code", async context
   const old = "C:\\Tools\\npm\\claude.cmd";
   for (const [answers, message, steps] of [
     [{ install: { code: 1, output: "Setting up Claude Code...\r\n\u001b[31mInstallation failed (exit code 5)\u001b[0m\r\n" } }, /^Claude Code install failed in the guest: exit 1, Setting up Claude Code\.\.\. Installation failed \(exit code 5\)$/u, ["install"]],
-    [{ install: Object.assign(new Error("The operation was aborted"), { name: "AbortError" }) }, /^Claude Code install failed in the guest: timed out$/u, ["install"]],
+    [{ install: { code: 1, output: `${"Downloading\r\n".repeat(90)}Checksum verification failed\r\n` } }, /^Claude Code install failed in the guest: exit 1, .{0,580}Downloading Checksum verification failed$/u, ["install"]],
+    [{ install: { code: null, timedOut: true, output: `${"Downloading\r\n".repeat(90)}Waiting for a lock\r\n` } }, /^Claude Code install failed in the guest: timed out, .{0,580}Downloading Waiting for a lock$/u, ["install"]],
+    [{ writesNothing: true }, /^The installer left no Claude Code at \S+claude\.exe$/u, ["install"]],
+    [{ stuck: true }, /^The old Claude Code can't be moved aside: \S+claude\.exe, E[A-Z]+$/u, []],
     [{ found: old }, /^A new shell finds C:\\Tools\\npm\\claude\.cmd before the installed \S+\\\.local\\bin\\claude\.exe$/u, ["install", "path", "new shell"]],
   ] as const) {
     const guest = await preparedGuest(context, answers);
     await assert.rejects(guest.prepare(), { message });
     assert.deepEqual(guest.steps, steps);
     assert.equal(await guest.text("github-path"), undefined);
+    assert.equal(await guest.text(".local/bin/claude.exe"), "found" in answers ? "new" : "old");
+    if (!("stuck" in answers)) assert.deepEqual(await readdir(join(guest.home, ".local/bin")), ["claude.exe"]);
   }
 });
 
@@ -272,4 +286,23 @@ void test("member cleanup: an unadmitted member needs no host revoke, verify run
 
 void test("member finish waits out the worker's install, reinstall, uninstall and six hang-bounded steps", () => {
   assert.equal(WINDOWS_MEMBER_FINISH_CEILING_MS, 107 * 60_000);
+});
+
+void test("an installer that hangs in a Windows guest is ended with everything it started", async context => {
+  const stopped: string[][] = [], platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+  const spawned = new Promise<void>(started => { context.mock.method(childProcess, "spawn", () => { started(); return child; }); });
+  context.mock.method(childProcess, "execFile", (program: string, args: string[]) => { stopped.push([program, ...args]); child.emit("close", 1); });
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  syncBuiltinESMExports();
+  context.after(() => { Object.defineProperty(process, "platform", platform); context.mock.restoreAll(); syncBuiltinESMExports(); });
+  const home = await mkdtemp(join(tmpdir(), "windows-hang-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const refused = assert.rejects(prepareWindowsGuestAgents({ home, agents: ["claude"], pathFile: join(home, "path") }, () => Promise.resolve(true)), { message: "Claude Code install failed in the guest: timed out, Downloading" });
+  await spawned;
+  child.stdout.emit("data", Buffer.from("Downloading"));
+  context.mock.timers.tick(10 * 60_000);
+  await refused;
+  assert.deepEqual(stopped, [["taskkill", "/pid", "4242", "/T", "/F"]]);
 });

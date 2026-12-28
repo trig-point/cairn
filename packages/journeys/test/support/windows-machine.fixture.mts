@@ -24,7 +24,7 @@ export async function fakeWindowsMachine(context: TestContext) {
     import childProcess from "node:child_process";
     import os from "node:os";
     import { EventEmitter } from "node:events";
-    import { existsSync, mkdirSync, rmSync } from "node:fs";
+    import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     import { join } from "node:path";
     import { PassThrough } from "node:stream";
@@ -40,7 +40,7 @@ export async function fakeWindowsMachine(context: TestContext) {
       if (path.endsWith("/service_tokens/" + tokenId)) return Response.json({ success: true, result: { id: tokenId, client_id: clientId } });
       throw new Error("Unexpected fixture request");
     };
-    const installedCodex = join(home, "codex.cmd");
+    const installedCodex = join(home, "codex.cmd"), claude = join(home, ".local", "bin", "claude.exe");
     childProcess.execFile = (program, args, _options, callback) => {
       if (program.toLowerCase().endsWith("powershell.exe")) {
         const found = existsSync(installedCodex) ? "C:\\\\guest\\\\npm\\\\codex.cmd" : null;
@@ -53,7 +53,7 @@ export async function fakeWindowsMachine(context: TestContext) {
       queueMicrotask(() => callback(null, JSON.stringify({ loggedIn: configured && process.env.FIXTURE_SIGNED_OUT !== "1" }), ""));
       return {};
     };
-    childProcess.spawn = (program, args) => {
+    childProcess.spawn = (program, args, options) => {
       if (program === "cmd.exe" && args.slice(2, 4).join(" ") === "npm uninstall") {
         console.log("Fixture: " + args.slice(2).join(" "));
         rmSync(installedCodex);
@@ -61,7 +61,7 @@ export async function fakeWindowsMachine(context: TestContext) {
       const source = program === "cmd.exe" ? "codex login" : args.at(-1);
       if (program !== "cmd.exe" && source.includes("codex login")) console.log("Fixture: codex login");
       const privateFile = source.includes("ReplicaPrivateFile");
-      let output = "";
+      let output = "", code = 0;
       const defender = source.includes("Get-MpComputerStatus");
       if (defender) output = process.env.FIXTURE_DEFENDER ?? JSON.stringify({ RealTimeProtectionEnabled: true, AntivirusSignatureVersion: "1.451.2.0" });
       else if (source.includes("Win32_OperatingSystem")) output = process.env.FIXTURE_EDITION ?? "3";
@@ -76,11 +76,16 @@ export async function fakeWindowsMachine(context: TestContext) {
       } else if (source.includes("GetFolderPath")) output = join(home, "profile.ps1");
       else if (source.includes("Get-ScheduledTask")) output = JSON.stringify({ tasks: [], services: process.env.FIXTURE_RUNNING ? ["cairn-fixture"] : [], processes: [{ pid: 1, ppid: 0, command: "fixture" }] });
       else if (source.includes("uninstall --yes")) output = process.env.FIXTURE_UNINSTALL_FAILED ? "Unconfirmed uninstall\\nHarness exit code: 0" : "Cairn uninstall completed.\\nHarness exit code: 0";
-      else if (source.includes("| iex")) console.log("Claude Code install after stand-in: " + existsSync(join(home, ".claude/settings.json")));
-      else if (source.includes("Get-Command claude")) output = JSON.stringify({ path: home.replaceAll("/", "\\\\") + "\\\\.local\\\\bin\\\\claude.exe", version: "2.1.340 (Claude Code)" });
-      else if (!source.includes("codex login") && !source.includes("SetEnvironmentVariable")) throw new Error("Unexpected PowerShell fixture command");
+      else if (source.includes("| iex")) {
+        console.log("Claude Code install after stand-in: " + existsSync(join(home, ".claude/settings.json")) + ", old copy there: " + existsSync(claude) + ", token: " + Object.keys(options.env).some(name => /TOKEN$/u.test(name)));
+        mkdirSync(join(home, ".local", "bin"), { recursive: true });
+        writeFileSync(claude, "new");
+        output = "Installation complete!";
+      }
+      else if (source.includes("Get-Command claude")) if (!existsSync(claude)) code = 1; else output = JSON.stringify({ path: home.replaceAll("/", "\\\\") + "\\\\.local\\\\bin\\\\claude.exe", version: "2.1.340 (Claude Code)" });
+      else if (!source.includes("codex login") && !source.includes("DoNotExpandEnvironmentNames")) throw new Error("Unexpected PowerShell fixture command");
       const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-      const close = () => { child.stdout.end(output); child.stderr.end(); child.emit("close", defender && output === "fixture-query-error" ? 1 : 0, null); };
+      const close = () => { child.stdout.end(output); child.stderr.end(); child.emit("close", defender && output === "fixture-query-error" ? 1 : code, null); };
       if (privateFile) {
         let request = "";
         child.stdin.setEncoding("utf8").on("data", chunk => { request += chunk; }).on("end", () => {

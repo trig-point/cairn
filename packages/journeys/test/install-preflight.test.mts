@@ -111,6 +111,8 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
   const oppositeImage = JSON.stringify({ ...image, defender: { realTimeProtectionEnabled: false } });
   const receiptEnv = { CAIRN_WINDOWS_RECEIPT_MACHINE: JSON.stringify(machine), CAIRN_INSTALL_BUILD: machine.build, CAIRN_WINDOWS_IMAGE_RECORD: JSON.stringify(image) };
   const receiptFolder = join(directory, "cairn-install-stage-receipts-1-1");
+  await mkdir(join(directory, ".local/bin"), { recursive: true });
+  await writeFile(join(directory, ".local/bin/claude.exe"), "old");
   assert.equal(run("receipt-selection", receiptEnv).status, 0);
   for (const [desktop, errorCode, edition = "3"] of [
     ["background", "WINDOWS_DESKTOP_SESSION_ZERO"], ["other", "WINDOWS_DESKTOP_WRONG_OWNER"],
@@ -208,7 +210,7 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
   const [preflight, inventory, save] = printed as [string, string, string];
   assert.match(save, /Claude status after stand-in: true/u);
   assert.doesNotMatch(preflight + inventory, /Claude status after stand-in/u);
-  assert.match(inventory, /Claude Code install after stand-in: false\nClaude Code in a new shell: \S+claude\.exe, 2\.1\.340/u);
+  assert.match(inventory, /Claude Code install after stand-in: false, old copy there: false, token: false\nClaude Code in a new shell: \S+claude\.exe, 2\.1\.340/u);
   assert.deepEqual(JSON.parse(await readFile(join(receiptFolder, "machine-ready.json"), "utf8")), { ...machine, stage: "machine-ready", outcome: "passed" });
   assert.match(await readFile(join(directory, "cairn-evidence-staging-1-1", "defender.txt"), "utf8"), /1\.451\.2\.0/u);
   const wrongAttempt = run("uninstall", { GITHUB_RUN_ATTEMPT: "2", CAIRN_WINDOWS_INSTALL_ATTEMPT: "1" });
