@@ -258,15 +258,20 @@ export async function readGatewayWritesPaused(environment: ConfigEnvironment = p
   }
 }
 
+export const gatewaysRunOn = (machine: string) => `${machine} runs the gateways.`;
+
 /** Why a command that changes a gateway must not run here, in one line, or undefined. An unreadable record refuses too. */
-export async function readGatewayMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+export async function readGatewayMoveRefusal(environment: ConfigEnvironment = process.env, nodeId?: string): Promise<string | undefined> {
   try {
     const move = await readRunningMove(environment);
-    return move?.role === "gateways" ? `Gateways are moving to ${move.machine}. See: cairn role-move status` : undefined;
+    if (move?.role === "gateways") return `Gateways are moving to ${move.machine}. See: cairn role-move status`;
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return error.message;
   }
+  const standing = await readGatewayStanding(environment, nodeId);
+  if (standing.kind === "unreadable") return `Can't read ${standing.path}.`;
+  return standing.kind === "closed" ? gatewaysRunOn(standing.machine) : undefined;
 }
 
 /**

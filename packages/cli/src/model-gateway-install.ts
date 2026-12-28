@@ -8,6 +8,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline/promises";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS, TEAMCLAUDE_ACCOUNT_PREDICATES_SCRIPT, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
@@ -531,6 +532,8 @@ export async function addGeminiPage(inputs: Readonly<{ adapter: ModelGatewayDock
   name?: string | undefined; prove?: FilterProof | undefined }>): Promise<void> {
   const { adapter, record: { modelGateway }, progress, signal, name } = inputs;
   if (!modelGateway?.balancers?.includes("gemini") || openGatewayMove(modelGateway)) return;
+  // A machine that doesn't run the gateways keeps its containers as they are.
+  if (await readGatewayMoveRefusal(inputs.environment) !== undefined) return;
   try {
     const { relayFilterProof, turnOnGeminiPage } = await import("./cliproxy-page.ts");
     await installWait({ progress, ...(signal === undefined ? {} : { signal }) }, "checking the Gemini page", admissionClock,

@@ -14,7 +14,7 @@ import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SPAWN_ACTION_CAPABILITIES }
 import { deriveLaneStartKey, loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, resolveTaskLedgerPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { readHostStanding, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
+import { readHostStanding, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
@@ -513,6 +513,17 @@ void test("CAI-7190 a first install without --model-gateway-kinds takes all thre
   await installed({ ...fixture, context }, { ...unnamed, modelGatewayKinds: saved, overwrite: true });
   await installed({ ...fixture, context }, unnamed);
   assert.deepEqual(await kinds(), saved);
+}));
+
+void test("a host install naming a gateway machine the record doesn't name refuses before it writes", () => sandbox(async fixture => {
+  const { context, request: gatewayRequest } = await gatewayHost(fixture);
+  const move = { role: "gateways", number: 1, machine: "other-node", previousMachine: "gateway-node", by: "operator", how: "button" } as const;
+  await recordOpenMove(move, context.environment);
+  await recordMoveOutcome(move, "started", context.environment);
+  await recordMoveOutcome(move, "done", context.environment);
+  const outcome = await runInstall(gatewayRequest, context);
+  assert.equal(outcome.status === "refused" ? outcome.reason : outcome.status, "other-node runs the gateways. Nothing was written.");
+  await assert.rejects(readFile(fixture.paths.configPath), { code: "ENOENT" });
 }));
 
 async function installedGatewayHost(fixture: Fixture): Promise<InstallContext> {

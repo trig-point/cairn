@@ -25,6 +25,7 @@ import { judgeKeyDescriptor, readWindowsKeyDescriptor } from "./backup/key-acl.t
 import { INTERRUPTED_TAKE_OVER, captureMemberServiceTimeouts, checkMemberReadiness, externalMemberHerdrRunning, memberServiceTarget, planMemberServices, checkPreviousMemberServices, memberSnapshotServiceName, removePreviousMemberServices } from "./member-install-services.ts";
 import { reconcileYoAdapter, yoAdapterServiceName } from "./member-yo-adapter.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { addGeminiPage, installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
 import { addMemberCodexReader } from "./codex-usage-settings.ts";
 import { decideMemberGateway, decideRecordedGateway, fleetModeFor, staleGatewayProblem, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
@@ -255,6 +256,9 @@ async function applyFleetGateway(request: MemberInstallRequest, context: MemberI
   const decision = decideMemberGateway(admitted.modelGateway, request.modelGateway === true, nodeId);
   if (decision.kind === "refuse") return { status: "refused", reason: refusalWithRecord(decision.reason, admitted.modelGateway, recordPath) };
   const gateway = decision.kind === "keep" ? undefined : decision;
+  // The host's word can be older than this machine's record, and only one machine may start the gateways.
+  const elsewhere = gateway?.kind === "gateway-machine" ? await readGatewayMoveRefusal(context.environment, nodeId) : undefined;
+  if (elsewhere !== undefined) return { status: "refused", reason: elsewhere };
   // Refused here, before the pass below settles the fleet-mode record, so a wrong list leaves a working route alone.
   const kindsProblem = namedKindsProblem(request, gateway);
   if (kindsProblem !== undefined) return { status: "refused", reason: refusalWithRecord(kindsProblem, admitted.modelGateway, recordPath) };
