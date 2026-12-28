@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +41,8 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
   const writes: string[] = [];
   // Stands in for a full disk or a file another program holds.
   const broken = { write: false, remove: false };
+  // Holds writes back, and notes whether the file stood at each one that failed.
+  const held: { gate?: Promise<void>; entered: number; stood: boolean[] } = { entered: 0, stood: [] };
   const handles: SidecarHandle[] = [];
   const start = async (port = extra.port ?? 0) => {
     const handle = await startHandshakeTestSidecar({ ...sidecarConfig({ ...(extra.passphrase === false ? {} : { authToken: VALID_TOKEN }), ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port }, {
@@ -57,7 +59,12 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
         path, now: () => clock.now, onDiagnostic: message => diagnostics.push(message),
         ...(extra.storage === undefined ? {} : {
           write: async (target: string, text: string) => {
-            if (broken.write) throw new Error("disk full");
+            held.entered += 1;
+            await held.gate;
+            if (broken.write) {
+              held.stood.push(existsSync(target));
+              throw new Error("disk full");
+            }
             await writeFile(target, text, { mode: 0o600 });
             writes.push(text);
           },
@@ -102,7 +109,7 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
     clock.now += milliseconds;
     for (const entry of [...timers]) if (entry.at <= clock.now && timers.delete(entry)) entry.run();
   };
-  return { handle, start, path, local, call, mint, redeem, signIn, check, advance, connections, diagnostics, writes, clock, broken, change };
+  return { handle, start, path, local, call, mint, redeem, signIn, check, advance, connections, diagnostics, writes, clock, broken, held, change };
 }
 
 async function openPage(handle: SidecarHandle, token: string) {
@@ -414,4 +421,39 @@ void test("the profile's own pages refuse a local sign-in", async () => {
   const [refused, body] = await withTestDeadline(answered.promise, "the profile answers");
   assert.equal(refused, 403, body);
   assert.match(body, /Operator sign-in required/u);
+});
+
+void test("an idle expiry that cannot be saved costs none of the others", async context => {
+  const world = await host(context, { storage: true });
+  const [used, idle] = [await world.signIn(), await world.signIn()];
+  world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
+  const written = world.writes.length;
+  await world.change(used);
+  await waitForTestCondition(() => world.writes.length > written, "the use is written");
+  world.broken.write = true;
+  const reported = world.diagnostics.length;
+  world.advance(LOCAL_SIGN_IN_IDLE_MS - LOCAL_SIGN_IN_USE_SAVE_MS);
+  await waitForTestCondition(() => world.diagnostics.length > reported, "the write fails");
+  assert.equal((await world.check(idle)).status, 401);
+  assert.equal(await fileHolds(world.path), 2);
+});
+
+void test("an end that arrives while another write fails keeps the file until its own save has failed", async context => {
+  const world = await host(context, { storage: true });
+  const token = await world.signIn();
+  const page = await openPage(world.handle, token);
+  const code = (await world.mint()).body.code!;
+  const gate = Promise.withResolvers<void>();
+  const entered = world.held.entered;
+  world.held.gate = gate.promise;
+  world.broken.write = true;
+  const exchange = world.redeem(code);
+  await waitForTestCondition(() => world.held.entered > entered, "the exchange is being written");
+  const ended = world.check(token, "POST", LOCAL_SIGN_IN_END_PATH);
+  await withTestDeadline(page.closed, "the end arrived");
+  gate.resolve();
+  assert.equal((await exchange).status, 503);
+  assert.equal((await ended).status, 200);
+  assert.deepEqual(world.held.stood, [true, true], "the file was removed before the end was tried");
+  await assert.rejects(stat(world.path), { code: "ENOENT" });
 });

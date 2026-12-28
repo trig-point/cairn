@@ -3,6 +3,7 @@ import { readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
 import type { SecretValue } from "@cairn/contract/config";
+import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier, VerifiedOperatorAccess } from "./access/index.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import { writeOwnerOnlyFile } from "./credential-vault.ts";
@@ -98,10 +99,14 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     if (added !== undefined) records.push(added);
     try {
       await (options.write ?? writeOwnerOnlyFile)(options.path, `${JSON.stringify({ version: 1, signIns: records })}\n`);
+      // An end is answered as done only once a power cut cannot bring it back.
+      if (ends.length > 0) await confirmConfigFileSurvives(options.path);
     } catch (error: unknown) {
       // Without the file no ended sign-in comes back, and the retry writes the live ones again.
-      if (unsaved.size > 0) {
+      // Only for an end this write carried: a later one has its own save to try first.
+      if (ends.length > 0) {
         await (options.remove ?? (path => rm(path, { force: true })))(options.path);
+        await confirmConfigFileSurvives(options.path);
         unsaved.clear();
       }
       throw error;
@@ -134,7 +139,8 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     const arm = (): void => {
       const stop = timer(() => {
         if (now() < operatorAccess.expiresAt) arm();
-        else void drop(record.tokenHash).catch(reported);
+        // A closed host writes no more.
+        else if (!closed) expire(record.tokenHash);
       }, Math.min(Math.max(operatorAccess.expiresAt - now(), 0), 2 ** 31 - 1));
       ended.signal.addEventListener("abort", stop, { once: true });
     };
@@ -148,6 +154,14 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   }
   load(found);
   found = [];
+
+  // The stored time already ends an idle one, so it is no unsaved end: a failed write must not remove the file for it.
+  function expire(tokenHash: string): void {
+    const entry = live.get(tokenHash);
+    live.delete(tokenHash);
+    entry?.ended.abort();
+    void save().catch(reported);
+  }
 
   const drop = async (tokenHash: string): Promise<boolean> => {
     const entry = live.get(tokenHash);
@@ -164,7 +178,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     const entry = live.get(digest(token));
     if (entry === undefined) return undefined;
     if (now() < entry.signIn.operatorAccess.expiresAt) return entry.signIn;
-    void drop(entry.record.tokenHash).catch(reported);
+    expire(entry.record.tokenHash);
     return undefined;
   };
   const use = (token: string): void => {
