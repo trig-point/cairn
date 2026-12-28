@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { loginShellAgent } from "../../../test-support/agent-cli.mts";
 import type { OwnedCorpusDefinition } from "../src/corpus-launch.ts";
@@ -9,6 +9,7 @@ import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.
 import { fakeClaudeFixture, type FakeClaudeStep } from "./support/fake-claude-fixture.mts";
 
 import { claudeWriter } from "../src/mcp-registration.ts";
+import { createSetupCommandRunner } from "../src/setup-command-runner.ts";
 const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS, skip: process.platform === "win32" ? "The fake claude is a shebang script, which Windows cannot execute as an extensionless file" : false };
 const definition: OwnedCorpusDefinition = { version: 1, scope: "user", name: "cairn-corpus", namespace: "/fixture/namespace",
   namespaceId: "fixture", installIdentity: "fixture", environmentRevision: "fixture", launchDigest: "fixture", pinDigest: "fixture",
@@ -90,19 +91,32 @@ void test("old, empty, malformed and failed version probes refuse before any reg
   } finally { await sample.cleanup(); }
 });
 
-void test("the stand-in Claude writes nothing without a plan, and never a variable's value", options, async () => {
+void test("the stand-in Claude stops with one line and writes nothing without a plan, and never records a variable's value", options, async context => {
   const sample = await fixture();
+  const folder = process.cwd();
   try {
-    const home = join(sample.home, "empty-home");
-    await mkdir(home);
-    const start = () => assert.rejects(claudeWriter({ HOME: home }, sample.executable), /Claude Code unknown found/u);
-    await start();
+    const [home, elsewhere] = [join(sample.home, "own-home"), join(sample.home, "elsewhere")];
+    for (const path of [home, elsewhere]) await mkdir(path);
+    // A plan beside the caller must not count when the home folder is empty.
+    await writeFile(join(elsewhere, "fake-plan.json"), "[]");
+    process.chdir(elsewhere);
+    const start = (HOME: string) => createSetupCommandRunner({ platform: process.platform, architecture: process.arch, signal: context.signal,
+      environment: { HOME, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` } })(sample.executable, ["--version"]);
+    const refused = { exitCode: 96, stdout: "", stderr: "No plan: this program runs only inside its tests.\n" };
+    const answer = async (HOME: string) => { const { exitCode, stdout, stderr } = await start(HOME); return { exitCode, stdout, stderr }; };
+    assert.deepEqual(await answer(home), refused);
     assert.deepEqual(await readdir(home), []);
-    // The same start with a plan does write, so the empty folder above is not a program that never ran.
+    assert.deepEqual(await answer(""), refused);
+    assert.deepEqual(await readdir(elsewhere), ["fake-plan.json"]);
+    for (const text of ["", "{", "{}"]) {
+      await writeFile(join(home, "fake-plan.json"), text);
+      assert.deepEqual(await answer(home), refused);
+      assert.deepEqual(await readdir(home), ["fake-plan.json"]);
+    }
     await writeFile(join(home, "fake-plan.json"), "[]");
-    await start();
+    assert.equal((await start(home)).exitCode, 98);
     const recorded = await readFile(join(home, "fake-claude.jsonl"), "utf8");
     assert.match(recorded, /"HOME"/u);
     assert.ok(!recorded.includes(home));
-  } finally { await sample.cleanup(); }
+  } finally { process.chdir(folder); await sample.cleanup(); }
 });
