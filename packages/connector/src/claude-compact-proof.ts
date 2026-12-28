@@ -49,7 +49,7 @@ const isHookContinuation = (entry: Entry): boolean => entry.type === "attachment
 /** `newest` after one more record; unchanged for a record that is neither a reply nor something to answer. */
 function after(newest: Newest, entry: Entry): Newest {
   if (entry.type === "assistant") return withReply(newest, entry);
-  if (isHookContinuation(entry) || isShellLine(entry)) return { kind: "open" };
+  if (isHookContinuation(entry)) return { kind: "open" };
   if (blocksOf(entry).some((block) => block.type === "tool_result") || isPersonMessage(entry as Record<string, unknown>)) return { kind: "open" };
   // An interrupt ends the turn with no reply to confirm anything.
   if (entry.type === "user" && turnFromClaudeRecord(entry)) return cutOff();
@@ -103,7 +103,7 @@ class Follower {
     // Claude took a waiting message: it reached the agent, though its prompt record comes later. popAll gave it back.
     const taken = (entry.operation === "dequeue" || entry.operation === "remove") && this.#queue.snapshot().waiting.length < queued;
     const spoke = taken || isShellLine(entry) || isAnswer(entry) || isPersonMessage(entry as Record<string, unknown>);
-    this.#newest = taken ? { kind: "open" } : after(this.#newest, entry);
+    this.#newest = after(this.#newest, entry);
     this.#confirms = endsWithLine(this.#newest, this.#line);
     this.#spokenSince ||= spoke && this.#everConfirmed;
     this.#everConfirmed ||= this.#confirms;
