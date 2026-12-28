@@ -5,6 +5,7 @@ import { isCurrentLane } from "./operator-asks.ts";
 import { roleOf, type PullRequestAgents } from "./pull-request-agents.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
+import { newestConfirmed } from "./tracked-work-state.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { record } from "./tracked-work-github.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
@@ -76,16 +77,22 @@ export function createOpenPullRequestFind(options: LookUpOptions): FindOpenPullR
   };
 }
 
-/** Why a running lane of this repository may work on the pull request unseen; null when none can. */
-function unseenLane(store: TrackedWorkStore | undefined, fleet: FleetReading, repository: string, openedAt: string): string | null {
+type Tracked = Readonly<{ store(): TrackedWorkStore | undefined }> | undefined;
+
+/**
+ * Why a running lane of this repository may work on the pull request unseen; null when none can.
+ * A lane outside the board doesn't count: the host never reads its links, and branch, title and `gh` name it without them.
+ */
+function unseenLane(tracked: Tracked, fleet: FleetReading, repository: string, openedAt: string): string | null {
+  const store = tracked?.store();
   const names = storedRepositoryNames(store);
   const filed = (name: string) => names.first(normalizeRepositoryKey(name) ?? name).toLowerCase();
   const lanes = fleet.roster.filter((agent) => roleOf(agent) === "lane"
     && (agent.message.githubRepo === undefined || filed(agent.message.githubRepo) === filed(repository)));
   for (const { nodeId, message: { name, ticket } } of lanes) {
     if (!fleet.stamping.has(nodeId)) return `the ticket of lane ${name} was not read`;
-    // A lane without a ticket can only be named.
-    if (ticket?.status !== "known") continue;
+    // Without a ticket a lane can only be named, and without Linear there are no links to read.
+    if (ticket?.status !== "known" || tracked === undefined) continue;
     const unseen = store === undefined ? "tickets are not read on the host" : unreadLinks(store, ticket.key.toUpperCase(), Date.parse(openedAt));
     if (unseen !== null) return `${unseen} (lane ${name})`;
   }
@@ -94,22 +101,29 @@ function unseenLane(store: TrackedWorkStore | undefined, fleet: FleetReading, re
 
 function unreadLinks(store: TrackedWorkStore, key: string, since: number): string | null {
   return store.withObservationRows(() => {
+    let unlisted = false;
     for (const { projectRef } of store.listItems()) {
-      const members = confirmedMembers({ project: store.listObservations("project", projectRef), membership: store.listObservations("membership", projectRef) });
-      const issueRef = members?.find(({ identifier }) => identifier.toUpperCase() === key)?.issueRef;
-      if (issueRef === undefined) continue;
-      const row = store.readObservation(issueRef, { role: "open-links" });
+      const project = store.listObservations("project", projectRef);
+      const membership = store.listObservations("membership", projectRef);
+      const member = confirmedMembers({ project, membership })?.find(({ identifier }) => identifier.toUpperCase() === key);
+      if (member === undefined) {
+        unlisted ||= newestConfirmed(membership) === null && newestConfirmed(project)?.outcome !== "absent";
+        continue;
+      }
+      // Linear starts a ticket with its first pull request, and only started tickets get their links read again.
+      if (member.category !== "started") return null;
+      const row = store.readObservation(member.issueRef, { role: "open-links" });
       const read = "latest" in row && Date.parse(row.confirmed?.readAt ?? "") >= since;
       return read ? null : `the links of ${key} were not read since the pull request opened`;
     }
-    return `${key} is in no ticket list the host has read`;
+    return unlisted ? `${key} may be in a project whose tickets were never read` : null;
   });
 }
 
 type FindOptions = Readonly<{
   agents: Pick<PullRequestAgents, "dispatch">;
   find: FindOpenPullRequest;
-  tracked: () => TrackedWorkStore | undefined;
+  tracked: () => Tracked;
   fleet: () => FleetReading;
   onError: (error: unknown) => void;
 }>;

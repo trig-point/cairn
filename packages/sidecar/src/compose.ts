@@ -2074,7 +2074,7 @@ async function composeStartedSidecar(
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),
-        tracked: () => trackedWork.access?.store(), fleet: readLanes, onError: error => diagnostics(error) }),
+        tracked: () => trackedWork.access, fleet: readLanes, onError: error => diagnostics(error) }),
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       ...updates.dispositions,
