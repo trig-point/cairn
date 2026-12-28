@@ -25,6 +25,11 @@ type Agent = AttributedAgentStateMessage;
 type Roster = FleetReading["roster"];
 type Found = PullRequestAgentAnswer["agents"][number];
 type Pull = Readonly<{ repository: string; number: number }>;
+type Linked = Readonly<{
+  lanes: readonly Readonly<{ agent: Agent; ticket: string }>[];
+  tickets: ReadonlyMap<string, Readonly<{ issueRef: ExternalRef; key: string }>>;
+  shown: string | undefined; unread: boolean; issueOf: TicketIndex;
+}>;
 /** Who was named for a pull request. Node and name are kept so that a machine that is off still reads as somebody. */
 type Entry = Readonly<{ shown: string; keys: readonly string[]; node: string; name: string; since: string; saidBy: string }>;
 
@@ -35,7 +40,7 @@ export type PullRequestAgentsOptions = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "onRosterComplete">;
   identities: Pick<SenderIdentityStore, "resolvePaneIdentity" | "alternateRef">;
   fleet: () => FleetReading;
-  tracked: () => Readonly<{ store(): TrackedWorkStore; readyTickets?(): ReadonlySet<string> }> | undefined;
+  tracked: () => Readonly<{ store(): TrackedWorkStore | undefined; readyTickets?(): ReadonlySet<string> }> | undefined;
   sessions: Pick<SessionTicketStore, "sessionsOf">;
   lookUp: LookUpPullRequest;
   now?: () => number;
@@ -142,14 +147,14 @@ export class PullRequestAgents {
   }
 
   /** The running lanes whose ticket GitHub links with the pull request, and every started or ready ticket it links. */
-  #linked(pull: Pull, fleet: FleetReading) {
+  #linked(pull: Pull, fleet: FleetReading): Linked {
     const tracked = this.#options.tracked();
     const lanes: { agent: Agent; ticket: string }[] = [];
     const tickets = new Map<string, Readonly<{ issueRef: ExternalRef; key: string }>>();
     let shown: string | undefined;
     let unread = false;
-    if (tracked === undefined) return { lanes, tickets, shown, unread: true, issueOf: (() => undefined) as TicketIndex };
-    const store = tracked.store();
+    const store = tracked?.store();
+    if (tracked === undefined || store === undefined) return { lanes, tickets, shown, unread: true, issueOf: (() => undefined) as TicketIndex };
     const items = store.listItems().map((item) => ({ item, evidence: { project: store.listObservations("project", item.projectRef),
       membership: store.listObservations("membership", item.projectRef), keel: [], links: [], merges: [] } }));
     const issueOf = ticketIndex(items);
@@ -182,7 +187,7 @@ export class PullRequestAgents {
   }
 
   /** Why an empty answer can't be trusted as "nobody". */
-  #doubt(entry: Entry | undefined, linked: ReturnType<PullRequestAgents["#linked"]>, fleet: FleetReading): string | null {
+  #doubt(entry: Entry | undefined, linked: Linked, fleet: FleetReading): string | null {
     if (entry !== undefined && fleet.notReporting.has(entry.node)) {
       return `${entry.name}'s machine ${fleet.notReporting.get(entry.node)!.machine} is not connected`;
     }
@@ -207,13 +212,13 @@ export class PullRequestAgents {
       && this.#keysOf(agent).length > 0);
     // A pane that matches no agent is never taken for the operator.
     if (paneId !== undefined && caller === undefined) return refuse("refused", "Agent pane unavailable");
-    const asked = operation.action === "name" ? operation : {};
+    const asked = operation.action === "name" ? operation : undefined;
     let target = caller;
-    if (asked.agent !== undefined) {
-      const matches = roster.filter((agent) => nameOf(agent) === asked.agent && (asked.machine === undefined || agent.nodeId === asked.machine));
-      if (matches.length > 1) return refuse("invalid", `${asked.agent} is on several machines or ambiguous; add --machine`);
+    if (asked?.agent !== undefined) {
+      const matches = roster.filter((agent) => nameOf(agent) === asked?.agent && (asked?.machine === undefined || agent.nodeId === asked?.machine));
+      if (matches.length > 1) return refuse("invalid", `${asked?.agent} is on several machines or ambiguous; add --machine`);
       if (matches.length === 0) {
-        return refuse("invalid", fleet.notReporting.size === 0 ? `unknown agent ${asked.agent}` : `${asked.agent} is not listed, and not every machine reports`);
+        return refuse("invalid", fleet.notReporting.size === 0 ? `unknown agent ${asked?.agent}` : `${asked?.agent} is not listed, and not every machine reports`);
       }
       target = matches[0];
     }
