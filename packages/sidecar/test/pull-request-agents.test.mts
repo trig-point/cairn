@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import type { GitHubPullRequestResponse, PullRequestAgentRequestMessage } from "@cairn/contract";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
-import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
+import { REVIEWS_SUBJECT, type ExternalRef, type RefreshScope } from "@cairn/contract/tracked-work";
 import type { AttributedAgentStateMessage } from "../src/feed/index.ts";
 import { PullRequestAgents } from "../src/pull-request-agents.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
@@ -18,6 +18,8 @@ const HOUR = 3_600_000;
 const NODE = "m1";
 const REPOSITORY = "Trig-Point/Cairn";
 const PROJECT: ExternalRef = { connectionId: "linear", externalId: "board" };
+const OLD = "old-owner/engine";
+const NEW = "new-owner/engine";
 
 type Shape = Readonly<{ ticket?: string; role?: "orchestrator" | "lane"; node?: string; parent?: string }>;
 const agent = (name: string, { ticket, role = "lane", node = NODE, parent }: Shape = {}) => ({ nodeId: node, message: {
@@ -71,8 +73,8 @@ function host(context: TestContext) {
     return agents.dispatch({ type: "pull-request-agent.request", requestId: "r", repository, number, operation,
       ...caller === undefined ? {} : { paneId: `pane-${caller}` } }, found?.nodeId ?? NODE);
   };
-  const read = async (number: number) => {
-    const result = await ask(number, { action: "read" });
+  const read = async (number: number, repository = REPOSITORY) => {
+    const result = await ask(number, { action: "read" }, undefined, repository);
     assert.ok(result.kind === "answer");
     return [result.state, ...result.agents.map(({ name, ticket }) => `${name}:${ticket ?? "named"}`), ...result.reason === undefined ? [] : [result.reason]];
   };
@@ -93,7 +95,13 @@ function host(context: TestContext) {
   };
   const emptyProject = () => assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: "unread" }, words: "other", tier: "now",
     doneCheck: { kind: "merged-prs" } }).kind, "registered");
-  return { world, ask, read, name, restart, watch, emptyProject, stop, completed };
+  /** The review store's recorded renames: one after the rename, none after `forget`. */
+  const renamed = (recorded = true) => commit(REVIEWS_SUBJECT, { role: "reviews" }, { outcome: "read",
+    snapshot: { pullRequests: [], tickets: [], links: recorded ? [{ githubId: 7, present: NEW, first: OLD, names: [OLD, NEW] }] : [] } });
+  /** What the next read of CAI-1's links stores. */
+  const linked = (repository: string) => commit({ connectionId: "linear", externalId: "id-CAI-1" }, { role: "open-links" },
+    { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${repository}#1` } }] } });
+  return { world, ask, read, name, restart, watch, emptyProject, stop, completed, renamed, linked };
 }
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
@@ -343,4 +351,45 @@ void test("a read that outlasts the host does not open the file again", async (c
   const pending = read(70);
   stop();
   await assert.rejects(pending, /closed/u);
+});
+
+void test("a renamed repository's pull request finds its lane under either name", async (context) => {
+  const { world, ask, renamed, linked } = host(context);
+  linked(OLD);
+  renamed();
+  world.roster = [agent("builder", { ticket: "CAI-1" })];
+  for (const repository of [NEW, OLD]) {
+    assert.partialDeepStrictEqual(await ask(1, { action: "read" }, undefined, repository), { state: "worker", repository: NEW, agents: [{ name: "builder" }] });
+  }
+});
+
+void test("an agent named before a rename is still named after it, the later one if both names held one", async (context) => {
+  const { world, ask, read, renamed } = host(context);
+  world.roster = [agent("first"), agent("second")];
+  const nameUnder = async (number: number, repository: string, target: string) => {
+    world.now += 1;
+    assert.equal((await ask(number, { action: "name", agent: target }, undefined, repository)).kind, "named");
+  };
+  await nameUnder(40, OLD, "first");
+  await nameUnder(41, OLD, "first");
+  await nameUnder(41, NEW, "second");
+  await nameUnder(42, NEW, "first");
+  await nameUnder(42, OLD, "second");
+  renamed();
+  assert.deepEqual([await read(40, NEW), await read(41, OLD), await read(42, NEW)],
+    [["worker", "first:named"], ["worker", "second:named"], ["worker", "second:named"]]);
+});
+
+void test("after forget the lost name finds neither the lane nor the named agent", async (context) => {
+  const { world, read, ask, renamed, linked } = host(context);
+  linked(OLD);
+  world.roster = [agent("builder", { ticket: "CAI-1" }), agent("owner")];
+  assert.equal((await ask(40, { action: "name", agent: "owner" }, undefined, OLD)).kind, "named");
+  renamed();
+  // Nobody asks while the rename is recorded: the agent list alone has to move the entry.
+  world.listed(NODE);
+  renamed(false);
+  linked(NEW);
+  assert.deepEqual([await read(1, OLD), await read(40, OLD)], [["nobody"], ["nobody"]]);
+  assert.deepEqual([await read(1, NEW), await read(40, NEW)], [["worker", "builder:CAI-1"], ["worker", "owner:named"]]);
 });
