@@ -81,7 +81,7 @@ export const WEB_ADDRESS: TextRule = {
 };
 
 // The mark is node data, which neither Markdown nor HTML can write and the sanitizer copies.
-export const DEFINITION: TextRule = {
+export const DEFINITION = {
   kind: "span",
   wrap: (code, block) => {
     const text = textOf(code).trim();
@@ -93,7 +93,7 @@ export const DEFINITION: TextRule = {
     const context = around === "" || mentionsCairn(around) ? term : glossaryContext(around, term, textBefore(block!, code) ?? "");
     return { ...code, data: { ...code.data, glossary: { term, context } } };
   },
-};
+} satisfies TextRule;
 
 /** `run` split by the first rule that matches it, with later rules applied to what is left; null when none does. */
 function splitRun(run: string, inCode: boolean, rules: readonly TextRule[], around: Surroundings): TreeNode[] | null {
