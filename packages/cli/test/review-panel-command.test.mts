@@ -19,7 +19,7 @@ import { approachRequirements, approachVerdict, classifyCompletedReview, credent
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
@@ -481,7 +481,7 @@ void test("the default panel and a named include carry both Codex seats", () => 
     return options.seats.map(seat => [seat.id, seat.model, seat.pool, seat.metered]).filter(([id]) => String(id).startsWith("codex-"));
   };
   const both = [["codex-gpt-6.2-sol", "gpt-6.2-sol", "codex-cap", false], ["codex-gpt-6.1-terra", "gpt-6.1-terra", "codex-cap", false]];
-  assert.deepEqual(selected(), both);
+  assert.deepEqual(selected(), both.slice(0, 1));
   assert.deepEqual(selected("--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"), both);
 });
 
@@ -2706,7 +2706,7 @@ void test("a record failure through the seat gate keeps its words after the refu
 /** An empty home and the settings that point at it, so that nothing this machine has set up is seen. */
 function emptyMachine(context: TestContext, scratch: string) {
   const names = ["HOME", "CODEX_HOME", "XDG_DATA_HOME", "MUSE_AUTH_PATH", "CLAUDE_CONFIG_DIR", "YO_PROXY_URL", "YO_PROXY_SECRET",
-    "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE"];
+    "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE", "CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE"];
   const prior = names.map(name => [name, process.env[name]] as const);
   context.after(() => { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
   for (const name of names) delete process.env[name];
@@ -2722,7 +2722,8 @@ void test("a reviewer never set up here is named and raises no bar, and with non
   const bin = join(scratch, "bin");
   emptyCommitCheckout(repo);
   mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), poolClaude.replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
+  // The stand-in's Opus answers as an approach check does; here it reviews like the others.
+  writeFileSync(join(bin, "claude"), poolClaude.replace('model.includes("opus") ? "APPROVE" : ', "").replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
   mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
   process.env.PATH = [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
   const round = async (id: string, base = "fixture") => {
@@ -2736,8 +2737,13 @@ void test("a reviewer never set up here is named and raises no bar, and with non
       counted: envelope.seats.filter(seat => !seat.notSetUp).map(seat => seat.id), absent: absent.length, seats: envelope.seats.length };
   };
   const claude = await round("only-claude");
-  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 2, ["sonnet", "conventions"]]);
-  assert.equal(claude.absent, claude.seats - 2);
+  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 3, ["sonnet", "conventions", "opus"]]);
+  assert.equal(claude.absent, claude.seats - 3);
+  // Codex is set up between the two calls, so the second choice would leave Opus out.
+  mkdirSync(join(process.env.HOME!, ".codex"));
+  writeFileSync(join(process.env.HOME!, ".codex", "auth.json"), "{}");
+  assert.deepEqual(await round("only-claude"), claude);
+  rmSync(join(process.env.HOME!, ".codex"), { recursive: true });
   // A round that cannot verify its base still says why each of these seats was never asked.
   assert.equal((await round("missing-base", "missing")).absent, claude.absent);
   rmSync(join(bin, "claude"));
@@ -2745,6 +2751,57 @@ void test("a reviewer never set up here is named and raises no bar, and with non
   process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
   const none = await round("no-reviewer");
   assert.deepEqual([none.status, none.verdicts, none.counted], ["failed", 0, []]);
+});
+
+void test("a second model joins only where its company is the one set up", posix, context => {
+  const { scratch } = requestSandbox(context);
+  emptyMachine(context, scratch);
+  const home = process.env.HOME!;
+  const claude = { ".claude/projects/one": "" };
+  const codex = { ".codex/auth.json": "{}" };
+  const gemini = { connector: { modelGateway: { gemini: { port: 1 } } } as NonNullable<CairnConfig["connector"]> };
+  const namedCodex = ["--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"];
+  type Row = { name: string; files?: Record<string, string>; config?: Parameters<typeof joinAloneSeats>[1]; args?: string[]; joined: string[] };
+  const rows: Row[] = [
+    { name: "only Claude", files: claude, joined: ["opus:1"] },
+    { name: "only Claude, Opus excluded", files: claude, args: ["--exclude", "opus"], joined: [] },
+    { name: "Claude and Codex", files: { ...claude, ...codex }, joined: [] },
+    { name: "Claude and a Codex that cannot be judged", files: { ...claude, ".codex": "" }, joined: [] },
+    { name: "Claude, config unreadable", files: claude, config: { unreadable: "fixture" }, joined: [] },
+    { name: "Claude and Codex, Opus named", files: { ...claude, ...codex }, args: ["--include", "opus"], joined: ["opus:1"] },
+    { name: "only Codex", files: codex, joined: ["codex-gpt-6.1-terra:1"] },
+    { name: "only Codex, Terra named", files: codex, args: namedCodex, joined: ["codex-gpt-6.1-terra:1"] },
+    { name: "Claude and Codex, Terra named", files: { ...claude, ...codex }, args: namedCodex, joined: ["codex-gpt-6.1-terra:0"] },
+    { name: "only Gemini", config: gemini, joined: ["carbon-agy:1"] },
+    { name: "Gemini and Claude", files: claude, config: gemini, joined: [] },
+    { name: "Gemini and Codex", files: codex, config: gemini, joined: [] },
+  ];
+  for (const row of rows) {
+    rmSync(home, { recursive: true, force: true });
+    mkdirSync(home);
+    for (const [file, body] of Object.entries(row.files ?? {})) {
+      mkdirSync(dirname(join(home, file)), { recursive: true });
+      writeFileSync(join(home, file), body);
+    }
+    const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "alone-seats", ...row.args ?? []]);
+    assert.ok(options !== "help");
+    const joined = joinAloneSeats(options, row.config ?? {}).seats.filter(seat => seat.whenAlone);
+    assert.deepEqual(joined.map(seat => `${seat.id}:${seat.voteWeight ?? 1}`), row.joined, row.name);
+  }
+});
+
+void test("with another company set up the request and the profile are named as before", posix, context => {
+  const { scratch } = requestSandbox(context);
+  emptyMachine(context, scratch);
+  mkdirSync(join(process.env.HOME!, ".codex"), { recursive: true });
+  writeFileSync(join(process.env.HOME!, ".codex", "auth.json"), "{}");
+  mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
+  const options = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture"]);
+  assert.ok(options !== "help");
+  const round = joinAloneSeats(options, {});
+  assert.equal(requestFingerprint(round, "prompt", undefined, {}, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
+    "66f4d6b15a966e3f71752c9e8caf4ef46e1e5046d0c474cb594b1e5b4c306824");
+  assert.equal(reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" }).key, "review-panel-v1:578e4f51632a067aaef38bcd184ad43510abde35d9a483f5f809b320e59c1b63");
 });
 
 void test("only a reviewer that is plainly not set up is called so", posix, context => {
@@ -2783,7 +2840,7 @@ void test("only a reviewer that is plainly not set up is called so", posix, cont
     { name: "muse is not installed", kind: "muse", absent: true },
     { name: "muse is below its floor", kind: "muse", absent: false, programs: ["muse"],
       files: { "bin/.muse-version": "1.0.0\n", ".config/muse/settings.json": "{}" } },
-    { name: "the config has no Gemini gateway", kind: "neon", absent: true, programs: ["agy"] },
+    { name: "the config has no Gemini gateway", kind: "neon", absent: true, programs: ["agy"], says: /cairn setup --add-gateway/u },
     { name: "agy is not installed", kind: "neon", absent: false, login: gemini },
     { name: "the Gemini gateway and agy are there", kind: "neon", absent: false, programs: ["agy"], login: gemini },
     { name: "the config cannot be read", kind: "neon", absent: false, login: unreadable },

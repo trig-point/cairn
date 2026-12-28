@@ -12,8 +12,11 @@ import { DEFAULT_TIMEOUT_MS, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, type
 import { createReviewSnapshot, excludedNotice, omittedNotice, snapshotGitEnvironment } from "./seat-snapshot.ts";
 import { trustedSeatPath } from "./seat-tools.ts";
 
+const NEON_MODEL = "gemini-4-neon";
 // Medium, not higher: the account is a small plan.
-const NEON_AGY_MODEL = "gemini-4-neon-medium";
+const agyModel = (model: string) => `${model}-medium`;
+/** "Neon" or "Carbon", for the reasons a person reads. */
+const seatName = (model: string) => model.slice(model.lastIndexOf("-") + 1).replace(/^./u, first => first.toUpperCase());
 // agy's own timeout ends this much before the seat's limit, so that it can still report.
 const PRINT_MARGIN_MS = 10_000;
 const AGENT = "neon-seat";
@@ -21,7 +24,9 @@ const AGENT = "neon-seat";
 const PROMPT_ARGUMENT_LIMIT = 100 * 1024;
 
 export type NeonReviewSeatInput = Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "timeoutMs" | "signal"
-  | "processGate" | "preparationGate" | "drainClock" | "exclusion"> & { readonly geminiRoute?: GeminiGatewayRoute };
+  | "processGate" | "preparationGate" | "drainClock" | "exclusion"> & { readonly geminiRoute?: GeminiGatewayRoute;
+  /** The roster row's model; absent means Neon's. */
+  readonly model?: string };
 
 type Line = {
   readonly init?: { readonly model?: unknown };
@@ -45,17 +50,19 @@ function neonUsage(usage: Record<string, unknown> | undefined): SeatUsage {
 const LOGGED_STATUS = /^[IWE]\d{4} [\d:.]+ +\d+ (?:machine_generate|errorreport)\.go:\d+\] (?:Run: attempt \d+ failed \(|(?:agent executor error: )?generating and executing: )Error (\d{3}), Message:/gmu;
 
 /** agy retries a limit or an outage until it is stopped, so then only its log names the status. */
-function gatewayFailure(logPath: string | undefined, ownError: string, stillFailing: boolean): SeatOutcome | undefined {
+function gatewayFailure(name: string, logPath: string | undefined, ownError: string, stillFailing: boolean): SeatOutcome | undefined {
   let log = "";
   // Without a log the reason falls back to what agy reported.
   try { if (stillFailing && logPath !== undefined) log = readFileSync(logPath, "utf8"); } catch (error) { log = (error as Error).name; }
   const status = /(?:^|: )Error (\d{3}), Message:/u.exec(ownError)?.[1] ?? [...log.matchAll(LOGGED_STATUS)].at(-1)?.[1];
-  if (status === "429" || /quota|RESOURCE_EXHAUSTED/iu.test(ownError)) return unavailable("The Neon account is at its usage limit");
+  if (status === "429" || /quota|RESOURCE_EXHAUSTED/iu.test(ownError)) return unavailable(`The ${name} account is at its usage limit`);
   return status === undefined ? undefined : unavailable(`The Gemini gateway answered with status ${status}`);
 }
 
 /** Reads agy's stream-json answer. Reasons are fixed text: agy's own can carry a sign-in address. */
-export function captureNeonOutput(patchPath: string, logPath?: string): CliSeatCapture & { gateway(): SeatOutcome | undefined } {
+export function captureNeonOutput(patchPath: string, logPath?: string,
+  rowModel: string = NEON_MODEL): CliSeatCapture & { gateway(): SeatOutcome | undefined } {
+  const asked = agyModel(rowModel);
   let patchRead = false;
   // A later finished step means a retry got past the last failed request.
   let stillFailing = false;
@@ -63,7 +70,7 @@ export function captureNeonOutput(patchPath: string, logPath?: string): CliSeatC
   let result: Line["result"];
   const toolCalls = new Map<string, number>();
   const unreadable: unknown[] = [];
-  const gateway = () => gatewayFailure(logPath, typeof result?.error === "string" ? result.error : "", stillFailing);
+  const gateway = () => gatewayFailure(seatName(rowModel), logPath, typeof result?.error === "string" ? result.error : "", stillFailing);
   return {
     gateway,
     record(text) {
@@ -82,9 +89,9 @@ export function captureNeonOutput(patchPath: string, logPath?: string): CliSeatC
     finish({ code }) {
       const answer = typeof result?.response === "string" ? result.response.trim() : "";
       if (code === 0 && result?.status === "SUCCESS" && answer) {
-        if (model !== NEON_AGY_MODEL) return { status: "harness_error", reason: "agy did not report the requested model and effort" };
+        if (model !== asked) return { status: "harness_error", reason: "agy did not report the requested model and effort" };
         if (!patchRead) return empty("agy answered without reading the patch");
-        return { ...classifyCompletedReview(answer, neonUsage(result.usage), NEON_AGY_MODEL), toolCalls: Object.fromEntries(toolCalls) };
+        return { ...classifyCompletedReview(answer, neonUsage(result.usage), asked), toolCalls: Object.fromEntries(toolCalls) };
       }
       // A denied read ends a headless turn with a success status and no text. Both ends are named before any status.
       if (result?.denied_actions !== undefined && result.denied_actions !== null) return empty("agy answered nothing after a denied action");
@@ -128,20 +135,22 @@ function removeScratch(scratch: string): void {
 }
 
 /** Why this machine can never run the seat, asked before any listener opens. */
-export function neonHostRefusal(): string | undefined {
-  return process.platform === "win32" ? "The Neon seat is unavailable on Windows" : undefined;
+export function neonHostRefusal(model: string = NEON_MODEL): string | undefined {
+  return process.platform === "win32" ? `The ${seatName(model)} seat is unavailable on Windows` : undefined;
 }
 
 export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<SignedInReviewResult> {
   const done = (outcome: SeatOutcome, timedOut = false): SignedInReviewResult => ({ outcome, timedOut });
-  const cannotRun = neonHostRefusal();
+  const rowModel = input.model ?? NEON_MODEL;
+  const name = seatName(rowModel);
+  const cannotRun = neonHostRefusal(rowModel);
   if (cannotRun !== undefined) return done(unavailable(cannotRun));
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
   const ownLimit = () => timeout.aborted && !input.signal?.aborted
-    ? unavailable(`The Neon seat passed its time limit of ${Math.round(timeoutMs / 1000)} s`) : undefined;
+    ? unavailable(`The ${name} seat passed its time limit of ${Math.round(timeoutMs / 1000)} s`) : undefined;
   let scratch: string | undefined;
   let preserveScratch = false;
   const unverified = () => { preserveScratch = true; };
@@ -150,7 +159,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     const repo = realpathSync.native(input.repo);
     const paths = trustedSeatPath(repo, process.env.PATH);
     const git = resolveReviewExecutable(repo, paths, "git");
-    if (!git) return done(unavailable("Git is unavailable for the Neon seat"));
+    if (!git) return done(unavailable(`Git is unavailable for the ${name} seat`));
     const gitEnv = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
     const preparation = reviewPreparation(input.preparationGate, signal);
     const route = input.geminiRoute;
@@ -179,10 +188,10 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     const prompt = neonPrompt(input, view.root, snapshot.omitted, snapshot.excluded);
     if (Buffer.byteLength(prompt) > PROMPT_ARGUMENT_LIMIT) return done({ status: "truncated", reason: "The prompt exceeds the argument limit", usage: null });
     signal.throwIfAborted();
-    const capture = captureNeonOutput(join(view.root, NEON_PATCH_FILE), log);
+    const capture = captureNeonOutput(join(view.root, NEON_PATCH_FILE), log, rowModel);
     const launched = await runSeatCli({ command, cwd: view.root, env: neonEnvironment(home, route), drainClock: input.drainClock,
       // agy ends itself at the print timeout even if the kill is missed; --no-server leaves nothing running after it.
-      args: ["--settings", settings, "--no-server", "--agent", AGENT, "--disable-slash-commands", "--model", NEON_AGY_MODEL,
+      args: ["--settings", settings, "--no-server", "--agent", AGENT, "--disable-slash-commands", "--model", agyModel(rowModel),
         "--output-format", "stream-json", "--log-file", log,
         "--print-timeout", `${Math.max(1, Math.floor((deadline - PRINT_MARGIN_MS - Date.now()) / 1000))}s`, `--print=${prompt}`] },
     signal, capture, input.processGate);
@@ -195,7 +204,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
   } catch (error) {
     const timedOut = timeout.aborted || Date.now() >= deadline;
     const outcome = ownLimit() ?? (signal.aborted || timedOut ? empty("CLI seat stopped")
-      : { status: "config_error" as const, reason: `The Neon review folder could not be prepared (${(error as Error).name})`, usage: null });
+      : { status: "config_error" as const, reason: `The ${name} review folder could not be prepared (${(error as Error).name})`, usage: null });
     return { ...done(outcome, timedOut), ...(preserveScratch && { unverifiedDrain: true as const }) };
   } finally {
     if (scratch && !preserveScratch) removeScratch(scratch);

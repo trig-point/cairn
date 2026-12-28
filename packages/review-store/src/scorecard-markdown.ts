@@ -29,6 +29,8 @@ const panelSeatLabels = new Map([
   ["neon-agy", "Gemini 4 Neon (agy)"],
   ["glm-gw", "GLM-5.3 (gateway)"],
   ["sonnet", "Sonnet"],
+  ["opus", "Opus"],
+  ["carbon-agy", "Gemini 4 Carbon (agy)"],
   ["musewonder-1.0", "Muse Wonder 1.0"],
   ["kimik3-gw", "Kimi K3 (gateway)"],
   ["deepseek-v4.1-flash-1214-gw", "DeepSeek V4.1 Flash 1214 (gateway)"],

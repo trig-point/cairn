@@ -78,6 +78,7 @@ export const roundInput = z.strictObject({
     seatId: text, outcome, inspected: z.array(text),
     startedAt: dateTime.optional(), durationMs: count.optional(),
     durationSource: z.enum(["reported", "measured"]).optional(), timedOut: z.boolean().optional(),
+    voteWeight: z.union([z.literal(0), z.literal(1)]).optional(),
     costUsd: price.nullable().optional(),
   })).min(1),
   findings: z.array(z.strictObject({
