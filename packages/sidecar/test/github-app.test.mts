@@ -444,7 +444,8 @@ void test("one account holds both kinds, each in its own vault, and each kind on
   const before = github.calls.length;
   github.answers.installations = () => Response.json([]);
   assert.deepEqual((await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses!.map(row => row.status), ["not-installed", "unverified"]);
-  assert.equal(github.calls.length, before + 1);
+  // Both are the checks app's: the other app has no key to ask GitHub with.
+  assert.deepEqual(github.calls.slice(before).map(call => call.path).sort(), ["/app", "/app/installations"]);
 }));
 
 void test("a mark of one kind cannot finish the other", () => using({}, async ({ begin, finish, send, saved, workflow }) => {
