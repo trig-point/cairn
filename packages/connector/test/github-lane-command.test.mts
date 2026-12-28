@@ -294,7 +294,7 @@ void test("a lane's gh reports the pull request it created, and keeps its output
   await writeFile(join(root, "pr"), `console.log("${address}"); process.exitCode = Number(process.argv.includes("--fail"));\n`);
   const folder = process.cwd();
   process.chdir(root);
-  context.after(async () => { process.chdir(folder); relay.close(); await rm(root, { recursive: true, force: true }); });
+  context.after(async () => { process.chdir(folder); await relay.close(); await rm(root, { recursive: true, force: true }); });
   const reported: unknown[] = [];
   const run = async (args: string[]) => {
     let stdout = "";

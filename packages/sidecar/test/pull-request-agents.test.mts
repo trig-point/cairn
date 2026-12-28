@@ -49,15 +49,15 @@ function host(context: TestContext) {
     commit({ connectionId: "linear", externalId: `id-${key}` }, { role: "open-links" },
       { outcome: "read", snapshot: { links: numbers.map((number) => ({ prRef: { connectionId: "github", externalId: `${REPOSITORY}#${number}` } })) } });
   }
-  const world = { roster: [] as AttributedAgentStateMessage[], off: [] as string[], github: open() as GitHubPullRequestResponse, now: NOW + HOUR,
+  const world = { roster: [] as AttributedAgentStateMessage[], off: [] as string[], github: open(), now: NOW + HOUR,
     last: [] as { key: string; nodeId: string; sessionId: string | null; open: boolean; lastSeenMs: number }[],
-    listed: (_node: string) => {}, asked: [] as number[] };
+    listed: (() => {}) as (node: string) => void, asked: [] as number[] };
   const fleet = (): FleetReading => ({ roster: world.roster.filter(({ nodeId }) => !world.off.includes(nodeId)), stamping: new Set([NODE, "m5"].filter((node) => !world.off.includes(node))),
     notReporting: new Map(world.off.map((node) => [node, { machine: node, reason: "offline" as const }])) });
   const build = () => new PullRequestAgents({ path: join(directory, "named"), hosted: true, fleet,
     feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener; return () => undefined; } },
     tracked: () => ({ store: () => store }), sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
-    lookUp: async ({ number }) => { world.asked.push(number); return () => world.github; }, now: () => world.now, onError: assert.ifError });
+    lookUp: ({ number }) => { world.asked.push(number); return Promise.resolve(() => world.github); }, now: () => world.now, onError: assert.ifError });
   let agents = build();
   // The clock is past the start-up grace for every case but the one that restarts the host.
   world.now = NOW + HOUR;

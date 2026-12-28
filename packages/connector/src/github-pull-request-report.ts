@@ -27,7 +27,7 @@ export type ReportDependencies = Readonly<{ ask: typeof askPullRequestAgent; sig
 
 /** Tells the host who opened the pull request. It never throws: `gh` has done its work by now. */
 export async function reportOpenedPullRequest(opened: OpenedPullRequest, environment: NodeJS.ProcessEnv, stderr: Writable,
-  { ask, signal }: ReportDependencies = { ask: askPullRequestAgent, signal: AbortSignal.timeout }): Promise<void> {
+  { ask, signal }: ReportDependencies = { ask: askPullRequestAgent, signal: milliseconds => AbortSignal.timeout(milliseconds) }): Promise<void> {
   const caller = callerPane(environment);
   let problem: string | undefined;
   let retry = true;
