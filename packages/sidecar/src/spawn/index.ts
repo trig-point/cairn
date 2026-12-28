@@ -672,17 +672,17 @@ function routeFact(route: StartedAgent["route"]): Pick<StartedAgent, "route"> {
 }
 
 /** The kinds that run on the Gemini balancer, each with a gateway route of its own. */
-const GATEWAY_LABELS: Readonly<Record<string, string>> = { gemini: "Gemini gateway", muse: "Muse gateway" };
+const GATEWAY_LABELS: ReadonlyMap<string, string> = new Map([["gemini", "Gemini gateway"], ["muse", "Muse gateway"]]);
 
 /** A caller that names no route leaves a gateway machine to use its gateway itself. */
 function needsOwnGatewayKey(kind: string, route: LaunchRoute | undefined, expected: SpawnRequester["expectedRoute"]): boolean {
   if (route?.route !== "configured") return false;
-  if (expected === undefined) return route.label !== GATEWAY_LABELS[kind];
+  if (expected === undefined) return route.label !== GATEWAY_LABELS.get(kind);
   return !isKindGatewayRoute(kind, expected.route) || route.label !== expected.route.label;
 }
 
 function isKindGatewayRoute(kind: string, route: ManagedRoute | undefined): boolean {
-  return route !== undefined && route.label === GATEWAY_LABELS[kind] && route.native === undefined;
+  return route !== undefined && route.label === GATEWAY_LABELS.get(kind) && route.native === undefined;
 }
 
 /** The kinds that must use a route of their own. */

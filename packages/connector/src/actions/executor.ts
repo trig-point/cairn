@@ -6368,10 +6368,7 @@ export class ActionExecutor {
     trustSeeded: AgentStartActionResult["trustSeeded"], repo: string | undefined,
     route: Extract<LaunchRouteOutcome, { accepted: true }>, pinned?: CheckedCodexLaunch) {
     const { name, kind, paneId, attempt } = request.payload;
-    // A Muse start's settings reach it through the pane's shell, which only the lane setup can type.
-    if (route.muse !== undefined && this.githubLaneCommands === undefined) {
-      throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["pane-shell-unsupported"]);
-    }
+    this.requireMusePaneSetup(route);
     const startEnvironment = { ...this.startEnvironment(entry, request.payload), ...route.muse?.env };
     const announce = resumeSessionId === undefined;
     const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, repo);
@@ -6412,6 +6409,12 @@ export class ActionExecutor {
     const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
+  }
+
+  /** A Muse start's settings reach it through the pane's shell, which only the lane setup can type. */
+  private requireMusePaneSetup(route: Extract<LaunchRouteOutcome, { accepted: true }>): void {
+    if (route.muse === undefined || this.githubLaneCommands !== undefined) return;
+    throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["pane-shell-unsupported"]);
   }
 
   private async writeResolvedMarkedStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,

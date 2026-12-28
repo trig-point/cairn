@@ -407,10 +407,7 @@ export function launchArgsWith(
     if (!gateway?.route.covers(kind)) return geminiRefusal("route-missing");
     return geminiGatewayLaunchArgs(gateway, paneId, waitMs, workingDirectory, profileSettings, managed);
   }
-  if (kind === "muse") {
-    if (!gateway?.route.covers("gemini")) return geminiRefusal("route-missing", "muse");
-    return gatewayLaunchArgs(null, gateway, kind, paneId, waitMs);
-  }
+  if (kind === "muse") return museLaunchWith(gateway, paneId, waitMs);
   if (managed === true && (gateway === undefined || kind === "gemini")) {
     return launchManagedStatic(table, kind, paneId, settingsFiles, () =>
       launchArgsWith(account, table, gateway, kind, paneId, waitMs, settingsFiles, claudeHome, workingDirectory, readPaneDirectory, profileSettings));
@@ -430,6 +427,13 @@ export function launchArgsWith(
   }
   // A lane never inherits the user's fullscreen renderer, which leaves Herdr no scrollback (CAI-5695).
   return settingsFiles.launch(paneId, { ...profileSettings, tui: "default" }, profileSettings !== undefined);
+}
+
+/** Muse has one way in, this machine's Gemini port; without it the start is refused. */
+function museLaunchWith(gateway: (Pick<ModelGateway, "route" | "probe"> & GeminiPortWait) | undefined, paneId: string,
+  waitMs: number): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
+  if (!gateway?.route.covers("gemini")) return geminiRefusal("route-missing", "muse");
+  return gatewayLaunchArgs(null, gateway, "muse", paneId, waitMs);
 }
 
 async function launchManagedStatic(table: LaunchRouteTable, kind: string, paneId: string,
