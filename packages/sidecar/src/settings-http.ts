@@ -18,6 +18,16 @@ export async function verifySettingsOperator(
     : authorization === undefined && operatorAccess !== undefined && isLiveOperator({ operatorAccess });
 }
 
+/** Whether the page that sent this may save: one at a configured address, or this host's own page while its sign-in lives. */
+export async function savesFromPage(request: IncomingMessage, configured: readonly string[], verifier: AccessAssertionVerifier | undefined): Promise<boolean> {
+  const origin = request.headers.origin;
+  if (origin === undefined) return false;
+  if (configured.some(allowed => canonicalBrowserOrigin(allowed) === origin)) return true;
+  if (verifier === undefined || verifier.ownOrigin?.() !== origin) return false;
+  const identity = await verifier.verify(request.headers);
+  return identity.kind === "identity" && identity.operatorAccess !== undefined && isLiveOperator({ operatorAccess: identity.operatorAccess });
+}
+
 export function bearerMatches(header: string | undefined, token: string): boolean {
   if (header === undefined || token === "") return false;
   const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -71,8 +81,8 @@ export type SettingsRoute<Change> = Readonly<{
 }>;
 
 /**
- * Operator check, then GET lists; a POST must come from an allowed https origin, read a bounded JSON body and hold the
- * vault's write lock. Anything that throws becomes the route's fixed 503.
+ * Operator check, then GET lists; a POST must come from an allowed https page or the host's own, read a bounded JSON
+ * body and hold the vault's write lock. Anything that throws becomes the route's fixed 503.
  */
 export function serveSettingsRoute<Change>(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined, route: SettingsRoute<Change>): void {
   void runSettingsRoute(request, response, verifier, route).catch(() => {
@@ -87,10 +97,8 @@ async function runSettingsRoute<Change>(request: IncomingMessage, response: Serv
   const vault = route.vault;
   if (vault === undefined) return replySettings(response, 405, { error: `${route.label} settings are read-only on this host` });
 
-  const origin = request.headers.origin;
-  const sameOrigin = origin?.startsWith("https://") === true
-    && route.config.allowedOrigins.some(allowed => canonicalBrowserOrigin(allowed) === origin);
-  if (request.method !== "POST" || !sameOrigin) return replySettings(response, 403, { error: `${route.label} settings request refused` });
+  const configured = request.headers.origin?.startsWith("https://") === true ? route.config.allowedOrigins : [];
+  if (request.method !== "POST" || !await savesFromPage(request, configured, verifier)) return replySettings(response, 403, { error: `${route.label} settings request refused` });
   const busy = { error: `Another ${route.label} save is in progress` };
   if (route.state.saving) return replySettings(response, 409, busy);
   route.state.saving = true;

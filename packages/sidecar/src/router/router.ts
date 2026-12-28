@@ -245,7 +245,8 @@ export class MessageRouter {
     const trackedConnection = { running: 0, context };
     this.sockets.set(connection.socket, trackedConnection);
     // Queued frames are dropped with the dispatcher, so nothing a revoked lane sent still runs.
-    connection.revoked?.addEventListener("abort", () => dispatcher.close(), { once: true });
+    const stopDispatching = (): void => dispatcher.close();
+    connection.revoked?.addEventListener("abort", stopDispatching, { once: true });
     connection.socket.on("message", (data, isBinary, bufferedReceivedAt?: number) => {
       // A frame that crossed the 1012 close is dropped; its client reconnects to the next sidecar.
       if (connection.revoked?.aborted === true || this.draining) {
@@ -310,6 +311,7 @@ export class MessageRouter {
       this.joinSubscriptions.get(dispatcher)?.();
       this.joinSubscriptions.delete(dispatcher);
       dispatcher.close();
+      connection.revoked?.removeEventListener("abort", stopDispatching);
       this.dispatchers.delete(dispatcher);
       try {
         this.options.onConnectionClose?.(context);

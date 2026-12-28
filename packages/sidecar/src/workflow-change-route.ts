@@ -5,7 +5,7 @@ import {
   type WorkflowChangeList, type WorkflowChangePressResponse, type WorkflowChangeViewResponse,
 } from "@cairn/contract/workflow-change-view";
 import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
-import { readSettingsJson, replySettings } from "./settings-http.ts";
+import { readSettingsJson, replySettings, savesFromPage } from "./settings-http.ts";
 import type { LookUpWorkflowChange } from "./workflow-change-view.ts";
 import { GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, type StoredWorkflowChange } from "@cairn/contract";
 import type { WorkflowPresses } from "./workflow-press.ts";
@@ -125,7 +125,7 @@ export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, di
         ...(unproven === undefined ? {} : { unproven }),
       } satisfies WorkflowChangeList);
     }
-    if (!POSTS.has(path) || request.method !== "POST" || origin === undefined || request.headers.origin !== origin) {
+    if (!POSTS.has(path) || request.method !== "POST" || !await savesFromPage(request, origin === undefined ? [] : [origin], verifier)) {
       return replySettings(response, 403, { error: "Workflow change request refused" });
     }
     await post(path, request, response, operator);

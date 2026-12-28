@@ -59,7 +59,7 @@ import {
   type VerifiedOperatorAccess,
 } from "./access/index.ts";
 import { SESSION_COMMAND_CAPABILITY } from "@cairn/contract/fleet";
-import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_PATH, type SignInReading } from "@cairn/contract";
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
 import type { HostMoveRoute } from "./host-move.ts";
@@ -306,7 +306,7 @@ export async function startSidecar(
       ready: options.readReady ?? (() => true),
     });
   };
-  const serve = signInRoutesFirst(localSignIns, handleRequest);
+  const serve = signInRoutesFirst(localSignIns, cloudflareVerifier, handleRequest);
   let closing = false;
   const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
     void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, cloudflareVerifier, localSignIns, local.host?.origin(), options.authenticateSetupHost, () => closing);
@@ -497,15 +497,14 @@ function signedInSocket(webSocket: WebSocket, localSignIn: LocalSignIn | undefin
   return { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked };
 }
 
-/** Counts a change made under a sign-in as use of it, and answers the sign-in routes. */
-function answeredForLocalSignIn(localSignIns: LocalSignIns | undefined, request: IncomingMessage, response: ServerResponse): boolean {
-  if (localSignIns === undefined) return false;
-  const signIn = request.headers[LOCAL_SIGN_IN_HEADER];
-  // Reading is what a poll does, so only a change counts as use.
-  if (typeof signIn === "string" && request.method !== "GET" && request.method !== "HEAD") {
-    response.once("finish", () => { if (response.statusCode < 400) localSignIns.use(signIn); });
-  }
-  return localSignIns.handleHttp(request, response);
+/** Answers how a host without local sign-in signs people in, so the page asks every host the same question. */
+function answeredSignInReading(request: IncomingMessage, response: ServerResponse, cloudflareVerifier: AccessAssertionVerifier | undefined): boolean {
+  if (requestPath(request.url) !== LOCAL_SIGN_IN_PATH || request.method !== "GET") return false;
+  void Promise.resolve(cloudflareVerifier?.verify(request.headers)).then(identity => {
+    const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
+    sendJson(response, 200, { mode: cloudflareVerifier === undefined ? "passphrase" : "access", person: operatorAccess !== undefined && isLiveOperator({ operatorAccess }) } satisfies SignInReading);
+  }).catch(() => { if (!response.headersSent && !response.destroyed) sendJson(response, 503, { error: "Sign-in unavailable" }); });
+  return true;
 }
 
 /** Local sign-in exists only on a host that Cloudflare Access does not guard. */
@@ -525,10 +524,11 @@ function accessVerification(accessConfigured: boolean, localSignIns: LocalSignIn
 
 function signInRoutesFirst(
   localSignIns: LocalSignIns | undefined,
+  cloudflareVerifier: AccessAssertionVerifier | undefined,
   handleRequest: (request: IncomingMessage, response: ServerResponse) => void,
 ): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
-    if (!answeredForLocalSignIn(localSignIns, request, response)) handleRequest(request, response);
+    if (!(localSignIns?.handleHttp(request, response) ?? answeredSignInReading(request, response, cloudflareVerifier))) handleRequest(request, response);
   };
 }
 

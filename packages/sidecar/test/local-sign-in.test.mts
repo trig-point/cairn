@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { EventEmitter, getEventListeners } from "node:events";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,21 +9,29 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { WebSocket } from "ws";
 import {
-  LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX,
-  LINEAR_TEAM_KEYS_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
+  LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
+  LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
   PROVIDER_ACCOUNTS_PATH, LOCAL_SIGN_IN_CODE_MS,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
+import { WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
 import { AgentProfileRoutes } from "../src/agent-profile.ts";
 import { credentialSubprotocol } from "../src/auth.ts";
+import { FeedConsumer } from "../src/feed/index.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
+import { createHostMoveRoute } from "../src/host-move.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
 import { createOperatorList } from "../src/operator-list.ts";
 import { LOCAL_SIGN_IN_IDLE_MS, LOCAL_SIGN_IN_SAVE_RETRY_MS, LOCAL_SIGN_IN_USE_SAVE_MS } from "../src/local-sign-in.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
-import { closeWhenEnded, type SidecarConnection, type SidecarHandle } from "../src/sidecar.ts";
-import { ALLOWED_ORIGIN, closeTestSidecar, rawUpgrade, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
+import { FeedLeaseRouterController, MessageRouter } from "../src/router/index.ts";
+import { serveSettingsRoute } from "../src/settings-http.ts";
+import { closeWhenEnded, type SidecarConnection, type SidecarHandle, type StartSidecarOptions } from "../src/sidecar.ts";
+import { createWorkflowChangeRoute } from "../src/workflow-change-route.ts";
+import { ALLOWED_ORIGIN, closeTestSidecar, rawUpgrade, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, UNTRUSTED_ORIGIN, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 
-const CHANGE = "/test/change";
+const SETTINGS = "/test/settings";
 
 // These cases delete and overwrite files, so no folder here may be a real one, with a rule taken out too.
 const madeUpHome = mkdtempSync(join(tmpdir(), "cairn-sign-in-home-"));
@@ -45,16 +55,26 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
   const held: { gate?: Promise<void>; entered: number; stood: boolean[] } = { entered: 0, stood: [] };
   const handles: SidecarHandle[] = [];
   const start = async (port = extra.port ?? 0) => {
-    const handle = await startHandshakeTestSidecar({ ...sidecarConfig({ ...(extra.passphrase === false ? {} : { authToken: VALID_TOKEN }), ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port }, {
+    const config = { ...sidecarConfig({ ...(extra.passphrase === false ? {} : { authToken: VALID_TOKEN }), ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port };
+    const handle = await startHandshakeTestSidecar(config, {
       onConnection: connection => { connections.push(connection); },
       readTeamKeys: () => ({ teams: [], unread: false }),
       providerAccounts: { dispatch: () => Promise.resolve(undefined), onDiagnostic: () => undefined },
-      // A change a signed-in page makes; only an accepted one is use.
-      linearConnections: { handleHttp: (request: { url?: string }, response: { writeHead(code: number): { end(): void } }) => {
-        if (request.url !== CHANGE) return false;
-        response.writeHead(200).end();
+      laneTemplatesPath: join(directory, "lane-templates.json"),
+      saveRepositoryLayout: () => Promise.resolve("saved"),
+      linearTickets: {} as never,
+      hostMove: createHostMoveRoute({ origin: undefined, environment: { HOME: directory }, onDiagnostic: message => diagnostics.push(message) }),
+      workflowChanges: createWorkflowChangeRoute({ origin: undefined, changes: {} as never, lookUp: assert.fail, diagnostics: () => undefined }),
+      // Stands in for the three Settings routes, which all go through this one function.
+      linearConnections: { handleHttp: (request, response, verifier) => {
+        if (request.url !== SETTINGS) return false;
+        serveSettingsRoute(request, response, verifier, {
+          label: "Test", config, vault: { takeWriteLock: () => Promise.resolve({ release: () => undefined }) } as never, state: { saving: false },
+          invalidChange: "Invalid", parse: body => (body as { save?: true } | undefined)?.save, list: () => Promise.resolve(),
+          change: (_change, asked) => { asked.response.writeHead(200).end(); return Promise.resolve(); },
+        });
         return true;
-      } } as never,
+      } } as StartSidecarOptions["linearConnections"],
       localSignIns: {
         path, now: () => clock.now, onDiagnostic: message => diagnostics.push(message),
         ...(extra.storage === undefined ? {} : {
@@ -99,17 +119,17 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
     const response = await call(target, { method, headers: { [LOCAL_SIGN_IN_HEADER]: token } });
     return { status: response.status, body: await response.json() as { error?: string } };
   };
-  const change = async (token: string, path = CHANGE) => {
-    const answer = await call(path, { method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: token } });
+  const save = async (path: string, headers: Record<string, string>, body: object = {}) => {
+    const answer = await call(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
     await answer.arrayBuffer();
-    await new Promise(resolve => setImmediate(resolve));
     return answer.status;
   };
+  const use = (token: string, origin = local) => save(LOCAL_SIGN_IN_USE_PATH, { origin, [LOCAL_SIGN_IN_HEADER]: token });
   const advance = (milliseconds: number) => {
     clock.now += milliseconds;
     for (const entry of [...timers]) if (entry.at <= clock.now && timers.delete(entry)) entry.run();
   };
-  return { handle, start, path, local, call, mint, redeem, signIn, check, advance, connections, diagnostics, writes, clock, broken, held, change };
+  return { handle, start, path, local, call, mint, redeem, signIn, check, advance, connections, diagnostics, writes, clock, broken, held, save, use, directory };
 }
 
 async function openPage(handle: SidecarHandle, token: string) {
@@ -160,15 +180,18 @@ void test("ending a sign-in closes its open page at once and leaves the others",
   beside.socket.close();
 });
 
-void test("a sign-in ends after 30 days without use, and reading is not use", async context => {
+void test("a sign-in ends after 30 days without use, and only the page's report is use", async context => {
   const world = await host(context);
   const [used, idle] = [await world.signIn(), await world.signIn()];
-  const page = await openPage(world.handle, idle);
   world.advance(LOCAL_SIGN_IN_IDLE_MS - 1);
   assert.equal((await world.check(idle)).status, 200);
-  await world.change(used);
-  // Refused, so it is no use.
-  assert.equal(await world.change(idle, LOCAL_SIGN_IN_PATH), 403);
+  assert.equal(await world.use(used), 200);
+  // A reconnect, a save and a refused report leave the end where it is.
+  const page = await openPage(world.handle, idle);
+  assert.equal(await world.save(SETTINGS, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: idle }, { save: true }), 200);
+  assert.equal(await world.use(idle, UNTRUSTED_ORIGIN), 403);
+  assert.equal(await world.save(LOCAL_SIGN_IN_USE_PATH, { [LOCAL_SIGN_IN_HEADER]: idle }), 403);
+  assert.equal(await world.save(LOCAL_SIGN_IN_USE_PATH, { origin: world.local, authorization: `Bearer ${VALID_TOKEN}` }), 401);
   world.advance(1);
   assert.equal(await withTestDeadline(page.closed, "the idle page is closed"), 1008);
   assert.equal((await world.check(idle)).status, 401);
@@ -190,16 +213,23 @@ void test("sign-ins are kept owner-only across a restart, without the token, and
   await closeTestSidecar(restarted);
   await writeFile(world.path, "{");
   await world.start(port);
-  assert.deepEqual(await world.check(token), { status: 401, body: { error: "The sign-in file could not be read (not valid)" } });
+  assert.deepEqual(await world.check(token), { status: 503, body: { error: "The sign-in file could not be read (not valid)" } });
 });
 
 void test("no code is given while another program listens on [::1] at the port, and one is once it is gone", async context => {
-  const other = createServer();
-  await new Promise<void>(resolve => other.listen(0, "::1", resolve));
-  context.after(() => { other.close(); });
-  const address = other.address();
-  assert.ok(address !== null && typeof address !== "string");
-  const world = await host(context, { port: address.port });
+  const beside = async (tries = 5): Promise<{ other: Server; world: Awaited<ReturnType<typeof host>> }> => {
+    const other = createServer();
+    await new Promise<void>(resolve => other.listen(0, "::1", resolve));
+    context.after(() => { other.close(); });
+    try {
+      return { other, world: await host(context, { port: (other.address() as AddressInfo).port }) };
+    } catch (error) {
+      // A port that is free on [::1] may be taken on 127.0.0.1.
+      if (tries <= 1 || (error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+      return beside(tries - 1);
+    }
+  };
+  const { other, world } = await beside();
   assert.equal((await world.mint()).status, 409);
   assert.equal((await world.mint()).status, 409);
   const localhost = `Origin: http://localhost:${String(world.handle.address.port)}`;
@@ -223,19 +253,21 @@ void test("uses inside an hour write nothing, a later one writes once, and a res
   const world = await host(context, { storage: true });
   const token = await world.signIn();
   const written = world.writes.length;
+  const began = world.clock.now;
   for (let index = 0; index < 5; index += 1) {
     world.advance(1_000);
-    await world.change(token);
+    await world.use(token);
   }
   assert.equal(world.writes.length, written);
   world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
-  await world.change(token);
+  await world.use(token);
   const used = world.clock.now;
-  await world.change(token);
+  await world.use(token);
   await waitForTestCondition(() => world.writes.length > written, "the use is written");
   await closeTestSidecar(world.handle);
   assert.equal(world.writes.length, written + 1);
-  assert.equal((JSON.parse(await readFile(world.path, "utf8")) as { signIns: Array<{ usedAt: number }> }).signIns[0]!.usedAt, used);
+  const [stored] = (JSON.parse(await readFile(world.path, "utf8")) as { signIns: Array<{ createdAt: number; usedAt: number }> }).signIns;
+  assert.deepEqual([stored!.createdAt, stored!.usedAt], [began, used]);
 });
 
 void test("a sign-in that already ended closes the socket that still arrives", () => {
@@ -363,6 +395,65 @@ void test("a stored time in the future counts as now", async context => {
   assert.equal((await world.check(token)).status, 401);
 });
 
+void test("the host's own page saves with a live sign-in, and only from its exact address", async context => {
+  const world = await host(context);
+  const token = await world.signIn();
+  const port = String(world.handle.address.port);
+  const routes = [SETTINGS, LANE_TEMPLATES_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, LINEAR_TICKET_PATH, MOVE_YES_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH];
+  const elsewhere = [UNTRUSTED_ORIGIN, `https://localhost:${port}`, `http://127.0.0.1:${port}`, `http://localhost:${String(world.handle.address.port + 1)}`, "http://localhost", "null"];
+  const passphrase = { authorization: `Bearer ${VALID_TOKEN}` };
+  for (const path of routes) {
+    // The empty body is refused only after the page was accepted.
+    assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }), 400, path);
+    for (const origin of elsewhere) assert.equal(await world.save(path, { origin, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} from ${origin}`);
+    assert.equal(await world.save(path, { [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} without an address`);
+    assert.equal(await world.save(path, { origin: world.local, ...passphrase }), 403, `${path} with the passphrase`);
+    assert.equal(await world.save(path, { origin: world.local, ...passphrase, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} with both`);
+  }
+  assert.equal(await world.save(LANE_TEMPLATES_PATH, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }, { id: "mine", kind: "claude", folder: "/work" }), 200);
+  assert.deepEqual(JSON.parse(await readFile(join(world.directory, "lane-templates.json"), "utf8")), { mine: { kind: "claude", folder: "/work" } });
+  assert.equal((await world.check(token, "POST", LOCAL_SIGN_IN_END_PATH)).status, 200);
+  for (const path of routes) assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} after the end`);
+});
+
+void test("the host says how it signs people in and whether the request is the person's, and nothing else", async context => {
+  const world = await host(context);
+  const token = await world.signIn();
+  const ask = async (headers: Record<string, string> = {}) => {
+    const answer = await world.call(LOCAL_SIGN_IN_PATH, { headers });
+    return [answer.status, await answer.json() as unknown];
+  };
+  assert.deepEqual(await ask(), [200, { mode: "local", person: false }]);
+  assert.deepEqual(await ask({ authorization: `Bearer ${VALID_TOKEN}` }), [200, { mode: "local", person: false }]);
+  assert.deepEqual(await ask({ [LOCAL_SIGN_IN_HEADER]: token }), [200, { mode: "local", person: true }]);
+  await world.check(token, "POST", LOCAL_SIGN_IN_END_PATH);
+  assert.deepEqual(await ask({ [LOCAL_SIGN_IN_HEADER]: token }), [401, { error: "Signed out" }]);
+});
+
+void test("a closed page stops listening for the end of its sign-in", context => {
+  const signIn = new AbortController();
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const leases = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError);
+  context.after(() => { leases.close(); consumer.close(); });
+  const router = new MessageRouter({
+    dispositions: {} as never, nodeIdDefault: "node", diagnostics: assert.ifError,
+    onConnectionOpen: page => leases.openConnection(page), onConnectionClose: page => leases.closeConnection(page),
+  });
+  const open = () => {
+    const socket = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN, send: () => undefined });
+    router.onConnection({ socket: socket as never, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "local-one", inputOrigin: "operator", operatorAuthenticated: true, revoked: signIn.signal });
+    return socket;
+  };
+  const listening = () => getEventListeners(signIn.signal, "abort").length;
+  const page = open();
+  const whileOpen = listening();
+  assert.ok(whileOpen > 0, "an open page does not hear the end");
+  page.emit("close");
+  assert.equal(listening(), 0);
+  open();
+  assert.equal(listening(), whileOpen);
+});
+
 void test("provider accounts stay refused to a local sign-in", async context => {
   const world = await host(context);
   const response = await world.call(PROVIDER_ACCOUNTS_PATH, { method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: await world.signIn() } });
@@ -428,7 +519,7 @@ void test("an idle expiry that cannot be saved costs none of the others", async 
   const [used, idle] = [await world.signIn(), await world.signIn()];
   world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
   const written = world.writes.length;
-  await world.change(used);
+  await world.use(used);
   await waitForTestCondition(() => world.writes.length > written, "the use is written");
   world.broken.write = true;
   const reported = world.diagnostics.length;
