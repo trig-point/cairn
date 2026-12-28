@@ -134,7 +134,9 @@ const replySchema = schema.union([
   }).refine(result => result.ok
     ? result.closed && result.paneId !== undefined && result.occurrenceId !== undefined && result.code === undefined
     : result.code !== undefined),
-  agentSpawnPlacementSchema.omit({ type: true, requestId: true }).extend({
+  // Only the page's start sets this field; the relay reports a director's orchestrator in its own reply.
+  // Keeping it here would also break how TypeScript tells this union apart.
+  agentSpawnPlacementSchema.omit({ type: true, requestId: true, orchestratorRole: true }).extend({
     relay: schema.literal(1), outcome: schema.literal("placement"),
     resumeOfferProof: resumeOfferProof.optional(),
   }).strict().refine(reply => (reply.offer === undefined || matchesRoute(reply.offer.kind, reply.offer))

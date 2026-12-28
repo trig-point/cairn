@@ -312,3 +312,128 @@ for (const [name, view, expected] of [
     else assert.equal(releasePagesOutcome("7", view), expected);
   });
 }
+
+type Pull = { number: number; title: string; body: string; files: string[]; changedFiles?: number };
+
+/** Publishes one release over v0.24.0 whose comparison holds the given pull requests. */
+function releaseNotes(pulls: Pull[], graphql?: (request: number) => string | undefined) {
+  const releases = [{ tag_name: "v0.24.0", target_commitish: previous, draft: false, prerelease: false }];
+  const reported: string[] = [];
+  let body = "";
+  let requests = 0;
+  const { command } = withReleaseFiles((args, input) => {
+    const endpoint = args.at(-1)!;
+    if (args[1] === "graphql") {
+      requests += 1;
+      const asked = pulls.filter(pull => endpoint.includes(`p${pull.number}: pullRequest`));
+      return graphql?.(requests) ?? JSON.stringify({ data: { repository: Object.fromEntries(asked.map(pull => ["p" + pull.number,
+        { body: pull.body, changedFiles: pull.changedFiles ?? pull.files.length, files: { nodes: pull.files.map(path => ({ path })) } }])) } });
+    }
+    if (endpoint.endsWith("releases?per_page=100")) return JSON.stringify([releases]);
+    if (endpoint.endsWith("/commits/v0.24.0")) return previous;
+    if (endpoint.endsWith("/commits/v0.24.1")) return target;
+    if (endpoint.includes("/git/matching-refs/tags/")) return "[[]]";
+    if (endpoint.includes("/compare/")) return "ahead";
+    if (endpoint.endsWith("/releases/generate-notes")) return pulls.map(pull =>
+      `* ${pull.title} by @someone in https://${GITHUB_HOST}/trig-point/cairn/pull/${pull.number}`).join("\n");
+    if (endpoint.endsWith("/git/refs")) return "";
+    if (args[0] === "release" && args[1] === "create") { body = input!; return ""; }
+    if (endpoint.endsWith("/releases/latest")) return "v0.24.1";
+    assert.fail(JSON.stringify(args));
+  });
+  assert.equal(publishDeployRelease(target, rollback, command, "0.24.0", line => reported.push(line)), "v0.24.1");
+  const [forUsers = "", folded = ""] = body.split("<details>");
+  return { body, forUsers, folded, reported, requests };
+}
+
+const internalPull = { number: 1, title: "CAI-10: the install watcher uses its own token", body: "Release note: <kind>: <text>", files: ["ci/watch.mts", "docs/TESTING.md", "packages/web/test/a.mts", "apps/web/AGENTS.md"] };
+
+void test("a release with only internal changes says there are none for users and folds them", () => {
+  const { forUsers, folded, reported } = releaseNotes([internalPull]);
+  assert.equal(forUsers.trim(), "No changes for users.");
+  assert.match(folded, new RegExp(`- the install watcher uses its own token \\(\\[#1\\]\\(https://${GITHUB_HOST}/trig-point/cairn/pull/1\\)\\)`, "u"));
+  assert.match(folded, /compare\/v0\.24\.0\.\.\.v0\.24\.1\)[\s\S]*<\/details>[\s\S]*Live commit/u);
+  assert.deepEqual(reported, []);
+});
+
+void test("a release with both kinds lists what a user notices as plain text above the internal changes", () => {
+  const { forUsers, folded, reported, requests } = releaseNotes([
+    internalPull,
+    { number: 2, title: "CAI-11: chat wait", body: "Why.\r\n<!--\nRelease note: new: example\n-->\r\nRelease note: new: CAI-11: @someone <b>Cancel</b> in `cairn chat` [here](https://localhost)", files: ["apps/web/src/chat.ts"] },
+    { number: 3, title: "CAI-12 Unlabelled change", body: "Text", files: ["scripts/a.mts", "packages/cli/src/a.ts"] },
+    { number: 4, title: "Quiet change", body: "Release note: none", files: ["packages/cli/src/b.ts"] },
+    { number: 5, title: "Wrong form", body: "Release note: feature: x", files: ["scripts/a.mts"] },
+    { number: 6, title: "Too many files", body: "", files: ["scripts/a.mts"], changedFiles: 101 },
+  ]);
+  assert.match(forUsers, /^### New\n\n- @\u2060someone &lt;b&gt;Cancel&lt;\/b&gt; in `cairn chat` \\\[here\\\]\(https:\u2060\/\/localhost\) \(\[#2\]/u);
+  assert.match(forUsers, /### Other changes in the product\n\n- Unlabelled change \(\[#3\].*\n- Wrong form \(\[#5\].*\n- Too many files \(\[#6\]/u);
+  assert.doesNotMatch(forUsers, /example|Quiet|watcher|CAI-|chat wait|No changes/u);
+  assert.match(folded, /watcher[\s\S]*Quiet change/u);
+  assert.equal(requests, 1);
+  assert.deepEqual(reported, ["Release notes: listed under Other changes in the product: #5 (wrong Release note line), #6 (more than 1 files)."]);
+});
+
+void test("a step for the user stands first, even from an internal pull request", () => {
+  const { body, folded } = releaseNotes([
+    { number: 2, title: "Chat wait", body: "Release note: fixed: The chat no longer hangs.", files: ["apps/web/src/chat.ts"] },
+    { ...internalPull, body: "**Release note:** action: Run `cairn update` once." },
+  ]);
+  assert.match(body, /^### What you have to do\n\n- Run `cairn update` once\. \(\[#1\][^\n]*\n\n### Fixed\n\n- The chat no longer hangs\./u);
+  assert.doesNotMatch(folded, /#1\b/u);
+});
+
+void test("a failed read of the pull requests still publishes today's notes and says so", () => {
+  for (const answer of [() => { throw new Error("HTTP 502"); }, () => "{\"data\":", () => "{}"]) {
+    const { body, reported } = releaseNotes([internalPull], answer);
+    assert.match(body, /^- Live commit: a+\n[\s\S]*## Changes\n\n### Install and deploy\n\* CAI-10: /u);
+    assert.equal(reported.length, 1);
+    assert.match(reported[0]!, /no pull request could be read/u);
+  }
+});
+
+void test("a line for users counts on a pull request that changes only internal paths", () => {
+  const { forUsers, folded } = releaseNotes([{ number: 7, title: "Bootstrap", body: "Release note: fixed: The installer finds Node.", files: ["scripts/bootstrap-tools.mts"] }]);
+  assert.match(forUsers, /^### Fixed\n\n- The installer finds Node\. \(\[#7\]/u);
+  assert.doesNotMatch(folded, /#7\b/u);
+});
+
+void test("an indented end of a code block does not hide a step for the user", () => {
+  const body = "```\nfirst\n  ```\nRelease note: action: Restart the host.\n```\nsecond\n```";
+  assert.match(releaseNotes([{ number: 8, title: "Restart", body, files: ["packages/cli/src/a.ts"] }]).forUsers, /^### What you have to do\n\n- Restart the host\./u);
+});
+
+void test("a pull request that GitHub lists twice stands once under its first title", () => {
+  const pull = { number: 9, title: "Real title", body: "", files: ["packages/cli/src/a.ts"] };
+  const { body } = releaseNotes([pull, { ...pull, title: "@someone made their first contribution" }]);
+  assert.equal(body.match(/\[#9\]/gu)?.length, 1);
+  assert.match(body, /- Real title \(\[#9\]/u);
+});
+
+const manyPulls = Array.from({ length: 41 }, (_, index) => ({ number: index + 100, title: "Change " + (index + 100),
+  body: "Release note: new: Line " + (index + 100), files: ["packages/cli/src/a.ts"] }));
+
+void test("a failed request is tried once more before its pull requests lose their lines", () => {
+  const failing = (...failed: number[]) => (request: number) => {
+    if (failed.includes(request)) throw new Error("HTTP 502");
+    return undefined;
+  };
+  const once = releaseNotes(manyPulls, failing(2));
+  assert.match(once.forUsers, /- Line 140 \(\[#140\]/u);
+  assert.deepEqual([once.requests, once.reported], [3, []]);
+  const twice = releaseNotes(manyPulls, failing(2, 3));
+  assert.match(twice.forUsers, /### Other changes in the product\n\n- Change 140 \(\[#140\]/u);
+  assert.equal(twice.requests, 3);
+  assert.match(twice.reported.join(), /#140 \(no answer\)\..*HTTP 502/u);
+});
+
+void test("the installer's script without a line stands under Other changes", () => {
+  const { forUsers } = releaseNotes([{ number: 11, title: "Installer", body: "", files: ["scripts/bootstrap-tools.mts"] }]);
+  assert.match(forUsers, /### Other changes in the product\n\n- Installer \(\[#11\]/u);
+});
+
+void test("a comment opener named inside a sentence does not hide a step for the user", () => {
+  const body = "We strip `<!--` now.\nRelease note: action: Restart the host.\n<!--\nRelease note: new: example\n-->";
+  const { forUsers } = releaseNotes([{ number: 12, title: "Comments", body, files: ["packages/cli/src/a.ts"] }]);
+  assert.match(forUsers, /^### What you have to do\n\n- Restart the host\./u);
+  assert.doesNotMatch(forUsers, /example/u);
+});

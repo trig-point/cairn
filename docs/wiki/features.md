@@ -221,8 +221,12 @@ When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses t
 reply target if Herdr confirms that the command runs in it. The command says whether the answer
 will be typed in.
 
-At the start of a session, Cairn's MCP server tells an agent when to ask you something.
-`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
+At the start of a session, Cairn's MCP server tells an agent when to ask you something, and to read
+the plan guide when you want something new built. `cairn guide` lists the guides for agents, and
+`cairn guide ask` prints the one about asking. `cairn guide plan` prints the one that takes an agent
+from something you want built to a plan and tickets in your Linear; a Gemini agent reads it with
+this command, because Gemini does not have Cairn's tools yet. The guide files tickets without a
+priority. Once Cairn has read them, its notice about ready tickets doesn't name them.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
@@ -518,6 +522,10 @@ why. A failed start removes its copy only while the copy holds no work.
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
 shows the model and effort Muse itself recorded.
 
+**role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
+and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
+template keeps it. An agent whose name ends in `-orch` starts as an orchestrator even while the form shows Lane.
+
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
   open one. With nothing highlighted, Enter opens the folder with exactly the typed name, or the only
@@ -539,8 +547,8 @@ shows the model and effort Muse itself recorded.
   of your own before you resume a conversation of that folder.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
-The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
-reloads every 30 seconds and opens when a start needs attention. Each row shows the reason when one
+**Settings** has a **Stuck starts** section, at `/settings#stuck-starts`, for starts that never
+finished. It loads by itself and reloads every 30 seconds. Each row shows the reason when one
 is known, such as `Start unconfirmed after 3 minutes`, with **Check pane**, **Release** and
 **Cancel**. A row without buttons either reads `Launch slot is still held`, until the slot can be
 freed, or is a start that has ended because its terminal closed. An ended start stays listed for a
@@ -584,6 +592,9 @@ copy shows its folder, agent, ticket, branch and why it is still there:
 - `Its agent runs.`
 - `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
 - `Half made: its start did not finish making it.`
+- `The copy is gone; its empty folder is left:`, then the folder. Do not start an agent there. When a
+  removal was just refused, the line reads `its empty folder is still open in a program:`: close that
+  program, and the folder can be deleted.
 - `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
 
 An agent that left while its terminal's shell stays open can still read as running.
@@ -626,12 +637,15 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.
 - **Text size**: **Chat text size** and **Terminal text size**, 11 to 20.
 - **Providers**: whether each provider runs through its CLI or an API. The Claude and Codex rows also
-  list the gateway's accounts and their use, as on the Usage page.
+  list the gateway's accounts and their sign-in state, and link to the balancer's own page, as the
+  Usage page does.
 - **GitHub access**: **Add organization** to connect a GitHub organization.
 - **Linear access**: **Add workspace** to connect a Linear workspace. On a host with a webhook hostname,
   **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are
   on. **Set up** needs a Linear admin's key. Removing a workspace deletes its webhook in Linear.
 - **Fleet settings**: model defaults for the fleet, or for one machine under **Scope**.
+- **Stuck starts**: [starts that never finished](#spawning-and-reopening-lanes), on each machine, at
+  `/settings#stuck-starts`.
 
 The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commit.
 
@@ -652,12 +666,21 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
 
 ## Usage and Fleet Health
 
-- **Usage** (`/usage`) shows each Claude and Codex account with its 5-hour and weekly meters, how
-  much is used, and when each resets. With no shared account set up, the page reads
-  **No shared accounts in use**. Under an account's name it says **Needs sign-in**, **Access
-  refused**, **Turned off** or **State unknown**; an account that is working has no such line. After
-  the gateway's account manager restarts, gets new tokens or ends a hold, an account can look like it
-  is working until its next refused request.
+- **Usage** (`/usage`) links to the own page of each balancer you installed: TeamClaude for Claude,
+  codex-lb for Codex and CLIProxyAPI for Gemini and Muse. See accounts and their use there. Each link
+  says which machine it opens on: it works only in a browser on that machine. For CLIProxyAPI's key,
+  first run `cairn model-gateway open gemini` there. With no shared account set up, the page reads
+  **No shared accounts in use**.
+- `cairn usage` prints one line for each provider and one line for each account. The provider's line
+  says how many accounts can take requests out of those that share the work, the lowest and highest
+  week used, and either when the first full account has room again or, with none full, when the
+  first week resets. While any account is not known, it gives no time for a full one. An account
+  **can take requests** when it is working and both its week and its 5 hours are under 100%; one
+  with no 5-hour figure is judged by its week. A missing or old reading counts as not known, except
+  that a current week at 100% is full. An account that is turned off, refused or needs a sign-in
+  does not share the work. A Gemini account or key whose state is not known is counted as such, and
+  an old reading says so. The last line names the time zone. `cairn usage --json` prints every
+  reading as JSON. A director or an orchestrator gets both through the `account_usage_read` tool.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**, or
@@ -674,3 +697,14 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for
   review runs, with a **Sign in yourself** section that gives the login steps. Old readings carry a
   `Stale` tag.
+- Each machine also shows the free space of the disk that holds Cairn's data. **Lanes disk** is a
+  second line, shown when lanes work on another disk. **Low** means less than 20 GB or 5 percent
+  of the disk is free, whichever is larger. To change this limit, set `freeGigabytes` and `freePercent` under
+  `sidecar.lowDisk` in the host's config and restart the host. **Not read** means that the machine is
+  offline, sends no reading, or could not read the disk. It never counts as enough space. A virtual
+  machine shows its own disk, not the disk of the computer it runs on. The director reads the same
+  values with the MCP tool `machines_read`. Without a
+  [deploy watchdog](../ARCHITECTURE.md) on another machine, no phone alert is sent for a low disk.
+  With one, each low disk sends one alert with the machine's name and its free space. The next alert
+  for that disk comes only after its free space rises to 10 percent above the limit. An unread disk
+  neither sends an alert nor ends one.

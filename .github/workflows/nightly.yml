@@ -550,7 +550,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      issues: write
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -567,17 +566,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-timing.mts --output "$RUNNER_TEMP/ci-timing.json" --markdown "$RUNNER_TEMP/ci-timing.md"
-      - name: Comment on CI timing
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { readFileSync } = require('node:fs');
-            const { join } = require('node:path');
-            await github.rest.issues.createComment({
-              ...context.repo,
-              issue_number: 1380,
-              body: readFileSync(join(process.env.RUNNER_TEMP, 'ci-timing.md'), 'utf8'),
-            });
+      - name: Show CI timing in the run's summary
+        run: cat "$RUNNER_TEMP/ci-timing.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Measure test files and job steps
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -20,24 +20,6 @@ export const AllLiveNothingNeedsYou: Story = {
   render: () => createPageStory("/", "allLive"),
 };
 
-export const StuckStarts: Story = {
-  render: () => createPageStory("/", "allLive", {
-    stuckStarts: (command) => {
-      const { nodeId } = command;
-      const requestId = "fixture-request";
-      if (command.type === "agent.spawn.stuck.list") {
-        return Promise.resolve({ type: "agent.spawn.stuck.listed", requestId, nodeId,
-          starts: [{ startAttemptId: "fixture-attempt", name: "Example lane", paneId: "pane-12" }] });
-      }
-      const { startAttemptId } = command;
-      return Promise.resolve(command.confirmed
-        ? { type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "operator-release" }
-        : { type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "confirm",
-          confirmationToken: "fixture-confirmation", message: "Could not verify the pane" });
-    },
-  }),
-};
-
 export const DroppedAndUnreachable: Story = {
   render: () => createPageStory("/", "oneFeedDropped"),
 };

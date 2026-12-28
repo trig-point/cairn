@@ -18,6 +18,7 @@ export type { RiskAnswerKey, StoredRiskAnswer } from "./answers.ts";
 export type { RoundHistory } from "./score-pull.ts";
 export type { RiskFacts, RiskModel } from "./score.ts";
 export type { DiffFacts } from "./diff-facts.ts";
+export { PRODUCED } from "./diff-facts.ts";
 
 export type RiskReading =
   | Readonly<{ read: true; headSha: string; facts: RiskFacts & Pick<DiffFacts, "linesNotCounted">; score: number }>

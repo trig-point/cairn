@@ -16,6 +16,7 @@ import {
   type RecentClosedLane,
   type RecentLaneHistory,
   type SavedLaneTemplate,
+  orchestratorStartRefusal,
   type ServerMessage,
 } from "@cairn/contract";
 
@@ -269,6 +270,8 @@ export interface SpawnDraft {
   readonly bypass?: boolean;
   /** Close the lane after its report. Never stored, so a reload always starts unchecked. */
   readonly oneShot?: boolean;
+  /** Start as an orchestrator; the parent chosen for a lane is kept beside it. */
+  readonly orchestrator?: boolean;
   /** A saved setup's start, whose taken name the host numbers. A typed name is never numbered. */
   readonly numberTakenName?: boolean;
   /** The past conversation chosen to resume. Never stored; it belongs to one machine, type and folder. */
@@ -374,6 +377,7 @@ export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
     machine: template.machine ?? "", name: name || "lane", kind,
     workingDirectory: template.folder ?? "", model: template.model ?? "", effort, numberTakenName: true,
     ...(template.bypass === true ? { bypass: true } : {}),
+    ...(template.orchestrator === true ? { orchestrator: true } : {}),
   };
 }
 
@@ -384,6 +388,7 @@ export function templateFromDraft(id: string, draft: SpawnDraft): SavedLaneTempl
     id: optional(id), kind: optional(draft.kind), folder: optional(draft.workingDirectory),
     machine: optional(draft.machine), model: optional(draft.model), effort: optional(draft.effort),
     bypass: draft.bypass === true ? true : undefined,
+    orchestrator: draft.orchestrator === true ? true : undefined,
   };
   if (fields.id === undefined || fields.kind === undefined || fields.folder === undefined) return undefined;
   const parsed = savedLaneTemplateSchema.safeParse(Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)));
@@ -500,6 +505,7 @@ export function readStoredSpawnDraft(
       ...(typeof parsedDraft.parentNodeId === "string" || parsedDraft.parentNodeId === null
         ? { parentNodeId: parsedDraft.parentNodeId }
         : {}),
+      ...(parsedDraft.orchestrator === true ? { orchestrator: true } : {}),
     };
   } catch {
     return {};
@@ -545,10 +551,18 @@ function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
     parentNodeId: draft.parentNodeId,
     model: draft.model,
     effort: draft.effort,
+    ...(draft.orchestrator === true ? { orchestrator: true } : {}),
     ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
     ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }),
   };
 }
+
+/** Why the form's start cannot be an orchestrator. */
+export const orchestratorRefusal = (draft: SpawnDraft): string | undefined =>
+  orchestratorStartRefusal({ kind: draft.kind, resumed: draft.resumeSessionId !== undefined, oneShot: draft.oneShot === true });
+
+/** Whether this start is sent as an orchestrator; where it cannot be, the choice is off and the start is a lane. */
+export const startsOrchestrator = (draft: SpawnDraft): boolean => draft.orchestrator === true && orchestratorRefusal(draft) === undefined;
 
 export function agentSpawnMessage(
   draft: SpawnDraft,
@@ -556,13 +570,15 @@ export function agentSpawnMessage(
   startId: string = crypto.randomUUID(),
   confirmation?: SpawnRouteOffer,
 ): AgentSpawnMessage | AgentSpawnManagedMessage {
+  const orchestrator = startsOrchestrator(draft);
   const shared = {
     requestId,
     name: draft.name,
     kind: draft.kind,
     workingDirectory: draft.workingDirectory,
-    parentAgentId: draft.parentAgentId,
-    ...(draft.parentNodeId === null ? {} : { parentNodeId: draft.parentNodeId }),
+    parentAgentId: orchestrator ? null : draft.parentAgentId,
+    ...(orchestrator || draft.parentNodeId === null ? {} : { parentNodeId: draft.parentNodeId }),
+    ...(orchestrator ? { orchestrator: true as const } : {}),
     // Empty means the harness default, so the field is dropped rather than sent blank.
     ...(draft.model === "" ? {} : { model: draft.model }),
     ...(draft.effort === "" ? {} : { effort: draft.effort as AgentSpawnManagedMessage["effort"] }),
@@ -607,6 +623,8 @@ export interface SpawnRecord extends SpawnDraft {
   readonly startWaitedMs?: number;
   readonly errorCode?: ErrorMessage["code"];
   readonly errorMessage?: string;
+  /** The started agent's Orchestrator role could not be saved. */
+  readonly roleNotSet?: true;
   readonly errorFieldPath?: string;
   readonly unknownReason?: string;
   readonly departedReason?: string;
@@ -732,6 +750,7 @@ export class SpawnStateStore {
       this.records.set(message.requestId, {
         ...currentRecord,
         ...hostGivenName(currentRecord, message.name),
+        ...(message.orchestratorRole === "not-set" ? { roleNotSet: true as const } : {}),
         targetNodeId: message.nodeId,
         status: "start-unconfirmed",
         stage: advanceActionStage(currentRecord.stage, "delivered"),
@@ -766,7 +785,8 @@ export class SpawnStateStore {
       && (automaticReplay || replayNode === result.nodeId)
       && (record.numberTakenName === true || result.name === record.name)
       && message.message === undefined) {
-      return acknowledgedSpawn(record, { type: "agent.spawned", requestId: message.requestId, ...result });
+      return acknowledgedSpawn(record, { type: "agent.spawned", requestId: message.requestId, ...result,
+        ...(message.orchestratorRole === undefined ? {} : { orchestratorRole: message.orchestratorRole }) });
     }
     if (offer === undefined && result === undefined && (expectedNode === undefined || nodeId === undefined || nodeId === expectedNode)) {
       if (status === "reusable" && message.message !== undefined) return { ...record, status, errorMessage: message.message };
@@ -847,6 +867,7 @@ function hostGivenName(record: SpawnRecord, name: string): Pick<SpawnRecord, "gi
 function acknowledgedSpawn(record: SpawnRecord, message: AgentSpawnedMessage): SpawnRecord {
   return {
     ...record,
+    ...(message.orchestratorRole === "not-set" ? { roleNotSet: true as const } : {}),
     status: "acknowledged",
     stage: advanceActionStage(record.stage, "started"),
     ...(message.startedState === undefined ? {} : { startedState: message.startedState }),

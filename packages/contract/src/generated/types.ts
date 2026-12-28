@@ -56,6 +56,20 @@ export type FleetHealthSnapshotMessage = {
     ageMs: number;
     expiresInMs: number;
   }> | undefined;
+  disks?: Array<{
+    nodeId: string;
+    name: string;
+    use: "state" | "lanes";
+    space?: {
+      freeBytes: number;
+      totalBytes: number;
+      limitBytes: number;
+      low: boolean;
+      recovered: boolean;
+    } | undefined;
+    ageMs: number;
+    expiresInMs: number;
+  }> | undefined;
   gatewayKeyFailures?: Array<{
     nodeId: string;
     balancer: "claude" | "codex" | "gemini";
@@ -1300,6 +1314,17 @@ export type UsageSnapshotMessage = {
   type: "usage.snapshot";
   requestId: string;
   snapshot: string;
+  balancers?: {
+    claude?: {
+      machine?: string | undefined;
+    } | undefined;
+    codex?: {
+      machine?: string | undefined;
+    } | undefined;
+    gemini?: {
+      machine?: string | undefined;
+    } | undefined;
+  } | undefined;
 };
 
 export type TrackedWorkPageGetMessage = {
@@ -1661,6 +1686,7 @@ export type TrackedWorkDirectorResultMessage = {
       connected: boolean;
       build?: string | undefined;
       update?: string | undefined;
+      disk: string;
     }>;
   } | {
     kind: "error";
@@ -2058,6 +2084,7 @@ export type AgentSpawnMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  orchestrator?: true | undefined;
   numberTakenName?: boolean | undefined;
   setupCheck?: boolean | undefined;
   paidKey?: string | undefined;
@@ -2077,6 +2104,7 @@ export type AgentSpawnManagedMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  orchestrator?: true | undefined;
   numberTakenName?: boolean | undefined;
   ticket?: string | undefined;
   placement: ({
@@ -2169,6 +2197,7 @@ export type AgentSpawnPlacementMessage = {
     cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
     permissionMode?: "default" | "bypass" | undefined;
   } | undefined;
+  orchestratorRole?: "not-set" | undefined;
   offer?: {
     nodeId: string;
     startId: string;
@@ -2368,6 +2397,7 @@ export type AgentRestartMessage = {
   occurrenceId: string;
   epoch: number;
   permissionMode: "default" | "bypass";
+  forRole?: true | undefined;
 };
 
 export type AgentForgetMessage = {
@@ -2861,6 +2891,7 @@ export type AgentStateMessage = {
     state: "waiting" | "starting" | "stopped" | "switched" | "closed";
     reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
     detail?: string | undefined;
+    forRole?: true | undefined;
   } | undefined;
   away?: boolean | undefined;
   slashCommands?: Array<{
@@ -3168,6 +3199,7 @@ export type AgentRestartsResultMessage = {
         state: "waiting" | "starting" | "stopped" | "switched" | "closed";
         reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
         detail?: string | undefined;
+        forRole?: true | undefined;
       } | undefined;
     }> | undefined;
   }>;
@@ -3489,6 +3521,7 @@ export type AgentSpawnedMessage = {
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
   cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
+  orchestratorRole?: "not-set" | undefined;
 };
 
 export type AgentSpawnDeliveredMessage = {
@@ -3506,6 +3539,7 @@ export type AgentSpawnPendingMessage = {
   name: string;
   paneId: string;
   waitedMs: number;
+  orchestratorRole?: "not-set" | undefined;
 };
 
 export type AgentSpawnReleaseResultMessage = {

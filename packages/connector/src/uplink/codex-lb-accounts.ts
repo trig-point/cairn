@@ -73,9 +73,9 @@ export function createCodexLbAccounts({ installedPort, usagePort, adminLoginPath
     if (!("inventory" in now)) return now;
     const { inventory } = now;
     const rows = inventory.accounts.map((account) => {
-      const { accountState, displayLabel, fiveHour, weekly } =
+      const { accountState, displayLabel } =
         codexLbAccountRow(account, inventory.observedAt, inventory.secrets, inventory.names);
-      return { handle: handle(account.accountId as string), accountState, displayLabel, fiveHour, weekly };
+      return { handle: handle(account.accountId as string), accountState, displayLabel };
     });
     sortByDisplayLabel(rows);
     return { status: "available", observedAt: inventory.observedAt, accounts: rows };
