@@ -726,3 +726,71 @@ void test("a restored Photo not added is said again when its agent leaves", asyn
     assert.equal(await toast.count(), 1);
   });
 });
+
+void test("working delivery buttons route Enter, secondary click, and slash commands to sendPrompt and wrap cleanly at 360px phone width", async () => {
+  const page = await browser.newPage({ viewport: { width: 360, height: 800 } });
+  try {
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    const mounted = await page.evaluateHandle(async (origin) => {
+      const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+      const host = document.createElement("div");
+      host.style.height = "800px";
+      document.body.replaceChildren(host);
+      return harness.mountWorkingDeliveryComposer(host);
+    }, sharedWebTestServerUrl());
+
+    const input = page.getByRole("combobox", { name: "Message to the agent" });
+    const queueBtn = page.getByRole("button", { name: "Queue", exact: true });
+    const nowBtn = page.getByRole("button", { name: "Send now", exact: true });
+    await queueBtn.waitFor();
+    await nowBtn.waitFor();
+
+    // Finding 4: at 360px phone width, both buttons sit on their own wrapped line below a wide textarea, >= 44px touch targets, no horizontal scroll
+    const metrics = await page.evaluate(() => {
+      const box = document.querySelector("#agent-send-prompt")!.getBoundingClientRect();
+      const q = document.querySelector('[data-delivery-way="queue"]')!.getBoundingClientRect();
+      const n = document.querySelector('[data-delivery-way="now"]')!.getBoundingClientRect();
+      return {
+        boxWidth: box.width,
+        boxBottom: box.bottom,
+        qTop: q.top,
+        qHeight: q.height,
+        nTop: n.top,
+        nHeight: n.height,
+        scrollWidth: document.documentElement.scrollWidth,
+      };
+    });
+    assert.ok(metrics.boxWidth >= 200, `textarea too narrow on 360px phone: ${metrics.boxWidth}`);
+    assert.ok(metrics.qTop >= metrics.boxBottom - 1, `Queue button not on own row below textarea: qTop=${metrics.qTop}, boxBottom=${metrics.boxBottom}`);
+    assert.ok(metrics.nTop >= metrics.boxBottom - 1, `Send now button not on own row below textarea: nTop=${metrics.nTop}, boxBottom=${metrics.boxBottom}`);
+    assert.ok(metrics.qHeight >= 44 && metrics.nHeight >= 44, `Touch targets under 44px: ${metrics.qHeight}, ${metrics.nHeight}`);
+    assert.ok(metrics.scrollWidth <= 360, `Horizontal overflow on 360px phone: ${metrics.scrollWidth}`);
+
+    // Finding 6: Enter sends default way ("now" on codex), secondary click sends "queue", slash collapses to plain Send with no delivery
+    await input.fill("steer immediately");
+    await input.press("Enter");
+    await input.fill("queue for turn end");
+    await queueBtn.click();
+    await input.fill("/compact");
+    const plainSend = page.getByRole("button", { name: "Send", exact: true });
+    await plainSend.waitFor();
+    await plainSend.click();
+    const sentRequests = await mounted.evaluate((handle) => handle.takeSent());
+    assert.deepEqual(sentRequests, [
+      { prompt: "steer immediately", attachments: undefined, delivery: "now" },
+      { prompt: "queue for turn end", attachments: undefined, delivery: "queue" },
+      { prompt: "/compact", attachments: undefined, delivery: undefined },
+    ]);
+    assert.equal(await page.getByText("Queued", { exact: true }).count(), 0);
+
+    // Finding 7: refusal with clearable: false hides Clear line button
+    await mounted.evaluate((handle) => handle.refuseWithDraft(["half typed"], false));
+    await page.getByText("Input line has text", { exact: true }).waitFor();
+    await page.getByText("half typed", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Clear line", exact: true }).count(), 0);
+  } finally {
+    await page.close();
+  }
+});

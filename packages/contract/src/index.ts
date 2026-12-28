@@ -253,5 +253,6 @@ export {
   stripControlsForPaste,
   type PromptDeliveryAgentKind,
   type PromptDeliveryChoices,
+  type PromptDeliveryTakenAt,
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";

@@ -7021,7 +7021,7 @@ void test("Rule A pre-key holds without sending key on blocked status, permissio
   const codexEmpty = [RULE, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
   const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
   const claudeAgent = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
-  const codexAgent = { agent: "codex", agent_status: "idle", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const codexAgent = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
 
   // 1. Codex queue leaving draft held NEVER sends Enter fallback (idle or working)
   const idleCodexClient = new FakeDaemonClient();
@@ -7710,4 +7710,56 @@ void test("the old gateway machine refuses every change by its own record, howev
   moving = false;
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);
+});
+
+void test("agent.prompt with delivery falls back to plain send when agent is at rest before typing or before picking keys", async () => {
+  const RULE = "─".repeat(60);
+  const codexEmpty = [RULE, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const claudeDraft = [RULE, "❯\u00a0finished mid-paste", RULE].join("\n");
+
+  // 1. Agent already idle before typing -> plain agent.prompt, zero pane.send_text or mid-turn pane.send_keys
+  const idleClient = new FakeDaemonClient();
+  const idleAgent = { agent: "codex", agent_status: "idle", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  idleClient.enqueue("agent.get", { result: { agent: idleAgent } });
+  idleClient.enqueue("agent.get", { result: { agent: idleAgent } });
+  idleClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  idleClient.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: idleAgent } });
+  const idleWorld = actionWorld(idleClient, { platform: "win32" });
+  idleWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "plain at rest", delivery: "queue" }, "idle-plain"), idleWorld.link);
+  while (replies(idleWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(idleWorld.link)[0]?.outcome, "ok");
+  assert.equal(idleClient.calls.filter((call) => call.method === "agent.prompt" && call.written).length, 1);
+  assert.equal(idleClient.calls.filter((call) => call.method === "pane.send_text" && call.written).length, 0);
+  assert.equal(idleClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0);
+
+  // 2. Agent working at admission, finishes to "done" while pasting -> pre-key check picks ["enter"] instead of mid-turn keys
+  const raceClient = new FakeDaemonClient();
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const claudeDone = { ...claudeWorking, agent_status: "done" };
+  raceClient.enqueue("agent.get", { result: { agent: claudeWorking } });
+  raceClient.enqueue("agent.get", { result: { agent: claudeWorking } });
+  raceClient.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  raceClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  raceClient.enqueue("agent.get", { result: { agent: claudeWorking } });
+  raceClient.enqueue("pane.read", { result: { read: { text: claudeDraft } } });
+  raceClient.enqueue("agent.get", { result: { agent: claudeDone } });
+  raceClient.enqueue("pane.read", { result: { read: { text: claudeDraft } } });
+  raceClient.enqueue("pane.send_keys", { result: { type: "ok" } });
+  raceClient.enqueue("agent.get", { result: { agent: claudeDone } });
+  raceClient.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  const raceClock = new FakeClock();
+  const raceWorld = actionWorld(raceClient, {
+    clock: raceClock,
+    platform: "win32",
+    timer: (callback, delayMs) => {
+      const cancel = raceClock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { raceClock.advance(delayMs); raceClock.runDueTimers(); });
+      return cancel;
+    },
+  });
+  raceWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "finished mid-paste", delivery: "now" }, "rest-before-key"), raceWorld.link);
+  while (replies(raceWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(raceWorld.link)[0]?.outcome, "ok");
+  assert.deepEqual(raceClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys), [["enter"]]);
 });

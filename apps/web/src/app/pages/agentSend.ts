@@ -88,7 +88,7 @@ export function clearLineForAgent(
 }
 
 export function sendPromptForAgent(
-  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId"> & Partial<Pick<AgentRow, "agentKind" | "assignment">>,
+  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId"> & Partial<Pick<AgentRow, "agentKind" | "assignment" | "background">>,
   feedState: FeedState,
   leaseState: LeaseState,
   sendTransport: SendTransportContextValue,
@@ -101,8 +101,10 @@ export function sendPromptForAgent(
     return false;
   }
   const hasAttachments = attachments !== undefined;
-  const effectiveDelivery = delivery !== undefined
+  const effectiveDelivery = !isSlashPrompt(prompt)
+    && delivery !== undefined
     && agent.assignment === "working"
+    && agent.background !== true
     && machineOs !== undefined
     && resolvePromptDelivery(agent.agentKind, delivery, machineOs, hasAttachments).kind === "ok"
     ? delivery
@@ -114,7 +116,7 @@ export function sendPromptForAgent(
     if (attachments !== undefined) {
       return "Slash commands can't carry images.";
     }
-    return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt, undefined, effectiveDelivery);
+    return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt);
   }
   return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt, attachments, effectiveDelivery);
 }

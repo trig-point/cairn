@@ -276,10 +276,13 @@ void test("sendPromptForAgent passes delivery only when working and proven, and 
     },
   };
   const workingClaude = { ...agent, agentKind: "claude" as const, assignment: "working" as const };
+  const backgroundClaude = { ...agent, agentKind: "claude" as const, assignment: "working" as const, background: true as const };
   const idleClaude = { ...agent, agentKind: "claude" as const, assignment: "waiting" as const };
   const workingCodex = { ...agent, agentKind: "codex" as const, assignment: "working" as const };
 
   assert.equal(sendPromptForAgent(workingClaude, "live", leaseState, transport, "hi", undefined, "queue", "win32"), true);
+  assert.equal(sendPromptForAgent(workingClaude, "live", leaseState, transport, "/model", undefined, "queue", "win32"), true);
+  assert.equal(sendPromptForAgent(backgroundClaude, "live", leaseState, transport, "bg", undefined, "queue", "win32"), true);
   assert.equal(sendPromptForAgent(idleClaude, "live", leaseState, transport, "now idle", undefined, "queue", "win32"), true);
   assert.equal(sendPromptForAgent(workingCodex, "live", leaseState, transport, "started working", undefined, undefined, "win32"), true);
   assert.equal(sendPromptForAgent(workingCodex, "live", leaseState, transport, "linux", undefined, "now", "linux"), true);
@@ -287,6 +290,8 @@ void test("sendPromptForAgent passes delivery only when working and proven, and 
 
   assert.deepEqual(sent, [
     { prompt: "hi", attachments: undefined, delivery: "queue" },
+    { prompt: "/model", attachments: undefined, delivery: undefined },
+    { prompt: "bg", attachments: undefined, delivery: undefined },
     { prompt: "now idle", attachments: undefined, delivery: undefined },
     { prompt: "started working", attachments: undefined, delivery: undefined },
     { prompt: "linux", attachments: undefined, delivery: undefined },

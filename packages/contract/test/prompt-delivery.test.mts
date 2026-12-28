@@ -165,10 +165,26 @@ void test("promptDeliveryDefault and promptDeliveryChoices derive Enter defaults
   assert.equal(promptDeliveryDefault("muse"), undefined);
   assert.equal(promptDeliveryDefault(undefined), undefined);
 
-  assert.deepEqual(promptDeliveryChoices("claude", "win32", false), { ways: ["queue", "now"], defaultWay: "queue" });
-  assert.deepEqual(promptDeliveryChoices("claude", "darwin", true), { ways: ["queue", "now"], defaultWay: "queue" });
-  assert.deepEqual(promptDeliveryChoices("codex", "win32", false), { ways: ["queue", "now"], defaultWay: "now" });
-  assert.deepEqual(promptDeliveryChoices("gemini", "darwin", false), { ways: ["queue", "now"], defaultWay: "queue" });
+  assert.deepEqual(promptDeliveryChoices("claude", "win32", false), {
+    ways: ["queue", "now"],
+    defaultWay: "queue",
+    takenAt: { now: "immediately", queue: "after-command" },
+  });
+  assert.deepEqual(promptDeliveryChoices("claude", "darwin", true), {
+    ways: ["queue", "now"],
+    defaultWay: "queue",
+    takenAt: { now: "immediately", queue: "after-command" },
+  });
+  assert.deepEqual(promptDeliveryChoices("codex", "win32", false), {
+    ways: ["queue", "now"],
+    defaultWay: "now",
+    takenAt: { now: "immediately", queue: "turn-end" },
+  });
+  assert.deepEqual(promptDeliveryChoices("gemini", "darwin", false), {
+    ways: ["queue", "now"],
+    defaultWay: "queue",
+    takenAt: { now: "immediately", queue: "turn-end" },
+  });
   assert.equal(promptDeliveryChoices("codex", "win32", true), undefined);
   assert.equal(promptDeliveryChoices("gemini", "darwin", true), undefined);
   assert.equal(promptDeliveryChoices("claude", "linux", false), undefined);

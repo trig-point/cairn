@@ -225,7 +225,13 @@ void test("a queued send shows Queued until the transcript receives it, never Se
   assert.deepEqual(latestSendOutcomeLine(store.list("machine-a", sessionId)), { text: "Queued", detail: null });
   assert.equal(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId)[0]?.statusLabel, "Queued");
 
+  store.begin({ requestId: "now-1", kind: "prompt", nodeId: "machine-a", sessionId, text: "now prompt", delivery: "now" });
+  assert.equal(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId).at(-1)?.statusLabel, "Sending");
+  assert.equal(store.receive({ type: "prompt.delivered", requestId: "now-1", sessionId, epoch: 7 }), true);
+  assert.equal(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId).at(-1)?.statusLabel, undefined);
+
   store.receivePage(receipt(requestId));
+  store.receivePage(receipt("now-1"));
   assert.deepEqual(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId), []);
   assert.deepEqual(latestSendOutcomeLine(store.list("machine-a", sessionId)), { text: "Sent", detail: null, seenAt: "2026-09-27T22:00:00.000Z" });
 });
@@ -238,6 +244,19 @@ void test("delivery held names Held without restoring text, while unconfirmed ke
   assert.equal(chatSentPrompts([store.get("held-1")!])[0]?.statusLabel, "Held");
   assert.deepEqual(latestSendOutcomeLine([store.get("held-1")!]), { text: "Send held", detail: "Prompt not submitted" });
   assert.equal(heldSendOutcome(store.get("held-1")).kind, "settled");
+
+  store.receivePage(receipt("held-1"));
+  assert.equal(store.get("held-1")?.status, "seen");
+  assert.equal(store.get("held-1")?.deliveryOutcome, undefined);
+  assert.deepEqual(latestSendOutcomeLine([store.get("held-1")!]), { text: "Sent", detail: null, seenAt: "2026-09-27T22:00:00.000Z" });
+  assert.deepEqual(chatSentPrompts([store.get("held-1")!]), []);
+
+  store.begin({ requestId: "held-2", kind: "prompt", nodeId: "machine-a", sessionId, text: "held canceled", delivery: "now" });
+  store.receive({ type: "error", requestId: "held-2", code: "delivery-unconfirmed", message: "Prompt not submitted" });
+  store.receivePage({ ...receipt("held-2"), items: receipt("held-2").items.map((item) => ({ ...item, canceled: true })) });
+  assert.equal(store.get("held-2")?.status, "canceled");
+  assert.equal(store.get("held-2")?.deliveryOutcome, undefined);
+  assert.equal(latestSendOutcomeLine([store.get("held-2")!])?.text, "Canceled");
 
   store.begin({ requestId: "unconf-1", kind: "prompt", nodeId: "machine-a", sessionId, text: "unconf prompt", delivery: "now" });
   store.receive({ type: "error", requestId: "unconf-1", code: "delivery-unconfirmed", message: "Prompt submission unconfirmed" });

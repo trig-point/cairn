@@ -44,6 +44,9 @@ function toChatEcho(send: SendRecordFields, images: readonly Readonly<{ data: st
   if (send.delivery === "queue" && (send.status === "sent" || send.status === "delivered" || send.status === "pending")) {
     return { ...echo, statusLabel: "Queued" };
   }
+  if (send.delivery === "now" && send.status === "sent") {
+    return { ...echo, statusLabel: "Sending" };
+  }
   return echo;
 }
 

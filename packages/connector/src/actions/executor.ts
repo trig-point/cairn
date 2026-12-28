@@ -3093,7 +3093,7 @@ export class ActionExecutor {
   private async resolvePromptDeliveryTarget(
     entry: PendingAction,
     payload: PromptInputActionPayload,
-  ): Promise<Readonly<{ target: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
+  ): Promise<Readonly<{ target?: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
     const occupant = payload.expectedAgent !== undefined
       ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent)
       : asOptionalRecord(await this.paneAgent(entry, payload.paneId, { readOnly: true }));
@@ -3107,7 +3107,7 @@ export class ActionExecutor {
     way: PromptDeliveryWay,
     hasAttachments: boolean,
     geminiSettingChecked: boolean,
-  ): Promise<Readonly<{ target: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
+  ): Promise<Readonly<{ target?: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
     const kind = deliveryKindOfAgent(agent);
     const resolved = resolvePromptDelivery(kind, way, this.platform, hasAttachments);
     if (resolved.kind === "refused") {
@@ -3115,6 +3115,9 @@ export class ActionExecutor {
     }
     if (asOptionalRecord(agent)?.agent_status === "blocked") {
       throw new ActionRefusalError("daemon-refused", "the agent is waiting for interactive input");
+    }
+    if (isAgentAtRest(agent)) {
+      return { geminiSettingChecked };
     }
     let checked = geminiSettingChecked;
     if (kind === "gemini" && !checked) {
@@ -3239,16 +3242,15 @@ export class ActionExecutor {
     imagePrompt: ClaudeImagePrompt | undefined,
     deadline: Deadline,
     checkAgent: boolean,
-  ): Promise<"ready" | "wait" | "abort"> {
-    if (checkAgent) {
-      const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
-      if (!sameDeliveryOccupant(delivery.initialAgent, agent) || asOptionalRecord(agent)?.agent_status === "blocked") {
-        return "abort";
-      }
+  ): Promise<"ready" | "rest" | "wait" | "abort"> {
+    const agent = checkAgent ? await this.paneAgent(entry, paneId, { readOnly: true }, deadline) : undefined;
+    if (checkAgent && (!sameDeliveryOccupant(delivery.initialAgent, agent) || asOptionalRecord(agent)?.agent_status === "blocked")) {
+      return "abort";
     }
     const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
     if (readDeliveryScreen(delivery.kind, screen).state === "blocked") return "abort";
-    return promptStandsInLine(delivery.kind, screen, text, imagePrompt) === "held" ? "ready" : "wait";
+    if (promptStandsInLine(delivery.kind, screen, text, imagePrompt) !== "held") return "wait";
+    return checkAgent && isAgentAtRest(agent) ? "rest" : "ready";
   }
 
   private async waitForDeliveryDraftBeforeKey(
@@ -3257,7 +3259,7 @@ export class ActionExecutor {
     delivery: PromptDeliveryTarget,
     text: string,
     imagePrompt?: ClaudeImagePrompt,
-  ): Promise<boolean> {
+  ): Promise<"ready" | "rest" | "abort"> {
     const pastedLength = stripControlsForPaste(text).length;
     const waitLimitMs = delivery.kind === "codex"
       ? Math.min(PROMPT_DELIVERY_PASTE_WAIT_MS, Math.max(2_000, pastedLength * 4))
@@ -3268,17 +3270,16 @@ export class ActionExecutor {
     );
     try {
       const first = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, true);
-      if (first !== "wait") return first === "ready";
+      if (first !== "wait") return first;
       while (!deadline.expired() && !entry.abort.signal.aborted) {
         await this.pause(Math.min(COMPOSER_REREAD_INTERVAL_MS, Math.max(1, deadline.remainingMs())), entry.abort.signal);
         const step = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, false);
-        if (step === "abort") return false;
-        if (step === "ready") return true;
+        if (step !== "wait") return step;
       }
     } catch (error: unknown) {
       this.onDiagnostic("Pre-key delivery check stopped", safeErrorName(error));
     }
-    return false;
+    return "abort";
   }
 
   private async confirmDeliveryPostKey(
@@ -3334,11 +3335,13 @@ export class ActionExecutor {
   ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
     if (imagePrompt === undefined) await this.checkInputLine(entry, paneId);
     await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined, this.promptWriteHooks(entry, paneId, true));
-    if (!(await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt))) {
+    const draftState = await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt);
+    if (draftState === "abort") {
       return { agent: undefined, submission: "held" };
     }
+    const keyParams = { pane_id: paneId, keys: [...(draftState === "rest" ? ["enter"] : delivery.spec.keys)] };
     try {
-      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: [...delivery.spec.keys] }, "ok", undefined, {
+      await this.requestDaemon(entry, "pane.send_keys", keyParams, "ok", undefined, {
         beforeWrite: async () => {
           if (entry.deadline.remainingMs() <= PROMPT_SUBMIT_REPLY_RESERVE_MS) {
             throw new DeliveryKeyHoldError();
@@ -3347,12 +3350,16 @@ export class ActionExecutor {
             Math.min(INPUT_LINE_CHECK_MS, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS),
             this.clock,
           );
-          let state: "ready" | "wait" | "abort";
+          let state: "ready" | "rest" | "wait" | "abort";
           try {
             state = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, preKeyDeadline, true);
           } catch (error: unknown) {
             this.onDiagnostic("Pre-key delivery verification failed before writing key", safeErrorName(error));
             throw new DeliveryKeyHoldError();
+          }
+          if (state === "rest") {
+            keyParams.keys = ["enter"];
+            return;
           }
           if (state !== "ready") throw new DeliveryKeyHoldError();
         },
@@ -9417,6 +9424,11 @@ type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?:
 class DeliveryKeyHoldError extends Error {}
 
 type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay; initialAgent: unknown }>;
+
+function isAgentAtRest(agent: unknown): boolean {
+  const status = asOptionalRecord(agent)?.agent_status;
+  return status === "idle" || status === "done";
+}
 
 function deliveryKindOfAgent(agent: unknown): "claude" | "codex" | "gemini" | undefined {
   const kind = asOptionalRecord(agent)?.agent;

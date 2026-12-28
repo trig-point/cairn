@@ -327,10 +327,14 @@ export class SendStateStore {
     if (received.length === 0 && takenBack.length === 0) return;
     const pageImageIds = items.flatMap((item) => (item.kind === "you" ? item.images ?? [] : [])).map(({ id }) => id);
     for (const record of takenBack) {
-      this.records.set(record.requestId, { ...record, status: "canceled", pageImageIds });
+      const { deliveryOutcome: _, ...rest } = record;
+      void _;
+      this.records.set(record.requestId, { ...rest, status: "canceled", pageImageIds });
     }
     for (const record of received) {
-      this.records.set(record.requestId, { ...record, status: "seen", seenAt: this.now(), pageImageIds });
+      const { deliveryOutcome: _, ...rest } = record;
+      void _;
+      this.records.set(record.requestId, { ...rest, status: "seen", seenAt: this.now(), pageImageIds });
     }
     this.publish();
   }

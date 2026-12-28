@@ -540,7 +540,7 @@ export function latestSendOutcomeLine(sends: readonly RecentSend[]): SendOutcome
   if (latest === undefined || (latest.kind === "input" && latest.status === "seen")) {
     return null;
   }
-  if (latest.deliveryOutcome === "held") {
+  if (latest.deliveryOutcome === "held" && (latest.status === "not-seen" || latest.status === "unconfirmed")) {
     return { text: "Send held", detail: latest.errorMessage ?? latest.unknownReason ?? latest.deliveryNote ?? null };
   }
   if (latest.delivery === "queue" && (latest.status === "sent" || latest.status === "delivered")) {
