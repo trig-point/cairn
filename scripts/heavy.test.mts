@@ -110,6 +110,26 @@ void test("every build, typecheck and test in the workspace and the heavy root s
   assert.deepEqual(rootNames.filter((name) => read("")[name] === undefined), []);
 });
 
+/** Where the repository would run something on a push again; `hooks` is what its hook folders hold. */
+function pushHooks(scripts: Record<string, string>, hooks: readonly string[]): string[] {
+  return [
+    ...hooks.filter((path) => path.endsWith("/pre-push")),
+    ...Object.entries(scripts).filter(([, script]) => /hooksPath|git-?hooks|\bhusky\b|\blefthook\b|pre-push/iu.test(script)).map(([name]) => name),
+  ];
+}
+
+void test("the repository brings no push hook and no script installs one", () => {
+  assert.deepEqual(pushHooks({ prepare: "node scripts/configure-git-hooks.mts", build: "tsc" }, [".githooks/pre-push"]), [".githooks/pre-push", "prepare"]);
+  const manifests = ["", ...["apps", "packages"].flatMap((group) => readdirSync(join(root, group)).map((name) => `${group}/${name}`))]
+    .filter((folder) => existsSync(join(root, folder, "package.json")));
+  const hooks = [".githooks", ".husky"].filter((folder) => existsSync(join(root, folder)))
+    .flatMap((folder) => readdirSync(join(root, folder)).map((name) => `${folder}/${name}`));
+  const installers = manifests.flatMap((folder) => pushHooks(
+    (JSON.parse(readFileSync(join(root, folder, "package.json"), "utf8")) as { scripts?: Record<string, string> }).scripts ?? {}, [],
+  ));
+  assert.deepEqual([...pushHooks({}, hooks), ...installers], []);
+});
+
 void test("a script that Turbo starts inside a held place takes no second one", posixOnly, (context) => {
   const directory = mkdtempSync(join(tmpdir(), "heavy turbo "));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
