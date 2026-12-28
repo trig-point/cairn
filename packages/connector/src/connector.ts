@@ -504,8 +504,8 @@ function reviewReceiptLookupHello(checkpoint: boolean, supported: true | undefin
   return checkpoint && supported ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } as const : {};
 }
 
-function corpusApprovalHello(control: boolean, options: FleetConnectorOptions): Pick<ConnectorHelloFrame, "corpusPublishApprovalAccess"> {
-  return control && process.platform !== "win32" && options.corpusApproval !== undefined
+export function corpusApprovalHello(control: boolean, options: FleetConnectorOptions): Pick<ConnectorHelloFrame, "corpusPublishApprovalAccess"> {
+  return control && options.corpusApproval !== undefined
     && options.corpusApprovalVerifier !== undefined ? { corpusPublishApprovalAccess: true } : {};
 }
 

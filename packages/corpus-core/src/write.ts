@@ -7,7 +7,7 @@ import {resolveAidbRoot} from "./aidb-root.ts";
 import {assertDestinationAuthorized, assertWriteAuthorized} from "./corpus-write-guard.ts";
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {assertPromotionCandidateClean, PromoteSecretDetectedError} from "./inbox/promotion-secret-scan.ts";
-import {withDocumentWriteLock, type DirectPublishAdmission} from "./publish-policy.ts";
+import {approvalWaitLine, withDocumentWriteLock, type DirectPublishAdmission} from "./publish-policy.ts";
 import {publishToLive, type WriteDeadline} from "./stage-live.ts";
 import {redactSecrets} from "./redact.ts";
 import {isTopicCoverageFailureForSlug, loadTopics, isCorpusIgnoredDirectory} from "./corpus.ts";
@@ -27,6 +27,8 @@ export {CONVENTION_VERSION, SERVER_VERSION};
 
 export interface WriteRequest {
 	directPublish?: DirectPublishAdmission;
+	/** Why a stored "approval off" was not honoured; a staged answer says it. */
+	approvalReason?: string | undefined;
 	/** Eventual live-tree relative path, WITHOUT the `_inbox/` prefix. */
 	relativePath: string;
 	content: string;
@@ -307,6 +309,7 @@ export interface DocumentTurn {
 	requested: string;
 	now: Date;
 	directAdmitted: boolean;
+	approvalReason?: string | undefined;
 	deadline?: WriteDeadline | undefined;
 }
 
@@ -323,7 +326,7 @@ export async function documentWriteTurn(turn: DocumentTurn, prepare: () => Docum
 		const {cleanRel, root, admission} = plan;
 		publicationMode = admission === undefined ? "review" : "direct";
 		await assertWriteAuthorized(root);
-		const warnings: string[] = [];
+		const warnings: string[] = turn.approvalReason === undefined ? [] : [approvalWaitLine(turn.approvalReason)];
 		const result = await withDocumentWriteLock(
 			cleanRel,
 			async () => {
@@ -367,7 +370,8 @@ export function aidbWrite(req: WriteRequest): Promise<WriteResult> {
 
 function writeTurn(req: WriteRequest): Promise<WriteResult> {
 	const now = req.now?.() ?? new Date();
-	const turn: DocumentTurn = {tool: "aidb_write", source: req.source, requested: req.relativePath, now, directAdmitted: req.directPublish !== undefined, deadline: req.deadline};
+	const turn: DocumentTurn = {tool: "aidb_write", source: req.source, requested: req.relativePath, now, directAdmitted: req.directPublish !== undefined,
+		approvalReason: req.approvalReason, deadline: req.deadline};
 	return documentWriteTurn(turn, async () => {
 		const {cleanRel, root, inboxTopics, inboxStatus, toMint, admission} = await prepareWrite(req);
 		return {
