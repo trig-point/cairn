@@ -18,6 +18,7 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "agent.parent.set",
   // The not-back list and a dismiss, for whoever may release a stuck start.
   "agent.restarts.request",
+  "lane.copies.request",
   // Writes the lane's ticket record and never its pane, so it needs the machine credential and no lease.
   "agent.ticket.set",
   "agent.spawn",

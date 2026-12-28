@@ -36,6 +36,8 @@ import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
 import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
+import { LANE_COPIES_USAGE, runLaneCopiesCommand } from "./lane-copies-command.ts";
+import { connectLanePlane } from "./lane-set-parent.ts";
 import { LANE_CANARY_USAGE } from "./lane-canary.ts";
 import { PROFILE_USAGE, runProfileCommand } from "./profile-command.ts";
 import { USAGE_COMMAND_HELP, runUsageCommand } from "./usage-command.ts";
@@ -78,6 +80,7 @@ const USAGE = [
   LANE_START_USAGE,
   LANE_STARTS_USAGE,
   LANE_CANARY_USAGE,
+  LANE_COPIES_USAGE,
   "  cairn agent report",
   AGENT_COMMAND_USAGE,
   PROFILE_USAGE,
@@ -497,8 +500,10 @@ function runRecordCommand(command: "knowledge" | "repository", args: string[], s
 
 function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof runLaneStartsCommand>[1]): number | Promise<number> | undefined {
   if (args[0] === "starts") return runLaneStartsCommand(args.slice(1), options);
+  if (args[0] === "copies") return runLaneCopiesCommand(args.slice(1), { ...options,
+    connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
   if (!isLaneHelp(args)) return undefined;
-  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}\n${LANE_CANARY_USAGE}` : LANE_START_USAGE);
+  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}\n${LANE_CANARY_USAGE}\n${LANE_COPIES_USAGE}` : LANE_START_USAGE);
   return 0;
 }
 
