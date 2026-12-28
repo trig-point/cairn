@@ -170,6 +170,13 @@ so in **Set role**, with the time, and you change it there.
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
 
+### The director keeps an agent's terminal at one size
+
+With the MCP tool `director_pane_size` the director can have an agent's terminal stay at 120 columns by
+40 rows, whoever views it. `keep` turns it on, `release` turns it off and `read` says how it stands. It
+is off until the director turns it on. If something on that machine, such as an attached Herdr client,
+keeps putting its own size back, the tool says that the size cannot be kept.
+
 ### Running an ask's command
 
 An ask can carry one command. Its page shows a card with the **Machine**, the **Folder**, the whole
@@ -177,6 +184,7 @@ An ask can carry one command. Its page shows a card with the **Machine**, the **
 characters is boxed with its code, such as `U+18AA`. Read the card, then select **Run**.
 
 - The command runs in a plain terminal of its own, which closes by itself when the command ends.
+  It runs in zsh, or in Windows PowerShell on Windows, whatever your own shell is.
   While it runs, the ask's page shows that terminal in the card, so you can read it and type a password
   there. **Open terminal** shows it on its own page, and **Close** stops it. **Run** is greyed out
   until the run ends.
@@ -204,14 +212,19 @@ Before you select **Run**:
 - In PowerShell, `exit` loses the exit code.
 - Programs that the command starts end with the terminal.
 
-When you run `cairn ask post` from an agent pane, Cairn uses that pane as the reply target if
-you omit `--pane`.
+When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses that pane as the
+reply target if Herdr confirms that the command runs in it. The command says whether the answer
+will be typed in.
+
+At the start of a session, Cairn's MCP server tells an agent when to ask you something.
+`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
 ```
 cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]
     [--command-file <path> --machine <node> --folder <path>]
+cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]
 cairn ask update <id> --body-file <path>
 cairn ask withdraw <id>
 cairn ask get <id> [--delivery]
@@ -220,7 +233,8 @@ cairn answer post --crew <crew> --title <title> --question <text> --body-file <p
 cairn answer get <id>
 ```
 
-`--command-file` holds the one command line, with LF line endings. `--machine` names the machine
+`--file` is a JSON file with `crew`, `title`, `options`, `body` and `id`, so no text of the question
+passes through a shell. `--command-file` holds the one command line, with LF line endings. `--machine` names the machine
 that runs it and `--folder` the folder it starts in; the three go together. From Git Bash, set
 `MSYS_NO_PATHCONV=1` for a folder on a Mac.
 
@@ -240,7 +254,8 @@ its status. Run it from the director's pane. A Claude background session is refu
 pane can be another session's. So is a session whose pane was moved to another workspace: resume it
 through Cairn. Codex must run without its shared server (`codex --no-daemon`).
 
-Replies go to `--pane`, or to the pane in `HERDR_PANE_ID`; with neither, the ask only alerts you.
+Replies go to `--pane`, or to the pane in `HERDR_PANE_ID` once Cairn confirms that the command runs
+in it; with neither, the ask only alerts you.
 `--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See
 [Tracked work states](tracked-work-states.md).
 

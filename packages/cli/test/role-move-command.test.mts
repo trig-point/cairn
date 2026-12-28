@@ -16,7 +16,7 @@ import { runRoleMoveCommand } from "../src/role-move-command.ts";
 const NOW = Date.parse("2027-01-15T18:30:00.000Z");
 const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1_000).toISOString();
 const PLAN: MovePlan = { role: "gateways", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The gateways"], away: { minutes: 5, measuredAt: at(60) }, copyCheckedAt: at(60),
-  modelCalls: "stop", agents: [], leftovers: [], wayBack: "The old machine starts again.", waitsForWindowsSignIn: false, madeAt: at(60) };
+  modelCalls: "stop", agents: [], leftovers: [], notReported: [], wayBack: "The old machine starts again.", waitsForWindowsSignIn: false, madeAt: at(60) };
 const MOVE = { role: "gateways", number: 7, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
 const leftBack = (old: string, next: string) => [`If host-record.json on ${old} still says open, change it to went-back. Check that ${next} doesn't run, then start ${old} if it isn't running.`,
   `The record on ${next} may still say open. It can't start then. The next move corrects that.`];

@@ -20,7 +20,7 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import {makePrivateFixtureDirectory, setFixturePrivacy} from "../../../test-support/fixture-privacy.mts";
-import {askHost, registerDirectorTools} from "../src/director-tools.ts";
+import {askHost, PANE_SIZE_STATES, registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
 
@@ -28,7 +28,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "review_risk_read", "agent_command", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_may_start"];
 /** Listed for every agent, ahead of the director tools. */
 const EVERY_AGENT_TOOL = "workflow_change";
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
@@ -680,6 +680,16 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	const reached = asked.length;
 	await refused("2026-02-30", /date/u);
 	assert.equal(asked.length, reached);
+
+	// The risk answer takes the same route.
+	answer = stored({state: "calculating"});
+	const request = {name: "review_risk_read", arguments: {repo: "owner/repo", commit: "a".repeat(40)}};
+	assert.deepEqual(await call(request), {text: JSON.stringify({state: "calculating"}), isError: false});
+	assert.deepEqual(asked.slice(reached), [{name: "review_risk_read", arguments: request.arguments}]);
+	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
+	const unanswered = await call(request);
+	assert.equal(unanswered.isError, true);
+	assert.match(unanswered.text, /^\[data-host-unavailable\] /u);
 	await listener.close();
 	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
 	await writeFile(configPath, "{");
@@ -779,6 +789,15 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	assert.equal(sidecar.connections.length, connected);
 });
 
+void test("director_pane_size sends the caller's pane for the named agent and says what the host answers", async context => {
+	const sidecar = await host(context, commandPlane({type: ["director", "pane-size", "result"].join("."), outcome: "done", state: "cannot-keep"}, []));
+	const request = {name: "director_pane_size", arguments: {agent: "lane-one", action: "keep"}};
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call(request), {text: "On, but the size cannot be kept: something on that machine, such as an attached Herdr client, puts its own size back.", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1),
+		{type: "director.pane-size.request", paneId: PANE, operation: {action: "keep", nodeId: "member", occurrenceId: "occurrence-one"}});
+});
+
 void test("workflow_change lists the caller's changes for its pane, and a Mac host's shared process names the CLI command", async context => {
 	const sidecar = await host(context, () => ({type: ["workflow-change", "result"].join("."), result: {kind: "list", changes: []}}));
 	const request = {name: "workflow_change", arguments: {action: "list"}};
@@ -800,6 +819,15 @@ void test("workflow_change lists the caller's changes for its pane, and a Mac ho
 	assert.match((await lost.call(request)).text, /^\[no-answer\]/u);
 	assert.match((await lost.call({name: "workflow_change", arguments: {action: "withdraw", id: id.toUpperCase()}})).text, /^\[unconfirmed\]/u);
 	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "workflow-change.request", operation: {action: "withdraw", id}});
+});
+
+void test("the answer for each state of a kept terminal size, and there is no other state", () => {
+	assert.deepEqual(PANE_SIZE_STATES, {
+		off: "Off: each view sizes the terminal.",
+		kept: "On: the terminal keeps its size.",
+		setting: "On: the size is being set.",
+		"cannot-keep": "On, but the size cannot be kept: something on that machine, such as an attached Herdr client, puts its own size back.",
+	});
 });
 
 void test("director_crew_set sends the caller's pane and the crew's name, and a Mac host's shared process names the CLI command", async context => {

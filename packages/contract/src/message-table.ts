@@ -32,6 +32,7 @@ import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_
 import {
   MAX_PANE_RESIZE_DIMENSION,
   MIN_PANE_RESIZE_DIMENSION,
+  PINNED_SIZE_STATES,
 } from "./pane-geometry.ts";
 
 import { askLabelField, utcMillisecondTimestampField } from "./wire-fields.ts";
@@ -693,6 +694,7 @@ const actionCapabilitiesField = {
       "balancer.gatewayEndpoints",
       "balancer.providerKeys",
       "terminal.run",
+      "terminal.run.read",
     ],
   },
   optional: true,
@@ -944,7 +946,7 @@ const corpusInboxEntryField = {
 
 // The chat view's page of a provider session, as the agent's connector returned it (browser
 // protocol 24). The item shapes mirror the uplink's transcript.read result.
-const transcriptVendorField = { kind: "enum", values: ["claude", "codex", "gemini"] } as const;
+const transcriptVendorField = { kind: "enum", values: ["claude", "codex", "gemini", "muse"] } as const;
 const transcriptClipField = {
   kind: "object",
   fields: {
@@ -1005,6 +1007,7 @@ const transcriptItemField = {
       text: { kind: "string", nullable: true },
       clip: transcriptClipField,
       abandoned: { kind: "boolean" },
+      noFullOutput: { kind: "boolean", optional: true },
     },
     divider: {
       ...transcriptItemBaseFields,
@@ -1340,6 +1343,35 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "director.role.result" },
       requestId: requestIdField,
       outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "director.pane-size.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.pane-size.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          read: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          keep: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          release: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+        },
+      },
+    },
+  },
+  "director.pane-size.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.pane-size.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      state: { kind: "enum", values: PINNED_SIZE_STATES, optional: true },
       reason: { ...nonEmptyStringField, optional: true },
     },
   },
@@ -3068,6 +3100,17 @@ export const wireMessageTable = {
       launchEnvironment: launchEnvironmentField,
       fleetSettings: fleetSettingsField,
       harness: harnessField,
+      // What the machine's newest hello named since the host started; an offline machine keeps it, and after a restart has none.
+      build: { ...nonEmptyStringField, optional: true },
+      // Read when that machine's connector started; an absent kind is not reported.
+      corpusTools: {
+        kind: "object", optional: true,
+        fields: {
+          claude: { kind: "enum", values: ["registered", "missing"], optional: true },
+          codex: { kind: "enum", values: ["registered", "missing"], optional: true },
+          gemini: { kind: "enum", values: ["registered", "missing"], optional: true },
+        },
+      },
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
       // The build that command installs.
@@ -4135,6 +4178,7 @@ export const wireMessageTable = {
       permissionMode: permissionModeField,
       outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
+      switchId: { ...nonEmptyStringField, optional: true },
       startCode: { ...nonEmptyStringField, optional: true },
       droppedFlags: { kind: "array", items: { kind: "string", pattern: DROPPED_FLAG_PATTERN }, optional: true },
     },

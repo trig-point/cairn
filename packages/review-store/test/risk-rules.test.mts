@@ -55,7 +55,7 @@ void test("the rules give the level at each limit, with every reason that holds"
 
 void test("the rules hold these numbers and seats under this version", () => {
   assert.deepEqual(RISK_RULES, {
-    version: 1, noneBelow: 0.05, fullFromDangerous: 0.3, fullFrom: 0.4, quickSeats: ["codex-gpt-6.2-sol", "sonnet", "conventions"],
+    version: 2, noneBelow: 0.05, fullFromDangerous: 0.3, fullFrom: 0.4, quickSeats: ["codex-gpt-6.2-sol", "sonnet", "conventions"],
   });
 });
 
@@ -68,6 +68,28 @@ void test("instruction files are never harmless, a plan is, and a README that is
   }
   assert.equal(decide([change("README.md", { link: true })], 0.2), "quick: link");
   assert.equal(decide("docs/package.json", 0.2), "quick: build-file production-file");
+});
+
+void test("a picture of the documentation is text, and a page that agents follow is an instruction file", () => {
+  const picture = (filename: string, extra: Partial<ReviewedFile> = {}) =>
+    change(filename, { status: "added", additions: 0, deletions: 0, ...extra });
+  const moved = (from: string) => picture("docs/a.png", { status: "renamed", previousFilename: from });
+  const cases: [string, ReviewedFile[], string][] = [
+    ["cairn#1109", [change("README.md", { additions: 36, deletions: 12 }), picture("docs/images/agent-list.png"),
+      picture("docs/images/work-board.png")], "none: harmless-text"],
+    ["each picture type", ["a.PNG", "b.jpg", "c.jpeg", "d.gif", "e.webp", "f.avif"].map((name) => picture(`docs/${name}`)), "none: harmless-text"],
+    ["a picture moved within docs", [moved("docs/old/a.png")], "none: harmless-text"],
+    ["a picture in an app", [picture("apps/web/docs/a.png")], "quick: no-line-counts production-file"],
+    ["a picture in a package", [picture("packages/cli/docs/a.png")], "quick: no-line-counts production-file"],
+    ["a picture outside docs", [picture("assets/a.png")], "quick: no-line-counts production-file"],
+    ["an svg", [picture("docs/a.svg")], "quick: no-line-counts production-file"],
+    ["a picture moved out of an app", [moved("apps/web/a.png")], "quick: no-line-counts production-file"],
+    ["a link", [picture("docs/a.png", { link: true })], "quick: no-line-counts link production-file"],
+    ["a submodule", [picture("docs/a.png", { submodule: true })], "quick: no-line-counts production-file"],
+    ["a mode change", [picture("docs/a.png", { modeChanged: true })], "quick: no-line-counts mode-change production-file"],
+    ["a page agents follow", [change("docs/install-with-an-agent.md")], "quick: instruction-file production-file"],
+  ];
+  assert.deepEqual(cases.map(([name, files]) => `${name} = ${decide(files)}`), cases.map(([name, , expected]) => `${name} = ${expected}`));
 });
 
 void test("the same small change is full in a key file and none in a test file", () => {
@@ -142,6 +164,7 @@ function github(base: Contents, files = [file("src/a.ts")], headModes: Record<st
   });
   const headRows = files.map(({ filename }) => ({ path: filename, mode: headModes[filename] ?? "100644", type: "blob", sha: "head" }));
   return (endpoint: string): Promise<unknown> => {
+    if (endpoint.includes("/commits/")) return Promise.resolve([{ number: 1 }, { number: 2 }, { number: target.pr }]);
     if (endpoint.includes("/compare/")) {
       return Promise.resolve({ status: "ahead", total_commits: 1, commits: [{ sha: headSha }], merge_base_commit: { sha: mergeBase }, files });
     }
@@ -189,7 +212,7 @@ void test("an unread workflow or store leaves the level undecided", async (conte
   const closed = await assessReview(target, answering, store);
   assert.deepEqual([closed.level, closed.reasons.includes("unread-store"), closed.causes.length], ["could-not-decide", true, 1]);
   const unreadChange = await assessReview(target, () => Promise.reject(new Error("503")), store);
-  assert.deepEqual([unreadChange.level, unreadChange.missing, String(unreadChange.causes[0])], ["could-not-decide", "comparison", "Error: 503"]);
+  assert.deepEqual([unreadChange.level, unreadChange.missing, String(unreadChange.causes[0])], ["could-not-decide", "pull-request", "Error: 503"]);
 });
 
 void test("a change that edits the map is judged by the map of its base", async (context) => {
@@ -242,7 +265,8 @@ void test("a submodule that is there only before or only after is known", async 
 void test("a commit that is already in the base says so", async (context) => {
   const listed = { ...file("src/a.ts"), contents_url: `${GITHUB_API_ORIGIN}/a?ref=${headSha}` };
   const answer = await assessReview(target, (endpoint) => Promise.resolve(
-    endpoint.includes("/compare/") ? { status: "behind", merge_base_commit: { sha: headSha } }
+    endpoint.includes("/commits/") ? [{ number: target.pr }]
+      : endpoint.includes("/compare/") ? { status: "behind", merge_base_commit: { sha: headSha } }
       : endpoint.includes("/files") ? [listed]
         : { head: { sha: headSha }, base: { sha: mergeBase, ref: "main" }, changed_files: 1 },
   ), history(context));
@@ -255,6 +279,17 @@ void test("a round of the change's own pull request is not a recent round", asyn
     (await assessReview({ ...target, pr }, github({ ".cairn/risk-map.json": mapText(), ...workflow }), store)).reasons;
   assert.ok((await reasons(2)).includes("no-recent-round"));
   assert.ok(!(await reasons(1)).includes("no-recent-round"));
+});
+
+void test("a round that replaces a round that is not stored is left out and named", async (context) => {
+  const reader = history(context);
+  const sql = new DatabaseSync(reader.databasePath);
+  sql.exec(`PRAGMA foreign_keys = OFF;
+    UPDATE review_round SET supersedes_round_key = 'gone', correlation_id = 'no-number', payload_json = '{}', round_key = 'broken'`);
+  sql.close();
+  const answer = await assessReview(target, github({ ".cairn/risk-map.json": mapText(), ...workflow }), reader);
+  assert.deepEqual([answer.reasons.includes("unread-store"), answer.causes.map(String)],
+    [false, ["Round left out, it replaces a round that is not stored: broken"]]);
 });
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -352,7 +387,7 @@ void test("a test that only its own file name marks is noticed when it is remove
 });
 
 void test("text is not called harmless when the map was not read", () => {
-  const answer = decide("docs/install-with-an-agent.md", 0.01, { map: undefined, unread: ["map-unreadable"] });
+  const answer = decide("docs/guide.md", 0.01, { map: undefined, unread: ["map-unreadable"] });
   assert.equal(answer, "could-not-decide: map-unreadable very-low-score");
 });
 

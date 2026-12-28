@@ -27,11 +27,11 @@ const metadata = new Set([".git", ".gitmodules", ".gitattributes", ".claude", ".
 
 export async function createApproachView(repository: ApproachRepository, scratch: string, signal: AbortSignal,
   gate: SeatProcessGate, unverifiedDrain: (words: string) => void, caller = realpathSync.native(process.cwd()),
-  operatorRules?: string, options: { readonly everyFile?: boolean } = {}): Promise<ApproachView> {
+  operatorRules?: string, options: { readonly everyFile?: boolean; readonly gitCommand?: string | undefined } = {}): Promise<ApproachView> {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(repository.commit)) throw new Error("Expected a full commit ID");
   const repo = realpathSync.native(repository.path);
   const paths = trustedSeatPath(repo, process.env.PATH, [caller]);
-  const command = resolveReviewExecutable(repo, paths, "git", undefined, [caller]);
+  const command = options.gitCommand ?? resolveReviewExecutable(repo, paths, "git", undefined, [caller]);
   if (!command) throw new Error("Git launcher is unavailable");
   const env = snapshotGitEnvironment({ PATH: paths.join(delimiter) });
   const run = (cwd: string, environment: NodeJS.ProcessEnv, args: string[], limit: number, input?: string) =>

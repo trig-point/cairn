@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
+import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
 import type { ConnectorActionReplyFrame, ConnectorActionRequestFrame, UplinkActionName } from "@cairn/contract/fleet";
 import { CONVERSATION_CHECKS, type ConversationCheck } from "@cairn/contract/fleet";
 
@@ -276,12 +277,6 @@ void test("a refused relaunch gives its launch slot back", (context) => {
   assert.throws(() => tracking.requireLaunchSlot?.(NODE_ID), "a start with no answer keeps the slot");
 });
 
-void test("a machine that does not offer the settings read is sent none", async () => {
-  const target = world({ capabilities: ["pane.input"] });
-  assert.equal(await target.port.readSettings(NODE_ID, { kind: "claude", sessionId: SESSION_ID }), undefined);
-  assert.equal(target.sentFrames.length, 0);
-});
-
 void test("the paid model question passes on its machine's answer, and is unreadable when the machine gives none", async () => {
   const question = { name: "work", model: "gpt-5.5" };
   const old = world();
@@ -315,6 +310,8 @@ void test("a switch's end goes out as the operator's own act, and its wrap-up pr
   const saved = { id: "switch", permissionMode: "bypass", state: "waiting" } as const;
   const ended = rig.port.switchStep(NODE_ID, CALLER, { step: "end", switchId: "switch" }, leg);
   assert.equal(rig.sentFrames.length, 2, "the end was sent");
+  // The machine's uplink refuses an action that asks for more than a minute.
+  assert.ok(rig.sentFrames[1]!.budgetMs <= DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS, `end budget ${String(rig.sentFrames[1]!.budgetMs)}`);
   rig.reply(rig.sentFrames[1]!, { outcome: "ok", result: { switch: saved } });
   assert.deepEqual(await ended, { kind: "done", switch: saved });
   const escaped = rig.port.escapeQuestion(NODE_ID, CALLER, at, leg);

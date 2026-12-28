@@ -463,7 +463,7 @@ export const projectDetailSchema = zod.object({
   /** The project's reads whose latest attempt failed, without those refused for access, which `noAccess` names. */
   failedReads: zod.array(zod.object({
     read: zod.enum(["project", "membership", "links", "merge", "keel", "checks"]),
-    /** The ticket identifier for links, the PR for merge, the change for keel; null for the project's own reads. */
+    /** The ticket identifier for links, the PR for merge and checks, the change for keel; null for the project's own reads. */
     subject: label(200).nullable(),
     /** Null when the reader stored no reason. */
     failure: label(KEEL_NOTE_FAILURE_MAX).nullable(),

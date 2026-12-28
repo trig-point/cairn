@@ -6,7 +6,9 @@ import { runInstallRunnerWatchdog } from "./install-runner-watchdog.mts";
 import { isEntry } from "./driver-entry.mts";
 import { HANG_CEILING_MS } from "./processes.mts";
 import { parseWindowsReplicaInputs, parseWindowsMemberInputs, parseReplicaInputs } from "./install-inputs.mts";
+import { accountHasSteps, oneComputerAccount } from "./one-computer.mts";
 import { windowsMaintenance } from "./windows-guest-maintenance.mts";
+import { isGitHubLogin } from "./install-guests.mts";
 
 type Config = { vm: string; secrets: string; store: string; runnerDir: string };
 type Facts = { memoryGib: number; freeGib: number };
@@ -86,6 +88,16 @@ export async function routeMachines(): Promise<number> {
     if (selected) await appendFile(required("GITHUB_OUTPUT"), `${role}=true\n`);
   }
   return 0;
+}
+
+/** Says per system whether the run's account has steps. Only a system that gets "true" may start a guest. */
+export async function routeAccount(): Promise<void> {
+  const account = oneComputerAccount();
+  if (account === undefined) throw new Error("missing CAIRN_ONE_COMPUTER_ACCOUNT");
+  for (const platform of ["macos", "windows"] as const) {
+    if (accountHasSteps(account, platform)) await appendFile(required("GITHUB_OUTPUT"), `${platform}=true\n`);
+    else await summary([`${account}, ${platform}: not tested (no steps for this account yet)`]);
+  }
 }
 
 export function driverInputChecks(platform = "all", tool?: GuestTool): HarnessCheck[] {
@@ -174,7 +186,7 @@ export async function preflight(tool: GuestTool, selected = roles()): Promise<nu
     if (!(await ops.storeCheck(config.store)).ok) throw new Error("carry store check failed");
     const store = tool.fileStore(config.store);
     const failures: string[] = [];
-    for (const entry of store.list()) {
+    for (const entry of store.list().filter(listed => !isGitHubLogin(listed))) {
       try {
         const bytes = store.read(entry.name);
         if (!bytes?.length || bytes.length > tool.CARRY_MAX_BYTES) failures.push(`${entry.name}: saved file missing, empty or too large`);
@@ -235,6 +247,9 @@ if (isEntry(import.meta.url, "install-preflight")) {
       process.exitCode = 0;
     } else if (process.argv[2] === "route-machines") {
       process.exitCode = await routeMachines();
+    } else if (process.argv[2] === "route-account") {
+      await routeAccount();
+      process.exitCode = 0;
     } else if (process.argv[2] === "machines") {
       const lines = machinesChoice(process.env);
       await summary(lines);
