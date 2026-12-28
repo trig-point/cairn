@@ -2386,7 +2386,7 @@ void test("a setup of a computer whose clock runs ahead replaces what its own re
     const reader = openReviewHistory(options);
     try {
       const operationId = `op-${operation += 1}`;
-      const reply = dispatchReviewHistoryTool({ name, arguments: sent, operationId },
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, operationId } as ReviewHistoryOperation,
         { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
       const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
       return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as { companies?: { state: string } };
