@@ -22,7 +22,7 @@ export interface GeminiForeground {
   readonly info: unknown;
 }
 
-/** What tells Herdr, and the route record, which conversation a pane is in. */
+/** Tells Herdr and the route record which conversation a pane is in. */
 export interface SessionReporter {
   /** The conversations agy has saved a turn of; undefined when that cannot be read just now. */
   readonly saved: () => ReadonlySet<string> | undefined;
@@ -48,7 +48,7 @@ interface SessionSyncReadings {
   readonly onDiagnostic: (message: string, error?: unknown) => void;
 }
 
-/** A reporter comes whole or not at all. Without one the conversations are only read. */
+/** A reporter is all or nothing. Without one, conversations are only read. */
 export type GeminiSessionSyncOptions = SessionSyncReadings
   & (SessionReporter | Readonly<Partial<Record<keyof SessionReporter, never>>>);
 
@@ -125,7 +125,7 @@ export class GeminiSessionSync {
     this.reporter = options.report === undefined ? undefined : options;
   }
 
-  /** What the terminal holds, also while its last reading failed; undefined before any. */
+  /** What the terminal holds, even after its last reading failed; undefined before the first. */
   public holding(terminalId: string): string | null | undefined {
     return this.held.get(terminalId);
   }

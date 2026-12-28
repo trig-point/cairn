@@ -124,7 +124,7 @@ export async function readPaneRunsMuse(
   }
   const muses = table.rows.flatMap((row) => row.pid !== undefined && MUSE_BINARY.test(row.basename ?? "") ? [row.pid] : []);
   if (muses.some((pid) => under.has(pid))) return true;
-  // A Muse whose launcher ended alone hangs under no shell any more, but keeps the pane's terminal.
+  // A Muse whose launcher exited alone is not under the shell, but keeps the pane's terminal.
   return muses.length === 0 ? false : await sharesTerminal(shell, muses, options);
 }
 
@@ -139,7 +139,7 @@ async function sharesTerminal(shell: number, pids: readonly number[], options: M
       return [Number(pid), terminal];
     }));
     const own = terminals.get(shell);
-    // "??" is a process with no terminal at all, and two of those share none.
+    // "??" means no terminal, so two such processes do not share one.
     if (own === undefined || own.startsWith("?") || pids.some((pid) => terminals.get(pid) === undefined)) {
       throw new Error("A terminal is not listed");
     }
