@@ -1103,6 +1103,7 @@ void test("a hold under the key the ticket has now, which Linear was not asked f
   answersFor(run, "uuid-9", { "OLD-1": ["NEW-1", "unstarted", 0] });
   run.pass();
   assert.deepEqual([pageDetail(run, itemId).nextStep, orderOf(run, itemId), run.answer(itemId).waits], [null, "not-judged", []]);
+  assert.deepEqual(pageDetail(run, itemId).keel?.tasks.map(({ state }) => state), ["not-read", "not-read"]);
 });
 
 void test("a ticket another plan names under its new key, reopened since, blocks what comes after it", (context) => {
@@ -1114,7 +1115,7 @@ void test("a ticket another plan names under its new key, reopened since, blocks
   run.links("CAI-2");
   run.keel("board", [{ ticket: "OLD-1" }, { ticket: "CAI-2", dependsOn: ["1.1"] }]);
   run.keel("other", [{ ticket: "NEW-7" }]);
-  answersFor(run, "uuid-9", { "OLD-1": ["NEW-7", "completed", 0], "NEW-7": ["NEW-7", "unstarted", 1] });
+  answersFor(run, "uuid-9", { "NEW-7": ["NEW-7", "unstarted", 1], "OLD-1": ["NEW-7", "completed", 0] });
   run.later(2);
   run.pass();
   assert.deepEqual([run.answer(itemId).waits, pageDetail(run, itemId).nextStep?.identifier === "CAI-2"], [[], false]);
