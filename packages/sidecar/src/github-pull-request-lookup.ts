@@ -17,7 +17,7 @@ const REVIEW_DECISIONS = new Map<unknown, GitHubPullRequest["reviewDecision"]>([
 const QUERY = `query PullRequestLookup($owner: String!, $name: String!, $number: Int!) {
   rateLimit { cost limit remaining resetAt }
   repository(owner: $owner, name: $name) {
-    nameWithOwner
+    nameWithOwner databaseId
     pullRequest(number: $number) { number title state isDraft reviewDecision headRefOid headRefName
       commits(last: 1) { nodes { commit { oid statusCheckRollup { ${CHECK_ROLLUP_FIELDS} } } } } }
   }

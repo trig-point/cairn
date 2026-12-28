@@ -8,6 +8,7 @@ import {
   agentCliExecutableFor,
   type AgentCliPresence,
   type LaunchRoute,
+  type SetupAgentKind,
   type SupportedAgentKind,
   type LaunchModels,
 } from "@cairn/contract";
@@ -529,7 +530,7 @@ export async function agentSignedOut(
 }
 
 export type AgentCliPresenceOptions = CodexCatalogRunnerOptions & Readonly<{
-  installedAgentKinds?: readonly ("claude" | "codex")[];
+  installedAgentKinds?: readonly SetupAgentKind[];
 }>;
 
 export async function probeAgentCliPresence(options: AgentCliPresenceOptions = {}): Promise<AgentCliPresence | undefined> {
@@ -540,7 +541,7 @@ export async function probeAgentCliPresence(options: AgentCliPresenceOptions = {
 
 export class AgentCliPresenceProbe {
   readonly #options: AgentCliPresenceOptions;
-  readonly #installed: readonly ("claude" | "codex")[];
+  readonly #installed: readonly SetupAgentKind[];
   readonly #readings: Partial<Record<SupportedAgentKind, "present" | "missing">> = {};
   #inFlight: Promise<void> | undefined;
 
@@ -555,8 +556,9 @@ export class AgentCliPresenceProbe {
   }
 
   public reading(): AgentCliPresence | undefined {
+    const onlyGemini = this.#installed.length > 0 && this.#installed.every((kind) => kind === "gemini");
     const known = Object.entries(this.#readings)
-      .filter(([kind, reading]) => (kind !== "muse" && kind !== "gemini") || reading === "present");
+      .filter(([kind, reading]) => (kind !== "muse" && kind !== "gemini") || reading === "present" || kind === "gemini" && onlyGemini);
     return known.length === 0 && this.#installed.length > 0 ? undefined : Object.fromEntries(known);
   }
 
@@ -573,7 +575,7 @@ export class AgentCliPresenceProbe {
 
   public async refresh(): Promise<void> {
     const optional = ["muse", "gemini"] as const;
-    this.#inFlight ??= Promise.all([...this.#installed, ...optional]
+    this.#inFlight ??= Promise.all([...new Set([...this.#installed, ...optional])]
       .filter((kind) => this.#readings[kind] === undefined).map((kind) => this.#probe(kind, { ...this.#options, shareLookup: true })))
       .then(() => undefined).finally(() => { this.#inFlight = undefined; });
     await this.#inFlight;

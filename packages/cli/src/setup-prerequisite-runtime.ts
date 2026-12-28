@@ -89,6 +89,7 @@ async function checkPrerequisites(answers: SetupAnswers, platform: NodeJS.Platfo
     updating: await hasClaudeRegistration(answers.role, platform, environment) ? { warn } : undefined,
     resolveAgentCli: resolveLogin,
     run,
+    note: warn,
     runAgent: (lookup, args, timeout) => withOutsideCommandStepFallback(timeout,
       () => runResolvedAgentCli(lookup, args, platform, run)),
     visualCppPresent: () => root !== undefined && isAbsolute(root) && existsSync(join(root, "System32", "vcruntime140.dll")),

@@ -290,8 +290,8 @@ void test("a just-adopted member plans the same config and digest the handoff wr
   const { uplinkUrl, reviewResearchHost } = memberRequest as Required<typeof memberRequest>;
   const agents = await memberVersionCliFixture(fixture.root, true);
   fixture.launchctl.control.resolveCli = agents.resolveCli;
-  const planAdoption = () => prepareAdoptedMemberRecord({ paths: fixture.paths, context: { ...resolved, nodeProgram: join(agents.real.codex, "node") }, manager: fixture.launchctl.manager, config, preservedPaths: [],
-    answers: { ...answers, nodeId: "member-node", destination: { hostNodeId: "host-node", uplinkUrl, reviewResearchHost, modelGatewayMachine: "host-node" } },
+  const planAdoption = (kinds = answers.agents) => prepareAdoptedMemberRecord({ paths: fixture.paths, context: { ...resolved, nodeProgram: join(agents.real.codex, "node") }, manager: fixture.launchctl.manager, config, preservedPaths: [],
+    answers: { ...answers, agents: kinds, nodeId: "member-node", destination: { hostNodeId: "host-node", uplinkUrl, reviewResearchHost, modelGatewayMachine: "host-node" } },
     evidence: { connector: job("legacy.connector", resolved.nodeProgram!), herdr: job("legacy.herdr", "/opt/herdr"), sockets },
     receiptPath: "/fixture/install-receipt.jsonl", sourceCredentialPath: "/fixture/legacy-credential.json" });
   const { record, spec, definition, answers: savedAnswers } = await planAdoption();
@@ -316,6 +316,8 @@ void test("a just-adopted member plans the same config and digest the handoff wr
   assert.deepEqual(fixture.launchctl.calls, []);
   assert.deepEqual(await readFile(recordPath), before);
   await writeFile(claude, claudeScript, { mode: 0o700 });
+  const withGemini = await planAdoption(["claude", "codex", "gemini"]);
+  assert.deepEqual([withGemini.record.agentKinds, withGemini.answers.agents], [["claude", "codex"], ["claude", "codex", "gemini"]]);
   await assertAdoptedAntigravityApply(context, fixture, record, spec);
 });
 
