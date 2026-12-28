@@ -50,7 +50,7 @@ const CONFIG_TREES = ["final-check", "macos-screen-recording", "logs"];
 const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|\.(?:architecture|machine-reports|proven-builds)\.json\.\d+\.[0-9a-f-]{36}\.tmp|(?:\.lock)?\.reclaim|\.lock(?:\.reclaim)?\.(?:claim-[0-9a-f-]{36}|stale-\d+-\d+-[0-9a-f-]{36}))$/u;
 const MODELS_SIDE_FILE = /^models\.env(?:\.installed\.json)?(?:\.lock(?:\.break)?)?(?:\.\d+)?\.[0-9a-f-]{36}\.(?:installing|tmp|stale)$/u;
 
-/** The vector database, embedding model and cockpit handoffs, which rebuild; also the review history, which does not and stays. */
+/** The vector database, embedding model and cockpit handoffs, which rebuild; also the review history, which does not and stays (`personalData`). */
 export function cacheFolder(home: string): string { return join(home, ".cache", "cairn"); }
 
 /** Where the config points writers outside Cairn's folders. */

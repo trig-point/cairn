@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -32,6 +33,20 @@ void test("uninstall erases the GitHub app keys from the Keychain with their fol
   assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
   assert.deepEqual([...keychain.entries.keys()], ["cairn-github-access"]);
   await assert.rejects(lstat(folder), { code: "ENOENT" });
+  const lost = fixture.output.indexOf("Deleted for good:");
+  assert.ok(lost >= 0 && fixture.output[lost + 1] === "  GitHub app keys" && lost < fixture.output.indexOf("Erased the GitHub app keys from the Keychain."), fixture.output.join("\n"));
+}));
+
+void test("CAI-7539: uninstall names the saved GitHub and Linear keys it leaves, with the command that removes them", async () => sandbox(async (fixture) => {
+  const state = fixture.paths.cairnState, folders = ["github-access", "linear-connections", "linear-webhooks"].map((name) => join(state, name));
+  for (const folder of folders) await put(join(folder, "write.sqlite"), "");
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  for (const folder of folders) assert.ok((await lstat(folder)).isDirectory(), folder);
+  const kept = fixture.output.slice(fixture.output.indexOf("Kept:"));
+  const account = createHash("sha256").update(state).digest("hex");
+  const entries = ["cairn-github-access", "cairn-linear-connections", "cairn-linear-webhooks"].map((name) => `security delete-internet-password -s ${name}.invalid -a ${account}; `);
+  assert.deepEqual(kept.slice(0, 5), ["Kept:", `  GitHub keys: ${folders[0]}`, `  Linear keys: ${folders[1]}`, `  Linear webhook keys: ${folders[2]}`,
+    `  To delete the saved keys: ${entries.join("")}rm -rf ${folders.map((folder) => `'${folder}'`).join(" ")}`], fixture.output.join("\n"));
 }));
 
 void test("uninstall fails and keeps the app vault's folder when the Keychain entry cannot be erased", async () => sandbox(async (fixture) => {

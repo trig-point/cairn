@@ -2,7 +2,7 @@ import { NO_LAUNCHD_JOBS } from "./support/fake-launchd.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { registerDarwinFixtureDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import assert from "node:assert/strict";
-import { chmod, link, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { dirname, join, win32 } from "node:path";
 import { type ConnectorRevokeSelfReplyFrame } from "@cairn/contract/fleet";
@@ -294,7 +294,132 @@ void test("CAI-7539: an images folder that cannot be read is named as such", asy
   const images = join(fixture.paths.cairnState, "fleet-revocation.json.sent-images");
   await put(images, "not a folder\n");
   assert.equal(await runUninstallCommand([], uninstallContext(fixture)), 1);
-  assert.ok(fixture.output.includes(`  Chat and answer images: could not check ${images}`), fixture.output.join("\n"));
+  assert.ok(fixture.output.some((line) => line.startsWith(`Could not check chat and answer images at ${images}: `)), fixture.output.join("\n"));
+  assert.ok(!fixture.output.includes("Kept:") && !fixture.output.includes("Deleted for good:"), fixture.output.join("\n"));
+}));
+
+async function configure({ paths }: Fixture, history: string, fleetState?: string) {
+  const config = JSON.parse(await readFile(paths.configPath, "utf8")) as { sidecar?: { fleet?: { statePath?: string } }; reviewHistory?: unknown };
+  config.reviewHistory = { dataHostNodeId: request.nodeId, databasePath: history };
+  if (fleetState !== undefined) config.sidecar!.fleet!.statePath = fleetState;
+  await writeFile(paths.configPath, JSON.stringify(config));
+}
+
+async function intact(paths: readonly string[], output: readonly string[]) {
+  for (const path of paths) assert.equal(await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => error.code), "planted\n", `${path}\n${output.join("\n")}`);
+}
+
+const fleetStores = (fleet: string) => [`${fleet}.operator-asks`, `${fleet}.operator-rulings`, `${fleet}.tracked-work`, `${fleet}.operator-ask-output`, `${fleet}.director-inbox.sqlite`];
+
+void test("CAI-7539: without an install record, a history the config puts in the cache folder stays", async () => sandbox(async (fixture) => {
+  const cache = join(fixture.paths.home, ".cache", "cairn"), history = join(cache, "mine", "history.db"), rebuilt = join(cache, "aidb-vec.db");
+  await configure(fixture, history);
+  for (const path of [history, rebuilt]) await put(path, "planted\n");
+  await rm(fixture.paths.recordPath);
+  fixture.launchctl.loaded.clear();
+  await rm(fixture.agents, { recursive: true });
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  await assert.rejects(lstat(rebuilt), { code: "ENOENT" });
+  await intact([history], fixture.output);
+}));
+
+void test("CAI-7539: the run after a stopped one keeps what the removed config named, and a run with nothing left still lists it", async () => sandbox(async (fixture) => {
+  const { paths, output } = fixture;
+  const cache = join(paths.home, ".cache", "cairn"), history = join(cache, "history.db"), fleet = join(paths.cairnState, "connector", "fleet.json");
+  const kept = [history, ...fleetStores(fleet)], rebuilt = join(cache, "aidb-vec.db");
+  await configure(fixture, history, fleet);
+  for (const path of [...kept, rebuilt]) await put(path, "planted\n");
+  const print = (line: string) => { output.push(line); if (line === `Removed ${paths.recordPath}.`) throw new Error("stopped here"); };
+  assert.equal(await uninstall(fixture, { print }), 1, output.join("\n"));
+  for (const path of [paths.configPath, paths.recordPath]) await assert.rejects(lstat(path), { code: "ENOENT" }, path);
+  assert.ok((await lstat(rebuilt)).isFile(), "the first run stopped before the cache folder");
+  const note = join(cache, "kept-by-uninstall.json");
+  await assert.doesNotReject(lstat(note), "the places are written down before the config goes");
+  assert.equal(await uninstall(fixture), 0, output.join("\n"));
+  await assert.rejects(lstat(rebuilt), { code: "ENOENT" });
+  await intact(kept, output);
+  output.length = 0;
+  assert.equal(await uninstall(fixture), 0, output.join("\n"));
+  assert.ok(output.includes("Kept:") && output.includes(`  Review history: ${history}`), output.join("\n"));
+  await intact(kept, output);
+  for (const path of kept) await rm(path);
+  assert.equal(await uninstall(fixture), 0, output.join("\n"));
+  await assert.rejects(lstat(note), { code: "ENOENT" }, "the note goes once the data is gone");
+}));
+
+void test("CAI-7539: uninstall changes nothing when it cannot write or read the file that names custom places", async () => sandbox(async (fixture) => {
+  const { paths, output } = fixture;
+  const cache = join(paths.home, ".cache", "cairn"), history = join(cache, "history.db"), rebuilt = join(cache, "aidb-vec.db"), note = join(cache, "kept-by-uninstall.json");
+  await configure(fixture, history);
+  for (const path of [history, rebuilt]) await put(path, "planted\n");
+  const unchanged = async (reason: string) => {
+    output.length = 0;
+    const loaded = [...fixture.launchctl.loaded];
+    assert.equal(await uninstall(fixture), 1, output.join("\n"));
+    assert.ok(output.some((line) => line.startsWith(`Cairn uninstall incomplete: ${reason} ${note}, which `)), output.join("\n"));
+    assert.ok(!output.some((line) => line.startsWith("Removed ")), output.join("\n"));
+    assert.deepEqual([...fixture.launchctl.loaded], loaded);
+    for (const path of [paths.configPath, paths.recordPath]) assert.ok((await lstat(path)).isFile(), path);
+    await intact([history, rebuilt], output);
+  };
+  await put(note, "{ cut off");
+  await unchanged("cannot read");
+  await rm(note);
+  if (process.platform === "win32") return; // A folder's mode stops no write there.
+  await chmod(cache, 0o500);
+  try { await unchanged("cannot write"); } finally { await chmod(cache, 0o700); }
+}));
+
+void test("CAI-7539: a file of custom places that names a folder, a path outside or one that is gone makes uninstall neither keep nor delete anything else", async () => sandbox(async (fixture) => {
+  const cache = join(fixture.paths.home, ".cache", "cairn"), rebuilt = join(cache, "aidb-vec.db"), log = join(fixture.paths.cairnState, "logs", "old.log");
+  const outside = join(fixture.root, "elsewhere", "history.db"), neighbour = join(dirname(outside), "notes.txt"), note = join(cache, "kept-by-uninstall.json");
+  for (const path of [rebuilt, log, outside, neighbour]) await put(path, "planted\n");
+  const places = [cache, fixture.paths.cairnState, outside, join(cache, "gone.db"), "relative.db"];
+  await put(note, JSON.stringify({ histories: places, fleetStates: [...places, join(fixture.root, "gone", "fleet.json")] }));
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  await intact([outside, neighbour], fixture.output);
+  for (const path of [cache, log, fixture.paths.configPath]) await assert.rejects(lstat(path), { code: "ENOENT" }, `${path}\n${fixture.output.join("\n")}`);
+}));
+
+void test("CAI-7539: with CAIRN_REVIEW_DB set, its history and the usual one both stay and are both named", async () => sandbox(async (fixture) => {
+  const cache = join(fixture.paths.home, ".cache", "cairn"), usual = join(cache, "reviews.db"), named = join(cache, "by-variable.db");
+  for (const path of [usual, named]) await put(path, "planted\n");
+  assert.equal(await uninstall(fixture, { environment: { ...fixture.context.environment, CAIRN_REVIEW_DB: named } }), 0, fixture.output.join("\n"));
+  await intact([usual, named], fixture.output);
+  for (const path of [usual, named]) assert.ok(fixture.output.includes(`  Review history: ${path}`), path);
+}));
+
+void test("CAI-7539: a history path that is a loop of links stays", { skip: process.platform === "win32" ? "Making a file link needs a right there" : false }, async () => sandbox(async (fixture) => {
+  const cache = join(fixture.paths.home, ".cache", "cairn"), loop = join(cache, "loop.db"), rebuilt = join(cache, "aidb-vec.db");
+  await put(rebuilt, "planted\n");
+  await symlink(loop, loop);
+  assert.equal(await uninstall(fixture, { environment: { ...fixture.context.environment, CAIRN_REVIEW_DB: loop } }), 0, fixture.output.join("\n"));
+  assert.ok((await lstat(loop)).isSymbolicLink());
+  await assert.rejects(lstat(rebuilt), { code: "ENOENT" });
+}));
+
+void test("CAI-7539: asks, rulings and tracked work stay when the config puts them in the cache folder, and only the images beside them go", async () => sandbox(async (fixture) => {
+  const cache = join(fixture.paths.home, ".cache", "cairn"), fleet = join(cache, "fleet.json"), image = `${fleet}.sent-images/one.png`;
+  await configure(fixture, join(cache, "reviews.db"), fleet);
+  for (const path of [...fleetStores(fleet), image]) await put(path, "planted\n");
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  await intact(fleetStores(fleet), fixture.output);
+  await assert.rejects(lstat(image), { code: "ENOENT" });
+  assert.ok(fixture.output.includes(`  Asks, rulings, tracked work, other agent records: ${cache}`), fixture.output.join("\n"));
+  assert.ok(fixture.output.includes(`  Chat and answer images: ${dirname(image)}`), fixture.output.join("\n"));
+}));
+
+void test("CAI-7539: behind linked cache and images folders the data stays reachable and nothing there is called deleted", async () => sandbox(async (fixture) => {
+  const cache = join(fixture.paths.home, ".cache", "cairn"), elsewhere = join(fixture.root, "elsewhere");
+  const image = join(elsewhere, "images", "one.png"), images = join(fixture.paths.cairnState, "fleet-revocation.json.sent-images");
+  for (const path of [join(elsewhere, "cache", "reviews.db"), image]) await put(path, "planted\n");
+  await rm(cache, { recursive: true, force: true });
+  await mkdir(dirname(cache), { recursive: true });
+  await linkDirectory(join(elsewhere, "cache"), cache);
+  await linkDirectory(dirname(image), images);
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  await intact([join(cache, "reviews.db"), image], fixture.output);
+  assert.ok(fixture.output.includes(`  Chat and answer images: ${dirname(image)}`) && !fixture.output.includes("Deleted for good:"), fixture.output.join("\n"));
 }));
 
 await finishTests();

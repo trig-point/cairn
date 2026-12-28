@@ -198,6 +198,7 @@ void test("CAI-3156: with Docker stopped, a gateway host's uninstall keeps the r
   const gateway = await gatewayHost(fixture);
   assert.equal(await uninstall(fixture, { docker: fakeDocker(gateway.containers, gateway.volumes, gateway.images, false) }), 1);
   assert.match(fixture.output.join("\n"), /Docker is unavailable/u);
+  assert.deepEqual(fixture.output.filter((line) => line.includes("gateway sign-ins") || line === "Deleted for good:"), ["Could not check the model gateway sign-ins: Docker did not answer."]);
   // The rerun that finishes the balancers still needs config, the tunnel config and the keys to name what is off the machine.
   for (const path of [fixture.paths.recordPath, fixture.paths.configPath, fixture.paths.keyPath]) assert.ok(await readFile(path), path);
   assert.deepEqual([gateway.containers.size, gateway.volumes.size], [3, 2]);
