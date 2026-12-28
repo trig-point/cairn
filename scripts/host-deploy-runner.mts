@@ -12,7 +12,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -1145,6 +1145,7 @@ export async function deploy({ go, paths, digest, receipt, left, step }: Run, ch
   receipt.tasks = started.tasks;
   receipt.served = started.served;
   if (started.problem !== undefined) throw new Error(started.problem);
+  receipt.servedAt = new Date().toISOString();
   if (install.code === 5) return resumeIssues.length > 0 ? "Installer reported unconfirmed resumes" : "Installer reported exit 5 without resume details";
 }
 
@@ -1229,6 +1230,43 @@ async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: st
  * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
  * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
  */
+/** The sidecar reads this and tells open pages; a test keeps it equal to the product's name. */
+export const UPDATE_NOTICE_FILE = "update-notice.json";
+/** The page is still served while it gets the message. */
+const UPDATE_NOTICE_MS = 2_000;
+
+/** Median seconds from the task stop to the new build served, over the last five updates of this track. */
+export function usualUpdateSeconds(receipts: string, track: Track): number | undefined {
+  const past = readdirSync(receipts).filter((name) => name.endsWith(".json")).flatMap((name) => {
+    try {
+      const receipt = readJson(join(receipts, name));
+      if (receipt.outcome !== "DONE" || receipt.track !== track || typeof receipt.servedAt !== "string") return [];
+      const steps = readFileSync(join(receipts, name.replace(/\.json$/u, ".steps.jsonl")), "utf8").split("\n").filter(Boolean);
+      const stopped = steps.map((line) => JSON.parse(line) as { step?: string; at?: string }).find((line) => line.step === "stop-tasks");
+      const seconds = (Date.parse(receipt.servedAt) - Date.parse(stopped?.at ?? "")) / 1000;
+      return Number.isFinite(seconds) && seconds > 0 ? [{ at: receipt.servedAt, seconds }] : [];
+    } catch (error) {
+      // A receipt that can't be read only leaves the estimate, never stops the update.
+      console.error(`Skipped ${name} for the usual update time: ${message(error)}`);
+      return [];
+    }
+  }).sort((first, second) => second.at.localeCompare(first.at)).slice(0, 5).map((run) => run.seconds).sort((first, second) => first - second);
+  if (past.length === 0) return undefined;
+  const middle = Math.floor(past.length / 2);
+  return Math.max(1, Math.round(past.length % 2 === 1 ? past[middle]! : (past[middle - 1]! + past[middle]!) / 2));
+}
+
+/** Words for open pages only, so a failure is recorded and the update goes on. */
+async function announceUpdate({ go, paths, receipt }: Pick<Run, "go" | "paths" | "receipt">, io: DeployIo): Promise<void> {
+  const notice = join(dirname(releasePaths(io, paths).recordPath), UPDATE_NOTICE_FILE);
+  try {
+    const usualSeconds = usualUpdateSeconds(paths.receipts.run, go.track);
+    writeFileSync(notice, JSON.stringify({ writtenAt: new Date().toISOString(), ...(usualSeconds === undefined ? {} : { usualSeconds }) }));
+    receipt.updateNotice = notice;
+    await io.pause(UPDATE_NOTICE_MS);
+  } catch (error) { receipt.updateNoticeProblem = message(error); }
+}
+
 export async function saveStores({ go, paths, digest, receipt, left, step }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<StoreBackup> {
   const fingerprint = async () => {
     try {
@@ -1266,6 +1304,7 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
   const folder = join(paths.owned, `${digest}.stores`);
   // The fingerprint may take its whole time. Outside the try, because no task has stopped yet.
   requireTimeToSwitch({ left, receipt });
+  await announceUpdate({ go, paths, receipt }, io);
   try {
     step("stop-tasks");
     await stopCairnTasks(io, cairnTasks(go), left(90_000));
@@ -1682,6 +1721,8 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
         receipt.rollBackSkipped = reason ?? "Rollback did not start";
       }
     }
+    // Its removal takes the words off a page that stayed connected.
+    if (typeof receipt.updateNotice === "string") rmSync(receipt.updateNotice, { force: true });
     const body = `${JSON.stringify({ ...receipt, outcome, reason, finishedAt: new Date().toISOString() }, null, 2)}\n`;
     for (const folder of folders) (over ? replaceReceipt : writeOnce)(join(folder, `${digest}.json`), body);
     return EXIT_CODES[outcome];

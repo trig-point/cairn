@@ -73,6 +73,7 @@ export const TRANSPORT_DROP_CLOSE_REASONS = [
   "hello-failed", "hello-ack-send-failed", "hello-error-send-failed",
   "validation-failed", "version-mismatch", "service-restart", "signed-out",
 ] as const;
+export const UPDATE_NOTICE_CAPABILITY = "update.notice";
 export const LEASE_RENEW_CAPABILITY = "lease.renew";
 export const GEMINI_KIND_CAPABILITY = "agent.kind.gemini";
 /** A lane that offers this gets a report.status frame with holdMs, how long the plane may wait for the pane's lease or the machine's link; a busy pane is never waited on. */

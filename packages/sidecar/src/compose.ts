@@ -28,6 +28,7 @@ import { createJoinAdmitter } from "./connector-uplink/join-admission.ts";
 import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
+import { HostUpdateNotice } from "./host-update-notice.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
 import { installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { SERVER_LOCK_COMMAND } from "@cairn/host-service";
@@ -1107,6 +1108,7 @@ async function composeStartedSidecar(
   });
   const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
   const githubVault = githubAccessVault(cairnStateDirectory);
+  const hostUpdateNotice = new HostUpdateNotice(cairnStateDirectory, (error) => diagnostics(error));
   const github = githubReaderFor(githubVault);
   const machineReports = new MachineReports({
     path: resolveMachineReportsPath(statePath),
@@ -1446,6 +1448,7 @@ async function composeStartedSidecar(
   composedConsumer.current = consumer;
   consumer.useLaneReservations(reservations);
   fleetDefaultsSource?.start(() => consumer.republishStatus(config.daemon.nodeId));
+  hostUpdateNotice.start();
   // Every fleet machine reaches the consumer through the reloader, at composition exactly as on a
   // later SIGHUP, so the duplicate-id check and the ordered apply phase have one home each.
   // Which machines THIS process registered a feed source for. The store now remembers admissions
@@ -1586,6 +1589,7 @@ async function composeStartedSidecar(
       // that came up anyway would serve an empty fleet and look healthy doing it.
       await uplink?.close();
       fleetDefaultsSource?.close();
+      hostUpdateNotice.close();
       consumer.close();
       turnCheckpoint.close();
       starts.close();
@@ -2244,6 +2248,7 @@ async function composeStartedSidecar(
       nodeId => uplink?.laneCredentialsFor(nodeId, admittedGeneration(nodeId)),
     ),
     pendingJoins,
+    hostUpdate: hostUpdateNotice,
     paneRefusal: (message, context) => paneProtection.requestRefusal(message, context),
     nodeIdDefault: config.daemon.nodeId,
     diagnostics,
@@ -2385,6 +2390,7 @@ async function composeStartedSidecar(
     removeAuthorityLeaseSubscription?.();
     transcripts.removeSubscription();
     fleetDefaultsSource?.close();
+    hostUpdateNotice.close();
     consumer.close();
     turnCheckpoint.close();
     starts.close();
@@ -2490,6 +2496,7 @@ async function composeStartedSidecar(
           removeAuthorityLeaseSubscription?.();
           transcripts.removeSubscription();
           fleetDefaultsSource?.close();
+          hostUpdateNotice.close();
           consumer.close();
           turnCheckpoint.close();
           starts.close();

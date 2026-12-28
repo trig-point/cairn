@@ -9,6 +9,8 @@ import {
   dismissBuildRevisionNotice,
   type BuildRevisionNoticeState,
 } from "./buildRevision.ts";
+import { composerDraftsHoldUncarried, keepComposerDrafts } from "../features/agent/index.ts";
+import { noteTypedField, reloadForBuild } from "./updateReload.ts";
 
 declare const __CAIRN_BUILD_REVISION__: string;
 
@@ -33,7 +35,7 @@ export function BuildRevisionProvider({
 }: BuildRevisionProviderProps): React.JSX.Element {
   const [notice, setNotice] = useState<BuildRevisionNoticeState>(null);
   const checkInProgress = useRef(false);
-  const checkForNewerBuild = useCallback(async (): Promise<void> => {
+  const checkForNewerBuild = useCallback(async (reconnected = false): Promise<void> => {
     if (currentBuildRevision.length === 0 || checkInProgress.current) {
       return;
     }
@@ -43,6 +45,13 @@ export function BuildRevisionProvider({
         currentBuildRevision,
         webConfig.buildRevisionUrlPath,
       );
+      // An old page may not be able to read a newer host, so after a reconnect it loads the new one.
+      if (reconnected && result.kind === "update" && reloadForBuild(result.revision, {
+        storage: window.sessionStorage,
+        draftsHoldUncarried: composerDraftsHoldUncarried,
+        keepDrafts: keepComposerDrafts,
+        reload: () => window.location.reload(),
+      })) return;
       setNotice((currentNotice) => applyBuildRevisionResult(currentNotice, result));
     } finally {
       checkInProgress.current = false;
@@ -50,8 +59,14 @@ export function BuildRevisionProvider({
   }, []);
   const reconnectCheck = useRef<((status: AgentSocketStatus) => void) | null>(null);
   reconnectCheck.current ??= createReconnectBuildCheck(() => {
-    void checkForNewerBuild();
+    void checkForNewerBuild(true);
   });
+
+  useEffect(() => {
+    const note = (event: Event): void => noteTypedField(event.target);
+    document.addEventListener("input", note, true);
+    return () => document.removeEventListener("input", note, true);
+  }, []);
 
   useEffect(() => {
     if (currentBuildRevision.length === 0) {

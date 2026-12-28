@@ -100,6 +100,8 @@ export interface FleetTransport {
   state: FleetTransportState;
   since: string | null;
   reason: string | null;
+  /** Set from the host's notice of an update until it answers again. */
+  update?: Readonly<{ usualSeconds?: number; late: boolean }>;
 }
 
 /** A saved permission switch as the feed and the not-back list carry it. */

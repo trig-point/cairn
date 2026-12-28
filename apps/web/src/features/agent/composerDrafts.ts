@@ -14,6 +14,7 @@ import type { InputLineRows } from "@cairn/contract";
 
 import { clearPhotoNote, refusePhoto, takePhotoNote, type PhotoNote } from "./photoNote.ts";
 import { DraftImageList, type DraftAttachment } from "../send/index.ts";
+import { keepDraftTexts, takeDraftTexts } from "./keptDrafts.ts";
 import { machineRosterComplete } from "../../shared/fleet/derive.ts";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
 import { useFleetSource } from "../../shared/fleet/source.js";
@@ -93,6 +94,24 @@ class ComposerDrafts {
 
   public constructor(createImages: () => DraftImageList) {
     this.#createImages = createImages;
+  }
+
+  /** True when a reload would lose something that can't be carried over. */
+  public holdsUncarried(): boolean {
+    return [...this.#drafts.values()].some((draft) => draft.photoLost || draft.held.length > 0
+      || draft.images.snapshot.drafts.length > 0 || draft.images.snapshot.reading);
+  }
+
+  public keep(storage: Pick<Storage, "setItem">): void {
+    keepDraftTexts(storage, this.#drafts.values(), this.#owners);
+  }
+
+  public restore(storage: Pick<Storage, "getItem" | "removeItem">): void {
+    for (const { paneKey, text, route, terminalId, occurrenceIds } of takeDraftTexts(storage)) {
+      this.#drafts.set(paneKey, { id: this.#nextId, paneKey, photoLost: false, text, route, images: this.#createImages(), held: [] });
+      this.#nextId += 1;
+      if (terminalId !== undefined) this.#owners.set(paneKey, { terminalId, occurrenceIds: new Set(occurrenceIds) });
+    }
   }
 
   public subscribe = (listener: () => void): (() => void) => {
@@ -225,6 +244,19 @@ const browserPreviews = {
 };
 
 const pageComposerDrafts = new ComposerDrafts(() => new DraftImageList(browserPreviews));
+try {
+  if (typeof sessionStorage !== "undefined") pageComposerDrafts.restore(sessionStorage);
+} catch (error) {
+  console.warn("kept drafts not read", error);
+}
+
+export function composerDraftsHoldUncarried(): boolean {
+  return pageComposerDrafts.holdsUncarried();
+}
+
+export function keepComposerDrafts(storage: Pick<Storage, "setItem">): void {
+  pageComposerDrafts.keep(storage);
+}
 
 /** The pane's current draft; after a release it is a fresh one. Reading it never claims it. */
 export function useComposerDraft(occupant: PaneOccupant): ComposerDraft {

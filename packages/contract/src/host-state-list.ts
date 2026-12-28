@@ -123,6 +123,9 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "command-record", root: "launcher", path: "tools/launcher.json", also: ["tools/checkout.json"], kind: "file", after: published },
 ];
 
+/** The update program writes it, under its own copy of this name, and the sidecar reads it. */
+export const UPDATE_NOTICE_FILE_NAME = "update-notice.json";
+
 const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, readonly string[]>>>) =>
   Object.entries(places).flatMap(([root, paths]) => paths.map((path) => ({ root: root as PlaceRoot, path, why })));
 
@@ -131,6 +134,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"] }),
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
   ...leftAlone("One question of a move and its answer, gone once it is read.", { state: ["move-question.json", "move-answer.json"] }),
+  ...leftAlone("It tells open pages that an update begins, and is gone when the update ends.", { state: [UPDATE_NOTICE_FILE_NAME] }),
   ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),
   ...leftAlone("It keeps this machine's gateways closed.", { state: ["gateway-fault.json"] }),
   ...leftAlone("The corpus is the person's own content, with its keys and its backup.", {

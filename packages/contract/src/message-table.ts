@@ -2353,6 +2353,14 @@ export const wireMessageTable = {
       },
     },
   },
+  "update.notice": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "update.notice" },
+      state: { kind: "enum", values: ["begins", "ended"] },
+      usualSeconds: { kind: "integer", min: 1, optional: true },
+    },
+  },
   "fleet.join.requests": {
     direction: "server-to-client",
     fields: {

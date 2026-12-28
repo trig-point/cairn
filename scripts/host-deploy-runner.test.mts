@@ -23,6 +23,7 @@ import {
   readLiveJudgeRound, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, waitForLiveJudge, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
 } from "./host-deploy-runner.mts";
 
+import { UPDATE_NOTICE_FILE_NAME } from "../packages/contract/src/host-state-list.ts";
 const target = "1642a099d9e88e71de51f4706b321219d13b27b2";
 const rollback = "a226ca4ad0000000000000000000000000000000";
 const issued = Date.parse("2026-12-09T04:00:00.000Z");
@@ -1983,4 +1984,52 @@ void test("the runner's record path takes an absolute XDG_STATE_HOME, else the p
   assert.equal(installRecordFile(profile, undefined), fallback);
   assert.equal(installRecordFile(profile, "relative"), fallback);
   assert.equal(releasesFolder("D:\\host\\local"), "D:\\host\\local\\Cairn\\tools\\releases");
+});
+
+void test("an update tells open pages before it stops the tasks, with the usual time of past runs, and takes the words back at its end", async (context) => {
+  for (const [name, options, code] of [["it goes through", {}, 0], ["a task will not stop", { notStopped: "cairn.sidecar" }, 1]] as const) {
+    await context.test(name, async (inner) => {
+      const { paths, steps, releaseDir } = harness(inner, trackGo("cairn"));
+      mkdirSync(paths.receipts.run, { recursive: true });
+      writeFileSync(join(paths.receipts.run, "past.json"), JSON.stringify({ outcome: "DONE", track: "cairn", servedAt: "2026-01-01T00:01:30.000Z" }));
+      writeFileSync(join(paths.receipts.run, "past.steps.jsonl"), `${JSON.stringify({ step: "stop-tasks", at: "2026-01-01T00:00:00.000Z" })}\n`);
+      const state = join(paths.root, "state");
+      mkdirSync(state, { recursive: true });
+      const notice = join(state, runner.UPDATE_NOTICE_FILE);
+      const fake = fakeIo({ code: 0 }, options);
+      fake.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath: join(state, "install-record.json") };
+      const said: unknown[] = [];
+      const { pause } = fake.io;
+      fake.io.pause = (milliseconds) => {
+        if (existsSync(notice) && said.length === 0) said.push((JSON.parse(readFileSync(notice, "utf8")) as { usualSeconds?: number }).usualSeconds, fake.events.length, milliseconds);
+        return pause(milliseconds);
+      };
+      wire(steps, releaseDir, fake.io);
+      assert.equal(await runGo(paths, steps) === 0 ? 0 : 1, code);
+      assert.deepEqual(said, [90, 0, 2000], "the usual time, before anything stops, for at most 2 seconds");
+      assert.equal(existsSync(notice), false);
+      const receipt = receiptsIn(paths.receipts.run).find((each) => "digest" in (each as object)) as { servedAt?: string };
+      assert.equal(receipt.servedAt === undefined, code !== 0);
+    });
+  }
+});
+
+void test("the usual time is the median of the last five finished updates of the track, and unknown without one", (context) => {
+  assert.equal(runner.UPDATE_NOTICE_FILE, UPDATE_NOTICE_FILE_NAME);
+  const { paths } = harness(context, goAt("run"));
+  const folder = paths.receipts.run;
+  mkdirSync(folder, { recursive: true });
+  assert.equal(runner.usualUpdateSeconds(folder, "cairn"), undefined);
+  const write = (id: string, seconds: number, fields: Record<string, unknown> = {}) => {
+    const servedAt = new Date(Date.parse(`2026-01-${id}T00:00:00.000Z`) + seconds * 1000).toISOString();
+    writeFileSync(join(folder, `${id}.json`), JSON.stringify({ outcome: "DONE", track: "cairn", servedAt, ...fields }));
+    writeFileSync(join(folder, `${id}.steps.jsonl`), `${JSON.stringify({ step: "stop-tasks", at: `2026-01-${id}T00:00:00.000Z` })}\n`);
+  };
+  write("01", 9000);
+  for (const [id, seconds] of [["02", 50], ["03", 70], ["04", 60], ["05", 400], ["06", 80]] as const) write(id, seconds);
+  write("07", 1000, { outcome: "ROLLED-BACK" });
+  write("08", 1000, { track: "herdr" });
+  write("09", 1000, { servedAt: undefined });
+  writeFileSync(join(folder, "10.json"), "{");
+  assert.equal(runner.usualUpdateSeconds(folder, "cairn"), 70);
 });

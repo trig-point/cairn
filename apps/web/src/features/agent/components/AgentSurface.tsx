@@ -1245,6 +1245,7 @@ function PromptInput({
     "aria-multiline": true,
     "aria-label": "Message to the agent",
     "data-walk": "agent-composer",
+    "data-carried-draft": true,
     id: "agent-send-prompt",
     value: prompt,
     onChange: (changeEvent: React.ChangeEvent<HTMLTextAreaElement>) => {
