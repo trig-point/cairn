@@ -130,6 +130,13 @@ async function markSuperseded(source: ReadinessSource, address: CommitAddress, r
   });
 }
 
+/** The next page's cursor, remembered; undefined for one that is no text or was followed before. */
+function newCursor(value: unknown, seen: Set<string>): string | undefined {
+  if (typeof value !== "string" || seen.has(value)) return undefined;
+  seen.add(value);
+  return value;
+}
+
 type Head = Readonly<{ pull: Fields; runs: CommitCheckRun[]; statuses: CommitStatus[] }>;
 
 /** Every page of the head commit's checks and statuses, with the pull request they were read under. */
@@ -137,7 +144,7 @@ async function readHead(source: ReadinessSource, { owner, name, number, head }: 
   const runs: CommitCheckRun[] = [];
   const statuses: CommitStatus[] = [];
   let pull: Fields | undefined;
-  let after: string | null = null;
+  let after: string | null | undefined = null;
   const cursors = new Set<string>();
   let pages = 0;
   do {
@@ -156,11 +163,8 @@ async function readHead(source: ReadinessSource, { owner, name, number, head }: 
     const contexts = fields(fields(commit.statusCheckRollup)?.contexts);
     const info = fields(contexts?.pageInfo);
     if (!Array.isArray(contexts?.nodes) || typeof info?.hasNextPage !== "boolean" || !addContexts(contexts.nodes, runs, statuses)) return { failure: "malformed-response" };
-    after = null;
-    if (info.hasNextPage) {
-      if (typeof info.endCursor !== "string" || cursors.has(info.endCursor)) return { failure: "malformed-response" };
-      cursors.add(after = info.endCursor);
-    }
+    after = info.hasNextPage ? newCursor(info.endCursor, cursors) : null;
+    if (after === undefined) return { failure: "malformed-response" };
   } while (after !== null);
   return { pull, runs, statuses };
 }

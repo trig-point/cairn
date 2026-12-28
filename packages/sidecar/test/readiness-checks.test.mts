@@ -120,11 +120,18 @@ void test("CAI-7437: a list that moved while it was read is read once more", asy
   assert.equal(answer.answer, "passed");
 });
 
-void test("CAI-7437: a paged read that never ends is not read", async () => {
-  const contexts = await judge({ contexts: [[OLD_PASS]], endless: true });
-  let pages = 0;
+const reasonOf = (answer: Awaited<ReturnType<typeof judge>>) => "checks" in answer ? answer.checks[0]!.reason : answer.answer;
+
+void test("CAI-7437: a paged read that never ends stops after twenty pages", async () => {
+  const address = { owner: "trig-point", name: "cairn", number: 1, head: "abc" };
+  let queries = 0, requests = 0;
+  const endless = source({ contexts: [[OLD_PASS]], endless: true });
+  const contexts = await readReadinessChecks({ ...endless, query: (call) => { queries++; return endless.query(call); } }, address, CI, OWN);
   const runs = await readReadinessChecks({ ...source({ contexts: [[OLD_PASS]] }),
-    rest: () => Promise.resolve({ body: { total_count: 1_000_000, workflow_runs: [workflowRun(++pages)] } }) },
-    { owner: "trig-point", name: "cairn", number: 1, head: "abc" }, CI, OWN);
-  assert.deepEqual([contexts, runs].map((answer) => "checks" in answer ? answer.checks[0]!.reason : answer.answer), ["too-many-pages", "runs:too-many-pages"]);
+    rest: () => Promise.resolve({ body: { total_count: 1_000_000, workflow_runs: [workflowRun(++requests)] } }) }, address, CI, OWN);
+  assert.deepEqual([reasonOf(contexts), queries, reasonOf(runs), requests], ["too-many-pages", 20, "runs:too-many-pages", 20]);
+});
+
+void test("CAI-7437: a cursor that was followed before is malformed", async () => {
+  assert.equal(reasonOf(await judge({ contexts: [[OLD_PASS]], cursor: "1" })), "malformed-response");
 });
