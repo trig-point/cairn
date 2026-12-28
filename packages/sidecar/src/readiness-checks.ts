@@ -46,10 +46,14 @@ function headAnswers(runs: readonly CommitCheckRun[], commit: CommitFacts, liste
     const known = group[0]!.run;
     if (known === undefined) return newestOwnRun(group);
     const id = seen.find((run) => workflowKey(run) === workflowKey(known) && newest.has(run.id))!.id;
-    const results = group.filter(({ run, superseded }) => run!.id === id && superseded !== true).map(({ answer }) => answer);
-    if (results.length > 0) return results;
-    const current = listed.find((run) => run.id === id);
-    return [current?.ended === true ? "missing" : "running"];
+    const current = group.filter(({ run, superseded }) => run!.id === id && superseded !== true);
+    // A rerun of an older run keeps its run id, so only its newer check run ids and its attempt show it.
+    const latest = Math.max(...current.map((check) => check.id));
+    const rerun = current.length === 0 ? [] : group.filter(({ run, superseded, id: check }) => run!.id !== id && superseded !== true && check > latest);
+    const going = listed.some((run) => run.id !== id && workflowKey(run) === workflowKey(known) && run.attempt > 1 && !run.ended);
+    const results = [...current, ...rerun].map(({ answer }) => answer);
+    if (results.length === 0) results.push(listed.find((run) => run.id === id)?.ended === true ? "missing" : "running");
+    return going ? [...results, "running"] : results;
   });
 }
 

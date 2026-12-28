@@ -22,7 +22,7 @@ const workflowRun = (id: number, state: "completed" | "queued" = "completed", at
 
 /** `runs` and `jobs` are pages. `then` is what a second full read answers. */
 type Commit = Readonly<{ contexts?: readonly unknown[][]; runs?: readonly unknown[][]; merge?: readonly unknown[]; mergeMore?: boolean;
-  jobs?: readonly number[][]; total?: number; refuse?: "runs" | "jobs"; cursor?: string; mergeable?: string; queue?: boolean;
+  jobs?: readonly number[][]; total?: number; counts?: readonly number[]; base?: string; refuse?: "runs" | "jobs"; cursor?: string; mergeable?: string; queue?: boolean;
   errors?: readonly Fields[]; head?: string; then?: Commit; endless?: boolean }>;
 
 function source(first: Commit): ReadinessSource {
@@ -31,11 +31,11 @@ function source(first: Commit): ReadinessSource {
   return {
     query: ({ variables }) => {
       if (variables.after === null && reads++ > 0) commit = first.then ?? first;
-      const { contexts = [[]], merge = [], mergeMore = false, mergeable = "MERGEABLE", queue = false, errors = [], head = "abc", cursor, endless = false } = commit;
+      const { contexts = [[]], merge = [], mergeMore = false, mergeable = "MERGEABLE", queue = false, errors = [], head = "abc", cursor, endless = false, counts, base = "main" } = commit;
       const page = variables.after === null ? 0 : Number(variables.after);
       const pageInfo = { hasNextPage: endless || cursor !== undefined || page + 1 < contexts.length, endCursor: cursor ?? String(page + 1) };
-      const rollup = { contexts: { pageInfo, nodes: contexts[page] ?? [] } };
-      const pullRequest = { headRefOid: head, mergeable, isMergeQueueEnabled: queue,
+      const rollup = { contexts: { totalCount: counts?.[page] ?? contexts.flat().length, pageInfo, nodes: contexts[page] ?? [] } };
+      const pullRequest = { headRefOid: head, baseRefName: base, mergeable, isMergeQueueEnabled: queue,
         potentialMergeCommit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: mergeMore }, nodes: merge } } },
         commits: { nodes: [{ commit: { oid: head, statusCheckRollup: rollup } }] } };
       return Promise.resolve({ data: { repository: { pullRequest } }, errors: [...errors], readAt: new Date(0) });
@@ -51,7 +51,7 @@ function source(first: Commit): ReadinessSource {
   };
 }
 const judge = (commit: Commit, list: BranchChecks = CI) =>
-  readReadinessChecks(source(commit), { owner: "trig-point", name: "cairn", number: 1, head: "abc" }, list, OWN);
+  readReadinessChecks(source(commit), { owner: "trig-point", name: "cairn", number: 1, head: "abc", base: "main" }, list, OWN);
 const named = async (commit: Commit, list: BranchChecks = CI) => {
   const answer = await judge(commit, list);
   return "checks" in answer ? [answer.answer, ...answer.checks.map((entry) => `${entry.name}: ${entry.answer}`)] : [answer.answer];
@@ -84,6 +84,11 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?])[] = [
   ["a run list on two pages", { contexts: [[OLD_PASS]], runs: [[workflowRun(7, "completed", 1, 7)], [workflowRun(1)]] }, "passed"],
   ["a run list that repeats a run", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)], [workflowRun(1)]], total: 2 }, "not-read"],
   ["a run list that repeats a run and then reaches its total", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)], [workflowRun(1)], [workflowRun(7, "completed", 1, 7)]], total: 2 }, "not-read"],
+  ["another target branch than the list's", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)]], base: "release" }, "not-read"],
+  ["a target branch that changes before the second read", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)]], then: { base: "release" } }, "not-read"],
+  ["a rerun of an older run that ended red", { contexts: [[check("ci-result", "SUCCESS", [2], ACTIONS, 20), check("ci-result", "FAILURE", [1, 2], ACTIONS, 30)]], runs: [[workflowRun(2), workflowRun(1, "completed", 2)]], jobs: [[30]] }, "failed"],
+  ["a rerun of an older run that is still going", { contexts: [[check("ci-result", "SUCCESS", [1], ACTIONS, 5), check("ci-result", "SUCCESS", [2], ACTIONS, 20)]], runs: [[workflowRun(2), workflowRun(1, "queued", 2)]], jobs: [[5]] }, "running"],
+  ["a check count that changes between pages", { contexts: [[OLD_PASS], []], runs: [[workflowRun(1)]], counts: [1, 2] }, "not-read"],
   ["a cursor that repeats", { contexts: [[OLD_PASS]], cursor: "1" }, "not-read"],
   ["a runs read GitHub refuses", { contexts: [[OLD_PASS]], refuse: "runs" }, "not-read"],
   ["a jobs read GitHub refuses", { contexts: [[check("ci-result", "SUCCESS", [1, 2])]], runs: [[workflowRun(1, "completed", 2)]], refuse: "jobs" }, "not-read"],
@@ -116,14 +121,14 @@ void test("CAI-7437: a list that moved while it was read is read once more", asy
   const moving = source({ contexts: [[OLD_PASS]], runs: [[workflowRun(1)]] });
   let reads = 0;
   const answer = await readReadinessChecks({ ...moving, rest: (path) => ++reads === 1 ? Promise.resolve({ body: { total_count: 2, workflow_runs: [] } }) : moving.rest(path) },
-    { owner: "trig-point", name: "cairn", number: 1, head: "abc" }, CI, OWN);
+    { owner: "trig-point", name: "cairn", number: 1, head: "abc", base: "main" }, CI, OWN);
   assert.equal(answer.answer, "passed");
 });
 
 const reasonOf = (answer: Awaited<ReturnType<typeof judge>>) => "checks" in answer ? answer.checks[0]!.reason : answer.answer;
 
 void test("CAI-7437: a paged read that never ends stops after twenty pages", async () => {
-  const address = { owner: "trig-point", name: "cairn", number: 1, head: "abc" };
+  const address = { owner: "trig-point", name: "cairn", number: 1, head: "abc", base: "main" };
   let queries = 0, requests = 0;
   const endless = source({ contexts: [[OLD_PASS]], endless: true });
   const contexts = await readReadinessChecks({ ...endless, query: (call) => { queries++; return endless.query(call); } }, address, CI, OWN);

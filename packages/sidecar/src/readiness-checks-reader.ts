@@ -11,7 +11,8 @@ export type ReadinessSource = Readonly<{
   query(call: SingleCall): Promise<SingleReply>;
   rest(path: string): Promise<GitHubRestReply>;
 }>;
-export type CommitAddress = Readonly<{ owner: string; name: string; number: number; head: string }>;
+/** `base` is the branch whose required checks the caller read. */
+export type CommitAddress = Readonly<{ owner: string; name: string; number: number; head: string; base: string }>;
 
 type Fields = Readonly<Record<string, unknown>>;
 const fields = (value: unknown): Fields | undefined => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
@@ -19,14 +20,14 @@ const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? valu
 /** No paged read goes further: past this many pages of 100 the answer is "not read". */
 const MAX_PAGES = 20;
 
-const CONTEXTS = `pageInfo { hasNextPage endCursor } nodes { __typename
+const CONTEXTS = `totalCount pageInfo { hasNextPage endCursor } nodes { __typename
   ... on CheckRun { databaseId name status conclusion checkSuite { app { databaseId } workflowRun { databaseId runAttempt event workflow { databaseId } } } }
   ... on StatusContext { context state } }`;
 const QUERY = `query ReadinessChecks($owner: String!, $name: String!, $number: Int!, $after: String) {
   rateLimit { cost limit remaining resetAt }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      headRefOid mergeable isMergeQueueEnabled
+      headRefOid baseRefName mergeable isMergeQueueEnabled
       potentialMergeCommit { statusCheckRollup { contexts(first: 100) { ${CONTEXTS} } } }
       commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) { ${CONTEXTS} } } } } }
     }
@@ -140,31 +141,38 @@ function newCursor(value: unknown, seen: Set<string>): string | undefined {
 /** A private repository's key is given the counts and refused each single check. */
 const refusesChecks = ({ type, path }: Fields): boolean => isRefusedCheck({ type, path }) || (type === "FORBIDDEN" && list(path).includes("contexts"));
 
-/** The pull request and its head commit, if that is still the commit asked about. */
-function headCommit(data: Fields, head: string): Readonly<{ pull: Fields; commit: Fields }> | UnreadCommit {
+/** The pull request and its head commit, if it still has that commit and still targets that branch. */
+function headCommit(data: Fields, { head, base }: CommitAddress): Readonly<{ pull: Fields; commit: Fields }> | UnreadCommit {
   const pull = fields(fields(data.repository)?.pullRequest);
   const commit = fields(fields(list(fields(pull?.commits)?.nodes)[0])?.commit);
   if (pull === undefined || commit === undefined) return { failure: "malformed-response" };
-  return pull.headRefOid === head && commit.oid === head ? { pull, commit } : { failure: "head-changed" };
+  if (pull.headRefOid !== head || commit.oid !== head) return { failure: "head-changed" };
+  // Another target branch keeps the head, and the list was read for the old one.
+  return pull.baseRefName === base ? { pull, commit } : { failure: "base-changed" };
 }
 
 type Head = Readonly<{ pull: Fields; runs: CommitCheckRun[]; statuses: CommitStatus[] }>;
 
-/** Every page of the head commit's checks and statuses, with the pull request they were read under. */
-async function readHead(source: ReadinessSource, { owner, name, number, head }: CommitAddress): Promise<Head | UnreadCommit> {
+/**
+ * Every page of the head commit's checks and statuses, with the pull request they were read under. A list whose count
+ * changes between pages is read once more.
+ */
+async function readHead(source: ReadinessSource, address: CommitAddress, again = true): Promise<Head | UnreadCommit> {
+  const { owner, name, number } = address;
   const runs: CommitCheckRun[] = [];
   const statuses: CommitStatus[] = [];
   let pull: Fields | undefined;
   let after: string | null | undefined = null;
   const cursors = new Set<string>();
   let pages = 0;
+  let total: unknown;
   do {
     if (++pages > MAX_PAGES) return { failure: "too-many-pages" };
     const reply = await source.query({ query: QUERY, variables: { owner, name, number, after } });
     if ("failure" in reply) return { failure: reply.failure };
     if (reply.errors.some(refusesChecks)) return { failure: "checks-refused" };
     if (reply.errors.length > 0) return { failure: "read-error" };
-    const found = headCommit(reply.data, head);
+    const found = headCommit(reply.data, address);
     if ("failure" in found) return found;
     pull = found.pull;
     const { commit } = found;
@@ -173,6 +181,9 @@ async function readHead(source: ReadinessSource, { owner, name, number, head }: 
     const contexts = fields(fields(commit.statusCheckRollup)?.contexts);
     const info = fields(contexts?.pageInfo);
     if (!Array.isArray(contexts?.nodes) || typeof info?.hasNextPage !== "boolean" || !addContexts(contexts.nodes, runs, statuses)) return { failure: "malformed-response" };
+    if (typeof contexts.totalCount !== "number") return { failure: "malformed-response" };
+    if (total !== undefined && total !== contexts.totalCount) return again ? readHead(source, address, false) : { failure: "incomplete" };
+    total = contexts.totalCount;
     after = info.hasNextPage ? newCursor(info.endCursor, cursors) : null;
     if (after === undefined) return { failure: "malformed-response" };
   } while (after !== null);
