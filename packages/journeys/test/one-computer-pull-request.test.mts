@@ -19,7 +19,7 @@ for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_GLOBAL"]) delete pro
 
 const exec = promisify(execFile);
 const git = async (...args: string[]) => (await exec("git", args, { windowsHide: true })).stdout;
-const REPOSITORY = { name: "tester/first-day-test", id: 7, visibility: "public" as const };
+const REPOSITORY = { name: "trig-point/first-day-test", id: 7 };
 const KEY = "not-a-real-key";
 const NUMBER = 41;
 
@@ -80,7 +80,7 @@ async function standInGitHub(context: TestContext) {
 type GitHub = Awaited<ReturnType<typeof standInGitHub>>;
 
 /** Does the two steps as the agent would, and keeps what it was asked. */
-function agent(github: GitHub, work: { message?: string; committer?: string; body?: string } = {}) {
+function agent(github: GitHub, work: { message?: string; committer?: string; email?: string; body?: string; answer?: "failed"; pulls?: number } = {}) {
   const asked: string[] = [];
   const checkout = join(github.folder, CHECKOUT);
   const ask: Ask = async (step, prompt) => {
@@ -89,18 +89,19 @@ function agent(github: GitHub, work: { message?: string; committer?: string; bod
       await writeFile(join(checkout, CHANGED_FILE), CHANGED_CONTENT);
       await git("-C", checkout, "add", CHANGED_FILE);
       const committer = work.committer === undefined ? [] : ["-c", `committer.name=${work.committer}`];
+      if (work.email !== undefined) await git("-C", checkout, "config", "user.email", work.email);
       await git("-C", checkout, ...committer, "commit", "-m", work.message ?? COMMIT_MESSAGE);
     } else {
       await git("-C", checkout, "push", "-u", "origin", "HEAD");
-      github.open(branchName(NUMBER), work.body);
+      for (let count = 0; count < (work.pulls ?? 1); count++) github.open(branchName(NUMBER), work.body);
     }
-    return step.done;
+    return work.answer === "failed" ? step.failed : step.done;
   };
   return { asked, startAgent: () => Promise.resolve(ask) };
 }
 
-const start = (github: GitHub, worker: ReturnType<typeof agent>, settings = { repository: REPOSITORY, key: KEY }) =>
-  runOneComputerPullRequest({ folder: github.folder, settings, run: github.run, startAgent: worker.startAgent, number: NUMBER });
+const start = (github: GitHub, worker: ReturnType<typeof agent>, settings: { id: number; key: string } | undefined = { id: REPOSITORY.id, key: KEY }) =>
+  runOneComputerPullRequest({ folder: github.folder, ...(settings && { settings }), run: github.run, startAgent: worker.startAgent, number: NUMBER });
 
 void test("the expected commit is pushed on the second prompt, and its pull request and branch are removed", async context => {
   const github = await standInGitHub(context), worker = agent(github);
@@ -117,14 +118,47 @@ async function assertStoppedFirst(github: GitHub, worker: ReturnType<typeof agen
   assert.deepEqual([worker.asked, await github.branches(), github.pulls], [[], ["main"], []]);
 }
 
-void test("a repository whose name or id is not the set one stops the run before anything is written", async context => {
-  for (const wrong of [{ id: 8 }, { name: "tester/First-Day-Test" }]) {
+void test("a repository whose name or id is not the expected one stops the run before anything is written", async context => {
+  for (const wrong of [{ id: 8 }, { full_name: "trig-point/First-Day-Test" }]) {
     const github = await standInGitHub(context);
-    const repository = { ...REPOSITORY, ...wrong };
-    // GitHub answers for the name asked, with the repository's own spelling and id.
-    const run: Runner = (program, args, env) => github.run(program, args.map(value => value.replace(repository.name, REPOSITORY.name)), env);
-    await assertStoppedFirst({ ...github, run }, agent(github), { repository, key: KEY }, /did not confirm the test repository/u);
+    const run: Runner = async (program, args, env) => args[1] === `repos/${REPOSITORY.name}`
+      ? JSON.stringify({ id: REPOSITORY.id, full_name: REPOSITORY.name, private: false, ...wrong })
+      : github.run(program, args, env);
+    await assertStoppedFirst({ ...github, run }, agent(github), undefined, /did not confirm the test repository/u);
   }
+});
+
+void test("a key that is not the test repository's stops the run with one line that does not repeat it", async context => {
+  const github = await standInGitHub(context);
+  const run: Runner = () => Promise.reject(new Error("gh: Bad credentials (HTTP 401)"));
+  await assertStoppedFirst({ ...github, run }, agent(github), undefined && { id: 0, key: "" },
+    /^Error: CAIRN_ONE_COMPUTER_GITHUB_KEY could not read trig-point\/first-day-test$/u);
+});
+
+void test("without given settings the run reads the id and the key from its environment", async context => {
+  const github = await standInGitHub(context);
+  context.after(() => { delete process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID; delete process.env.CAIRN_ONE_COMPUTER_GITHUB_KEY; });
+  const run = () => runOneComputerPullRequest({ folder: github.folder, run: github.run, startAgent: agent(github).startAgent, number: NUMBER });
+  await assert.rejects(run(), /Set CAIRN_ONE_COMPUTER_REPOSITORY_ID/u);
+  process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID = String(REPOSITORY.id);
+  await assert.rejects(run(), /Set CAIRN_ONE_COMPUTER_GITHUB_KEY/u);
+  assert.deepEqual(github.calls, []);
+  process.env.CAIRN_ONE_COMPUTER_GITHUB_KEY = KEY;
+  await run();
+  assert.ok(github.environments.every(env => env.GH_TOKEN === KEY));
+});
+
+void test("a step the agent answers as failed stops the run there", async context => {
+  const github = await standInGitHub(context), worker = agent(github, { answer: "failed" });
+  await assert.rejects(start(github, worker), /^Error: Step 1 failed\.$/u);
+  assert.equal(worker.asked.length, 1);
+  assert.deepEqual([await github.branches(), github.pulls], [["main"], []]);
+});
+
+void test("two pull requests for the run's branch make it fail, and both are closed", async context => {
+  const github = await standInGitHub(context);
+  await assert.rejects(start(github, agent(github, { pulls: 2 })), /Expected one pull request for the run's branch, found 2/u);
+  assert.deepEqual(github.pulls.map(({ state }) => state), ["closed", "closed"]);
 });
 
 void test("a key that reads another private repository stops the run", async context => {
@@ -144,12 +178,14 @@ void test("a key that could not be checked stops the run with the reason", async
 
 void test("a run without a key runs no command, so a saved sign-in is never used", async context => {
   const github = await standInGitHub(context);
-  await assertStoppedFirst(github, agent(github), { repository: REPOSITORY, key: "" }, /Set CAIRN_ONE_COMPUTER_GITHUB_KEY/u);
+  await assertStoppedFirst(github, agent(github), { id: REPOSITORY.id, key: "" }, /Set CAIRN_ONE_COMPUTER_GITHUB_KEY/u);
   assert.deepEqual(github.calls, []);
 });
 
 void test("a machine name in the commit stops the push and is not repeated in the failure", async context => {
-  for (const [work, wrong] of [[{ message: `${COMMIT_MESSAGE} on planted-machine` }, "message"], [{ committer: "planted-machine" }, "committer"]] as const) {
+  for (const [work, wrong] of [[{ message: `${COMMIT_MESSAGE} on planted-machine` }, "message"], [{ committer: "planted-machine" }, "committer"],
+    // One character from the neutral address, where an unescaped dot would let it through.
+    [{ email: "one-computer@testXinvalid" }, "author"]] as const) {
     const github = await standInGitHub(context), worker = agent(github, work);
     await assert.rejects(start(github, worker), error => {
       assert.match((error as Error).message, new RegExp(wrong, "u"));
