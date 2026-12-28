@@ -4387,7 +4387,9 @@ export class ActionExecutor {
     if (pane.cwd !== home.cwd) throw this.switchChanged(saved, "pane folder other");
     const sessions = await this.switchCheck("process", async () => await this.switchClaudeSessions?.());
     const running = sessions?.get(target.pid);
-    if (sessions === undefined || running !== sessionId) throw this.switchChanged(saved, `process conversation ${conversationKind(running, sessionId)}`);
+    // Not read is not changed: only another session that was read is another conversation.
+    if (sessions === undefined || running === undefined) throw switchRefusal("process");
+    if (running !== sessionId) throw this.switchChanged(saved, `process conversation ${conversationKind(running, sessionId)}`);
     if ([...sessions].some(([pid, session]) => pid !== target.pid
       && (session === sessionId || tree?.targets.some((member) => member.pid === pid)))) throw switchRefusal("twoPanes");
     const info = await this.switchCheck("process", readInfo);

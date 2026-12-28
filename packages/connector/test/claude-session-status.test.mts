@@ -348,3 +348,29 @@ void test("both recorded formats read as whole microseconds since 1970", () => {
   assert.equal(posixRow.startedAtMs * 1000, procStartMicroseconds(CAPTURED.procStart));
   assert.equal(procStartMicroseconds("yesterday"), undefined);
 });
+
+void test("a sessions folder made after the connector started is read from then on, and one that cannot be used is unread", async () => {
+  const claudeHome = mkdtempSync(join(tmpdir(), "claude-home-late-"));
+  try {
+    assert.ok(claudeSessionStatusReaderFor({ claudeHome, platform: "darwin", processTableTimeoutMs: 1_000, processTableMaxBufferBytes: 1_048_576,
+      heartbeatIntervalMs: 1_000 }), "no reader without the folder");
+    const source = claudeSessionFileSource({ sessionsDirectory: { claudeHome }, platform: "posix", processTableTimeoutMs: 1_000,
+      processTableMaxBufferBytes: 1_048_576 });
+    const reader = new ClaudeSessionStatusReader({ source: { ...source, isAlive: () => true,
+      readProcessStartTimes: () => Promise.resolve(new Map([[CAPTURED.pid, CAPTURED_STARTED_AT_MS]])) } });
+    // No folder: no Claude has run here.
+    assert.deepEqual([await reader.liveSessions(), (await reader.sessionsByProcess()).size], [new Set(), 0]);
+    const folder = join(claudeHome, "sessions");
+    writeFileSync(folder, "");
+    assert.deepEqual([await reader.liveSessions(), (await reader.sessionsByProcess()).size], [undefined, 0]);
+    rmSync(folder);
+    mkdirSync(folder);
+    writeFileSync(join(folder, CAPTURED_FILE), fileText({}));
+    assert.deepEqual([...await reader.sessionsByProcess()], [[CAPTURED.pid, CAPTURED.sessionId]]);
+    rmSync(folder, { recursive: true });
+    mkdirSync(folder);
+    assert.equal(await reader.liveSessions(), undefined, "another folder in its place is not read");
+  } finally {
+    rmSync(claudeHome, { recursive: true, force: true });
+  }
+});

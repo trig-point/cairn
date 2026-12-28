@@ -361,8 +361,8 @@ const LEFT_SAVED: ReadonlySet<SavedSwitchStop> = new Set(["gone", "connection-lo
 async function cancel(deps: SavedSwitchDependencies, { nodeId, caller, switchId }: SavedSwitchRequest, link: object): Promise<void> {
   if (deps.port.connection(nodeId) !== link) return;
   const cancelled = await deps.port.switchStep(nodeId, caller, { step: "cancel", switchId, onlyOpen: true }, link);
-  // A switch that is done or already dismissed is no longer there to take back.
-  if (cancelled.kind !== "done" && !(cancelled.kind === "refused" && cancelled.code === "not-found")) {
+  // "busy": the machine keeps the switch. "not-found": it is done or dismissed. Neither is a fault.
+  if (cancelled.kind !== "done" && !(cancelled.kind === "refused" && ["busy", "not-found"].includes(cancelled.code))) {
     deps.onDiagnostic(`Could not cancel switch ${switchId}: ${cancelled.kind === "refused" ? cancelled.code : "no answer"}`);
   }
 }

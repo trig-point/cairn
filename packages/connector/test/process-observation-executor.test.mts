@@ -244,6 +244,8 @@ async function switchEndFixture(context: test.TestContext, options: {
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
   /** A stopped switch of another conversation holds the pane, already at the save or only afterwards. */
   held?: "before the save" | "after the save";
+  /** Claude's session files do not give the process, as with a folder that cannot be read. */
+  sessionsUnread?: boolean;
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -300,7 +302,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       timer: new ManualTimer(), onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"),
       startMuseSessionServer: () => assert.fail("no Muse") }).port,
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
-    switchClaudeSessions: () => Promise.resolve(new Map([[11, sessionId]])),
+    switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
     seedTrust: () => Promise.resolve("already-trusted"),
     sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present" }),
@@ -477,6 +479,13 @@ void test("a Windows end presses Enter only on Claude's active question with the
     assert.equal(made.keys.length, keys, name);
     assert.equal((await made.saved())?.detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK, named, name);
   }
+});
+
+void test("an end that could not read Claude's session says so, and never calls it a changed conversation", async (context) => {
+  const made = await switchEndFixture(context, { sessionsUnread: true });
+  const reply = await made.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: "Process unread" });
+  assert.deepEqual([made.keys, made.calls, (await made.cancel()).outcome], [[], [], "ok"]);
 });
 
 void test("a Windows end presses no second key once Claude died of the first", async (context) => {

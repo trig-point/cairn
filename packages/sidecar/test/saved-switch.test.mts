@@ -284,7 +284,7 @@ void test("a cancel the machine refuses is logged and changes nothing, and a fin
   const rig = await prompted({ agent_status: "working" }, { cancel: "refused" });
   rig.expire();
   assert.deepEqual(await rig.outcome, stoppedBy("wrap-up-timeout"));
-  assert.deepEqual([rig.seen.diagnostics, rig.listening()], [["Could not cancel switch switch: busy"], 0]);
+  assert.deepEqual([rig.seen.diagnostics, rig.listening()], [[], 0]);
 });
 
 void test("a background command is not ended until the message shows as taken, by its report or by a turn seen between two lists", async () => {
