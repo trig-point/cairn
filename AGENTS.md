@@ -10,7 +10,7 @@ Read `openspec/changes/cross-machine-control-plane/proposal.md` for V1 scope and
 
 ## User docs
 
-User docs say what the reader does and sees. No test history, dates, ticket keys or what has not been verified; that belongs in the PR or AIDB.
+PRs need one `Release note:` line (`.github/pull_request_template.md`; `none` if unnoticed). It and user docs say what readers do and see. No test history, dates, ticket keys, unverified claims.
 
 ## Corpus
 
@@ -48,7 +48,7 @@ A CLI wait that can pass two seconds shows its step and elapsed time.
 
 ## Architecture model
 
-What runs, what holds data and what talks to what: `apps/web/src/features/architecture/cairn-architecture.json`. Read it for a question across programs. A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates it in the same PR, texts included. Read each changed box and connection against its code: the nightly `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json` checks only shape and pointers. A lane does not run it before a push.
+What runs, what holds data and what talks to what: `apps/web/src/features/architecture/cairn-architecture.json`. Read it for a question across programs. A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates it in the same PR, texts included. Read each changed box and connection against code. Keep one field per line; GitHub checks nightly. Lanes run `node apps/web/test/support/check-architecture-model.mts --write apps/web/src/features/architecture/cairn-architecture.json` only to restore it.
 
 ## CI runners
 
@@ -62,7 +62,7 @@ Every workflow runs on GitHub-hosted runners. None may use a `self-hosted` runne
 
 Each rule names its check; "review" means that a reviewer checks it. A named ticket that has not landed adds its check later, and until then review does it.
 
-- **A push starts no check on the machine.** Run locally the test files you touched, what must be built for them, and the red proof on those files. Everything else is GitHub's, and a merge needs green `ci-result` on the exact head. Private install runs, and Windows or Mac behaviour that GitHub cannot show, stay. Check: review.
+- **A push runs only light checks on the machine.** `pnpm install` switches on `.githooks/pre-push`, which runs the config guard and ESLint without type rules on the changed files; its findings stop the push, and `NOT CHECKED` lets it through. Run locally the test files you touched, what must be built for them, and the red proof on those files. Everything else is GitHub's, and a merge needs green `ci-result` on the exact head. Private install runs, and Windows or Mac behaviour that GitHub cannot show, stay. Check: review.
 - **Lanes work only an approved ticket.** Findings outside its scope become proposed tickets. Every start, resumption and fix round runs `run.mts lane-ticket-check.mts --ticket <KEY>` from `agent-config/codex/cairn-tooling/`, with `CAIRN_CHECKOUT` set to an absolute built checkout. Before the merge, `run.mts merge-check.mts --ticket <KEY> --opened <pull request created_at> --path <changed-path>` (one `--path` per file, a renamed file's old path included) checks approval and that every path is on the ticket's `Package:` line, under a folder on it, or a fixed shared file. Check: both programs and review.
 - **Approved projects** are listed in `scripts/lane-allowlist.json`. Any other ticket needs its own entry with reason `operator-request` (an approved bug, a requested tweak or a ticket the operator names there), or `install-run-fix` with the failing command, output and commit of a real run on the macOS or Windows test machine. A failing package suite alone, a guard or CI defect, or a flake is no `install-run-fix`. Holds are Linear blocking relations or allowlist changes, and every later ticket gets its edges when it is filed. Check: lane-start and review.
 - **Existing journeys guard the cuts, package by package.** Run the journeys that reach a package before its first cut and after its last one, not after each. Tests of behaviour that stays remain. No install run is needed for a pass. Cuts come first, then the missing journeys, merged and run nightly, then the full validity pass. Read the full text before any cut. Check: review.

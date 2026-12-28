@@ -4,7 +4,7 @@ import { WebSocketServer, type WebSocket as FakeSocket } from "ws";
 import { isValidAgentName, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type AgentFeedStatusMessage, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type AgentStateMessage, type ClientMessage, type ServerMessage, type TranscriptPageMessage, type AgentGoneMessage, type OperatorAskRequestMessage, type OperatorRulingRequestMessage } from "@cairn/contract";
 import { occurrenceLeaseKey } from "@cairn/sidecar";
 
-import type { DirectorInboxRequestMessage, DesignDecisionRequestMessage, WorkflowChangeRequestMessage } from "@cairn/contract";
+import type { DirectorInboxRequestMessage, DesignDecisionRequestMessage, WorkflowChangeRequestMessage, ReceiptCheckRequestMessage } from "@cairn/contract";
 import type { PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 const REMOTE_NODE = "linux-member";
@@ -57,6 +57,7 @@ export type FakePlaneOptions = Readonly<{
   directorReplies?: (message: DirectorInboxRequestMessage, protocols: string | undefined) => readonly ServerMessage[];
   workflowReplies?: (message: WorkflowChangeRequestMessage) => readonly ServerMessage[];
   decisionReplies?: (message: DesignDecisionRequestMessage) => readonly ServerMessage[];
+  receiptReplies?: (message: ReceiptCheckRequestMessage) => readonly ServerMessage[];
   /** Replies to each tracked-work read; the hello.ack offers `capabilities`. */
   trackedWorkReplies?: (message: ClientMessage) => readonly ServerMessage[];
   capabilities?: readonly string[];
@@ -85,6 +86,7 @@ function repliesFor(message: ClientMessage, protocols: string | undefined, optio
   if (message.type === "director.inbox.request") return options.directorReplies?.(message, protocols);
   if (message.type === "workflow-change.request") return options.workflowReplies?.(message);
   if (message.type === "design-decision.request") return options.decisionReplies?.(message);
+  if (message.type === "receipt-check.request") return options.receiptReplies?.(message);
   return scriptedReplies(message, options);
 }
 

@@ -706,3 +706,23 @@ void test("a session command reports a launch that changed while waiting", async
   assert.partialDeepStrictEqual(await command, { type: "error", code: "not-found", message: "Agent session changed" });
   assert.deepEqual(port.writes, []);
 });
+
+void test("a model switch's reasons reach the page in their own words", async () => {
+  for (const [sessionCommand, message] of [["default-changed", "Default model changed"], ["default-unchecked", "Default model not checked"],
+    ["not-in-menu", "Not in the model menu"]] as const) {
+    const leases = new LeaseRegistry({ ttlMs: 20_000, schedule: () => () => undefined });
+    const authority = { dispatch: () => ({ kind: "dispatched",
+      settled: Promise.resolve({ settlement: { outcome: "ok", result: { accepted: true, sessionCommand } } }) }),
+    } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+    const port = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: TEST_HANG_CEILING_MILLISECONDS,
+      capabilitiesFor: () => ["agent.prompt", "agent.command.proof"], sessionCommandsFor: () => true });
+    const input = createInputHandler(leases, port, { session: () => "waiting", agent: () => "waiting" }, SESSION_ID);
+    const lease = leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OPERATOR_EMAIL, "hold");
+    assert.equal(lease.type, "lease.granted");
+    const reply = await input.handleClientMessage({ type: "session.prompt", nodeId: NODE_ID, sessionId: SESSION_ID,
+      requestId: "switch", occurrenceId: OCCURRENCE_ID, epoch: lease.epoch, prompt: "/session-model opus", sessionCommand: true }, OPERATOR_EMAIL,
+    undefined, undefined, undefined, "operator", undefined, undefined, undefined,
+    { receiptOnly: true, idleEmpty: { claudeSessionId: SESSION_ID, sessionCommand: true }, canDispatch: () => true });
+    assert.partialDeepStrictEqual(reply, { type: "error", code: "validation-failed", message });
+  }
+});

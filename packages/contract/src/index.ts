@@ -22,6 +22,7 @@ export {
   SETUP_PROBE_DIRECTORY,
   SETUP_FINAL_AGENTS,
   SETUP_FINAL_CHECK_TIMEOUT_MS,
+  SETUP_TOOL_REPORT_WAIT_MS,
 } from "./protocol.ts";
 export { AGENT_ROLES, directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
@@ -33,6 +34,7 @@ export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";
 export {
   AGENT_RESTART_OUTCOMES,
   AGENT_RESTARTS_REQUEST_MILLISECONDS,
+  LANE_COPIES_REQUEST_MILLISECONDS,
   DROPPED_FLAG_MAX_LENGTH,
   DROPPED_FLAG_PATTERN,
   DROPPED_FLAGS_MAX,
@@ -177,6 +179,7 @@ export type {
   WireMessageTable,
 } from "./message-table.ts";
 export * from "./generated/index.ts";
+export { MODEL_SWITCH_DEADLINE_MILLISECONDS, MODEL_SWITCH_NOTICES, type ModelSwitchNotice, MODEL_SWITCH_WAYS, modelMenuName, modelSwitchCommand, modelSwitchTarget, type ModelMenuName } from "./agent-model-switch.ts";
 export { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, agentCommandToolInputSchema, type AgentCommandName } from "./agent-command.ts";
 export { directorCrewToolInputSchema, directorPaneSizeToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE } from "./director-role.ts";
 export { PINNED_PANE_SIZE, PINNED_SIZE_STATES, type PinnedSizeState } from "./pane-geometry.ts";
@@ -187,7 +190,9 @@ export { AGENT_REPORT_MODEL_PATTERN } from "./agent-report-values.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { CANCEL_OUTCOMES, MAX_WAITING_SENDS, type CancelOutcome } from "./message-table.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
+export { ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
+export { DEFAULT_LOW_DISK_LIMIT, DISK_NAMES, DISK_NOT_READ, diskSpaceText, judgeDisk, type DiskSpace, type LowDiskLimit, type MachineDisks } from "./machine-disk.ts";
 export { CANNOT_RUN_COMMANDS, checkOffered, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateCheck, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
 export { CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
@@ -203,7 +208,9 @@ export type { AgentEffortLevel } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./fleet/usage-summary.ts";
 export * from "./launchd-missing.ts";
+export * from "./local-sign-in.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
@@ -240,6 +247,7 @@ export * from "./workflow-change.ts";
 export * from "./pull-request-agent.ts";
 export * from "./workflow-change-send.ts";
 export * from "./design-decision.ts";
+export * from "./receipt.ts";
 export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 export {
@@ -260,7 +268,7 @@ export {
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
 export { isSafeLaneSkillName } from "./lane-skills.ts";
-export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
+export { AGENT_SWITCH_REASONS, AGENT_SWITCH_REFUSALS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
 
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
 export {

@@ -35,7 +35,8 @@ import { commandEnd, fetchPublished, publishedBuild, publishedCli } from "./inst
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
 import { requireNoGitHubLogin } from "./no-github-login.mts";
-import { dayOutcome, dayParts, gitHubFolders, oneComputerAccount, otherAccount, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
+import { activityEvidence, activityLog, withActivityLog } from "./windows-activity-log.mts";
+import { dayOutcome, dayParts, gitHubFolders, oneComputerAccount, otherAccount, recordSystem, removeCodex, takeDayKey, takenDayKeys, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
@@ -836,7 +837,7 @@ export async function windowsAccountEvidenceSecrets(): Promise<string[]> {
   }
   const config = await optional(join(home, ".config", "cairn", "config.json"));
   try { values.push(config === undefined ? undefined : (JSON.parse(config ?? "") as { sidecar?: { authToken?: string } }).sidecar?.authToken); } catch { values.push(""); }
-  return values.filter((value): value is string => value !== undefined);
+  return [...values.filter((value): value is string => value !== undefined), ...takenDayKeys()];
 }
 
 /** This attempt's run state; undefined when the file is absent, unreadable or another attempt's. */
@@ -896,7 +897,7 @@ export async function captureRevokeEvidence(state: Pick<State, "started" | "adop
  * rather than an install that never started.
  */
 export async function collectUninstallEvidence(state: Pick<State, "run" | "started" | "outcomes" | "uninstallCode" | "uninstallStoppedMs" | "uninstallLog" | "stageTimes"> | undefined,
-  begun: boolean, staging: string, upload: string, secrets: string[], artifact: string, revokeCapture?: string): Promise<{ line: string; problems: string[] }> {
+  begun: boolean, staging: string, upload: string, secrets: string[], artifact: string, revokeCapture?: string, more: Record<string, () => Promise<string>> = {}): Promise<{ line: string; problems: string[] }> {
   const expectResult = state === undefined ? begun : state.started;
   const stopped = state?.uninstallStoppedMs === undefined ? undefined : `stopped at ${state.uninstallStoppedMs} ms ceiling`;
   const exit = !expectResult ? "not run" : state?.uninstallCode ?? stopped ?? "not captured";
@@ -919,6 +920,7 @@ export async function collectUninstallEvidence(state: Pick<State, "run" | "start
         return readFile(join(staging, "uninstall-commands.jsonl"), "utf8");
       },
     } : {}),
+    ...more,
   });
   const { publish } = await import("./install-macos-host-guest.mts");
   const withheld = await publish(staging, upload, secrets);
@@ -934,7 +936,9 @@ export async function collectUninstallEvidence(state: Pick<State, "run" | "start
 /** Includes verification even when the product uninstall itself succeeded. */
 async function uninstallEvidence(): Promise<void> {
   const artifact = `windows-uninstall-evidence-${attemptStorageName()}`;
-  const { line, problems } = await collectUninstallEvidence(await currentRunState(), existsSync(statePath()), evidenceDirectory("cairn-uninstall-evidence-staging"), evidenceDirectory("cairn-uninstall-evidence"), await evidenceSecrets(), artifact, revokeCapturePath());
+  const state = await currentRunState();
+  const { line, problems } = await collectUninstallEvidence(state, existsSync(statePath()), evidenceDirectory("cairn-uninstall-evidence-staging"), evidenceDirectory("cairn-uninstall-evidence"), await evidenceSecrets(), artifact, revokeCapturePath(),
+    activityEvidence(state, runDirectory(), ["uninstall"]));
   // The sidecar token is read from the config uninstall removes, so a clean uninstall leaves it out of the secret check.
   const report = existsSync(join(home, ".config", "cairn", "config.json")) ? line : `${line}; sidecar token not checked: no Cairn config present`;
   const checked = deployedSignInEnabled() ? inspectJourneyOutput([Buffer.from(report)], await evidenceSecrets()) : report;
@@ -980,6 +984,7 @@ async function evidence(): Promise<void> {
     },
     [EVIDENCE.defender]: () => readFile(join(staging, EVIDENCE.defender), "utf8"),
     [EVIDENCE.processes]: () => powershell("Get-CimInstance Win32_Process | Sort-Object ProcessId | Format-Table ProcessId,ParentProcessId,SessionId,CreationDate,Name -AutoSize | Out-String -Width 220"),
+    ...activityEvidence(state, runDirectory(), ["install", "reinstall"]),
     ...(state?.started && !state.previous ? setupCommandLogEvidence([join(required("LOCALAPPDATA"), "Cairn", "install-receipt.jsonl")], staging) : {}),
   }, windowsBrowserEvidence(state, runDirectory(), home, await evidenceHerdrConfigHome()));
   const browserRan = state?.outcomes.browser === "success" || state?.outcomes.browser === "failure";
@@ -1299,7 +1304,7 @@ async function main(): Promise<void> {
       () => withStageRecovery(stage, () => recoverSwapAtStageEntry(stage, swapOptions().stateDirectory, swapOptions), async () => {
         if (stage === "member-join") await publishMemberJoin(currentState);
         else if (stage === healthStage) await windowsHealth(currentState);
-        else if (stage !== "inventory") outcome = await run(stage, currentState);
+        else if (stage !== "inventory") outcome = await withActivityLog(activityLog(runDirectory(), currentState.run, stage), () => run(stage, currentState));
       }),
       async () => { if (["reinstall", "journey", "access", "browser"].includes(stage)) await timed(`${stage} sign-in refresh`, () => refreshWindowsSavedSignIns(currentState.signIns)); },
       async () => {
@@ -1546,6 +1551,7 @@ export function windowsFailureDetail(stage: string | undefined, error: unknown, 
 }
 
 if (isEntry(import.meta.url, "install-windows")) {
+  takeDayKey();
   const started = process.hrtime.bigint();
   try { await main(); }
   catch (error) {

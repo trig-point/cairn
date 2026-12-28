@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { inspect } from "node:util";
-import { githubAppVaultSchema, githubWorkflowAppVaultSchema, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema, linearWebhookRowsSchema, VAULT_DIRECTORIES } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubWorkflowAppVaultSchema, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema, linearWebhookRowsSchema, VAULT_DIRECTORIES } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, githubAccessVaultSchema } from "@cairn/contract/config";
 import { inspectNativeFile, nativeHandleIdentity, type NativeFileReading } from "@cairn/host-service";
 import { toolRun } from "@cairn/host-service/native-file/testing";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { HOST_STATE } from "@cairn/contract/host-state-list";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import * as vaultModule from "../src/credential-vault.ts";
 import {
   eraseUninstallVaults, githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, readSettingsKeyPresence, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
@@ -55,8 +56,9 @@ const linearRow = (name: string, key: string) => ({ name, workspace: name, organ
 const linearRows = [linearRow("personal", "lin_api_fixture")];
 const webhookRows = [{ organizationId: randomUUID(), workspace: "acme", webhookId: randomUUID(), secret: "5e".repeat(32), createdAt: "2026-12-23T12:00:00.000Z" }];
 
-const appRows = [{ kind: "checks", appId: 1, name: "Tidewaiter acme ab12", owner: "acme", accountId: 2, clientId: "Iv1.client", privateKey: "made up" }];
-const workflowRows = [{ kind: "workflow-push", appId: 1, name: "Tidewaiter push acme ab12", owner: "acme", accountId: 2, clientId: "Iv1.client", clientSecret: "made up" }];
+const appRows = [{ kind: "checks", appId: 1, name: `${PRODUCT_NAME} acme ab12`, owner: "acme", accountId: 2, clientId: "Iv1.client", privateKey: "made up" }];
+const CLIENT_ID = "Iv1.client";
+const workflowRows = [{ kind: "workflow-push", appId: 1, name: `${PRODUCT_NAME} push acme ab12`, owner: "acme", accountId: 2, clientId: CLIENT_ID, clientSecret: "made up", pageUrl: `${GITHUB_WEB_ORIGIN}/apps/made-up` }];
 
 const VAULTS = [
   { label: "GitHub app", open: githubWorkflowAppsVault, request: (account: string) => `protocol=https\nhost=cairn-github-workflow-push.invalid\nusername=${account}\n`, file: "github-workflow-push/apps.dpapi", schema: githubWorkflowAppVaultSchema, rows: workflowRows },

@@ -32,6 +32,7 @@ export type LaunchRoute =
 
 /** The label of a machine's Cairn gateway route, which tells it apart from a route the operator configured. */
 export const GATEWAY_ROUTE_LABEL = "model gateway";
+export const GEMINI_GATEWAY_ROUTE_LABEL = "Gemini gateway";
 
 export type LaunchRoutes = Readonly<Partial<Record<SupportedAgentKind, LaunchRoute>>>;
 

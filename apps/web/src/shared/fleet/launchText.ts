@@ -69,7 +69,10 @@ export function launchLineForRow(
   const effort = options.markEffortSource === true && parts.effort !== LAUNCH_PLACEHOLDER
     ? `${parts.effort}${mark}`
     : parts.effort;
-  const line = [parts.harness, parts.model, effort].join(" · ");
+  const model = options.markEffortSource === true && row.modelSource === "unconfirmed" && parts.model !== LAUNCH_PLACEHOLDER
+    ? `${parts.model}, changing`
+    : parts.model;
+  const line = [parts.harness, model, effort].join(" · ");
   return row.permissionMode === "bypass" && options.markBypass !== false ? `${line} · bypass` : line;
 }
 
@@ -82,6 +85,8 @@ const LAUNCH_SOURCE_TEXT = {
 export function launchSourceText(
   row: SourcedRow & Readonly<{ launchSource?: string }>,
 ): string | undefined {
+  // While one of the two is changing, neither source describes the row.
+  if (row.modelSource === "unconfirmed" || row.effortSource === "unconfirmed") return undefined;
   const launch = recordedLaunch(row);
   const shown = [[launch.model, row.modelSource], [launch.effort, row.effortSource]]
     .filter(([value]) => launchDisplayText(value) !== LAUNCH_PLACEHOLDER);

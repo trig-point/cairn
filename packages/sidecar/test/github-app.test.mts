@@ -9,6 +9,7 @@ import test, { after } from "node:test";
 import { inspect } from "node:util";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAppListSchema, githubWorkflowAppVaultSchema } from "@cairn/contract";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
 import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes } from "../src/github-app.ts";
 import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
@@ -24,9 +25,11 @@ const SHORT_KEY = "ghs_planted-short-lived-key";
 const CLIENT_SECRET = "planted-client-secret-9b2e";
 const WEBHOOK_SECRET = "planted-webhook-secret-7c3d";
 const SECRETS = [CODE, SHORT_KEY, CLIENT_SECRET, WEBHOOK_SECRET, ...pem.split("\n").filter(line => line.length > 40)];
+const CLIENT_ID = "Iv1.client";
 const ACCOUNT = 4242;
+const APP_PAGE = `${GITHUB_WEB_ORIGIN}/apps/made-up`;
 
-const conversion = (owner = ACCOUNT) => ({ id: 77, name: "Tidewaiter trig-point ab12", client_id: "Iv1.client", pem, owner: { id: owner }, webhook_secret: WEBHOOK_SECRET, client_secret: CLIENT_SECRET });
+const conversion = (owner = ACCOUNT) => ({ id: 77, name: `${PRODUCT_NAME} trig-point ab12`, client_id: CLIENT_ID, pem, owner: { id: owner }, webhook_secret: WEBHOOK_SECRET, client_secret: CLIENT_SECRET, html_url: APP_PAGE });
 
 /** The fields of an answer that these tests read. */
 type Body = { error?: string; action?: string; manifest?: unknown; app?: unknown; unreadable?: string[]; apps?: { appId?: number; kind?: string }[]; statuses?: { status: string }[] };
@@ -125,7 +128,7 @@ void test("GitHub app begin answers GitHub's address and a private form with eve
   const action = new URL(answer.body.action as string);
   assert.equal(action.origin + action.pathname, `${GITHUB_WEB_ORIGIN}/organizations/trig-point/settings/apps/new`);
   const manifest = answer.body.manifest as Record<string, unknown>;
-  assert.match(manifest.name as string, /^Tidewaiter trig-point [a-z0-9]{4}$/u);
+  assert.match(manifest.name as string, new RegExp(`^${PRODUCT_NAME} trig-point [a-z0-9]{4}$`, "u"));
   assert.deepEqual({ ...manifest, name: "" }, {
     name: "", url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, public: false, redirect_url: `${ALLOWED_ORIGIN}/settings`, default_events: [], hook_attributes: { url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, active: false },
     default_permissions: { checks: "write", statuses: "write", metadata: "read", pull_requests: "read", contents: "read", actions: "read" },
@@ -149,8 +152,8 @@ void test("GitHub app begin without a kind is refused", () => using({}, async ({
 
 void test("GitHub app finish saves only the app's number, name, client id and key in its vault", () => using({}, async ({ begin, finish, saved }) => {
   const answer = await finish(await begin());
-  assert.deepEqual(answer.body, { app: { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" } });
-  assert.deepEqual(JSON.parse(saved.state.value!), [{ kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", privateKey: pem }]);
+  assert.deepEqual(answer.body, { app: { kind: "checks", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point" } });
+  assert.deepEqual(JSON.parse(saved.state.value!), [{ kind: "checks", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", privateKey: pem }]);
 }));
 
 void test("GitHub app finish refuses a wrong, old or used mark and another page's address", () => using({}, async ({ begin, finish, clock, exchanges }) => {
@@ -424,7 +427,7 @@ void test("a planted key, code and short-lived key appear in no answer, log or e
 void test("GitHub app begin asks for the workflow-push app's three rights and one callback, over https only", () => using({}, async ({ send, workflow, workflowProbe, probe }) => {
   const body = { operation: "begin", kind: "workflow-push", owner: "Trig-Point" };
   const manifest = (await send(body)).body.manifest as Record<string, unknown>;
-  assert.match(manifest.name as string, /^Tidewaiter push trig-point [a-z0-9]{4}$/u);
+  assert.match(manifest.name as string, new RegExp(`^${PRODUCT_NAME} push trig-point [a-z0-9]{4}$`, "u"));
   assert.deepEqual({ ...manifest, name: "" }, {
     name: "", url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, public: false, redirect_url: `${ALLOWED_ORIGIN}/settings`, default_events: [], hook_attributes: { url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, active: false },
     default_permissions: { contents: "write", workflows: "write", metadata: "read" },
@@ -437,15 +440,16 @@ void test("GitHub app begin asks for the workflow-push app's three rights and on
 void test("one account holds both kinds, each in its own vault, and each kind only once", () => using({}, async ({ begin, finish, send, github, saved, workflow }) => {
   await finish(await begin());
   const answer = await finish(await begin("Trig-Point", "workflow-push"));
-  assert.deepEqual(answer.body, { app: { kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" } });
-  assert.deepEqual(JSON.parse(workflow.state.value!), [{ kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", clientSecret: CLIENT_SECRET }]);
+  assert.deepEqual(answer.body, { app: { kind: "workflow-push", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point" } });
+  assert.deepEqual(JSON.parse(workflow.state.value!), [{ kind: "workflow-push", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point", accountId: ACCOUNT, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, pageUrl: APP_PAGE }]);
   assert.equal((JSON.parse(saved.state.value!) as unknown[]).length, 1);
   assert.equal((await send({ operation: "begin", kind: "workflow-push", owner: "trig-point" })).status, 409);
   const before = github.calls.length;
   github.answers.installations = () => Response.json([]);
   assert.deepEqual((await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses!.map(row => row.status), ["not-installed", "unverified"]);
-  // Both are the checks app's: the other app has no key to ask GitHub with.
-  assert.deepEqual(github.calls.slice(before).map(call => call.path).sort(), ["/app", "/app/installations"]);
+  assert.equal(((await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses![1] as { url?: string }).url, APP_PAGE);
+  // All are the checks app's: the other app has no key to ask GitHub with.
+  assert.deepEqual([...new Set(github.calls.slice(before).map(call => call.path))].sort(), ["/app", "/app/installations"]);
 }));
 
 void test("a mark of one kind cannot finish the other", () => using({}, async ({ begin, finish, send, saved, workflow }) => {
@@ -457,10 +461,18 @@ void test("a mark of one kind cannot finish the other", () => using({}, async ({
 }));
 
 void test("a row holding the other kind's secret is refused", () => {
-  const row = { appId: 1, name: "n", owner: "o", accountId: 2, clientId: "c" };
+  const row = { appId: 1, name: "n", owner: "o", accountId: 2, clientId: "c", pageUrl: APP_PAGE };
   assert.equal(githubWorkflowAppVaultSchema.safeParse([{ ...row, kind: "workflow-push", clientSecret: "s", privateKey: "k" }]).success, false);
   assert.equal(githubWorkflowAppVaultSchema.safeParse([{ ...row, kind: "checks", clientSecret: "s" }]).success, false);
 });
+
+void test("a workflow-push app whose page is not an app page on GitHub is not saved", () => using({}, async ({ begin, finish, github, workflow, logged }) => {
+  const state = await begin("Trig-Point", "workflow-push");
+  github.answers.conversion = () => Response.json({ ...conversion(), html_url: `${GITHUB_WEB_ORIGIN}/settings` }, { status: 201 });
+  assert.equal((await finish(state)).status, 503);
+  assert.deepEqual(workflow.state.writes.filter(value => value.includes(CLIENT_SECRET)), []);
+  assert.equal(logged.at(-1), "GitHub app answer unreadable: workflow-push");
+}));
 
 void test("the ledger's key function answers no-app with only a workflow-push app saved", () => using({}, async ({ begin, finish, github, saved }) => {
   await finish(await begin("Trig-Point", "workflow-push"));

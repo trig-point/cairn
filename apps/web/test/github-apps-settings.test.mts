@@ -6,14 +6,20 @@ import { fileURLToPath } from "node:url";
 import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp } from "@cairn/contract";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
 import { chromium, type Route, type WebSocketRoute } from "playwright";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 const ORIGIN = `https://${["cairn", "test"].join(".")}`;
 const ELSEWHERE = `https://${["elsewhere", "test"].join(".")}/new`;
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const TYPES = new Map([[".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"], [".png", "image/png"]]);
-const app: GitHubApp = { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" };
+const app: GitHubApp = { kind: "checks", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point" };
+const pushApp: GitHubApp = { kind: "workflow-push", appId: 88, name: `${PRODUCT_NAME} push trig-point cd34`, owner: "trig-point" };
 const page = `${GITHUB_WEB_ORIGIN}/apps/renamed-on-github`;
+const pushPage = `${GITHUB_WEB_ORIGIN}/apps/push-renamed-on-github`;
+const CHECKS = "Sends checks that a GitHub rule can require";
+const PUSH = "Sends changes to workflow files";
+const HINT = "Install it on GitHub, only on the repositories it is for";
 
 /** `saves` is a host that saved the app although its answer says otherwise. */
 type Answer = Readonly<{ status: number; body: object; saves?: boolean }>;
@@ -31,7 +37,7 @@ async function servePage(route: Route, path: string): Promise<void> {
 }
 
 /** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
-async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][] }) {
+async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean }) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const tab = await browser.newPage();
@@ -45,13 +51,19 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
   await tab.routeWebSocket(/./u, (route) => { socket = route; });
   await tab.route(`${GITHUB_WEB_ORIGIN}/**`, async (route) => {
     forms.push({ url: route.request().url(), method: route.request().method(), body: route.request().postData() ?? "" });
+    // No content leaves the page where it is, as while GitHub loads.
+    if (host.githubStays === true) return route.fulfill({ status: 204 });
     await route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Create GitHub App</title>" });
   });
   await tab.route(`${ORIGIN}/**`, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const json = (status: number, body: object) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-    if (path === GITHUB_APP_STATUS_PATH) return host.statusFails ? json(503, {}) : json(200, { statuses: host.apps.map(({ appId }) => ({ appId, status: "selected", url: page })) });
+    if (path === GITHUB_APP_STATUS_PATH) {
+      // As the real host: it has no key to ask GitHub about the workflow app.
+      const statuses = host.apps.map(({ kind, appId }) => kind === "checks" ? { appId, status: "selected", url: page } : { appId, status: "unverified", url: pushPage });
+      return host.statusFails ? json(503, {}) : json(200, { statuses });
+    }
     if (path === GITHUB_APPS_PATH) {
       if (request.method() === "GET") {
         if (host.holdsFirstList !== true) return json(200, { apps: host.apps, unreadable: host.unreadable });
@@ -64,9 +76,10 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
       const body = request.postDataJSON() as Record<string, unknown>;
       posts.push({ origin: headers.origin, authorization: headers.authorization, body });
       if (body.operation === "begin") return json(200, { action: host.action ?? `${GITHUB_WEB_ORIGIN}/organizations/trig-point/settings/apps/new?state=mark`, manifest: { name: app.name } });
-      if (body.operation === "remove") { host.apps = []; return json(200, { apps: [] }); }
+      if (body.operation === "remove") { host.apps = host.apps.filter(({ appId }) => appId !== body.appId); return json(200, { apps: host.apps }); }
       const answer = host.finishes!.shift()!;
-      if (answer.status === 200 || answer.saves === true) host.apps = [app];
+      const saved = (answer.body as { app?: GitHubApp }).app ?? app;
+      if (answer.status === 200 || answer.saves === true) host.apps = [...host.apps.filter(({ appId }) => appId !== saved.appId), saved];
       await json(answer.status, answer.body);
       if (answerFirstList === undefined) return;
       // Two frames, so the page has acted on the save's answer. A read it gave up on refuses a late one.
@@ -76,9 +89,12 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     return servePage(route, path);
   });
   const section = tab.locator("#github-apps");
-  const fill = () => section.getByLabel("Owner").fill("Trig-Point");
-  const submit = section.getByRole("button", { name: "Create GitHub app" });
-  const create = async () => { await fill(); await submit.click(); };
+  const form = (kind: string) => section.getByRole("form", { name: kind });
+  const create = async (kind = CHECKS) => {
+    await form(kind).getByLabel("Owner").fill("Trig-Point");
+    await form(kind).getByRole("button", { name: "Create GitHub app" }).click();
+  };
+  const row = ({ name }: GitHubApp) => section.getByRole("listitem").filter({ hasText: name });
   /** The page's own way to clear what it has loaded: a refused sign-in, "Sign in again", and back without a load. */
   const signInAgain = async () => {
     socket!.send(JSON.stringify({ type: "error", code: "access-assertion-invalid", message: "refused" }));
@@ -92,7 +108,7 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     await section.getByText("No GitHub apps").waitFor();
   };
   const finishes = () => posts.filter(({ body }) => body.operation === "finish").length;
-  return { tab, section, create, fill, submit, posts, forms, violations, logs, signInAgain, remove, finishes };
+  return { tab, section, create, form, row, posts, forms, violations, logs, signInAgain, remove, finishes };
 }
 
 const back = `${ORIGIN}/settings?code=made-up&state=mark`;
@@ -160,6 +176,82 @@ void test("GitHub's way back leaves the address before the router starts, and it
   assert.deepEqual(posts.map(({ origin, body }) => ({ origin, body })), [{ origin: ORIGIN, body: { operation: "finish", state: "mark", code: "made-up" } }]);
 });
 
+void test("with no app saved, each kind is offered with what it is for, and the workflow app's form starts its own kind", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, create, form, posts } = await open(context, { apps: [] });
+  await tab.goto(`${ORIGIN}/settings`);
+  await section.getByText("No GitHub apps").waitFor();
+  await form(PUSH).getByText(HINT).waitFor();
+  assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).count(), 1);
+  assert.equal(await form(CHECKS).getByText(HINT).count(), 0);
+  await create(PUSH);
+  await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
+  assert.deepEqual(posts.map(({ body }) => body), [{ operation: "begin", kind: "workflow-push", owner: "Trig-Point" }]);
+});
+
+void test("the workflow app links its install page, shows no status the host cannot know, and its removal warns only that it stays", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, row } = await open(context, { apps: [pushApp] });
+  const answered = tab.waitForResponse((response) => response.url().endsWith(GITHUB_APP_STATUS_PATH));
+  await tab.goto(`${ORIGIN}/settings`);
+  await answered;
+  await row(pushApp).getByText(HINT).waitFor();
+  assert.equal(await row(pushApp).getByRole("link", { name: "Install on GitHub" }).getAttribute("href"), `${pushPage}/installations/new`);
+  assert.equal(await row(pushApp).getByText(/Status|Installed|Not installed/u).count(), 0);
+  assert.equal(await row(pushApp).getByRole("button", { name: "Check again" }).count(), 0);
+  await row(pushApp).getByRole("button", { name: "Remove" }).click();
+  await row(pushApp).getByText("The app stays on GitHub").waitFor();
+  assert.equal(await section.getByText("New commits wait where a rule requires its check").count(), 0);
+});
+
+void test("one owner's two apps each show their own row", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, row } = await open(context, { apps: [app, pushApp] });
+  await tab.goto(`${ORIGIN}/settings`);
+  await row(app).getByText("Installed on chosen repositories").waitFor();
+  await row(app).getByText(CHECKS).waitFor();
+  await row(pushApp).getByText(PUSH).waitFor();
+  assert.equal(await row(pushApp).getByText("Installed on chosen repositories").count(), 0);
+});
+
+void test("a failed workflow return is not taken for the same owner's checks app, and removing that one keeps the note", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, create, row } = await open(context, { apps: [app], finishes: [{ status: 503, body: { error: "GitHub did not answer. Try again" } }] });
+  await tab.goto(`${ORIGIN}/settings`);
+  await create(PUSH);
+  await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
+  await tab.goto(back);
+  await row(app).getByText("Installed on chosen repositories").waitFor();
+  await section.getByRole("button", { name: "Try again" }).waitFor();
+  assert.equal(await section.getByRole("link", { name: "Open the app on GitHub" }).count(), 0);
+  await row(app).getByRole("button", { name: "Remove" }).click();
+  await section.getByRole("button", { name: "Confirm removal" }).click();
+  await section.getByText("No GitHub apps").waitFor();
+  assert.equal(await section.getByRole("alert").count(), 1);
+  assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 1);
+});
+
+void test("a later Create GitHub app does not turn a failed return's note into one about its own app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const host: Parameters<typeof open>[1] = { apps: [app], finishes: [{ status: 503, body: { error: "GitHub did not answer. Try again" } }] };
+  const { tab, section, create } = await open(context, host);
+  await tab.goto(`${ORIGIN}/settings`);
+  await create(PUSH);
+  await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
+  await tab.goto(back);
+  await section.getByRole("button", { name: "Try again" }).waitFor();
+  host.githubStays = true;
+  const sent = tab.waitForResponse((response) => response.url().startsWith(GITHUB_WEB_ORIGIN));
+  await create(CHECKS);
+  await sent;
+  assert.equal(await section.getByRole("link", { name: "Open the app on GitHub" }).count(), 0);
+  assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 1);
+});
+
+void test("a note that names no app stays when an app is removed", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, remove } = await open(context, { apps: [app], finishes: [{ status: 503, body: { error: "GitHub did not answer. Try again" } }] });
+  // Nothing was started in this tab, so the return has no app to name.
+  await tab.goto(back);
+  await section.getByRole("button", { name: "Try again" }).waitFor();
+  await remove();
+  assert.equal(await section.getByRole("alert").count(), 1);
+});
+
 void test("a failed return links the owner's app settings and saves on Try again", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const host: Parameters<typeof open>[1] = { apps: [], finishes: [
     { status: 503, body: { error: "GitHub did not answer. Try again" } }, { status: 200, body: { app } },
@@ -190,10 +282,10 @@ void test("a failed return links the owner's app settings and saves on Try again
 });
 
 void test("a saved app installs from GitHub's address, shows its reach and is removed after a warning", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { tab, section, posts } = await open(context, { apps: [app] });
+  const { tab, section, row, posts } = await open(context, { apps: [app] });
   await tab.goto(`${ORIGIN}/settings`);
   await section.getByText("Installed on chosen repositories").waitFor();
-  await section.getByText("Sends checks that a GitHub rule can require").waitFor();
+  await row(app).getByText(CHECKS).waitFor();
   assert.equal(await section.getByRole("link", { name: "Install on GitHub" }).getAttribute("href"), `${page}/installations/new`);
   await section.getByRole("button", { name: "Check again" }).click();
   await section.getByRole("button", { name: "Remove" }).click();
@@ -281,6 +373,8 @@ void test("a list read that started before the save does not hide the saved app"
 void test("a list with an unreadable vault says so instead of having no apps", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section } = await open(context, { apps: [], unreadable: ["checks"] });
   await tab.goto(`${ORIGIN}/settings`);
-  await section.getByText("GitHub app credential store unavailable").waitFor();
+  const said = section.getByRole("status").filter({ hasText: "GitHub app credential store unavailable" });
+  await said.getByText(CHECKS).waitFor();
+  assert.equal(await said.getByText(PUSH).count(), 0);
   assert.equal(await section.getByText("No GitHub apps").count(), 0);
 });

@@ -84,6 +84,7 @@ import {
   type LeaseClaimResult,
   type LeaseKey,
   type LeaseTransitionEvent,
+  type LeaseTakeover,
 } from "../lease/index.ts";
 import {
   OwnerIdentityRegistry,
@@ -91,6 +92,7 @@ import {
   type OwnerIdentityScheduler,
 } from "../handshake/owner-identity.ts";
 import { isLaneTicketKey, isSessionCommandText } from "@cairn/contract/fleet";
+import { MODEL_SWITCH_WAYS, modelSwitchTarget, supportedAgentKindFor } from "@cairn/contract";
 import type { SessionInputHandler, TakeoverStep } from "../input/index.ts";
 import type { SenderIdentityStore } from "../sender-identity.ts";
 import type { DirectoryListingPort } from "../directory/index.ts";
@@ -399,15 +401,18 @@ export class FeedLeaseRouterController {
       "director.inbox.request": directorInbox,
       "workflow-change.request": { kind: "unsupported" },
       "design-decision.request": { kind: "unsupported" },
+      "receipt-check.request": { kind: "unsupported" },
       "pull-request-agent.request": { kind: "unsupported" },
       "agent.command.request": { kind: "unsupported" },
       "agent.restarts.request": { kind: "unsupported" },
+      "lane.copies.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
       "director.gateway.request": { kind: "unsupported" },
       "gateway.pause.request": { kind: "unsupported" },
       "gateway.move.agents.request": { kind: "unsupported" },
       "director.role.request": { kind: "unsupported" },
       "director.pane-size.request": { kind: "unsupported" },
+      "agent.pane-size.set": { kind: "unsupported" },
       "director.crew.request": { kind: "unsupported" },
       "repository.rename.request": { kind: "unsupported" },
       "fleet.health.get": { kind: "unsupported" },
@@ -1207,6 +1212,11 @@ export class FeedLeaseRouterController {
     return { epoch: result.epoch };
   }
 
+  /** The operator's click takes control as their typing does; an agent program's takes it from nobody. */
+  private clickTakeover(requestId: string, context: RouterHandlerContext): LeaseTakeover | undefined {
+    return isAutomationConnection(context) ? undefined : (key) => this.claimForTakeover(requestId, key, context);
+  }
+
   #terminals: TerminalProtection | undefined;
 
   public useTerminalProtection(terminals: TerminalProtection): void {
@@ -1272,7 +1282,11 @@ export class FeedLeaseRouterController {
       refuse("not-found", "Agent session changed");
       return;
     }
-    if (target.agentKind !== "claude") {
+    const model = modelSwitchTarget(prompt);
+    const kind = supportedAgentKindFor(target.agentKind);
+    // Codex takes no other session command: only its model menu is verified.
+    const supported = model === undefined ? kind === "claude" : kind !== undefined && MODEL_SWITCH_WAYS[kind] !== undefined;
+    if (!supported) {
       refuse("validation-failed", "Not supported");
       return;
     }
@@ -1793,7 +1807,8 @@ export class FeedLeaseRouterController {
     if (!this.isLiveConnection(context) || this.restartHandler === undefined) {
       return;
     }
-    void this.restartHandler.handle(message, context.ownerId, context.inputOrigin ?? "automation", current, () => isLiveOperator(context))
+    void this.restartHandler.handle(message, context.ownerId, context.inputOrigin ?? "automation", current, () => isLiveOperator(context),
+      this.clickTakeover(message.requestId, context))
       .catch((error: unknown): ServerMessage => ({
         type: "error",
         requestId: message.requestId,
@@ -1912,7 +1927,9 @@ export class FeedLeaseRouterController {
     if (!this.requireCurrent(message.requestId, context, current())) return;
     if (!this.isLiveConnection(context) || this.parentHandler === undefined) return;
     let response: ServerMessage;
-    try { response = await this.parentHandler.handle(message, context.ownerId, current); }
+    const claim = this.clickTakeover(message.requestId, context);
+    const takeover = claim === undefined ? undefined : { isLive: () => this.isLiveConnection(context), claim };
+    try { response = await this.parentHandler.handle(message, context.ownerId, current, takeover); }
     catch { response = { type: "error", requestId: message.requestId, code: "internal", message: "Parent assignment unavailable" }; }
     if (this.isLiveConnection(context)) context.send(response);
   }
@@ -1939,7 +1956,8 @@ export class FeedLeaseRouterController {
     }
     let response: ServerMessage;
     try {
-      response = await this.renameHandler.handle(message, context.ownerId, current);
+      response = await this.renameHandler.handle(message, context.ownerId, current,
+        this.clickTakeover(message.requestId, context));
     } catch (error: unknown) {
       response = {
         type: "error",

@@ -18,10 +18,11 @@ import type { AgentFeedStatusMessage, TranscriptPageMessage } from "@cairn/contr
 import type { GeminiUsage } from "@cairn/contract/fleet";
 import { isValidAgentName } from "@cairn/contract";
 import { SteppedClock } from "./support/setup-clock.mts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, parseSetupPlaneReport } from "../src/setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, SETUP_TOOL_REPORT_WAIT_MS, parseSetupPlaneReport } from "../src/setup-final-types.ts";
 import { checkSetupPlane, runSetupPlaneCli } from "../src/setup-plane-check.ts";
 import { checkPlaneAgent } from "../src/setup-plane-agent.ts";
 import { CANARY_FAILURES } from "../src/setup-check-fault.ts";
+import { openPlaneConnection } from "@cairn/host-service/plane-client";
 import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 
@@ -357,7 +358,7 @@ void test("Gemini is checked when reported and the fleet gateway serves Gemini",
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepEqual(checked, ["claude", "codex", "gemini"]);
     assert.deepEqual(result.machines, [{ nodeId: REMOTE_NODE, kinds: ["claude", "codex", "gemini"] }]);
-    assert.deepEqual(result.notices, ["Cairn's tools are not reported: claude, codex, gemini."]);
+    assert.deepEqual(result.notices, ["Cairn's tools not tried: claude, codex, gemini (not reported)."]);
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });
@@ -380,7 +381,7 @@ void test("Gemini on the machine's own sign-in is checked beside other agents, w
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.deepEqual(checked, ["claude", "codex", "gemini"]);
       assert.deepEqual(result.machines, [{ nodeId: REMOTE_NODE, kinds: ["claude", "codex", "gemini"] }]);
-      assert.deepEqual(result.notices, ["Cairn's tools are not reported: claude, codex, gemini."]);
+      assert.deepEqual(result.notices, ["Cairn's tools not tried: claude, codex, gemini (not reported)."]);
       assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
     } finally { await plane.close(); }
   }
@@ -495,13 +496,15 @@ void test("a fleet check that cannot start names a code", SOCKET, async () => {
 void test("the check helper holds the named machine to its --expect-kinds and --build flags", SOCKET, async context => {
   const host = await hostFixture();
   context.after(() => rm(host.root, { recursive: true, force: true }));
-  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "missing", codex: "present" }, build: "a".repeat(40) })] });
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "missing", codex: "present" }, corpusTools: { codex: "missing" }, build: "a".repeat(40) })] });
   context.after(() => plane.close());
   await writeFile(host.path, JSON.stringify({ ...host.config, sidecar: { ...host.config.sidecar,
     port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") } }), { mode: 0o600 });
   for (const [flags, code] of [[["--build", "b".repeat(40)], "build-mismatch"], [["--expect-kinds", "claude"], "kind-missing"]] as const) {
-    const lines: string[] = [];
-    await runSetupPlaneCli(["--machine", REMOTE_NODE, "--host", REMOTE_NODE, "--only", REMOTE_NODE, ...flags], host.environment, line => lines.push(line));
+    const lines: string[] = [], clock = new SteppedClock();
+    await runSetupPlaneCli(["--machine", REMOTE_NODE, "--host", REMOTE_NODE, "--only", REMOTE_NODE, ...flags], host.environment, line => lines.push(line),
+      { clock, pause: () => { clock.advance(SETUP_TOOL_REPORT_WAIT_MS); return Promise.resolve(); } });
+    assert.equal(lines[0], SETUP_TOOLS_WAIT_LINE);
     assert.equal((JSON.parse(lines.at(-1)!) as { failure?: { code?: string } }).failure?.code, code, lines.join("\n"));
   }
 });
@@ -531,16 +534,49 @@ for (const [name, member, expect, kind, fault, code] of [
 for (const [name, node, corpusTools, asked, proof, notice] of [
   ["a member with the tool", "member", { claude: "registered" }, true, "answered", "Cairn's tools answer: claude."],
   ["the host with the tool", "host", { claude: "registered" }, true, "answered-locally", "Cairn's tools answer on the host: claude."],
-  ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools are not registered: claude."],
-  ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools are not reported: claude."],
+  ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools not tried: claude (not registered)."],
+  ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools not tried: claude (not reported)."],
 ] as const) {
   void test(`the check says what it proved for ${name}`, SOCKET, async () => {
+    const clock = new SteppedClock();
     const plane = await startFakePlane({ statuses: [status(node, { agentCliPresence: { claude: "present" }, ...(corpusTools === undefined ? {} : { corpusTools }) })] });
     const tools: (boolean | undefined)[] = [];
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { only: node, loadEndpoint: () => Promise.resolve(plane.endpoint),
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: node, loadEndpoint: () => Promise.resolve(plane.endpoint), clock, pause: () => { clock.advance(SETUP_TOOL_REPORT_WAIT_MS); return Promise.resolve(); },
         checkAgent: (input, environment, ports) => { tools.push(input.tool); return success(input, environment, ports); } });
       assert.deepEqual([tools, result.results[0]?.tools, result.notices], [[asked], proof, [notice]]);
+    } finally { await plane.close(); }
+  });
+}
+
+for (const [name, reportedAfter, before, other, pauses, asked, notices] of [
+  ["registered just before the check is tried once the machine reports it", 2, "missing", "registered", 2, true, ["Cairn's tools answer: claude."]],
+  ["still missing after the wait is said not to be tried", Infinity, "missing", "registered", 15, undefined, ["Cairn's tools not tried: claude (not registered)."]],
+  ["whose report never arrives is given up at the limit", "stalled", "missing", "registered", 1, undefined, ["Cairn's tools not tried: claude (not registered)."]],
+  ["not reported at all is not waited for", Infinity, undefined, "registered", 0, undefined, ["Cairn's tools not tried: claude (not reported)."]],
+  ["missing on a machine that is not checked is not waited for", Infinity, "registered", "missing", 0, true, ["Cairn's tools answer: claude."]],
+] as const) {
+  void test(`a tool ${name}`, SOCKET, async () => {
+    const told = (claude: "registered" | "missing" | undefined) => ({ agentCliPresence: { claude: "present" }, corpusTools: { ...(claude === undefined ? {} : { claude }), codex: "missing" } }) as const;
+    const statuses = [status("member", told(before)), status("other", told(other))];
+    const plane = await startFakePlane({ statuses });
+    const tools: (boolean | undefined)[] = [];
+    const clock = new SteppedClock();
+    let paused = 0, waits = 0, opened = 0;
+    const openPlane: typeof openPlaneConnection = (endpoint, until) => {
+      opened += 1;
+      if (reportedAfter !== "stalled" || opened !== 2) return openPlaneConnection(endpoint, until);
+      const pending = Promise.withResolvers<never>();
+      until.addEventListener("abort", () => pending.reject(until.reason as Error), { once: true });
+      clock.advance(SETUP_TOOL_REPORT_WAIT_MS);
+      return pending.promise;
+    };
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve(plane.endpoint), toolsWait: () => { waits += 1; }, clock, openPlane,
+        pause: () => { paused += 1; clock.advance(2_000); if (paused === reportedAfter) statuses[0] = status("member", told("registered")); return Promise.resolve(); },
+        checkAgent: (input, environment, ports) => { tools.push(input.tool); return success(input, environment, ports); } });
+      assert.deepEqual([result.ok, paused, waits, tools, result.notices], [true, pauses, pauses === 0 ? 0 : 1, [asked], notices], result.failure?.reason);
+      assert.equal(clock.callbacks.size, 0);
     } finally { await plane.close(); }
   });
 }

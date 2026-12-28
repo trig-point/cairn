@@ -8,6 +8,7 @@ import {
   type GitHubApp, type GitHubAppChange, type GitHubAppStatus, type GitHubAppVaultRow, type GitHubWorkflowAppVaultRow,
 } from "@cairn/contract";
 import { GITHUB_API_ORIGIN, type CairnConfig } from "@cairn/contract/config";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import { SignJWT } from "jose";
 import type { AccessAssertionVerifier } from "./access/index.ts";
@@ -80,9 +81,9 @@ function appName(prefix: string, owner: string): string {
 
 function manifest(kind: Kind, owner: string, origin: string): object {
   const rights = kind === "checks"
-    ? { name: appName("Tidewaiter", owner), default_permissions: APP_PERMISSIONS }
+    ? { name: appName(PRODUCT_NAME, owner), default_permissions: APP_PERMISSIONS }
     : {
-      name: appName("Tidewaiter push", owner), default_permissions: WORKFLOW_PUSH_PERMISSIONS,
+      name: appName(`${PRODUCT_NAME} push`, owner), default_permissions: WORKFLOW_PUSH_PERMISSIONS,
       callback_urls: [`${origin}${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}`],
     };
   return {
@@ -103,8 +104,8 @@ function convertedRow(pending: Pending, converted: unknown): Readonly<{ accountI
   }
   const app = githubWorkflowAppConversionSchema.safeParse(converted);
   if (!app.success) return undefined;
-  const { id, name, client_id, client_secret, owner } = app.data;
-  return { accountId: owner.id, row: { kind: "workflow-push", appId: id, name, ...saved, clientId: client_id, clientSecret: client_secret } };
+  const { id, name, client_id, client_secret, html_url, owner } = app.data;
+  return { accountId: owner.id, row: { kind: "workflow-push", appId: id, name, ...saved, clientId: client_id, clientSecret: client_secret, pageUrl: html_url } };
 }
 
 function githubHeaders(authorization?: string): Record<string, string> {
@@ -365,6 +366,7 @@ export class GitHubAppRoutes {
     }
     const app = convertedRow(pending, converted);
     if (app === undefined) {
+      this.#dependencies.diagnostics(`GitHub app answer unreadable: ${pending.kind}`);
       usedUp();
       return refusal(503, "GitHub's answer could not be read. Start again");
     }
@@ -402,7 +404,8 @@ export class GitHubAppRoutes {
 
   #statuses(rows: readonly Row[]): Promise<GitHubAppStatus[]> {
     return Promise.all(rows.map(async row => {
-      const [status, url] = await Promise.all([this.#status(row), row.kind === "checks" ? this.#page(row) : undefined]);
+      // With no private key, the workflow app's page is the one GitHub named when it made the app.
+      const [status, url] = await Promise.all([this.#status(row), row.kind === "checks" ? this.#page(row) : row.pageUrl]);
       return { appId: row.appId, status, ...(url === undefined ? {} : { url }) };
     }));
   }

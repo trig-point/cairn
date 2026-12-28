@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, relative, sep } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   baselineProblems,
   readBaseSignatures,
   readCommittedSignatures,
+  ESLINT_BASELINE_PATH as baselinePath,
+  repositoryPath,
+  warningSignature,
 } from "./baseline-utils.mts";
 import { resolveCommandLaunch } from "./command-launch.mts";
 
@@ -24,7 +27,6 @@ type EslintFileResult = {
 };
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const baselinePath = "scripts/eslint-baseline.json";
 const baseReference = process.env.LINT_BASELINE_BASE_REF ?? "origin/main";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -60,10 +62,6 @@ function parseReport(rawReport: string): EslintFileResult[] {
     throw new Error("ESLint returned an invalid JSON report");
   }
   return parsedReport;
-}
-
-function normalizedPath(filePath: string): string {
-  return relative(repositoryRoot, filePath).split(sep).join("/");
 }
 
 // Full-repository ESLint exceeds 6 GB; keep this heap limit aligned with the CI lint job.
@@ -138,16 +136,13 @@ function main(): void {
     .flatMap((fileResult) =>
       fileResult.messages
         .filter((message) => message.severity === 1)
-        .map(
-          (message) =>
-            `${normalizedPath(fileResult.filePath)} :: ${message.ruleId ?? "unclassified"} :: ${message.message.replace(/\s+/gu, " ").trim()}`,
-        ),
+        .map((message) => warningSignature(repositoryRoot, fileResult.filePath, message)),
     )
     .sort();
   const committedSignatures = readCommittedSignatures(repositoryRoot, baselinePath);
   const baseSignatures = readBaseSignatures(repositoryRoot, baselinePath, baseReference);
   const problems = baselineProblems(currentSignatures, committedSignatures, baseSignatures,
-    affected ? new Set(report.map((result) => normalizedPath(result.filePath))) : undefined);
+    affected ? new Set(report.map((result) => repositoryPath(repositoryRoot, result.filePath))) : undefined);
 
   if (problems.length > 0) {
     process.stderr.write(`ESLint shrink-only baseline failed:\n  - ${problems.join("\n  - ")}\n`);
