@@ -149,10 +149,9 @@ function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonN
 /** Why Gemini cannot start there yet, when the machine refused it for that; a Gemini that started and failed has none. */
 function geminiNotReady(result: Awaited<ReturnType<typeof checkPlaneAgent>>, route: GeminiRoute): string | undefined {
   const refusal = result.cleanup === "not-needed" ? result.evidence.find(message => message.type === "error") : undefined;
-  // Without a daemon code the host refused, not the machine.
-  if (refusal?.daemonCode === undefined) return undefined;
-  if (refusal.daemonCode === "gemini-signed-out") return refusal.message;
-  return route?.route === "unusable" ? `${result.machine}: ${refusal.message}` : undefined;
+  if (refusal?.daemonCode === "gemini-signed-out") return refusal.message;
+  // The host itself refuses a route the machine reports as unusable: before any pane, without a daemon code.
+  return route?.route === "unusable" && refusal?.code === "validation-failed" ? refusal.message : undefined;
 }
 
 function addNotice(report: SetupPlaneReport, line: string): void {

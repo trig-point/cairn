@@ -479,16 +479,19 @@ void test("the check starts a Gemini agent on the gateway only when the gateway 
 
 void test("beside another agent only a Gemini that cannot start yet is one line; alone, or once started, it fails", SOCKET, async () => {
   const signedOut = { code: "spawn-failed" as const, daemonCode: "gemini-signed-out", message: `Gemini is not signed in on ${REMOTE_NODE}; run agy and sign in` };
-  const unusable = { code: "spawn-failed" as const, daemonCode: GEMINI_REFUSED_FAILURE, message: "agy was never opened on this machine." };
+  const unusable = { code: "validation-failed" as const, message: `The gemini launch route on machine ${REMOTE_NODE} is unusable: agy was never opened on this machine.` };
+  const refused = { code: "spawn-failed" as const, daemonCode: GEMINI_REFUSED_FAILURE, message: "Model gateway unreachable." };
+  const unsupported = { code: "validation-failed" as const, message: "Agent kind gemini is not supported by the connected daemon" };
   const offline = { code: "machine-not-connected" as const, message: "Machine is not connected." };
   const own = gemini({ route: "none" }), broken = gemini({ route: "unusable", reason: "agy-never-opened" });
   const noAnswer = "Agent exited before replying.";
   for (const [name, routes, others, start, expected] of [
     ["signed out beside Claude", own, { claude: "present" }, signedOut, { notices: [signedOut.message], failure: undefined }],
-    ["unusable beside Claude", broken, { claude: "present" }, unusable, { notices: [`${REMOTE_NODE}: ${unusable.message}`], failure: undefined }],
+    ["unusable beside Claude", broken, { claude: "present" }, unusable, { notices: [unusable.message], failure: undefined }],
     ["signed out alone", own, {}, signedOut, { notices: undefined, failure: signedOut.message }],
     ["unusable alone", broken, {}, unusable, { notices: undefined, failure: unusable.message }],
-    ["the gateway refuses beside Claude", GEMINI_GATEWAY, { claude: "present" }, unusable, { notices: undefined, failure: unusable.message }],
+    ["the gateway refuses beside Claude", GEMINI_GATEWAY, { claude: "present" }, refused, { notices: undefined, failure: refused.message }],
+    ["the host cannot start Gemini beside Claude", own, { claude: "present" }, unsupported, { notices: undefined, failure: unsupported.message }],
     ["the machine leaves beside Claude", broken, { claude: "present" }, offline, { notices: undefined, failure: offline.message }],
     ["no answer beside Claude", own, { claude: "present" }, noAnswer, { notices: undefined, failure: noAnswer }],
     ["no answer on an unusable route beside Claude", broken, { claude: "present" }, noAnswer, { notices: undefined, failure: noAnswer }],
