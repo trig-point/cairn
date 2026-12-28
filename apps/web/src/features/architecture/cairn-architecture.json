@@ -1287,11 +1287,15 @@
       "from": "sidecar-uplink",
       "to": "sidecar-feed",
       "kind": "call",
-      "label": "Member pane states",
+      "label": "Member pane states, and the host's own Muse conversations",
       "pointers": [
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "export class ConnectorUplinkServer implements PaneSourceProvider {"
+        },
+        {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "class HostMuseConversations {"
         }
       ]
     },
