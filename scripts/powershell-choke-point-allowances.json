@@ -670,6 +670,14 @@
       "arguments": "launch",
       "reason": "askRiskQuestion: a parameter reaches askHost"
     },
+    "packages/cli/src/review-panel/risk-question.ts#readRiskAnswer": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readRiskAnswer: a parameter reaches askHost"
+    },
     "packages/cli/src/review-panel/seat-login.ts#openSeatLogins": {
       "value": [
         ""
@@ -3355,12 +3363,12 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 10,
-      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runReviewPanelCommand; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run; storeSavedRun in runReviewPanelCommand"
+      "count": 14,
+      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runReviewPanelCommand; openSeatLogins in runReservedPanel; pickPanel in settlePanel; prepareStart in runPanel; readRiskAnswer in pickPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run; sendPanelRun in pickPanel; settlePanel in runPanel; storeSavedRun in runReviewPanelCommand"
     },
     "packages/cli/src/review-panel/risk-question.ts": {
-      "count": 3,
-      "reason": "askHost in askRiskQuestion (2); requestLocalReviewHistory in askHost"
+      "count": 5,
+      "reason": "askHost in askRiskQuestion (2); askHost in readRiskAnswer (2); requestLocalReviewHistory in askHost"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
       "count": 10,

@@ -14,8 +14,8 @@ import {
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { storeApproachCheck } from "../review-request.ts";
-import { askRiskQuestion, type RiskAsk } from "./risk-question.ts";
+import { sendPanelRun, storeApproachCheck, type PanelSend } from "../review-request.ts";
+import { askRiskQuestion, readRiskAnswer, type RiskAsk } from "./risk-question.ts";
 import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
@@ -25,9 +25,10 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
-import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
-import { deliverPanelRuns, draftPanelRun, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
-import type { PanelSend } from "../review-request.ts";
+import { parseReviewPanelOptions, quickPanelSeats, REVIEW_PANEL_USAGE } from "./options.ts";
+import { decidePanel, fullPanel, keepPanelChoice, noPanelEnvelope, readPanelChoice, type PanelChoice, type PanelDecision } from "./panel-choice.ts";
+import { repositoryOf } from "./repository-of.ts";
+import { DELIVERY_LIMIT_MILLISECONDS, deliverPanelRuns, draftPanelRun, panelStopCode, savePanelRun, singleMergeBase, storeSavedRun } from "./stored-run.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
@@ -234,7 +235,9 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   /** Called before the saved run is sent, for a caller that prints its own result. */
   beforeDelivery?: (exitCode: number) => void;
   /** Stores an approach check and returns why it could not. */
-  storeApproach?: typeof storeApproachCheck; askRisk?: RiskAsk };
+  storeApproach?: typeof storeApproachCheck; askRisk?: RiskAsk;
+  /** Ends the wait for the risk level of `--panel auto`. */
+  riskLimit?: AbortSignal };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void; stored?: StoredRunEnd | undefined };
 
 function failure(error: unknown): ReviewRequestResult {
@@ -292,6 +295,7 @@ export function calibrationPanelIdentity(args: string[]) {
   const parsed = parseReviewPanelOptions(args);
   if (parsed === "help") throw new Error("Expected calibration panel options");
   if (parsed.leftOutPaths) throw new Error("Calibration does not take --leave-out");
+  if (parsed.panel) throw new Error("Calibration does not take --panel");
   const billing = requestedBilling() ?? "work";
   const config = readReviewConfig();
   const options = joinAloneSeats(parsed, config);
@@ -338,7 +342,7 @@ async function patchExclusion(options: PanelOptions, { head, base }: Commits): P
 export function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
   routes: ApiRoutes, commits: Commits, login: SeatLogin): string {
   return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
-    options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
+    options.baseRemote, options.panel ?? options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
     options.finalDisposition ?? null, options.sidecarDir ?? null, options.codexCommand ?? null, billing ?? null,
     routes.gateway?.baseUrl ?? null, routes.direct?.baseUrl ?? null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
     createHash("sha256").update(prompt).digest("hex"),
@@ -348,6 +352,84 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
     ...(login.kind === "pool" && options.seats.some(usesCodex) ? ["codex-pool"] : []),
     ...(options.leftOutPaths ? ["leave-out", ...options.leftOutPaths] : []),
     ...(options.excludedSecondSeats ? ["excluded-second", ...options.excludedSecondSeats] : [])])).digest("hex");
+}
+
+async function requestedCommits(options: PanelOptions): Promise<Commits> {
+  const commits = await pinnedCommits(options);
+  if (options.expectedHead !== undefined && commits.head !== options.expectedHead) throw new Error("Checkout HEAD differs from --expected-head");
+  return commits;
+}
+
+const errorWords = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+/** Why the quick panel can't run on this machine; undefined when each of its reviewers can. */
+function quickSeatProblem(ids: readonly string[], options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, config: ReviewConfig) {
+  const seats = quickPanelSeats(ids);
+  if (typeof seats === "string") return seats;
+  const login = readSeatLogin(seats, config);
+  if (login.kind === "unreadable") return login.reason;
+  const profile = panelProfile({ ...options, seats }, billing, routes, login);
+  const missing = seats.find(seat => seatNotSetUp(seat, login, options.codexCommand) !== undefined ||
+    (seat.kind !== "gateway" && seat.kind !== "direct" && seat.kind !== "neon" && profile[seat.kind] === null));
+  return missing && `quick reviewer ${missing.id} is not set up here`;
+}
+
+type RiskChoice = Readonly<{ billing: Billing["requested"] | undefined; routes: ApiRoutes; config: ReviewConfig; execution: ReviewExecution; signal: AbortSignal }>;
+
+/** Asks for the commit's risk level and picks the panel. A "none" counts only once the host has confirmed its row. */
+async function pickPanel(options: PanelOptions, commits: Commits, { billing, routes, config, execution, signal }: RiskChoice): Promise<PanelDecision & { result?: string }> {
+  if (options.leftOutPaths || options.finalDisposition) return fullPanel("the request leaves files out or carries a disposition");
+  if (options.baseRemote !== "origin") return fullPanel(`base remote ${options.baseRemote} is not origin`);
+  const { head, base } = commits;
+  if (!head || !base) return fullPanel("the checkout or its base could not be read");
+  try {
+    const repo = realpathSync.native(options.repo);
+    const git = reviewGit(repo);
+    const checkout = await checkoutSnapshot(repo, git);
+    if (!checkout.treeClean || checkout.headSha !== head) return fullPanel("the checkout is not a clean copy of the commit");
+    const repository = await repositoryOf(git, options.baseRemote);
+    const mergeBase = await singleMergeBase(git, base, head);
+    const answer = await readRiskAnswer({ repo: repository, commit: head, base: options.targetBranch, baseCommit: base }, signal, execution.askRisk, execution.riskLimit);
+    const picked = decidePanel(answer, mergeBase, ids => quickSeatProblem(ids, options, billing, routes, config));
+    if (picked.panel !== "none") return picked;
+    const { scoreVersion, rulesVersion } = picked.said;
+    const change = { runId: options.requestId, repository, commit: head, targetBranch: options.targetBranch, mergeBase, scoreVersion, rulesVersion };
+    const stored = await (execution.sendPanelRun ?? sendPanelRun)({ name: "review_no_panel_record", arguments: change,
+      operationId: `no-panel-${createHash("sha256").update(options.requestId).digest("hex")}` }, AbortSignal.any([signal, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)]));
+    if (stored.kind !== "stored") return fullPanel(`"no panel" was not stored: ${stored.why}`, picked.said);
+    return { ...picked, result: JSON.stringify(noPanelEnvelope(change, picked.said)) };
+  } catch (error) {
+    signal.throwIfAborted();
+    return fullPanel(errorWords(error));
+  }
+}
+
+/** The panel one `--panel auto` request ID keeps, settled before admission. An ID that was admitted without one replays its run. */
+async function settlePanel(options: PanelOptions, prompt: string, admission: ReviewAdmission, choice: RiskChoice) {
+  const { billing, routes, config, signal } = choice;
+  const commits = await requestedCommits(options);
+  const fingerprint = requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config));
+  let settled: PanelChoice | undefined = readPanelChoice(options.requestId);
+  if (!settled && !admission.lookup(options.requestId, fingerprint)) {
+    const picked: PanelChoice = { version: 1, fingerprint, ...await pickPanel(options, commits, choice) };
+    signal.throwIfAborted();
+    try { settled = keepPanelChoice(options.requestId, picked); }
+    catch (error) { settled = { version: 1, fingerprint, ...fullPanel(`the choice was not stored: ${errorWords(error)}`, picked.said) }; }
+  }
+  if (settled && settled.fingerprint !== fingerprint) throw new Error("Request ID was used for a different review");
+  if (settled) process.stderr.write(`Review panel: ${settled.panel === "none" ? "no panel needed" : `${settled.panel} panel`}, ${settled.why}\n`);
+  return { commits, fingerprint, result: settled?.panel === "none" ? settled.result : undefined, options: withPanelChoice(options, settled) };
+}
+
+/** The options with the seats the stored choice names; without one, or for the full panel, as they were. */
+export function withPanelChoice(options: PanelOptions, choice: PanelChoice | undefined): PanelOptions {
+  if (!choice || choice.panel === "none") return options;
+  const chosen = { ...options, ...(choice.said && { panelChoice: { panel: choice.panel, ...choice.said } }) };
+  if (choice.panel === "full") return chosen;
+  const seats = quickPanelSeats(choice.seats);
+  if (typeof seats === "string") throw new Error(`Stored quick panel cannot run: ${seats}`);
+  // The quick panel is exactly its reviewers, so no second model joins it.
+  return { ...chosen, seats, aloneSeats: [] };
 }
 
 /** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
@@ -395,7 +477,7 @@ async function emitAndStore(result: ReviewRequestResult, output: (text: string) 
 }
 
 async function prepareStart(options: StartOptions, prompt: string, billing: Billing["requested"] | undefined,
-  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig) {
+  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig, settled?: Readonly<{ commits: Commits; fingerprint: string }>) {
   if (options.mode === "approach") {
     const root = execution.artifactRoot ?? resolveReviewRunsRoot();
     const approach = await prepareApproach(options, routes, options.briefHash, root, readSeatLogin(options.seats, config));
@@ -430,13 +512,10 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   return {
     key: profile.key,
     fingerprint: async () => {
-      commits = await pinnedCommits(options);
-      if (options.expectedHead !== undefined && commits.head !== options.expectedHead) {
-        throw new Error("Checkout HEAD differs from --expected-head");
-      }
+      commits = settled?.commits ?? await requestedCommits(options);
       exclusion = await patchExclusion(options, commits);
       // Named without the joined seats, so a repeat of this ID still finds its run if the machine's setup changed.
-      return requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config));
+      return settled?.fingerprint ?? requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config));
     },
     verifyReplay: undefined,
     store: undefined,
@@ -521,7 +600,16 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
     const config = readReviewConfig();
     admission.panelSlots = reviewPanelSlots(config);
-    const start = await prepareStart(options, prompt, billing, providerRoutes(), execution, config);
+    const routes = providerRoutes();
+    const settled = options.mode === undefined && options.panel
+      ? await settlePanel(options, prompt, admission, { billing, routes, config, execution, signal: abort.signal }) : undefined;
+    // An ID that chose no panel is not in the admission store, so its other use is refused here.
+    if (!settled && execution.calibration === undefined && readPanelChoice(runId)) throw new Error("Request ID was used for a different review");
+    if (settled?.result !== undefined) {
+      output(settled.result);
+      return 0;
+    }
+    const start = await prepareStart(settled?.options ?? options, prompt, billing, routes, execution, config, settled);
     if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
@@ -629,6 +717,7 @@ async function draftStoredRun(options: PanelOptions, context: { repo: string; he
     return await draftPanelRun(reviewGit(context.repo), {
       runId: options.requestId, baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: context.head,
       base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, setUp,
+      ...(options.panelChoice && { panelChoice: options.panelChoice }),
       // The result's own weight: a reviewer that is not set up here lost its vote there.
       seats: results.map(result => ({ askedModel: result.seat.model, votes: result.seat.voteWeight !== 0,
         cannotRunHere: result.notSetUp === true, result })),
@@ -753,7 +842,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billed = await sharedStep("Review origin", abort,
       () => billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null, url => { originUrl = url; }));
     // Not awaited: the seats start as before. With files left out the panel doesn't review the whole commit.
-    if (context && !exclusion && !calibration) {
+    if (context && !exclusion && !calibration && !options.panel) {
       void askRiskQuestion({ head: context.head, remote: options.baseRemote, base: options.targetBranch, baseCommit: context.baseRef, originUrl },
         AbortSignal.any([signal, riskQuestion.signal]), execution.askRisk);
     }

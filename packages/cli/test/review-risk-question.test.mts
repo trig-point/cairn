@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { GIT_RELAY_PATH } from "@cairn/connector";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
-import { askRiskQuestion } from "../src/review-panel/risk-question.ts";
+import { askRiskQuestion, readRiskAnswer } from "../src/review-panel/risk-question.ts";
 
 const head = "a".repeat(40);
 const ssh = `git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git`;
@@ -30,4 +30,12 @@ void test("a panel asks about its commit by the address it has read, and a faile
   assert.deepEqual([asked.length, written.splice(0)], [2, ["Review panel: risk question not asked (base remote fork is not origin)\n"]]);
   await askRiskQuestion(checkout(https), signal, () => Promise.reject(new Error("no connector")));
   assert.deepEqual(written, ["Review panel: risk question not asked (no connector)\n"]);
+});
+
+void test("a calculation still running is asked for again until its answer comes", async () => {
+  const signal = new AbortController().signal;
+  const question = { repo: "owner/repo", commit: head, base: "main", baseCommit };
+  const answers = [{ state: "calculating", picksPanel: true }, { state: "answered", picksPanel: true, level: "quick" }];
+  assert.equal((await readRiskAnswer(question, signal, () => Promise.resolve(answers.shift()), signal)).level, "quick");
+  assert.equal(answers.length, 0);
 });

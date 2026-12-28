@@ -2949,6 +2949,154 @@ void test("each way a run ends badly has its own stop code", () => {
   for (const [end, code] of cases) assert.equal(panelStopCode({ ...ended, ...end }), code, JSON.stringify(end));
 });
 
+/** Codex and both Claude reviewers answer at once, origin is a GitHub repository, and the host answers what a case says. */
+async function autoFixture(context: TestContext) {
+  const fixture = await storedRunFixture(context);
+  const { repo, base, head } = fixture;
+  gitIn(repo, ["config", "remote.origin.url", `git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git`]);
+  gitIn(repo, ["update-ref", "refs/remotes/origin/main", base]);
+  const bin = process.env.PATH!.split(delimiter)[0]!;
+  writeFileSync(join(bin, "claude"), poolClaude.replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
+  const quickSeats = ["codex-gpt-6.2-sol", "sonnet", "conventions"];
+  const reply = { state: "answered", picksPanel: true, level: "quick", reasons: ["production-file"], mergeBase: base, quickSeats, scoreVersion: 1, rulesVersion: 2 };
+  let host: object | undefined = reply;
+  const asked: unknown[] = [];
+  const execution = { ...fixture.execution, askRisk: (question: unknown, signal: AbortSignal) => {
+    asked.push(question);
+    return host ? Promise.resolve(host) : new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)));
+  } };
+  const args = (id: string, ...more: string[]) => ["--prompt-file", fixture.prompt, "--request-id", id, "--repo", repo, ...more];
+  const auto = async (id: string, more: Partial<typeof execution> & { riskLimit?: AbortSignal } = {}, ...flags: string[]) => {
+    const output: string[] = [];
+    fixture.errors.length = 0;
+    const exitCode = await runReviewPanelCommand(args(id, "--panel", "auto", ...flags), line => output.push(line), { ...execution, ...more });
+    const envelope = output[0] === undefined ? undefined : JSON.parse(output[0]) as { panelStatus: string; selectedSeatIds?: string[] };
+    return { exitCode, status: envelope?.panelStatus, seats: envelope?.selectedSeatIds, output, said: fixture.errors.join("") };
+  };
+  const plain = JSON.parse(await (async () => { const output: string[] = []; await runReviewPanelCommand(args("plain-request"), line => output.push(line), execution); return output[0]!; })()) as PanelEnvelope;
+  asked.length = 0;
+  fixture.sent.length = 0;
+  const names = () => fixture.sent.map(operation => (operation as unknown as { name: string }).name);
+  return { ...fixture, execution, args, auto, asked, reply, quickSeats, full: plain.selectedSeatIds, names, head,
+    says: (next: object | undefined) => { host = next && { ...reply, ...next }; } };
+}
+
+void test("--panel auto runs the panel the risk level names, and code whose level is none still gets the quick one", posix, async context => {
+  const { auto, says, asked, full, quickSeats, sent, names, head, base } = await autoFixture(context);
+  assert.ok(full.length > quickSeats.length);
+  const question = { repo: "owner/repo", commit: head, base: "main", baseCommit: base };
+  const text = { level: "none", reasons: ["harmless-text"] };
+  const none = await (says(text), auto("auto-none-text"));
+  assert.deepEqual([none.exitCode, none.status, none.seats, names()], [0, "not-needed", undefined, ["review_no_panel_record"]]);
+  assert.deepEqual(sent[0]!.arguments, { runId: "auto-none-text", repository: "owner/repo", commit: head, targetBranch: "main", mergeBase: base, scoreVersion: 1, rulesVersion: 2 });
+  assert.match(none.said, /no panel needed, only text changed/u);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "auto-none-text")), false);
+  assert.deepEqual(asked, [question]);
+  const cases: [string, object, string[], object | undefined][] = [
+    ["auto-none-code", { level: "none", reasons: ["very-low-score"] }, quickSeats, { panel: "quick", level: "none" }],
+    ["auto-quick", {}, quickSeats, { panel: "quick", level: "quick" }],
+    ["auto-full", { level: "full", reasons: ["auth-place"] }, full, { panel: "full", level: "full" }],
+    ["auto-undecided", { state: "could-not-decide", level: undefined, reasons: ["unread-change"] }, full, undefined],
+    ["auto-unknown-level", { level: "half" }, full, undefined],
+    ["auto-other-base", { ...text, mergeBase: head }, full, { panel: "full", level: "none" }],
+    ["auto-from-head", { ...text, fromHead: true }, full, { panel: "full", level: "none" }],
+  ];
+  for (const [id, answer, seats, choice] of cases) {
+    asked.length = sent.length = 0;
+    const ran = await (says(answer), auto(id));
+    assert.deepEqual([ran.status, ran.seats], ["passed", seats], `${id}: ${ran.said}`);
+    assert.deepEqual(asked, [question], id);
+    const stored = sent[0]!.arguments.panelChoice;
+    assert.deepEqual(stored && { panel: stored.panel, level: stored.level }, choice, id);
+  }
+});
+
+void test("--panel auto runs the full panel with the switch off, and a panel without it asks for no level", posix, async context => {
+  const { auto, says, full } = await autoFixture(context);
+  // Text that needs no panel, and a calculation nobody waits for.
+  for (const [id, answer] of [["off-answered", { level: "none", reasons: ["harmless-text"] }], ["off-calculating", { state: "calculating" }]] as const) {
+    says({ ...answer, picksPanel: false });
+    const ran = await auto(id);
+    assert.deepEqual([ran.seats, /full panel, the host's switch is off/u.test(ran.said)], [full, true], ran.said);
+  }
+  says({ picksPanel: undefined });
+  assert.deepEqual((await auto("off-old-host")).seats, full);
+});
+
+void test("one request ID keeps its first panel when the level changes", posix, async context => {
+  const { auto, says, asked, execution, args, errors } = await autoFixture(context);
+  const none = await (says({ level: "none", reasons: ["harmless-text"] }), auto("kept-none"));
+  const quick = await (says({}), auto("kept-quick"));
+  assert.deepEqual([none.status, quick.status], ["not-needed", "passed"]);
+  asked.length = 0;
+  says({ level: "full" });
+  assert.deepEqual([(await auto("kept-none")).output, (await auto("kept-quick")).output, asked], [none.output, quick.output, []]);
+  const output: string[] = [];
+  assert.equal(await runReviewPanelCommand(args("kept-none"), line => output.push(line), execution), 2);
+  assert.deepEqual(output, []);
+  assert.match(errors.join(""), /Request ID was used for a different review/u);
+});
+
+void test("the full panel runs when no panel can't be stored, the checkout is dirty, a quick reviewer is missing or no answer comes in time", posix, async context => {
+  const { auto, says, answers, asked, full, repo, execution } = await autoFixture(context);
+  const text = { level: "none", reasons: ["harmless-text"] };
+  says(text);
+  for (const kind of ["unreached", "refused"] as const) {
+    answers({ kind, why: "PANEL_NEEDED" });
+    const ran = await auto(`unstored-${kind}`);
+    assert.deepEqual([ran.seats, /"no panel" was not stored/u.test(ran.said)], [full, true], ran.said);
+  }
+  answers({ kind: "stored" });
+  writeFileSync(join(repo, "later.txt"), "later\n");
+  asked.length = 0;
+  const dirty = await auto("dirty-checkout");
+  assert.deepEqual([dirty.seats, asked], [full, []], dirty.said);
+  rmSync(join(repo, "later.txt"));
+  for (const [id, seat, why] of [["paused-seat", pausedSeatIds[0]!, /is paused/u], ["unknown-seat", "no-such-seat", /does not run here/u]] as const) {
+    says({ quickSeats: ["sonnet", seat] });
+    const ran = await auto(id);
+    assert.deepEqual([ran.seats, why.test(ran.said)], [full, true], ran.said);
+  }
+  says({});
+  rmSync(join(process.env.PATH!.split(delimiter)[0]!, "claude"));
+  const missing = await auto("missing-program");
+  assert.deepEqual([missing.seats, /quick reviewer sonnet is not set up here/u.test(missing.said)], [full, true], missing.said);
+  says(undefined);
+  const limit = new AbortController();
+  const late = await auto("late-answer", { riskLimit: limit.signal, askRisk: (question, signal) => {
+    const unanswered = execution.askRisk(question, signal);
+    limit.abort(new Error("time"));
+    return unanswered;
+  } });
+  assert.deepEqual([late.seats, /the host gave no answer in time/u.test(late.said)], [full, true], late.said);
+});
+
+void test("--panel auto with named seats is refused before anything is asked", posix, async context => {
+  const { auto, asked } = await autoFixture(context);
+  for (const flag of ["--include", "--exclude"]) {
+    const refused = await auto("named-seats", {}, flag, "sonnet");
+    assert.deepEqual([refused.exitCode, refused.output, asked], [2, [], []]);
+    assert.match(refused.said, /cannot be combined with --include or --exclude/u);
+  }
+});
+
+void test("ship run gives no panel a kind of its own and checks a quick panel against its stored choice", posix, async context => {
+  const { says, execution, args, head, quickSeats } = await autoFixture(context);
+  const ship = async (id: string) => {
+    const printed: string[] = [];
+    const exitCode = await runShipReviewCommand(["run", "--expected-head", head, ...args(id, "--panel", "auto")], line => printed.push(line), execution);
+    return { exitCode, result: JSON.parse(printed[0]!) as { ok: boolean; kind: string; envelope: { panelStatus: string; selectedSeatIds?: string[] } } };
+  };
+  says({ level: "none", reasons: ["harmless-text"] });
+  for (const time of ["first", "again"]) {
+    const { exitCode, result } = await ship("ship-none");
+    assert.deepEqual([exitCode, result.ok, result.kind, result.envelope.panelStatus], [0, true, "no-panel", "not-needed"], time);
+  }
+  says({});
+  const { exitCode, result } = await ship("ship-quick");
+  assert.deepEqual([exitCode, result.kind, result.envelope.selectedSeatIds], [0, "review", quickSeats], JSON.stringify(result));
+});
+
 /** An empty home and the settings that point at it, so that nothing this machine has set up is seen. */
 function emptyMachine(context: TestContext, scratch: string) {
   const names = ["HOME", "CODEX_HOME", "XDG_DATA_HOME", "MUSE_AUTH_PATH", "CLAUDE_CONFIG_DIR", "YO_PROXY_URL", "YO_PROXY_SECRET",

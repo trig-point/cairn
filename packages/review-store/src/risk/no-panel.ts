@@ -1,0 +1,37 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { NoPanelRecord } from "@cairn/contract/review-history-tools";
+import { exactTableExists } from "../judge-owner.ts";
+import { changeOneReviewRow } from "../write-round.ts";
+import { readRiskAnswerWithin } from "./answers.ts";
+
+const table = "review_no_panel";
+const definition = `CREATE TABLE ${table} (
+  node_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  pr INTEGER NOT NULL,
+  commit_sha TEXT NOT NULL,
+  target_branch TEXT NOT NULL,
+  merge_base TEXT NOT NULL,
+  level TEXT NOT NULL,
+  reasons_json TEXT NOT NULL,
+  score_version INTEGER NOT NULL,
+  rules_version INTEGER NOT NULL,
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (node_id, run_id)
+) STRICT, WITHOUT ROWID`;
+
+/** Stores that this commit needs no panel, only where the host's own answer says so for exactly this change of text. */
+export function recordNoPanelWithin(database: DatabaseSync, nodeId: string, input: NoPanelRecord, recordedAt: string) {
+  const { runId, repository, commit, targetBranch, mergeBase, scoreVersion, rulesVersion } = input;
+  const held = readRiskAnswerWithin(database, { repository, commit, scoreVersion, rulesVersion });
+  const problem = held?.level !== "none" || !held.answer.reasons.includes("harmless-text") ? "the stored level is not none for text"
+    : held.answer.fromHead ? "the answer was read at another commit"
+      : held.mergeBase !== mergeBase ? "the answer was read against another merge base"
+        : held.pr === null ? "no pull request is known for the commit" : undefined;
+  if (problem !== undefined || held === undefined) return { ok: false as const, code: "PANEL_NEEDED" as const, problems: [problem ?? "no answer is stored"] };
+  if (!exactTableExists(database, table, definition, "No-panel table is incompatible")) database.exec(definition);
+  changeOneReviewRow(database.prepare(`INSERT INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    nodeId, runId, repository, held.pr, commit, targetBranch, mergeBase, held.level, JSON.stringify(held.answer.reasons), scoreVersion, rulesVersion, recordedAt);
+  return { ok: true as const, status: "recorded" as const, runId };
+}

@@ -11,7 +11,7 @@ import { atomicWriteReviewText, resolveReviewRunsRoot } from "./run-state.ts";
 /** Leaves room in the frame for the request around the write. */
 const PANEL_WRITE_LIMIT = MAX_REVIEW_HISTORY_FRAME_BYTES - 1024 * 1024;
 /** One limit for this run and every waiting one, so a slow host delays a command only this long. */
-const DELIVERY_LIMIT_MILLISECONDS = 20_000;
+export const DELIVERY_LIMIT_MILLISECONDS = 20_000;
 // Not ending in ".json", so no run ID can name a waiting file like a set-aside one.
 const REFUSED = ".json.refused";
 
@@ -31,6 +31,7 @@ export interface PanelRunFacts {
   readonly filesNotInPatch: readonly string[];
   readonly brief: string;
   readonly setUp: PanelRunWrite["setUp"];
+  readonly panelChoice?: PanelRunWrite["panelChoice"];
   readonly seats: readonly { readonly askedModel: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }
 
@@ -41,7 +42,7 @@ export interface PanelRunEnd {
 
 type Git = (...args: string[]) => Promise<string>;
 
-async function singleMergeBase(git: Git, base: string, head: string): Promise<string> {
+export async function singleMergeBase(git: Git, base: string, head: string): Promise<string> {
   let bases: string[];
   try { bases = (await git("merge-base", "--all", base, head)).split("\n").filter(Boolean); }
   catch (error) { throw new Error("no merge base with the target branch", { cause: error }); }
@@ -67,7 +68,7 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     filesNotInPatch: [...facts.filesNotInPatch], cleanBefore: facts.cleanBefore,
     brief: { text: brief, bytes: Buffer.byteLength(brief), sha256: createHash("sha256").update(brief).digest("hex") },
     seats: facts.seats.map(storedSeat),
-    setUp: facts.setUp,
+    setUp: facts.setUp, ...(facts.panelChoice && { panelChoice: facts.panelChoice }),
   };
 }
 

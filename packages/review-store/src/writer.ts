@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
 import { numberRoundWithin, recordRiskAnswerWithin, recordWrongCallWithin, type StoredRiskAnswer } from "./risk/answers.ts";
+import { recordNoPanelWithin } from "./risk/no-panel.ts";
 import { inspectReviewHistory, requireWritableHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
@@ -286,6 +287,11 @@ function writeReceipted(
       verifyWriterSchema(database, "legacy");
       return recordReviewReceipt(database, identity, operation, targetBatchId,
         () => reactivateLegacyWithin(database, targetBatchId, timestamp));
+    }
+    case "no-panel": {
+      const { input } = request;
+      verifyWriterSchema(database);
+      return recordReviewReceipt(database, identity, operation, input, () => recordNoPanelWithin(database, identity.callerNodeId, input, timestamp));
     }
     case "risk-wrong": {
       const { input } = request;
