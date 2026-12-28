@@ -3,9 +3,9 @@
  * The Windows host deploy runner (CAI-5655). Task Scheduler starts it by name as `Cairn-deploy-runner`, so the
  * only inputs are the go file the M5 published into the runner folder and the staged release. It imports
  * only Node built-ins because it is installed outside every release and must survive a deploy or rollback.
- * Flow: read-only checks (REFUSED), the line after which a failure is FAILED, task stop, store backup, install, task start,
- * receipt. Only install-host manages Herdr. The herdr track passes --restart-herdr and the cairn track checks
- * that Herdr's process and panes survive. A failure after the backup rolls back here and writes
+ * Flow: read-only checks (REFUSED), the line after which a failure is FAILED, task stop, save of the host's state, install,
+ * task start, receipt. The herdr track passes --restart-herdr and the cairn track checks that Herdr's process and panes
+ * survive. A failure after the save puts the saved state back, starts the old release and writes
  * ROLLED-BACK; after a failed rollback it writes FAILED, and the watchdog only alerts. `register` installs and registers it.
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
@@ -36,6 +36,9 @@ export const CANARY_ROLLBACK_RESERVE_MS = 180_000;
 export const SWITCH_MS = 300_000;
 const CANARY_HERDR_READ_MS = 5_000;
 const CANARY_RETRY_MS = 500;
+/** A started host takes about 25 s until it serves; a task counts as running long before. */
+const SERVED_READS = 45;
+const SERVED_RETRY_MS = 1_000;
 const CANARY_KIND = "claude";
 // Match the connector's LANE_CANARY_NAME and LANE_CANARY_FOLDER without importing the candidate.
 const CANARY_NAME = "cairn-lane-canary";
@@ -51,6 +54,8 @@ const PRODUCT_TASK = /^cairn\.[a-z0-9-]{1,32}$/u;
 /** The managed Herdr under %LOCALAPPDATA%\Cairn\tools; a test keeps it equal to the product's MANAGED_HERDR_DIRECTORY. */
 export const MANAGED_HERDR_DIRECTORY = "herdr-0.9.5";
 const LITERAL = "'((?:[^']|'')*)'";
+/** What `cairn host-state restore` prints when Herdr must restart; a test keeps it equal to the product's line. */
+export const HERDR_WENT_BACK = "Herdr's task went back. Restart it.";
 
 export class Refused extends Error {}
 type Release = { sha: string; stage: string; archiveSha256: string };
@@ -357,27 +362,12 @@ export function consentProblem(help: { code: number | null; stdout: string }): s
 
 const installCheckListed = (help: { stdout: string }): boolean =>
   help.stdout.split(/\r?\n/u).some(line => /^\s*cairn install --role host\b/u.test(line) && /(?:\s|\[)--check(?:\s|\]|$)/u.test(line));
-const UNCHECKED_ROLLBACK = "unavailable: the rollback installer does not take --check";
 
-/**
- * Whether the runner can check and reinstall the rollback release itself, including the track's flags and pinned Node.
- */
-export function selfRollbackProblem(go: Go, rollbackDir: string, { reply: help, problem }: Answer): string | undefined {
-  if (problem !== undefined) return `unavailable: ${problem}`;
-  if (!installCheckListed(help)) return UNCHECKED_ROLLBACK;
-  const missing = trackPlan(go).installFlags.filter((flag) => !help.stdout.includes(flag));
-  if (missing.length > 0) return `unavailable: the rollback installer does not take ${missing.join(" ")}`;
-  let pinned: string;
-  try { pinned = `v${readFileSync(join(rollbackDir, ".nvmrc"), "utf8").trim()}`; } catch { return "unavailable: the rollback release has no .nvmrc"; }
-  return pinned === process.version ? undefined : `unavailable: the rollback release wants Node ${pinned}, the runner has ${process.version}`;
-}
-
-/** The runner backs up and restores the stores with the target's own commands. */
+/** The runner saves the host's state and puts it back with the target's own commands. */
 export function storeCommandProblem(help: { code: number | null; stdout: string }): string | undefined {
-  const listed = ["cairn tracked-work backup <", "cairn tracked-work restore <"].every((line) => help.stdout.includes(line));
-  if (help.code !== 0 || !listed) return "target cannot back up and restore the tracked work store";
+  const listed = ["cairn host-state save <", "cairn host-state restore <"].every((line) => help.stdout.includes(line));
+  if (help.code !== 0 || !listed) return "target cannot save and restore the host's state";
   const lines = help.stdout.split(/\r?\n/u).map(line => line.trim());
-  if (!lines.some(line => line.startsWith("cairn tracked-work restore <") && line.endsWith(" --if-unchanged"))) return "target lacks guarded restore";
   const canaryHelp = lines.find(line => line.startsWith("cairn lane canary "));
   if (canaryHelp === undefined) return "target lacks lane canary";
   if (!/(?:\s|\[)--deadline-at(?=\s|=|\]|$)/u.test(canaryHelp)) return "target lacks canary deadline";
@@ -602,6 +592,15 @@ export function childReason(stderr: string): string {
     : /^\w*Error\b.*$/mu.exec(stderr)?.[0] ?? stderr;
   // PowerShell's place in the script follows in the system's language, and its next lines start with a plus.
   return (clixml ? text.split(/^[^\r\n]*:\d+[^\r\n]*:\d+\s*$|^\+ /mu)[0]! : text).replace(/\s+/gu, " ").trim().slice(0, 300);
+}
+
+/** For a read before anything has changed: one more try, with the first failure kept in the receipt. */
+export async function readTwice<Result>(receipt: Record<string, unknown>, read: () => Promise<Result>): Promise<Result> {
+  try { return await read(); }
+  catch (error) {
+    receipt.firstReadFailed = message(error);
+    return read();
+  }
 }
 
 async function powershell(script: string, env: Record<string, string>, timeoutMs: number): Promise<Record<string, unknown>> {
@@ -918,14 +917,12 @@ async function trackReads(go: Go, launcherPath: string, receipt: Record<string, 
   return { readAgents, readHerdr };
 }
 
-/** The bytes `tracked-work backup` will copy; backup refuses a missing tracked work or asks store, so preflight does too. */
+/** The bytes beside the fleet state file, the large part of a saved set. A host without its two main stores is not saved. */
 function storeSizes(fleetState: string, problems: string[]): number {
-  let bytes = 0;
-  for (const suffix of [".tracked-work", ".operator-asks", ".operator-rulings"]) {
-    if (existsSync(`${fleetState}${suffix}`)) bytes += statSync(`${fleetState}${suffix}`).size;
-    else if (suffix !== ".operator-rulings") problems.push(`no store to back up at ${fleetState}${suffix}`);
-  }
-  return bytes;
+  for (const suffix of [".tracked-work", ".operator-asks"]) if (!existsSync(`${fleetState}${suffix}`)) problems.push(`no store to back up at ${fleetState}${suffix}`);
+  const folder = win32.dirname(fleetState);
+  return readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.startsWith(win32.basename(fleetState)))
+    .reduce((bytes, entry) => bytes + statSync(join(folder, entry.name)).size, 0);
 }
 
 /** Every read-only check. Problems are collected so one REFUSED receipt names all of them. */
@@ -935,8 +932,8 @@ async function preflight({ go, paths, receipt, left }: Run): Promise<Checked> {
   const config = readJson(configPath) as { daemon?: { nodeId?: unknown }; sidecar?: { authToken?: unknown; fleet?: { statePath?: unknown } }; reviewHistory?: ReviewConfig };
   const problems: string[] = [];
   const databasePath = reviewDatabase(config.reviewHistory, go.nodeId, problems);
-  const facts = await powershell(FACTS_SCRIPT, { CAIRN_RUNNER_PID: String(process.pid), CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_PRIVATE: paths.owned,
-    CAIRN_RUNNER_CHECK_JUDGE: String(databasePath !== undefined) }, left(60_000));
+  const facts = await readTwice(receipt, () => powershell(FACTS_SCRIPT, { CAIRN_RUNNER_PID: String(process.pid), CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_PRIVATE: paths.owned,
+    CAIRN_RUNNER_CHECK_JUDGE: String(databasePath !== undefined) }, left(60_000)));
   problems.push(...hostProblems(go, facts as unknown as HostFacts));
   if (config.daemon?.nodeId !== go.nodeId) problems.push("config is not the go file's node");
   if (typeof config.sidecar?.authToken !== "string" || config.sidecar.authToken.length === 0) problems.push("no sidecar passphrase exists yet, so the installer would print a new one");
@@ -981,7 +978,7 @@ async function preflight({ go, paths, receipt, left }: Run): Promise<Checked> {
  * Unpacks the bytes preflight hashed, from a copy the runner owns, into a fresh folder under releases. `io` and
  * `releases` are replaceable so a test drives the real checks; `join` is `win32.join` on the host.
  */
-export async function unpack(run: Run, { archiveBytes, rollbackDir, managedHerdr }: Pick<Checked, "archiveBytes" | "rollbackDir" | "managedHerdr">, io: Pick<DeployIo, "runChild"> = WINDOWS_IO,
+export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Checked, "archiveBytes" | "managedHerdr">, io: Pick<DeployIo, "runChild"> = WINDOWS_IO,
   releases: string = releasesFolder(process.env.LOCALAPPDATA), recordPath: string = installRecordFile(run.paths.profile, process.env.XDG_STATE_HOME)): Promise<{ releaseDir: string; bin: string; staging?: string }> {
   const { go, paths, digest, receipt, left } = run;
   const copy = join(paths.owned, `${digest}.tar.gz`);
@@ -1014,14 +1011,11 @@ export async function unpack(run: Run, { archiveBytes, rollbackDir, managedHerdr
     if (unanswered !== undefined) throw new Refused(unanswered);
     const reported = version.stdout.trim();
     if (reported !== `cairn ${go.target.sha}`) throw new Refused(`target --version: reports ${reported.slice(0, 80) || "nothing"}, not the target sha`);
-    const rollbackBin = join(rollbackDir, "packages", "cli", "dist", "bin.js");
-    const [{ reply: help, problem: helpless }, rollbackHelp] = await Promise.all([
-      ask("target --help", bin, "--help", releaseDir), ask("rollback --help", rollbackBin, "--help", rollbackDir)]);
-    receipt.selfRollback = selfRollbackProblem(go, rollbackDir, rollbackHelp) ?? "available";
+    const { reply: help, problem: helpless } = await ask("target --help", bin, "--help", releaseDir);
     const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help);
     if (problem !== undefined) throw new Refused(problem);
     if (!installCheckListed(help)) throw new Refused("target installer does not take --check");
-    await checkReleaseInstalls(run, managedHerdr, { bin, cwd: releaseDir }, { bin: rollbackBin, cwd: rollbackDir }, rollbackHelp, io.runChild);
+    await checkTargetInstall(run, managedHerdr, bin, releaseDir, io.runChild);
     return staging === undefined ? { releaseDir, bin } : { releaseDir, bin, staging };
   } catch (error) {
     // This run created the release folder (or the staging folder) and everything in it.
@@ -1048,23 +1042,12 @@ async function checkHostInstall({ paths, left }: Run, cwd: string, argv: string[
   return { error: stderr.trimEnd().split(/\r?\n/u).at(-1) || installExitReason(result.code) };
 }
 
-async function checkReleaseInstalls(run: Run, managedHerdr: string,
-  target: { bin: string; cwd: string }, rollback: { bin: string; cwd: string }, { reply: rollbackHelp, problem: rollbackUnanswered }: Answer, runChild: RunChild): Promise<void> {
-  const { go, step, receipt } = run;
-  step("check-target-install");
-  const forward = await checkHostInstall(run, target.cwd, hostInstallArguments(target.bin, managedHerdr, trackPlan(go).installFlags), runChild);
-  const targetProblem = "error" in forward ? forward.error : forward.plan === "replace" ? forward.line : undefined;
-  step("check-rollback-install");
-  const legacy = rollbackUnanswered === undefined && !installCheckListed(rollbackHelp);
-  const reverse = legacy ? { error: UNCHECKED_ROLLBACK }
-    : rollbackUnanswered !== undefined ? { error: rollbackUnanswered }
-      : await checkHostInstall(run, rollback.cwd, hostInstallArguments(rollback.bin, managedHerdr, []), runChild);
-  // A forward install can change the rollback plan, so the preserving check runs again at rollback entry.
-  const rollbackProblem = legacy && go.mode === "dry" ? undefined : "error" in reverse ? reverse.error : undefined;
-  receipt.installChecks = { target: targetProblem ?? "passed", rollback: legacy ? "unchecked" : reverse };
-  const problems = [targetProblem === undefined ? undefined : `target install check: ${targetProblem}`,
-    rollbackProblem === undefined ? undefined : `rollback install check: ${rollbackProblem}`].filter(problem => problem !== undefined);
-  if (problems.length > 0) throw new Refused(problems.join("; "));
+async function checkTargetInstall(run: Run, managedHerdr: string, bin: string, cwd: string, runChild: RunChild): Promise<void> {
+  run.step("check-target-install");
+  const check = await checkHostInstall(run, cwd, hostInstallArguments(bin, managedHerdr, trackPlan(run.go).installFlags), runChild);
+  const problem = "error" in check ? check.error : check.plan === "replace" ? check.line : undefined;
+  run.receipt.installChecks = { target: problem ?? "passed" };
+  if (problem !== undefined) throw new Refused(`target install check: ${problem}`);
 }
 
 /** Removes a release folder this run unpacked. Returns why it could not, so the receipt says so. */
@@ -1075,11 +1058,11 @@ function removeUnpacked(folder: string): string | undefined {
 type ReleasePaths = { releases: string; recordPath: string };
 
 /** The Windows reads and children `deploy` uses, replaceable so a test drives the real deploy off Windows. */
-export type DeployIo = { powershell: PowerShell; runChild: RunChild; loopbackRead: typeof loopbackRead; releasePaths?: ReleasePaths };
+export type DeployIo = { powershell: PowerShell; runChild: RunChild; loopbackRead: typeof loopbackRead; pause: (ms: number) => Promise<unknown>; releasePaths?: ReleasePaths };
 const releasePaths = (io: DeployIo, paths: Paths): ReleasePaths => io.releasePaths ?? {
   releases: releasesFolder(process.env.LOCALAPPDATA), recordPath: installRecordFile(paths.profile, process.env.XDG_STATE_HOME),
 };
-const WINDOWS_IO: DeployIo = { powershell, runChild, loopbackRead };
+const WINDOWS_IO: DeployIo = { powershell, runChild, loopbackRead, pause: (ms) => delay(ms) };
 
 /**
  * After install refused a Herdr change, removes the release this run unpacked unless a process still names it, so a
@@ -1152,11 +1135,16 @@ async function stopCairnTasks(io: DeployIo, names: string[], timeoutMs: number):
   if (running.length > 0) throw new Error(`tasks did not stop: ${running.join(",")}`);
 }
 
-/** Starts `start`, then requires every expected task Running and `sha` served healthy. */
+/** Starts `start`, then requires every expected task Running and, within the reads, `sha` served healthy. */
 async function startAndCheck(io: DeployIo, go: Go, checked: Checked, start: string[], sha: string, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs;
   const tasks = (await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_TASKS: go.expectedTasks.join(","), CAIRN_RUNNER_START: start.join(",") }, timeoutMs)).tasks as Record<string, string>;
-  const served = await io.loopbackRead(checked.configPath);
   const notRunning = go.expectedTasks.filter((name) => tasks[name] !== "Running");
+  let served = await io.loopbackRead(checked.configPath);
+  for (let read = 1; read < SERVED_READS && notRunning.length === 0 && (served.served !== sha || served.health !== "ok") && Date.now() < deadline; read += 1) {
+    await io.pause(SERVED_RETRY_MS);
+    served = await io.loopbackRead(checked.configPath);
+  }
   const problem = notRunning.length > 0 ? `tasks not Running: ${notRunning.join(",")}` : served.served !== sha || served.health !== "ok" ? "served stamp or health is wrong" : undefined;
   return { tasks, served, problem };
 }
@@ -1173,7 +1161,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 type StoreBackup = { folder: string; recoverRefusal?: () => Promise<{ skip?: string; problem?: string }> };
 
-class TrackedWorkFailure extends Error {
+class HostStateFailure extends Error {
   readonly exitCode: number | null;
   constructor(message: string, exitCode: number | null) {
     super(message);
@@ -1183,18 +1171,19 @@ class TrackedWorkFailure extends Error {
 
 class RollbackUnsafe extends Error {}
 
-async function trackedWork(io: DeployIo, paths: Paths, bin: string, releaseDir: string, args: string[], timeoutMs: number): Promise<string[]> {
-  const result = await io.runChild(process.execPath, [bin, "tracked-work", ...args], timeoutMs, { cwd: releaseDir, env: cairnEnv(paths) });
+/** Saves or restores the host's state with the target's command, which runs no installer. */
+async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: string, args: string[], timeoutMs: number): Promise<string[]> {
+  const result = await io.runChild(process.execPath, [bin, "host-state", ...args], timeoutMs, { cwd: releaseDir, env: cairnEnv(paths) });
   const said = result.stderr?.trim().split(/\r?\n/u).at(-1);
   if (result.timedOut || result.code !== 0) {
-    throw new TrackedWorkFailure(`tracked-work ${args[0]} ${result.timedOut ? "timed out" : `exited ${String(result.code)}`}${said ? `: ${said}` : ""}`,
+    throw new HostStateFailure(`host-state ${args[0]} ${result.timedOut ? "timed out" : `exited ${String(result.code)}`}${said ? `: ${said}` : ""}`,
       result.timedOut ? null : result.code);
   }
   return result.stdout.trim().split(/\r?\n/u);
 }
 
 /**
- * Stops the Cairn tasks and backs up the stores with the target's command into a new private folder. On a failure it starts
+ * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
  * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
  */
 export async function saveStores({ go, paths, digest, receipt, left, step }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<StoreBackup> {
@@ -1239,7 +1228,7 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
     await stopCairnTasks(io, cairnTasks(go), left(90_000));
     step("store-backup");
     receipt.storeBackup = { path: folder };
-    receipt.storeBackup = { path: folder, lines: await trackedWork(io, paths, bin, releaseDir, ["backup", folder], left(180_000)) };
+    receipt.storeBackup = { path: folder, lines: await hostState(io, paths, bin, releaseDir, ["save", folder], left(180_000)) };
     return { folder, recoverRefusal: async () => {
       if (go.track !== "cairn") return { skip: "direct refusal restart only applies to cairn track" };
       const after = await fingerprint();
@@ -1259,14 +1248,14 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
 }
 
 async function restoreForRollback(run: Run, checked: Checked, bin: string, releaseDir: string, backup: string, stopped: string[],
-  budget: Run["left"], io: DeployIo): Promise<void> {
+  budget: Run["left"], io: DeployIo): Promise<string[]> {
   const { go, paths, step, receipt } = run;
   step("rollback-restore");
   try {
-    await trackedWork(io, paths, bin, releaseDir, ["restore", backup, "--if-unchanged"], budget(180_000));
+    return await hostState(io, paths, bin, releaseDir, ["restore", backup], budget(180_000));
   } catch (error) {
     // Exit 2 confirms the restore refused before changing any live store.
-    if (error instanceof TrackedWorkFailure && error.exitCode === 2) {
+    if (error instanceof HostStateFailure && error.exitCode === 2) {
       step("rollback-refused-restart");
       try {
         const started = await startAndCheck(io, go, checked, stopped, go.target.sha, budget(120_000));
@@ -1277,50 +1266,48 @@ async function restoreForRollback(run: Run, checked: Checked, bin: string, relea
   }
 }
 
-/** Puts the rollback release back: the stores are restored before the reinstall, since install starts a sidecar that would refuse the newer store. */
+type HerdrBaseline = HerdrSnapshot & { panes: PaneTerminal[] };
+
+/** Herdr and its panes as the rollback finds them; a Herdr that changed again since the install stops the rollback. */
+async function herdrBaseline(receipt: Record<string, unknown>, checked: Checked): Promise<HerdrBaseline> {
+  const entry = await readSnapshot(checked.readHerdr);
+  receipt.herdrRollbackEntry = entry;
+  if ("error" in entry) throw new Error(`Herdr rollback baseline: ${entry.error}`);
+  if (entry.panes === undefined) throw new Error("Herdr rollback panes are unreadable");
+  const installed = receipt.herdrAfter as HerdrRead | undefined;
+  if (installed !== undefined && !("error" in installed) && !sameHerdr(installed, entry)) throw new Error("Herdr changed again before rollback");
+  return { ...entry, panes: entry.panes };
+}
+
+/** Puts the saved state back, release link and task definitions included, and starts the old release from it. Nothing is installed. */
 export async function rollBack(run: Run, checked: Checked, bin: string, releaseDir: string, backup: string, io: DeployIo = WINDOWS_IO): Promise<void> {
-  const { go, paths, digest, left, step, receipt } = run;
+  const { go, paths, left, step, receipt } = run;
   const budget = (ceiling: number): number => {
     const remaining = left(ceiling);
     if (remaining <= 0) throw new Error("no time left");
     return remaining;
   };
-  const argv = hostInstallArguments(win32.join(checked.rollbackDir, "packages", "cli", "dist", "bin.js"), checked.managedHerdr, []);
-  const rollbackEntry = go.track === "herdr" ? await readSnapshot(checked.readHerdr) : undefined;
-  if (rollbackEntry !== undefined) receipt.herdrRollbackEntry = rollbackEntry;
   step("rollback-check");
-  const plan = await checkHostInstall(run, checked.rollbackDir, argv, io.runChild);
-  receipt.rollbackInstallCheck = plan;
-  if ("error" in plan) throw new Error(plan.error);
-  if (plan.plan === "replace") throw new Error(plan.line);
-  let baseline: (HerdrSnapshot & { panes: PaneTerminal[] }) | undefined;
-  if (rollbackEntry !== undefined) {
-    if ("error" in rollbackEntry) throw new Error(`Herdr rollback baseline: ${rollbackEntry.error}`);
-    if (rollbackEntry.panes === undefined) throw new Error("Herdr rollback panes are unreadable");
-    const installed = receipt.herdrAfter as HerdrRead | undefined;
-    if (installed !== undefined && !("error" in installed) && !sameHerdr(installed, rollbackEntry)) {
-      throw new Error("Herdr changed again before rollback");
-    }
-    baseline = { ...rollbackEntry, panes: rollbackEntry.panes };
-  }
+  const baseline = go.track === "herdr" ? await herdrBaseline(receipt, checked) : undefined;
   step("rollback-page-off");
-  // The older release refuses the Gemini page's settings and lets other machines reach it. A gateway without Gemini exits 1 here.
+  // The older release lets other machines reach the Gemini page. A gateway without Gemini exits 1 here.
   const page = await io.runChild(process.execPath, [bin, "model-gateway", "close", "gemini"], left(60_000), { cwd: releaseDir, env: cairnEnv(paths) })
     .catch((error: unknown) => ({ code: null, timedOut: false, stdout: message(error) }));
   receipt.geminiPageOff = { code: page.code, timedOut: page.timedOut, line: page.stdout.trim().split(/\r?\n/u).at(-1) };
   const stopped = cairnTasks(go);
   step("rollback-stop");
   await stopCairnTasks(io, stopped, budget(90_000));
-  await restoreForRollback(run, checked, bin, releaseDir, backup, stopped, budget, io);
-  step("rollback-install");
-  const log = win32.join(paths.owned, `${digest}.rollback-install.log`);
-  const install = await io.runChild(process.execPath, argv, budget(480_000), { cwd: checked.rollbackDir, log, env: cairnEnv(paths) });
-  if (install.timedOut) throw new Error("install timed out");
-  if (install.code !== 0) throw new Error(installExitReason(install.code));
+  const said = await restoreForRollback(run, checked, bin, releaseDir, backup, stopped, budget, io);
+  receipt.restored = said;
+  const herdrWentBack = said.includes(HERDR_WENT_BACK);
+  if (herdrWentBack) {
+    step("rollback-herdr-stop");
+    await stopCairnTasks(io, ["cairn.herdr"], budget(90_000));
+  }
   step("rollback-start");
-  const problem = (await startAndCheck(io, go, checked, cairnTasks(go), go.rollback.sha, budget(120_000))).problem;
+  const problem = (await startAndCheck(io, go, checked, herdrWentBack ? go.expectedTasks : stopped, go.rollback.sha, budget(120_000))).problem;
   if (problem !== undefined) throw new Error(problem);
-  if (baseline !== undefined) {
+  if (baseline !== undefined && !herdrWentBack) {
     step("rollback-herdr-check");
     const after = await readSnapshot(checked.readHerdr);
     receipt.herdrAfterRollback = after;
@@ -1467,10 +1454,9 @@ class CanaryFailure extends Error {
   }
 }
 
+/** Only a fault outside Cairn keeps the new release; an uncertain check goes back like a failed one. */
 function canaryHoldOutcome(error: unknown): ReceiptOutcome | undefined {
-  if (!(error instanceof CanaryFailure) || error.disposition === "rollback") return undefined;
-  if (error.disposition === "external") return "EXTERNAL-OUTAGE";
-  return "ROLLBACK-UNSAFE";
+  return error instanceof CanaryFailure && error.disposition === "external" ? "EXTERNAL-OUTAGE" : undefined;
 }
 
 type CanaryAttempt = { requestId: string; kind: string; name: string; workingDirectory: string };
@@ -1577,13 +1563,17 @@ function recordRollbackFailure(receipt: Record<string, unknown>, failure: unknow
     receipt.rollbackFailure = { step: "rollback-restore", reason };
     return { outcome: "ROLLBACK-UNSAFE", reason };
   }
-  if (receipt.step === "rollback-check") receipt.rollBackSkipped = reason;
-  else receipt.rollbackFailure = { step: receipt.step, reason };
+  receipt.rollbackFailure = { step: receipt.step, reason };
   return { outcome: "FAILED", reason: `rollback failed at ${String(receipt.step)}: ${reason}` };
 }
 
-/** Why the runner does not roll back, or undefined when it does. */
-const skippedRollback = (status: unknown): string | undefined => (status === "available" ? undefined : `runner rollback ${String(status)}`);
+/** A saved set holds keys, so after a passed update only its own stays. A set that will not go away never fails the update. */
+function dropOlderSets({ owned }: Paths, digest: string, receipt: Record<string, unknown>): void {
+  if (!existsSync(owned)) return;
+  const older = readdirSync(owned).filter((name) => /^[0-9a-f]{64}\.stores$/u.test(name) && name !== `${digest}.stores`);
+  const left = older.map((name) => removeUnpacked(join(owned, name))).filter((problem) => problem !== undefined);
+  if (left.length > 0) receipt.olderSetsLeft = left;
+}
 
 /** A dry run changes nothing, so the staging must be reusable by the real run that follows it. */
 function removeDryStaging(releaseDir: string): void {
@@ -1631,7 +1621,6 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
   let before: HerdrSnapshot | undefined;
   let rollBack: (() => Promise<void>) | undefined;
   let recoverRefusal: StoreBackup["recoverRefusal"];
-  let rollBackSkipped: string | undefined;
   const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: sha256(readFileSync(fileURLToPath(import.meta.url))), node: process.version },
     ...(track === undefined ? {} : { track }) };
   const { step, finish } = receiptWriter(paths, digest, mode, receipt);
@@ -1651,7 +1640,6 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       }
       parts.push(`refused restart skipped: ${recovery.skip}`);
     }
-    parts.push(rollBackSkipped ?? "");
     let outcome: ReceiptOutcome = crossed ? "FAILED" : "REFUSED";
     if (rollBack !== undefined) {
       try {
@@ -1694,9 +1682,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       if (error instanceof Refused) crossed = false;
       throw error;
     });
-    rollBackSkipped = skippedRollback(receipt.selfRollback);
-    if (rollBackSkipped === undefined) rollBack = () => steps.rollBack(run, saving, bin, releaseDir, backup.folder);
-    else receipt.rollBackSkipped = rollBackSkipped;
+    rollBack = () => steps.rollBack(run, saving, bin, releaseDir, backup.folder);
     recoverRefusal = backup.recoverRefusal;
     const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
     if (checked.readReviewHistory !== undefined) {
@@ -1711,6 +1697,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       if (problems.length > 0) return finish("RESUME-UNCONFIRMED", problems.join("; "));
     }
     if (resumeWarning !== undefined) return finish("RESUME-UNCONFIRMED", resumeWarning);
+    dropOlderSets(paths, digest, receipt);
     return finish("DONE");
   } catch (error) { return finishFailure(error); }
 }

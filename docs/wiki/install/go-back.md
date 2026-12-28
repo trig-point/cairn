@@ -43,8 +43,8 @@ If you updated by hand after the last update by the update tool, this page does 
 [Rollback](reference.md#rollback). If a member already runs the newer release,
 [move members back first](reference.md#rollback).
 
-**Restoring replaces tracked work, operator asks and rulings with the copies in the backup.** A backup
-without rulings leaves the current rulings.
+**Restoring puts back Cairn's settings, stores, tasks and release from before the update.** The corpus stays
+as it is.
 
 The update task must not be running. Its state must not be `Running`:
 
@@ -67,41 +67,24 @@ $go.target.sha
 $go.rollback.sha
 $backup  = "$runner\private\$digest.stores"
 $release = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-$($go.rollback.sha)"
-Test-Path $backup, $release
+$new     = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-$($go.target.sha)"
+$node    = "$env:LOCALAPPDATA\Cairn\tools\node-v$((Get-Content "$new\package.json" -Raw | ConvertFrom-Json).engines.node)\node.exe"
+Test-Path $backup, $release, $new, $node
 Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | ConvertFrom-Json).step }
 ```
 
 - At `STOP`, or an error instead of a SHA, stop here.
 - `$go.target.sha` must begin with the release named in the alert. If it does not, stop.
 - `$go.rollback.sha` is the old release.
-- Both paths must be `True`.
+- All four paths must be `True`.
 - **No backup folder:** do not restore. The update stopped before it changed the stored data.
 - **The steps have `store-backup` but no `install`:** do not restore. The backup did not finish.
 
-Find `herdr.exe` and `node.exe` in the `herdr-<version>` and `node-v<version>` folders under
-`%LOCALAPPDATA%\Cairn\tools`.
-
 ## Steps
 
-Set the other paths, in the same window:
+Use the same window.
 
-```powershell
-$herdr   = "$env:LOCALAPPDATA\Cairn\tools\herdr-<version>\herdr.exe"
-$node    = "$env:LOCALAPPDATA\Cairn\tools\node-v<version>\node.exe"
-$state   = "$env:USERPROFILE\.local\state\cairn"
-```
-
-1. Check the old release's install. This changes nothing.
-
-   ```powershell
-   Set-Location $release
-   & $node packages\cli\dist\bin.js install --role host --herdr $herdr --overwrite --check
-   ```
-
-   Go on only if it ends with `Host install check passed` and does not say `Herdr would restart`.
-   Up to here nothing has changed.
-
-2. If this machine runs the Gemini gateway, turn its page off.
+1. If this machine runs the Gemini gateway, turn its page off.
 
    ```powershell
    & "$env:LOCALAPPDATA\Cairn\bin\cairn.cmd" model-gateway close gemini
@@ -109,10 +92,11 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
 
    It prints `Gemini page is off.` If it fails, go on: going back matters more.
 
-3. Stop the sidecar task.
+2. Stop Cairn's tasks. Herdr and its agents keep running.
 
    ```powershell
-   Stop-ScheduledTask -TaskPath '\' -TaskName cairn.sidecar
+   $tasks = $go.expectedTasks | Where-Object { $_ -ne 'cairn.herdr' }
+   $tasks | ForEach-Object { Stop-ScheduledTask -TaskPath '\' -TaskName $_ }
    ```
 
    Wait until this prints nothing (8420 is the sidecar's port unless you changed it):
@@ -121,61 +105,45 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    Get-NetTCPConnection -LocalPort 8420 -State Listen -ErrorAction SilentlyContinue
    ```
 
-4. Restore the backup. Go on only if it succeeds.
+3. Restore the backup with the new release's own command, because the installed `cairn` may still be the old one.
+   Go on only if it succeeds.
 
    ```powershell
-   & "$env:LOCALAPPDATA\Cairn\bin\cairn.cmd" tracked-work restore $backup --if-unchanged
+   & $node "$new\packages\cli\dist\bin.js" host-state restore $backup
    ```
 
-   The restore drops any connection reports that had not yet been sent to the collector.
+   What you entered after the update stays. If the update changed the form of such a file, the restore
+   prints `<name> went back. The update changed its form.` Enter that again after step 4.
 
-   `Restore blocked by changes in <store>.<table>.` means that Cairn was used after this update.
+   If it prints `Herdr's task went back. Restart it.`, also stop `cairn.herdr`. This ends its agents'
+   panes.
+
+   `Restore blocked by changes in <store>.` means that Cairn was used after this update.
    Nothing was changed. Start the stopped tasks, stay on the new release, and get help:
 
    ```powershell
-   Start-ScheduledTask -TaskPath '\' -TaskName cairn.sidecar
+   $tasks | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
    ```
 
    If Cairn still does not answer, leave it that way. Your data stays intact, both live and in
    `$backup`; do not delete either. For help, open an issue in Cairn's GitHub repository with the line
    that the restore printed, and never attach files from those folders.
 
-   This page only ever restores with `--if-unchanged`.
-
-5. Delete the turn-completions files.
+4. Start the tasks.
 
    ```powershell
-   Get-ChildItem $state -File -Filter 'fleet-revocation.json.turn-completions.sqlite*' |
-     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+   $go.expectedTasks | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
    ```
 
-   If you set `sidecar.fleet.statePath`, use that file's folder for `$state` and its name in place of
-   `fleet-revocation.json`.
-
-6. Install the old release. The window must still be in `$release`, as step 1 left it.
-
-   ```powershell
-   & $node packages\cli\dist\bin.js install --role host --herdr $herdr --overwrite
-   ```
-
-   It prints the numbered Cloudflare setup list again. There is nothing to do there: the tunnel is
-   already set up.
-
-7. Check that it worked. Run the three commands in
+5. Check that it worked. Run the three commands in
    [Do you need to go back?](#do-you-need-to-go-back) again: `ok`, the old release, and every task
    `Running`.
 
-## If the restore or the install fails
+## If the restore fails
 
-The sidecar is still stopped, so Cairn does not answer. Start it again:
-
-```powershell
-Start-ScheduledTask -TaskPath '\' -TaskName cairn.sidecar
-```
-
-Run the three commands in [Do you need to go back?](#do-you-need-to-go-back) to see which release
-serves now. If the restore had succeeded, the stored data is the backup's; if it had not, the data is
-as it was.
+Cairn is still stopped. Run the restore of step 3 once more: a restore that stopped halfway goes on. If it
+fails again, start the tasks as in step 4, then run the three commands in
+[Do you need to go back?](#do-you-need-to-go-back) to see which release serves now.
 
 ## What the watchdog says afterwards
 
