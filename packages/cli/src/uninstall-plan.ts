@@ -61,6 +61,8 @@ export type UninstallContext = ProgressContext & Readonly<{
   git: GitGlobalConfig; userPath: UserPath;
   /** Only the CLI entry passes the real registry; without it, a User-level value set by install is named, never removed (CAI-5773). */
   userEnvironment?: UserEnvironment;
+  /** Only the CLI entry passes the real Keychain; without it, a saved key's entry and folder stay and uninstall fails (CAI-7503). */
+  eraseVaultEntries?: (stateDirectory: string) => Promise<void>;
   /** Only the CLI entry runs the real agent CLIs; tests pass a fake. Without it, a server setup registered is named, never removed (CAI-3188). */
   agentMcp?: AgentMcpRemove;
   /** Only the CLI entry runs the real security, codesign and plutil; tests pass a fake. Without it, herdr signing and setup's snapshot job are never checked (CAI-3185, CAI-3251). */

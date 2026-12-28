@@ -23,6 +23,7 @@ import { installedMember, printMemberRevoke, requestMemberRevoke } from "./membe
 import { keptAndLostLines } from "./uninstall-lost.ts";
 import { BALANCER_SIGN_OUT, codexLoginDockers, GATEWAY_KEY_NOTICE, heldCodexLogins, ownAddress, previewGateway, removeGateway } from "./uninstall-gateway.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
+import { eraseVaults, previewVaults } from "./uninstall-vaults.ts";
 import { applyState, keptLine, removalGuard, splitAtLock, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { LAUNCHER_IMAGE, afterExitScript, launcherParent } from "./uninstall-after-exit.ts";
 import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-bootstrap.ts";
@@ -155,6 +156,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
   (await previewHerdrSockets(plan.herdrSockets ?? [])).forEach(print);
   previewMcp(plan.mcp).forEach(print);
   previewHerdrSigning(plan.herdrSigning).forEach(print);
+  (await previewVaults(plan.state, plan.paths.cairnState, context.platform)).forEach(print);
   for (const { gateway, docker, named } of gatewaysOf(plan, context)) (await previewGateway(gateway, docker)).filter((line) => line !== BALANCER_SIGN_OUT).map(named).forEach(print);
   previewBootstrap(plan.bootstrap).forEach(print);
   previewKnownHosts(plan.knownHosts).forEach(print);
@@ -331,6 +333,7 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     await removeBalancers(plan, context, reportedDockerLeftovers);
     // Stop before any file goes, so the rerun that finishes the balancers can still read config and keys.
     if (plan.problems.length > beforeGateway) stopOnProblems(plan, print);
+    await eraseVaults(plan.state, plan.paths.cairnState, context.platform, context.eraseVaultEntries, print);
     for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
     stopOnProblems(plan, print);
     if (plan.recordValid && !keepOwnershipThroughReplay(plan.record.member) && await entryAt(plan.paths.recordPath) !== undefined) {
@@ -446,6 +449,7 @@ async function underInstallLock(initial: UninstallPlan, context: UninstallContex
       printKept(plan.state, context);
       await removeBalancers(plan, context, replay.reportedDockerLeftovers);
       if (plan.problems.length > 0) { plan.problems.forEach(context.print); throw new Error("balancer removal unconfirmed; nothing else removed"); }
+      await eraseVaults(plan.state, plan.paths.cairnState, context.platform, context.eraseVaultEntries, context.print);
       await removeMcp(plan.mcp, context.print, plan.retained);
       await applyHerdrSigning(plan.herdrSigning, context.print);
       await removeKnownHostsLine(plan.knownHosts, context.print, plan.retained);
