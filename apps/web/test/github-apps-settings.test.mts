@@ -242,6 +242,7 @@ void test("a failed check shows the status as not confirmed", { timeout: WEB_TES
   await section.getByRole("button", { name: "Check again" }).click();
   await failed;
   await section.getByText("Status not confirmed").waitFor();
+  assert.equal(await section.getByText("Installed on chosen repositories").count(), 0);
 });
 
 async function removedAppEndsNote(context: TestContext, answer: Answer, shown: string): Promise<void> {
@@ -268,4 +269,6 @@ void test("a list read that started before the save does not hide the saved app"
   await tab.goto(back);
   await section.getByText("GitHub app saved").waitFor();
   await section.getByText(app.name).waitFor();
+  assert.equal(await section.getByText(app.name).count(), 1);
+  assert.equal(await section.getByText("No GitHub apps").count(), 0);
 });
