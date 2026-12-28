@@ -333,7 +333,7 @@ void test("platform paths select native suites without selecting ordinary PRs", 
     assert.equal(selectPlatforms([file]).macos, true, file);
   }
   // The macOS job tests only packages with changed files, so it would start for these and test nothing.
-  for (const file of ["scripts/test-process-guard.mts", "test-support/home-variables.mts"]) assert.deepEqual(selectPlatforms([file]), { windows: true, macos: false }, file);
+  for (const file of ["scripts/test-process-guard.mts", "test-support/home-variables.mts", "test-support/remove-scratch.mts"]) assert.deepEqual(selectPlatforms([file]), { windows: true, macos: false }, file);
   assert.deepEqual(selectPlatforms(null), { windows: true, macos: true });
 });
 void test("nightly inventory filters PR files, preserves nightly files and rejects malformed entries", () => {

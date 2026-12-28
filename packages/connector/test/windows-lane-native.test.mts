@@ -234,5 +234,5 @@ void test("Windows names this process as the holder of a file it has open, with 
   written.mock.restore();
   context.diagnostic(line.trim());
   const started = new RegExp(`\\(PID ${process.pid}, started ([^)]+)\\)`, "u").exec(line)?.[1];
-  assert.ok(started && Number.isFinite(Date.parse(started)), line);
+  assert.ok(started && Date.parse(started) < performance.timeOrigin, line);
 });

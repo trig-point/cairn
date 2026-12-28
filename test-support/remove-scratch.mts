@@ -51,8 +51,8 @@ function describe(holders: readonly Holder[]): string {
   return `held by ${holders.map(({ name, pid, started }) => `${name} (PID ${pid}, started ${started})`).join(", ")}`;
 }
 
-// A program already running when this test process began cannot be one the test started.
-// Windows dates this process a little before timeOrigin, so its own PID never counts as older.
+// A program running before this test process cannot be one the test started. Windows dates this process
+// before timeOrigin, so by time alone its own PID would count as older: it is left out by name.
 function allPredateThisTest(holders: readonly Holder[]): boolean {
   return holders.length > 0 && holders.every(({ pid, started }) => pid !== process.pid && Date.parse(started) < performance.timeOrigin);
 }
