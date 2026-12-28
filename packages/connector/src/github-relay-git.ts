@@ -23,7 +23,7 @@ export function invokeRelayGit(program: string, args: readonly string[], env: No
   return { stdout: child.stdout, stderr: child.stderr, closed };
 }
 
-/** For a fetch of one checked relay URL out of a checkout that is not trusted. */
+/** For fetching one checked relay URL from an untrusted checkout. */
 export function relayFetchSettings(relay: string, destination: string): GitSetting[] {
   return [
     [`url.${relay}.insteadOf`, `https://${GITHUB_HOST}/`],

@@ -3,7 +3,7 @@ import { LaneCopyRefusal, type LaneCopies } from "./lane-copies.ts";
 
 type Machine = Readonly<{
   signal: AbortSignal;
-  /** Why the folder may not go: an agent may have started, or a terminal still stands in it. */
+  /** Why the folder cannot be removed: an agent may have started, or a terminal is open in it. */
   inUse: (root: string) => Promise<string | undefined>;
   trustCodex: (folder: string) => Promise<boolean>;
   onRefusal: (line: string, cause: unknown) => void;
