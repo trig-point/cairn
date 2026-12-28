@@ -113,7 +113,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   const writer = new IdentityHintWriter<IdentityDecision>(
     async (updates) => await rewriteIdentityHints(path, updates), () => undefined);
   const state = {
-    now: 0, ready: true, takes: 0, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
+    now: 0, ready: true, takes: 0, renamed: [] as string[], lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
     sessionFiles: {} as Record<string, string>,
@@ -169,6 +169,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
         return store.kind === "ok" ? store.records.find((entry) => entry.switch?.id === switchId)?.switch : undefined;
       },
       readPane: (paneId) => Promise.resolve(state.fresh(paneId)),
+      rename: (paneId, name) => { state.renamed.push(`${paneId} ${name}`); return Promise.resolve(); },
       shellPrompt: () => state.prompt(),
       // As a new Claude: nothing recorded before its first prompt, and no settings file asks for bypass.
       readMode: (_sessionId, startedAt) => state.mode?.(startedAt) ?? Promise.resolve(undefined),
@@ -2067,6 +2068,16 @@ void test("a start after a Herdr restart is completed once the agent is proved b
     await made.list([shellPane()], [agent(1, "new-1")]);
     const { switch: now, launchSettings } = await made.stored();
     assert.deepEqual([now, launchSettings?.permissionMode], [undefined, "bypass"], String(connectorRestarted));
+  }
+});
+
+void test("a switch completed after a cut-short start gives the unnamed pane its record's name", async (context) => {
+  for (const [name, expected] of [[null, ["w1:p1 lane-1"]], ["lane-1", []]] as const) {
+    const made = await switchRig(context, goneSwitch({ state: "starting", home: { paneId: "w1:p1", terminalId: "new-1", cwd: FOLDER } }),
+      { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+    made.state.processes.set("w1:p1", inPane("bypass"));
+    await made.list([shellPane()], [{ ...agent(1, "new-1"), name }]);
+    assert.deepEqual([(await made.stored()).switch, made.state.renamed], [undefined, expected], String(name));
   }
 });
 

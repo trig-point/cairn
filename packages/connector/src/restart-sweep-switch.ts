@@ -22,6 +22,7 @@ export type SwitchStartOptions = Readonly<{
   read(switchId: string): Promise<SavedSwitch | undefined>;
   /** One pane as Herdr holds it now; undefined where it has none. */
   readPane(paneId: string): Promise<ListedPane | undefined>;
+  rename(paneId: string, name: string): Promise<void>;
   /** Whether the shell of this pane reading stands at its prompt. */
   shellPrompt(processInfo: unknown): Promise<PromptState>;
   /** The mode the session recorded since this process started; Claude records none before its first prompt. */
@@ -270,7 +271,8 @@ export class SwitchStarts {
       if (runs === undefined || !sameGeminiPair(runs, saved.launch.to)) return await this.close(saved, "other-model");
     }
     // Ready once Herdr lists it in the pane.
-    if (!lists.agents.some((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId)) {
+    const listed = lists.agents.find((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId);
+    if (listed === undefined) {
       progress.look = waited;
       return;
     }
@@ -278,6 +280,10 @@ export class SwitchStarts {
     if (record.agentKind === "claude" && !await this.runsInWantedMode(saved, progress, info, argv, birth.startedAtMs)) return;
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
+    // A start names its agent only once it confirms it, so one cut short by a connector restart has no name.
+    if (!listed.name && record.lastName !== undefined) {
+      await this.sweep.switches.rename(pane.paneId, record.lastName).catch((error: unknown) => this.sweep.log(`switch ${saved.id}: name not restored`, error));
+    }
   }
 
   /** True where nothing says the new process runs in the other mode; otherwise the switch is closed or waits here. */
