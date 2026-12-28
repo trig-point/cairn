@@ -2,8 +2,8 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 1. The review record the host keeps
 
-- [ ] 1.1 CAI-7433: when a pull request's panel ends, its own command stores each reviewer's answer on the host, for the exact commit (review-service-orch)
-- [ ] 1.2 CAI-7436: the host counts the result from the stored answers and shows the orchestrator's own decisions beside it. A majority of the voting reviewers decides, not points. Each file needs two reviewers with two models, and two companies where two are set up, so one login can meet it; companies take the place of a named reviewer. A HOLD stays until it is declined with a reason or a new commit is made: a later SHIP does not answer it (review-service-orch)
+- [x] 1.1 CAI-7433: when a pull request's panel ends, its own command stores each reviewer's answer on the host, for the exact commit (review-service-orch)
+- [x] 1.2 CAI-7436: the host counts the result from the stored answers and shows the orchestrator's own decisions beside it. A majority of the voting reviewers decides, not points. Each file needs two reviewers with two models, and two companies where two are set up, so one login can meet it; companies take the place of a named reviewer. A HOLD stays until it is declined with a reason or a new commit is made: a later SHIP does not answer it (review-service-orch)
 - [x] 1.4 CAI-7736: the board and everything on the way to it can read every answer of the count of 1.2, before anything sends one; "no result" and "findings not recorded" are two stops with two actions, and neither reads as clear to merge (review-service-orch)
 - [ ] 1.3 CAI-7439: `review_record` refuses a typed verdict or result, and the board and the daily report read the count of 1.2 (review-service-orch)
 - [ ] 1.5 CAI-7518: after a repair, one model that isn't the author's reads what changed since the review, and the host stores one receipt, pass or fail (review-service-orch)
