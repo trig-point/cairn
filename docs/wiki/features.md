@@ -386,6 +386,10 @@ Muse and Gemini lanes start on the current machine when you leave out `--machine
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
 
+## Design decisions
+
+When you decide how something is built, the agent that hears it records your words with `cairn decision add`; `cairn decision list` shows them, and no agent can change or remove one.
+
 ## Handing in a workflow change
 
 An agent that can't push files under `.github/workflows/` hands their text to Cairn. Nothing is
