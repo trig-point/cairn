@@ -1707,7 +1707,8 @@ async function composeStartedSidecar(
   const ticketHandler = new AgentTicketHandler({ authority: machineAuthority, feed: consumer,
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock,
-    onConfirmed: (agent, ticket) => { sessionTickets.confirmed(agent, ticket, Date.now()); } });
+    onConfirmed: (agent, ticket) => { sessionTickets.confirmed(agent, ticket, Date.now()); },
+    onUnconfirmed: (agent) => { sessionTickets.unconfirmed(agent); } });
   const renameHandler = new AgentRenameHandler({
     authority: machineAuthority,
     feed: consumer,

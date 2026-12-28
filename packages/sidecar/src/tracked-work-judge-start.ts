@@ -4,7 +4,7 @@ import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
 import type { GitHubMergeReader } from "./tracked-work-github.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
-import { readsOutsideTickets, type OutsideTicket } from "./tracked-work-outside-tickets.ts";
+import { readsOutsideTickets, type OutsideTicket, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { isOpen } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
@@ -27,6 +27,8 @@ export type StartReasons = Readonly<{
   factsAt: number;
   reasons: readonly StartReason[];
   unread: readonly StartUnread[];
+  /** The ticket's own read did not answer, so keys it had before may be missing. */
+  earlierKeysUnknown?: true;
 }>;
 export type ReadStartReasons = (key: string, signal: AbortSignal) => Promise<StartReasons>;
 
@@ -57,36 +59,47 @@ export function createStartReasons(options: StartReasonsOptions): ReadStartReaso
   return async (key, signal) => {
     const found: Found = { reasons: [], unread: [] };
     const factsAt = (options.now ?? Date.now)();
-    const read: Read = async <Value>(cause: StartUnread, work: () => Promise<Value> | Value) => {
+    const readInto = (into: Found): Read => async <Value>(cause: StartUnread, work: () => Promise<Value> | Value) => {
       try {
         return await within(signal, Promise.resolve().then<Value>(work));
       } catch (error: unknown) {
-        found.unread.push(signal.aborted ? { kind: "no-time", source: cause.kind } : cause);
+        into.unread.push(signal.aborted ? { kind: "no-time", source: cause.kind } : cause);
         options.diagnostics(`Whether ${key} may start could not be read (${cause.kind}): ${error instanceof Error ? error.message : String(error)}`);
         return undefined;
       }
     };
+    const read = readInto(found);
     const chosen = options.choose(key.slice(0, key.lastIndexOf("-")));
     if ("refusal" in chosen) return { keys: [key], factsAt, reasons: [], unread: [{ kind: "connection", why: chosen.refusal }] };
     const reading = readOwn(chosen, key, found, read, signal);
     const ticket = await read({ kind: "ticket" }, () => chosen.reader.readTicket(key, signal, true));
+    // The plan needs only the ticket's own read, so a slow read of the blockers never costs it.
+    const planned: Found = { reasons: [], unread: [] };
+    const planning = ticket?.kind === "read" && isOpen(ticket.ticket.status.category)
+      ? readPlan(options, chosen, ticket, [...new Set([key, ticket.ticket.key, ...ticket.earlierKeys])], planned, readInto(planned), signal) : undefined;
     const own = await reading;
     const keys = [...new Set([key, ...own ? [own.key] : [], ...ticket?.kind === "read" ? [ticket.ticket.key, ...ticket.earlierKeys] : []])];
     const issue = own === undefined || own === null ? {} : { issue: { connectionId: chosen.scope.holder, issueId: own.issueId } };
-    if (ticket?.kind !== "read") {
-      if (ticket !== undefined) found.unread.push(ticket.kind === "not-found" ? { kind: "ticket-not-found" } : { kind: "ticket", why: ticket.kind });
-      if (!own || ticket?.kind === "not-found") return { ...issue, keys, factsAt, ...found };
-      // The blockers' read answered for the ticket itself, so what it says about it stands.
-      if (!isOpen(own.category)) return finished(issue, keys, factsAt, own.category);
-      descriptionWait(own.descriptionWait, found);
-      return { ...issue, keys, factsAt, status: own.category, ...found };
-    }
+    if (ticket?.kind !== "read") return withoutTicket(ticket, own, { ...issue, keys, factsAt }, found);
     const { category } = ticket.ticket.status;
     if (!isOpen(category)) return finished(issue, keys, factsAt, category);
     ownStart(ticket, chosen.scope.holder, found);
-    await readPlan(options, chosen, ticket, keys, found, read, signal);
+    await planning;
+    found.reasons.push(...planned.reasons);
+    found.unread.push(...planned.unread);
     return { ...issue, keys, factsAt, status: category, ...found };
   };
+}
+
+/** What stands when the ticket's own read did not answer. */
+function withoutTicket(ticket: Exclude<TicketRead, { kind: "read" }> | undefined, own: OutsideTicket | null | undefined,
+  facts: Pick<StartReasons, "issue" | "keys" | "factsAt">, found: Found): StartReasons {
+  if (ticket !== undefined) found.unread.push(ticket.kind === "not-found" ? { kind: "ticket-not-found" } : { kind: "ticket", why: ticket.kind });
+  if (!own || ticket?.kind === "not-found") return { ...facts, ...found };
+  // The blockers' read answered for the ticket itself, so what it says about it stands.
+  if (!isOpen(own.category)) return finished(facts, facts.keys, facts.factsAt, own.category);
+  descriptionWait(own.descriptionWait, found);
+  return { ...facts, status: own.category, ...found, earlierKeysUnknown: true };
 }
 
 /** The ticket's own blockers, every page of them, and its issue ID. */
@@ -130,28 +143,47 @@ function planAddress(store: TrackedWorkStore, connectionId: string, project: Ext
 
 async function readPlan({ store, github }: StartReasonsOptions, { scope, reader }: Chosen, ticket: Extract<TicketRead, { kind: "read" }>,
   keys: readonly string[], found: Found, read: Read, signal: AbortSignal): Promise<void> {
-  await read({ kind: "plan" }, async () => {
+  const plan = await read({ kind: "plan" }, async () => {
     const tracked = store();
     if (tracked === undefined || github === undefined) throw new Error("plans are not read on this host");
     const source = planAddress(tracked, scope.holder, ticket.project);
-    if (source === "none") return;
-    if (source === "unknown") { found.unread.push({ kind: "plan-link" }); return; }
-    const plan = (await github.readPlansNow([source], signal))[0]!();
-    if (plan.outcome === "failed" && plan.failure === KEEL_NOT_FOUND) return;
-    if (plan.outcome !== "read") throw new Error(plan.outcome === "failed" ? plan.failure : plan.outcome);
-    const { tasks } = plan.snapshot;
-    const where = { repository: source.repository, change: source.changeId };
-    for (const held of tasks.filter((task) => task.ticket !== null && keys.includes(task.ticket))) {
-      await readTask(tasks, held, { identifier: held.ticket!, category: ticket.ticket.status.category }, where, reader, found, read, signal);
-    }
+    if (source === "none") return undefined;
+    if (source === "unknown") { found.unread.push({ kind: "plan-link" }); return undefined; }
+    const fetched = (await github.readPlansNow([source], signal))[0]!();
+    if (fetched.outcome === "failed" && fetched.failure === KEEL_NOT_FOUND) return undefined;
+    if (fetched.outcome !== "read") throw new Error(fetched.outcome === "failed" ? fetched.failure : fetched.outcome);
+    return { tasks: fetched.snapshot.tasks, where: { repository: source.repository, change: source.changeId } };
   });
+  if (plan === undefined) return;
+  // Outside the plan's own read: the deadline must not end this while it still writes what it found.
+  try {
+    for (const held of plan.tasks.filter((task) => task.ticket !== null && keys.includes(task.ticket))) {
+      await readTask(plan.tasks, held, { identifier: held.ticket!, category: ticket.ticket.status.category }, plan.where, reader, found, signal);
+    }
+  } catch (error: unknown) {
+    found.unread.push({ kind: "plan", why: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 type PlanTask = Parameters<typeof planKeelTasks>[0][number];
 
+/** Not ended by the deadline from outside: the read ends itself on the signal and keeps the batches that had come. */
+async function readEarlier(asked: readonly string[], reader: Chosen["reader"], found: Found, signal: AbortSignal) {
+  if (asked.length === 0) return undefined;
+  let reads: Awaited<ReturnType<OutsideTicketReader["readTickets"]>>["reads"] | undefined;
+  try {
+    if (!readsOutsideTickets(reader)) throw new Error("the connection reads no earlier tickets");
+    reads = (await reader.readTickets(asked, signal)).reads;
+  } catch (error: unknown) {
+    found.unread.push({ kind: "earlier-tickets", why: error instanceof Error ? error.message : String(error) });
+  }
+  if (signal.aborted && asked.some((identifier) => reads?.get(identifier)?.kind !== "answered")) found.unread.push({ kind: "no-time", source: "earlier-tickets" });
+  return reads;
+}
+
 /** What holds one plan task that names the ticket. */
 async function readTask(tasks: readonly PlanTask[], held: PlanTask, member: KeelMember, where: Readonly<{ repository: string; change: string }>,
-  reader: Chosen["reader"], found: Found, read: Read, signal: AbortSignal): Promise<void> {
+  reader: Chosen["reader"], found: Found, signal: AbortSignal): Promise<void> {
     const earlier = earlierTasks(tasks, held.task);
     const asked = earlier.flatMap((task) => task.ticket ?? []);
     const hold = (task: PlanTask) => found.reasons.push({ kind: "plan-task", ...where, task: task.task, ...task.ticket === null ? {} : { ticket: task.ticket }, holds: true });
@@ -159,10 +191,7 @@ async function readTask(tasks: readonly PlanTask[], held: PlanTask, member: Keel
     if (held.waitsFor !== undefined) found.reasons.push({ kind: "wait", words: held.waitsFor, where: "plan", ...where, task: held.task, holds: true });
     const alone = new Map(planKeelTasks(tasks, [member]).tasks.map(({ task, state }) => [task, state]));
     for (const task of earlier) if (task.ticket === null && alone.get(task.task) === "open") hold(task);
-    const reads = asked.length === 0 ? undefined : await read({ kind: "earlier-tickets" }, async () => {
-      if (!readsOutsideTickets(reader)) throw new Error("the connection reads no earlier tickets");
-      return (await reader.readTickets(asked, signal)).reads;
-    });
+    const reads = await readEarlier(asked, reader, found, signal);
     const members = asked.flatMap((identifier): KeelMember[] => {
       const answer = reads?.get(identifier);
       return answer?.kind === "answered" && answer.ticket !== null ? [{ identifier, category: answer.ticket.category }] : [];
@@ -283,6 +312,8 @@ export function createStartJudge(options: Readonly<{
     let worked: Worked = "no";
     if (facts.status === "started" && (facts.reasons.some(({ holds }) => holds) || missing.length > 0)) {
       worked = await workedBefore(options.earlier, { startId: start.startId, attemptId: start.attemptId, keys: facts.keys, beforeMs: start.acceptedMs }, facts.issue, signal, options.diagnostics);
+      // A "no" asked under today's key alone proves nothing.
+      if (worked === "no" && facts.earlierKeysUnknown) worked = "unread";
       if (worked === "unread") missing.push({ kind: "earlier-work" });
     }
     const reasons = facts.reasons.filter(({ holds, kind }) => holds || kind === "finished")

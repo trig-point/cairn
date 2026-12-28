@@ -90,3 +90,18 @@ void test("a reply lost after the commit reads unconfirmed, and the machine keep
   assert.ok(dropped, "the connection was cut after the commit");
   assert.deepEqual(harness.changedTickets(), { [LANE_ID]: "CAI-2" });
 });
+
+void test("only a ticket change whose result never came is reported as unconfirmed", async () => {
+  const lane = { nodeId: "a", message: { agentId: "lane", cairnAgentIdStatus: "bound" } };
+  const heard: string[] = [];
+  for (const outcome of ["unknown", "refused"]) {
+    const handler = new AgentTicketHandler({
+      authority: { dispatch: () => ({ kind: "dispatched", settled: Promise.resolve({ settlement: { outcome, reason: "no" } }) }) },
+      feed: { getRoster: () => [lane], lookupKillTarget: () => ({ occurrenceId: "o", paneId: "p", terminalId: "t", sessionId: null }) },
+      capabilitiesFor: () => ["agent.ticket.set"], isConnectedFor: () => true, callDeadlineMs: 10_000,
+      onConfirmed: () => heard.push(`${outcome}: confirmed`), onUnconfirmed: () => heard.push(`${outcome}: unconfirmed`),
+    } as unknown as ConstructorParameters<typeof AgentTicketHandler>[0]);
+    await handler.handle({ type: "agent.ticket.set", requestId: "r", nodeId: "a", agentId: "lane", occurrenceId: "o", ticket: "CAI-2" }, "changer", () => true);
+  }
+  assert.deepEqual(heard, ["unknown: unconfirmed"]);
+});

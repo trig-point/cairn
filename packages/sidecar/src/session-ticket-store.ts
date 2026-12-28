@@ -123,15 +123,27 @@ export class SessionTicketStore {
     const { nodeId, message } = agent;
     const reading: TicketReading = ticket === undefined ? { kind: "unknown" } : { kind: "ticket", key: ticket.toUpperCase() };
     const key = agentKey({ nodeId, agentId: message.agentId } as Sighting);
-    const earlier = this.#confirmed.get(key);
-    const before = earlier !== undefined && earlier.sessionId === message.sessionId ? earlier.before : readingOf(message, true);
-    this.#confirmed.set(key, { nodeId, sessionId: message.sessionId, before, reading });
+    this.#confirmed.set(key, { nodeId, sessionId: message.sessionId, before: readingOf(message, true), reading });
     const seen = this.#seenOn([{ nodeId, agentId: message.agentId, agentKind: message.agentKind ?? null, sessionId: message.sessionId,
       name: message.agentName ?? message.restoredName ?? null, reading }], nowMs);
     const listed = this.#listed.get(nodeId);
     // In place of the agent's old row, so the session reads as open at once.
-    if (listed !== undefined) this.#listed.set(nodeId, new Set([...[...listed].filter(({ agentId }) => agentId !== message.agentId), ...seen]));
+    if (listed !== undefined) {
+      const others = new Set(listed);
+      for (const row of listed) {
+        if (row.agentId !== message.agentId) continue;
+        others.delete(row);
+        // It leaves the listed rows here, so a time not written yet is written now.
+        if (row.lastSeenMs !== row.savedMs) this.#unsaved.add(row);
+      }
+      this.#listed.set(nodeId, new Set([...others, ...seen]));
+    }
     this.#save(nowMs);
+  }
+
+  /** A change that may or may not have happened: the list decides from here. */
+  public unconfirmed({ nodeId, message }: Readonly<{ nodeId: string; message: Pick<AgentStateMessage, "agentId"> }>): void {
+    this.#confirmed.delete(agentKey({ nodeId, agentId: message.agentId } as Sighting));
   }
 
   #forgetEnded(nodeId: string, sightings: readonly Sighting[]): void {

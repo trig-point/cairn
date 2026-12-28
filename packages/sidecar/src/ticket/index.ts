@@ -14,6 +14,8 @@ export type AgentTicketHandlerOptions = Readonly<{
   callDeadlineMs: number;
   /** Hears a change the machine confirmed. */
   onConfirmed?: ((agent: ReturnType<FeedConsumer["getRoster"]>[number], ticket: string | undefined) => void) | undefined;
+  /** Hears a change sent whose result never came. */
+  onUnconfirmed?: ((agent: ReturnType<FeedConsumer["getRoster"]>[number]) => void) | undefined;
   clock?: MonotonicClock | undefined;
   timer?: FenceReadinessTimer | undefined;
 }>;
@@ -59,6 +61,7 @@ export class AgentTicketHandler {
       return result("updated");
     }
     if (settlement.outcome === "unsupported") return result("unsupported");
+    if (settlement.outcome === "unknown" && changed !== undefined) this.options.onUnconfirmed?.(changed);
     if (settlement.outcome === "unknown") return error("delivery-unconfirmed", "The machine did not confirm the change");
     const code = settlement.outcome === "refused" ? refusalCode(settlement.reason) : settlement.outcome;
     return code === "not-found" ? error("target-not-found", "The lane has changed") : error("internal", `The machine refused: ${code}`);

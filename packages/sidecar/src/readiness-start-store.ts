@@ -138,6 +138,8 @@ export class ReadinessStartStore {
   readonly #reported = new Set<string>();
   #database: DatabaseSync | undefined;
   #judge: ((start: StartToJudge) => void) | undefined;
+  /** Written before the judge was there; the host starts taking starts before tracked work is up. */
+  readonly #unjudged: StartToJudge[] = [];
   #scheduled = false;
   #closed = false;
   #lost = 0;
@@ -153,6 +155,7 @@ export class ReadinessStartStore {
   /** Hears of each written start with a ticket, once. Rows of an earlier host are never judged. */
   public judgeWith(judge: (start: StartToJudge) => void): void {
     this.#judge = judge;
+    for (const start of this.#unjudged.splice(0)) judge(start);
   }
 
   public judged(start: Pick<StartToJudge, "startId" | "attemptId">, judgment: Judgment): void {
@@ -269,7 +272,10 @@ export class ReadinessStartStore {
     this.#jobs.length = 0;
     this.#lost = 0;
     this.#reported.delete("written");
-    for (const start of written) this.#judge?.(start);
+    for (const start of written) {
+      if (this.#judge !== undefined) this.#judge(start);
+      else if (this.#unjudged.length < this.#limits.rows) this.#unjudged.push(start);
+    }
   }
 
   #write(database: DatabaseSync, job: Job, ids: Map<Ref, string>): void {

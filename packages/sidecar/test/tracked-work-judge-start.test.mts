@@ -43,7 +43,7 @@ function reasonsOf(world: World): ReadStartReasons {
       earlierKeys: world.earlierKeys ?? [], project: { id: "p", slugId: "p", name: "p", link: { keelSource: { repository: "acme/app", changeId: "change" } } },
       start: { descriptionWait: world.wait ?? null, blockers: [] } }),
     readTickets: (keys: readonly string[]) => world.fails === "earlier" && keys.includes("OLD-1") ? Promise.reject(new Error("Linear")) : Promise.resolve({ cost: {}, reads: new Map(keys.map((key) => [key,
-      world.fails === "blockers" && key === "OLD-1" ? { kind: "failed" as const, reason: "read-error" } : { kind: "answered" as const,
+      world.fails === "blockers" && key === "CAI-1" ? { kind: "failed" as const, reason: "read-error" } : { kind: "answered" as const,
         ticket: { issueId: `uuid-${key}`, key, url: "", statusName: "s", category: world.status ?? "unstarted" as const, descriptionWait: world.wait ?? null,
           blockedBy: (world.blockers ?? []).map(([identifier, category]) => ({ issueId: `uuid-${identifier}`, identifier, category })) } }])) }),
   };
@@ -91,6 +91,9 @@ void test("the facts of a ticket decide its start, and one failed read hides no 
     ["the earlier tickets' read failed, the plan's own holds stay", { fails: "earlier", plan: [{ task: "1.0", ticket: null }, { task: "1.1", ticket: "OLD-1" }, { task: "1.2", ticket: "CAI-1", waitsFor: "a yes" }] }, {},
       "waits", true, [{ kind: "wait", words: "a yes", where: "plan", repository: "acme/app", change: "change", task: "1.2" },
         { kind: "plan-task", repository: "acme/app", change: "change", task: "1.0" }], ["earlier-tickets", "earlier-task"]],
+    ["the blockers are unread, the plan's and the description's holds stay", { fails: "blockers", wait: "a key", plan: [{ task: "1.2", ticket: "CAI-1", waitsFor: "a yes" }] }, {},
+      "waits", true, [{ kind: "wait", words: "a key", where: "description" }, { kind: "wait", words: "a yes", where: "plan", repository: "acme/app", change: "change", task: "1.2" }], ["blockers"]],
+    ["in work and the ticket's read failed: nobody under today's key proves nothing", { fails: "ticket", status: "started", blockers }, {}, "not-read", null, [open], ["ticket", "earlier-work"]],
     ["a ticket Linear does not find", { fails: "not-found" }, {}, "not-read", null, [], ["ticket-not-found"]],
   ];
   for (const [name, world, earlier, answer, wouldRefuse, reasons, unread] of cases) {
@@ -139,6 +142,38 @@ void test("a start whose time is over reads nothing, and the host's own records 
     save: (_start, judgment) => { judged.resolve(judgment); },
   })({ startId: "s", attemptId: undefined, ticket: "CAI-1", acceptedMs: 0 });
   assert.deepEqual([(await judged.promise).answer, (await judged.promise).wouldRefuse], ["waits", false]);
+});
+
+void test("a slow read of the blockers costs no plan, and the earlier tickets read in time still hold", async () => {
+  const limit = new AbortController();
+  const asked = Promise.withResolvers<void>();
+  const answered = (key: string) => ({ kind: "answered" as const, ticket: { issueId: `uuid-${key}`, key, url: "", statusName: "s", category: "unstarted" as const, blockedBy: [] } });
+  const reader = {
+    readTicket: () => Promise.resolve({ kind: "read" as const, ticket: { key: "CAI-1", title: "t", status: { name: "s", category: "unstarted" as const } }, earlierKeys: [],
+      project: { id: "p", slugId: "p", name: "p", link: { keelSource: { repository: "acme/app", changeId: "change" } } }, start: { descriptionWait: null, blockers: [] } }),
+    // The ticket's own blockers never come. The earlier tickets come in part, once the time is over.
+    readTickets: (keys: readonly string[], signal: AbortSignal) => keys.includes("CAI-1") ? new Promise<never>(() => undefined) : new Promise((resolve) => {
+      asked.resolve();
+      signal.addEventListener("abort", () => resolve({ cost: {}, reads: new Map([["OLD-1", answered("OLD-1")], ["OLD-2", { kind: "failed", reason: "aborted" }]]) }));
+    }),
+  };
+  const tasks = [["1.1", "OLD-1"], ["1.2", "OLD-2"], ["1.3", "CAI-1"]].map(([task, ticket], index, all) => ({ task: task!, ticket: ticket!,
+    dependsOn: all.slice(0, index).map(([earlier]) => earlier!), section: 1, done: false, title: task!, text: task! }));
+  const read = createStartReasons({
+    store: () => ({ listItems: () => [] }) as unknown as ReturnType<StartReasonsOptions["store"]>,
+    choose: () => ({ scope: { holder: "work" }, reader }) as unknown as ReturnType<StartReasonsOptions["choose"]>,
+    github: { readPlansNow: () => Promise.resolve([() => ({ outcome: "read", snapshot: { tasks } })]) } as unknown as NonNullable<StartReasonsOptions["github"]>,
+    diagnostics: () => undefined,
+  });
+  let asksEarlier = false;
+  void asked.promise.then(() => { asksEarlier = true; });
+  const reading = read("CAI-1", limit.signal).then((facts) => structuredClone(facts));
+  await new Promise(setImmediate);
+  assert.equal(asksEarlier, true, "the plan was read while the blockers were still out");
+  limit.abort();
+  const facts = await reading;
+  assert.deepEqual([facts.reasons.map((reason) => reason.kind === "plan-task" ? reason.task : reason.kind), facts.unread.map(({ kind }) => kind)],
+    [["1.1"], ["no-time", "no-time", "earlier-task"]]);
 });
 
 void test("only a pull request opened before the start counts, and one with no known time can't tell", async () => {

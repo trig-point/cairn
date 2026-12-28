@@ -246,3 +246,14 @@ void test("a start still coming up when another was accepted is not earlier work
   assert.deepEqual([ask(1_003), ask(1_005)], ["unread", "yes"]);
   store.close();
 });
+
+void test("a start written before the judge is there is handed to it", async context => {
+  const { open } = await world(context);
+  const store = open();
+  store.accepted({ ...FACTS, startId: "early", ticket: "CAI-1" }).ended("started");
+  store.drain();
+  const asked: string[] = [];
+  store.judgeWith(start => asked.push(start.startId));
+  assert.deepEqual(asked, ["early"]);
+  store.close();
+});

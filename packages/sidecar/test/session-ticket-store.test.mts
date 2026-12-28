@@ -195,3 +195,30 @@ void test("a list that shows neither the old nor the confirmed ticket wins: a lo
     assert.equal(stored(world.path).at(-1)?.[2], "CAI-3");
   }
 });
+
+void test("a second confirmed change counts from what the agent showed when it was sent", (context) => {
+  const world = setup(context);
+  world.pass({ at: 1, seen: [{ ticket: "CAI-1" }] });
+  world.store.confirmed(listed({ ticket: "CAI-1" }), "CAI-2", 2 * MINUTE);
+  // The agent already showed CAI-2 when the next change was sent, and no pass came between.
+  world.store.confirmed(listed({ ticket: "CAI-2" }), "CAI-3", 3 * MINUTE);
+  world.pass({ at: 4, seen: [{ ticket: "CAI-2" }] });
+  assert.equal(stored(world.path).at(-1)?.[2], "CAI-3");
+});
+
+void test("a change that ends without a confirmation leaves the list to decide", (context) => {
+  const world = setup(context);
+  world.pass({ at: 1, seen: [{ ticket: "CAI-1" }] });
+  world.store.confirmed(listed({ ticket: "CAI-1" }), "CAI-2", 2 * MINUTE);
+  world.store.unconfirmed(listed({ ticket: "CAI-1" }));
+  world.pass({ at: 3, seen: [{ ticket: "CAI-1" }] });
+  assert.equal(stored(world.path).at(-1)?.[2], "CAI-1");
+});
+
+void test("a confirmed change keeps the last time the old row was seen", (context) => {
+  const world = setup(context);
+  world.pass({ at: 1, seen: [{ ticket: "CAI-1" }] });
+  world.pass({ at: 1.5, seen: [{ ticket: "CAI-1" }] });
+  world.store.confirmed(listed({ ticket: "CAI-1" }), "CAI-2", 1.75 * MINUTE);
+  assert.equal(stored(world.path)[0]?.[4], 1.5);
+});
