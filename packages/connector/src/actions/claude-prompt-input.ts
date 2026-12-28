@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import {
   ATTACHMENT_LINE_PREFIX,
   codexPasteMarker,
@@ -142,7 +143,8 @@ export function readBackgroundWorkQuestion(screen: string): "marked" | "open" | 
   return question.some((line) => /^\s*❯\s*1\.\s*Exit and stop tasks\s*$/u.test(line)) ? "marked" : "open";
 }
 
-const QUEUED_MESSAGES = /^Press up to edit queued messages$/u;
+export const QUEUED_MESSAGES_TEXT = "Press up to edit queued messages";
+const QUEUED_MESSAGES = new RegExp(`^${QUEUED_MESSAGES_TEXT}$`, "u");
 /** A running turn shows its spinner above the composer or "esc to interrupt" below it. */
 const TURN_SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/u;
 const TURN_FOOTER = /esc to interrupt/iu;
@@ -290,6 +292,12 @@ function readDeliveryScreenForKind(kind: string | undefined, screen: string): De
   }
   const line = readMarkerBoxContent(lines, styled, box.topRuleIndex + 1, box.bottomRuleIndex, box.markerOffset);
   return line.state === "text" ? { state: "draft", rows: line.rows } : { state: line.state };
+}
+
+/** How many rows Codex's input box holds; typed blank lines are rows with nothing in them. */
+export function codexComposerRows(screen: string): number | undefined {
+  const box = lowestAgentBox(screenLines(screen).map((line) => stripVTControlCharacters(line).trimEnd()), "codex");
+  return box === undefined ? undefined : box.bottomRuleIndex - box.topRuleIndex - 1;
 }
 
 function lowestAgentBox(

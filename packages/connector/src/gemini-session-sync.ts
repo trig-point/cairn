@@ -104,6 +104,8 @@ export class GeminiSessionSync {
   private readonly changed = new Set<string>();
   /** Null is an agy in front that holds no conversation; a terminal that is not known has no entry. */
   private readonly held = new Map<string, string | null>();
+  /** By terminal: only its own end or change takes a start away. */
+  private readonly started = new Map<string, Readonly<{ conversation: string; atMs: number }>>();
   /** Terminals whose last read failed. Their proof stays, but a record is not marked from it. */
   private readonly unread = new Set<string>();
   /** Outlasts its agy, for a write that comes after the quit. */
@@ -120,6 +122,12 @@ export class GeminiSessionSync {
   public constructor(options: GeminiSessionSyncOptions) {
     this.options = options;
     this.label = options.label ?? "Gemini";
+  }
+
+  /** When the agy last seen holding that conversation started. */
+  public startedAt(conversation: string): number | undefined {
+    const starts = [...this.started.values()].filter((start) => start.conversation === conversation).map((start) => start.atMs);
+    return starts.length === 0 ? undefined : Math.max(...starts);
   }
 
   /** True once this terminal's agy was seen holding that conversation's lock. */
@@ -139,6 +147,7 @@ export class GeminiSessionSync {
 
   private hold(terminalId: string, conversation: string | null): void {
     this.unread.delete(terminalId);
+    if (this.started.get(terminalId)?.conversation !== conversation) this.started.delete(terminalId);
     this.last.set(terminalId, conversation);
     if (this.held.get(terminalId) === conversation) return;
     this.held.set(terminalId, conversation);
@@ -166,6 +175,7 @@ export class GeminiSessionSync {
     this.held.clear();
     this.unread.clear();
     this.last.clear();
+    this.started.clear();
     this.diagnosed.clear();
     this.remembered.clear();
     this.folder = undefined;
@@ -217,6 +227,7 @@ export class GeminiSessionSync {
     for (const paneId of this.panes.keys()) if (!listed.has(paneId)) this.panes.delete(paneId);
     const terminals = new Set(agents.map((agent) => agent.terminalId));
     for (const terminalId of this.held.keys()) if (!terminals.has(terminalId)) this.held.delete(terminalId);
+    for (const terminalId of this.started.keys()) if (!terminals.has(terminalId)) this.started.delete(terminalId);
   }
 
   /** The panes whose lock is read on this list. */
@@ -299,6 +310,7 @@ export class GeminiSessionSync {
     }
     state.emptyLeft = 0;
     this.hold(pane.terminalId, lock.conversation);
+    this.started.set(pane.terminalId, { conversation: lock.conversation, atMs: pane.startedAtMs });
     try {
       if (lock.conversation === pane.session) {
         await this.remember(pane, lock.conversation);

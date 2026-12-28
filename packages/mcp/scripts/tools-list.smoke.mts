@@ -33,6 +33,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["aidb_write", ["relative_path", "content"]],
 	["cockpit_handoff", ["summary"]],
 	["create_handoff", ["relative_path", "content", "scope", "summary"]],
+	["design_decision", ["action"]],
 	["directed_crews_read", []],
 	["director_crew_set", ["crew", "action"]],
 	["director_pane_size", ["agent", "action"]],
@@ -47,6 +48,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["knowledge_record", ["subject", "event", "level", "evidence", "context"]],
 	["machines_read", []],
 	["paid_agents_read", []],
+	["pull_request_agent", ["number"]],
 	["repository_forget", ["name"]],
 	["repository_renamed", ["from", "to"]],
 	["review_report_read", ["date"]],
@@ -59,11 +61,39 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["tracked_work_may_start", ["key"]],
 	["tracked_work_ready_read", []],
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
+	["tracked_work_starts_read", []],
 	["workflow_change", ["action"]],
 ];
 
 /** Every other tool in EXPECTED is a corpus tool, which each session lists. */
-const HIDDEN_FROM_LANES = ["director_crew_set", "agent_command", "agents_not_back_dismiss", "agents_not_back_read", "account_usage_read", "directed_crews_read", "director_pane_size", "director_role_set", "paid_agents_read", "machines_read", "gateway_endpoint_change", "gateway_endpoints_read", "gateway_keys_read", "repository_forget", "repository_renamed", "review_report_read", "review_run_read", "review_risk_read", "startup_asks_read", "tracked_work_add_project", "tracked_work_board_setting_change", "tracked_work_board_setting_read", "tracked_work_may_start", "tracked_work_ready_read", "tracked_work_set_orchestrator"];
+const HIDDEN_FROM_LANES = [
+	"account_usage_read",
+	"agent_command",
+	"agents_not_back_dismiss",
+	"agents_not_back_read",
+	"directed_crews_read",
+	"director_crew_set",
+	"director_pane_size",
+	"director_role_set",
+	"gateway_endpoint_change",
+	"gateway_endpoints_read",
+	"gateway_keys_read",
+	"machines_read",
+	"paid_agents_read",
+	"repository_forget",
+	"repository_renamed",
+	"review_report_read",
+	"review_risk_read",
+	"review_run_read",
+	"startup_asks_read",
+	"tracked_work_add_project",
+	"tracked_work_board_setting_change",
+	"tracked_work_board_setting_read",
+	"tracked_work_may_start",
+	"tracked_work_ready_read",
+	"tracked_work_set_orchestrator",
+	"tracked_work_starts_read",
+];
 
 const REPORT_PREFIX = "_global/personal/cairn/reports";
 const INDEXED_REPORT = `${REPORT_PREFIX}/2026-09-22-fleet-rollout-report.md`;
@@ -101,7 +131,8 @@ try {
 		assert.deepEqual([...(schema.required ?? [])].sort(), [...required].sort(), `${name}: required fields`);
 		for (const field of required) {
 			const fieldType = field === "operator_confirmed" ? "boolean"
-				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object" : "string";
+				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object"
+				: name === "pull_request_agent" && field === "number" ? "integer" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");

@@ -26,6 +26,7 @@ type SiteRole =
   | "sidecar to connector forwarder"
   | "connector to daemon write"
   | "operator session command into the named idle Claude with an empty input line"
+  | "a retry's prompt into the checked idle agent that still stands at the named failed turn, over an empty input line"
   | "pinned Claude launch into the attempt's verified empty shell"
   | "environment probe into the throwaway workspace it created, never an agent's pane"
   | "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check"
@@ -106,6 +107,10 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeSessionCommand :: this.requestDaemon :: agent.prompt":
     "operator session command into the named idle Claude with an empty input line",
+  // Test contract corrected because: CAI-7701 adds the retry's write after an API error, checked inside
+  // beforeWrite: same session and failed turn, idle, empty input line.
+  "packages/connector/src/actions/executor.ts :: executeFailedTurnPrompt :: this.requestDaemon :: agent.prompt":
+    "a retry's prompt into the checked idle agent that still stands at the named failed turn, over an empty input line",
   "packages/connector/src/actions/executor.ts :: executeKeys :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeGuardedStop :: this.requestDaemon :: pane.send_keys":
@@ -168,6 +173,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "interrupt of a Codex version read still running at its deadline",
   "packages/connector/src/actions/executor.ts :: sendGitHubLaneSetup :: this.requestDaemon :: pane.send_input":
     "GitHub command setup in the verified launch shell",
+  // Test contract corrected because: CAI-7638 adds a line that resets a terminal an ended agent left.
+  "packages/connector/src/actions/executor.ts :: typeTerminalReset :: this.requestDaemon :: pane.send_text":
+    "terminal reset typed into an idle Windows launch shell that an ended agent left",
   // Test contract corrected because: CAI-6525 adds the one approved command typed into a plain terminal.
   "packages/connector/src/actions/executor.ts :: sendTerminalRunLine :: this.requestDaemon :: pane.send_input":
     "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check",

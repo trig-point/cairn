@@ -5,7 +5,9 @@ import { signedInReviewSeatPins, type SignedInReviewSeatInput } from "../seat-si
 import { reviewLauncherFingerprint } from "../review-launcher.ts";
 
 type SeatIdentity = { readonly id: string; readonly displayName: string; readonly model: string;
-  readonly metered: boolean; readonly transport: "agentic-harness" | "cli"; readonly voteWeight?: 0 };
+  readonly metered: boolean; readonly transport: "agentic-harness" | "cli"; readonly voteWeight?: 0;
+  /** Joins the default choice only where no reviewer of another company is set up, and votes there. */
+  readonly whenAlone?: true };
 type CliKind = SignedInReviewSeatInput["kind"];
 type ApiRoute = "gateway" | "direct";
 // A null pool is a seat whose account is none of the listed ones, so no pool is reported as charged.
@@ -19,7 +21,7 @@ export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string } & (
 );
 
 function cli(id: string, displayName: string, kind: CliKind, pool: ReviewPool,
-  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight">> = {}): ReviewPanelSeat {
+  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight" | "whenAlone">> = {}): ReviewPanelSeat {
   return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model: signedInReviewSeatPins[kind].model, ...extra };
 }
 
@@ -33,13 +35,15 @@ function api(id: string, callerId: string, displayName: string, route: {
 
 export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("codex-gpt-6.2-sol", "Codex exec review (gpt-6.2-sol)", "codex", "codex-cap"),
-  // Outside the panel's majority, so a round needs the same reviews with or without it.
-  cli("codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)", "codex", "codex-cap", { model: "gpt-6.1-terra", voteWeight: 0 }),
+  // Where another company is set up it is named only, outside the majority.
+  cli("codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)", "codex", "codex-cap",
+    { model: "gpt-6.1-terra", voteWeight: 0, whenAlone: true }),
   api("gemini-4-neon", "gemini-4-neon", "Gemini 4 Neon",
     { kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536 }),
   api("glm-gw", "glm-5.3", "GLM-5.3 (gateway)",
     { kind: "gateway", provider: "glm", model: "glm-5.3", effort: "high" }),
   cli("sonnet", "Sonnet", "sonnet", "claude-cap"),
+  cli("opus", "Opus", "sonnet", "claude-cap", { model: "claude-opus-5-6", whenAlone: true }),
   cli(museReviewSeatId, "Muse Wonder 1.0", "muse", "muse-cap"),
   // At temperature 0 its thinking repeats itself until the token limit, and no review comes.
   api("deepseek-v4.1-flash-1214-gw", "deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214 (gateway)",
@@ -55,6 +59,8 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
   { id: "neon-agy", callerId: "neon-agy", displayName: "Gemini 4 Neon (agy)", model: "gemini-4-neon", kind: "neon", transport: "cli",
     pool: null, metered: false },
+  { id: "hydrogen-agy", callerId: "hydrogen-agy", displayName: "Gemini 4 Hydrogen (agy)", model: "gemini-4-hydrogen", kind: "neon", transport: "cli",
+    pool: null, metered: false, whenAlone: true },
 ];
 
 /** Seats that run only when a caller names them; adding an ID here takes it out of the full panel. */
@@ -68,7 +74,8 @@ export function refusePausedSeats(requested: Iterable<string>, paused: readonly 
   for (const id of requested) if (paused.includes(id)) throw new Error(`Seat ${id} is paused; remove it from --include`);
 }
 
-export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId));
+export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat =>
+  !seat.whenAlone && !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId));
 
 export type ReviewProfileInput = Readonly<{
   /** Present when the Claude seats use the account pool; absent keeps earlier profile keys unchanged. */

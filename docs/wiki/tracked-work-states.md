@@ -129,6 +129,18 @@ A started ticket gets no time. Its task shows Stalled, with "No lane or PR", onl
 - **Time.** The host gives up after 10 seconds, and the command after 15.
 - **What a lane start does with it.** The lane check of agent-config asks this command for `cairn lane start` and `cairn lane set-ticket`. It refuses on `waits-for-task`, `waits-for-blocker` and `waits-for-event`, and on an open blocker that it reads in Linear itself. For `not-in-plan`, the start goes on with one line that says so. For `not-read`, an older Cairn or no answer in time, the start goes on with one line that says why the plan was not checked.
 
+## Recorded agent starts
+
+The host records every agent it starts, and every resume into a new pane: the ticket, who started it, how it ended, and the readiness answer. A relaunch in the same pane and the check that only starts an agent are not recorded. Recording never refuses or delays a start.
+
+Read the records with `cairn tracked-work starts`, or with the MCP tool `tracked_work_starts_read` (director and orchestrators). Both work without Linear.
+
+- `--start <id>` shows one start, also by the ID of one still pending.
+- `--ticket <key>` shows one ticket's starts.
+- `--would-refuse` shows the starts that would have been refused.
+
+Newest comes first. A line under the list says how many rows did not fit. "No ticket" means the start had none; "not read" means Cairn could not tell, with the reason in brackets. "Recording since" is when the host last began to record.
+
 ## Where Needs you comes from
 
 - **Lane questions.** Every read with lanes set up maps a question lane to Needs you, whoever reads the page, signed-in automation included.
@@ -152,6 +164,15 @@ A project reads **Blocked**, with its reason, when none of its open tickets can 
 - **Two readers.** The command line may not see asks, so it can show a different status from the operator's page.
 - **Linear.** The mirror never writes Blocked. For a Blocked project it writes In progress, or In review when one of its tickets is in review.
 - **Not started.** A project that has not begun stays Not started, whatever its tickets wait for. A lane at work begins it.
+
+## Which checks a branch requires
+
+GitHub shows a required check on a commit only once the check exists there. So the host reads, about once an hour, what the target branch of each open pull request on the board requires.
+
+- **The list.** Each check's name, the app it must come from (the app's number) or any app, and whether a branch rule, the older branch protection or both named it.
+- **Three answers.** A list, nothing required, or not read with the reason. A failed read keeps the last list and the time it was read.
+- **Earlier lists.** When a branch's list changes, the one before it stays stored with its times.
+- **Where to see it.** The host's sidecar log gets a line starting `Tracked work: required checks of` for each branch when its list is first read or changes, and when a read starts failing or fails for a new reason.
 
 ## Tasks whose ticket is in another project
 

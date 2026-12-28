@@ -44,6 +44,7 @@ import { GUIDE_USAGE, runGuideCommand } from "./guide-command.ts";
 import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
+import { DECISION_USAGE, runDecisionCommand } from "./decision-command.ts";
 import { REPOSITORY_USAGE, runRepositoryCommand } from "./repository-command.ts";
 import { runWorkflowChangeCommand, WORKFLOW_CHANGE_USAGE } from "./workflow-change-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
@@ -86,6 +87,7 @@ const USAGE = [
   DIRECTOR_USAGE,
   REPOSITORY_USAGE,
   WORKFLOW_CHANGE_USAGE,
+  DECISION_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
@@ -377,6 +379,11 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "decision": return runDecisionCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
     case "review-panel": return reviewPanel(argumentList.slice(1));
     case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
@@ -488,7 +495,7 @@ function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof
 
 function isLaneHelp(args: readonly string[]): boolean {
   if (args[0] === "direct") return args.length === 1 || args.at(-1) === "--help";
-  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent" || args[0] === "parent" || args[0] === "stop" || args[0] === "not-back") && args[1] === "--help";
+  return args.length === 1 && args[0] === "--help" || args.length === 2 && (args[0] === "start" || args[0] === "resume" || args[0] === "recent" || args[0] === "reopen" || args[0] === "templates" || args[0] === "set-parent" || args[0] === "parent" || args[0] === "stop" || args[0] === "not-back" || args[0] === "pull-request") && args[1] === "--help";
 }
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {

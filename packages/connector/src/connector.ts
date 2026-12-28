@@ -542,7 +542,7 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
 }
 
 function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
-  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId) };
+  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId), failedTurns: reader };
 }
 
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
@@ -837,6 +837,7 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          terminalReset: {},
           countStart: async (start) => await (options.gatewayMove?.starting(start) ?? start()),
           readGithubWithoutRepository: options.readGithubWithoutRepository,
           githubCommandMissing: options.githubCommandMissing,
@@ -1208,6 +1209,11 @@ export class FleetConnector {
       run: this.herdrRun,
       log: (message, error) => this.onDiagnostic(message, error),
     });
+  }
+
+  /** When the agy holding that conversation started; undefined where it was not seen. */
+  public geminiStartedAt(conversation: string): number | undefined {
+    return this.geminiSessions?.startedAt(conversation);
   }
 
   private geminiHome(): string {

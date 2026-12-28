@@ -1,4 +1,6 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
+import { ASK_ID_PATTERN } from "./ask-id.ts";
+import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
 import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";
 import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
@@ -217,8 +219,29 @@ const rulingOriginField = { kind: "object", fields: {
 /** The posting agent's checked owner/repo when it posted. Absent when the host had none. */
 const postedRepositoryField = { ...nonEmptyStringField, optional: true } as const;
 export const OPERATOR_ASKS_PATH = "/operator-asks";
-const askIdField = { kind: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } as const;
+const askIdField = { kind: "string", pattern: ASK_ID_PATTERN } as const;
 const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
+const designDecisionViewFields: FieldTable = {
+  id: askIdField,
+  words: nonEmptyStringField,
+  saidAt: nonEmptyStringField,
+  receipt: { kind: "union", discriminator: "kind", variants: {
+    message: { id: nonEmptyStringField, machine: nonEmptyStringField },
+    ask: { id: nonEmptyStringField },
+    none: { reason: nonEmptyStringField, conversation: nonEmptyStringField },
+  } },
+  covers: nonEmptyStringField,
+  proof: nonEmptyStringField,
+  tickets: { kind: "array", items: { kind: "object", fields: {
+    key: nonEmptyStringField, state: { kind: "enum", values: DESIGN_DECISION_TICKET_STATES },
+  } } },
+  check: { kind: "object", fields: { result: { kind: "enum", values: DESIGN_DECISION_CHECKS }, at: { ...nonEmptyStringField, optional: true } } },
+  nobodyBuilds: { kind: "boolean" },
+  writtenBy: { ...nonEmptyStringField, optional: true },
+  node: nonEmptyStringField,
+  writtenAt: nonEmptyStringField,
+};
+
 // The operator has to see what runs. The set is what is allowed, because a forbidden list always misses one more
 // character. Of the allowed classes, only what draws nothing is taken out again.
 const askCommandCharacters = "(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$";
@@ -444,6 +467,8 @@ const managedStartId = { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.sour
 const startReleaseToken = { kind: "string", pattern: "^[\\s\\S]{1,81}$", optional: true } as const;
 // The paid key's name in Settings. Only the operator's page sends it; the relay has no field.
 const paidKeyField = { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true } as const;
+/** The ticket a web start names, which becomes the lane's ticket. The host drops one `lane start --ticket` would not take. */
+const startTicketField = { kind: "string", optional: true } as const;
 const managedOfferField = {
   kind: "object",
   fields: { nodeId: nodeIdField, startId: managedStartId, kind: requiredIdentifier, route: managedRouteField, paidKey: paidKeyField },
@@ -1543,6 +1568,98 @@ export const wireMessageTable = {
       },
     },
   },
+  "design-decision.request": {
+    direction: "client-to-server",
+    // Flat, because only the top level refuses a field nobody asked for, such as a check's result.
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "design-decision.request" },
+      requestId: requestIdField,
+      action: { kind: "enum", values: ["list", "add", "build"] },
+      paneId: { ...requiredIdentifier, optional: true },
+      offset: { kind: "integer", min: 0, optional: true },
+      id: { ...askIdField, optional: true },
+      words: { kind: "string", optional: true },
+      saidAt: { kind: "string", optional: true },
+      covers: { kind: "string", optional: true },
+      proof: { kind: "string", optional: true },
+      message: { kind: "string", optional: true },
+      machine: { kind: "string", optional: true },
+      ask: { kind: "string", optional: true },
+      noMessageReason: { kind: "string", optional: true },
+      conversation: { kind: "string", optional: true },
+      tickets: { kind: "array", items: { kind: "string" }, optional: true },
+      different: { kind: "boolean", optional: true },
+    },
+  },
+  "design-decision.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "design-decision.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          saved: { decision: { kind: "object", fields: designDecisionViewFields } },
+          same: { decision: { kind: "object", fields: designDecisionViewFields } },
+          list: { decisions: { kind: "array", items: { kind: "object", fields: designDecisionViewFields } }, total: { kind: "integer", min: 0 }, nextOffset: { kind: "integer", min: 1, optional: true } },
+          error: {
+            code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable", "unreadable"] },
+            detail: nonEmptyStringField,
+          },
+        },
+      },
+    },
+  },
+  "pull-request-agent.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "pull-request-agent.request" },
+      requestId: requestIdField,
+      // Absent only from the operator's own shell; the host refuses a pane it can't match.
+      paneId: { ...requiredIdentifier, optional: true },
+      repository: requiredIdentifier,
+      number: { kind: "integer", min: 1, max: 2_147_483_647 },
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          read: {},
+          // Without an agent the caller names itself.
+          name: { agent: { ...requiredIdentifier, optional: true }, machine: { ...requiredIdentifier, optional: true } },
+          opened: {},
+        },
+      },
+    },
+  },
+  "pull-request-agent.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "pull-request-agent.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          answer: {
+            // As GitHub writes it, when the host knows that.
+            repository: requiredIdentifier,
+            state: { kind: "enum", values: ["worker", "orchestrator", "nobody", "not-open", "not-known"] },
+            agents: { kind: "array", items: { kind: "object", fields: {
+              name: requiredIdentifier, node: requiredIdentifier,
+              // Absent when the agent was named for the pull request.
+              ticket: { ...requiredIdentifier, optional: true },
+            } } },
+            reason: { kind: "string", optional: true },
+          },
+          named: { repository: requiredIdentifier, name: requiredIdentifier, node: requiredIdentifier },
+          error: { code: { kind: "enum", values: ["unauthenticated", "invalid", "refused", "already-named", "unavailable"] }, detail: nonEmptyStringField },
+        },
+      },
+    },
+  },
   "operator.ruling.request": {
     direction: "client-to-server",
     fields: {
@@ -2365,7 +2482,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.list" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
       workingDirectory: nonEmptyStringField,
     },
   },
@@ -2533,6 +2650,7 @@ export const wireMessageTable = {
       ...spawnLaunchFields,
       setupCheck: { kind: "boolean", optional: true },
       paidKey: paidKeyField,
+      ticket: startTicketField,
     },
   },
   "agent.spawn.managed": {
@@ -2541,6 +2659,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.spawn.managed" },
       requestId: requestIdField,
       ...spawnLaunchFields,
+      ticket: startTicketField,
       placement: managedPlacementField,
       paidKey: paidKeyField,
     },
@@ -3266,6 +3385,8 @@ export const wireMessageTable = {
         fields: {
           id: nonEmptyStringField,
           at: nonEmptyStringField,
+          // With an error only: the newest record that shows work, in this turn or an earlier one. Missing means unknown, never "no work".
+          workedAt: { ...nonEmptyStringField, optional: true },
           error: {
             kind: "object",
             optional: true,
@@ -3582,7 +3703,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.listed" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
       workingDirectory: nonEmptyStringField,
       entries: {
         kind: "array",

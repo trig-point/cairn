@@ -3,6 +3,7 @@ import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
+import type { ReadinessStartStore, StartFacts, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
  * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
@@ -139,6 +140,9 @@ export type StartAgentOptions = Readonly<{
   onSent?: (requestId: string) => void;
 }>;
 
+/** Where a start came from, as its entry point says; only verified machine and agent names. */
+export type StartSource = Readonly<{ via: StartVia; machine?: string | undefined; agent?: string | undefined; ticket?: string | undefined }>;
+
 export type SpawnRequester = Readonly<{
   /** What a relayed request has left for its own copy, counted from where it arrived. */
   copyTimeLeft?: () => number;
@@ -174,8 +178,11 @@ export type SpawnRequester = Readonly<{
   operator?: true;
   claudeResume?: ClaudeResumeSelection;
   codexResumeSessionId?: string;
+  source?: StartSource;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
   ticket?: string;
+  /** Why this ticket may not start; asked only for a start the host does not already hold. */
+  ticketRefusal?: () => Promise<string | undefined>;
   oneShot?: boolean;
   readApprovedProfile?: () => Promise<AgentProfileIdentity | null | "unavailable">;
   onPaneCreated?: (pane: CreatedPane) => void;
@@ -183,7 +190,22 @@ export type SpawnRequester = Readonly<{
   onStartRefused?: (code: string) => void;
   /** Called once a failed start's pane is confirmed closed, so nothing it held remains. */
   onPaneClosed?: (pane: CreatedPane) => void;
+  /** Called when an agent start may have reached the machine; without it, none was sent. */
+  onStartMaybeSent?: () => void;
 }>;
+
+/** Saved with the start, so that an answer recovered later still says why there is no copy. */
+function withCopyLine(requester: SpawnRequester, copy: OwnCopy): SpawnRequester {
+  if (copy.kind !== "none" || copy.line === undefined || requester.replyFields === undefined) return requester;
+  return { ...requester, replyFields: { ...requester.replyFields, ownCopyLine: copy.line } };
+}
+
+/** A refusal about the ticket stays an error, so that the form says it at the field. */
+function refusedPlacement(selection: Readonly<{ message: string; code: ErrorMessage["code"] | undefined; error?: ErrorMessage }>,
+  requestId: string, response: PlacementResponse, onRefusal: ((code: ErrorMessage["code"]) => void) | undefined): ServerMessage {
+  if (selection.code !== undefined) onRefusal?.(selection.code);
+  return selection.error?.fieldPath === "ticket" ? { ...selection.error, requestId } : response("reusable", { message: selection.message });
+}
 
 export class SpawnProfileFailure extends Error {
   public readonly code: ProfileSpawnRefusal;
@@ -283,6 +305,35 @@ function managedPlacementError(response: PlacementResponse, requestId: string, e
   }
   if (!(error instanceof ReservationRefused)) throw error;
   return response(refusedPlacementStatus(error, reservation), { ...target, message: error.message });
+}
+
+function startFacts(message: AgentSpawnMessage, requester: SpawnRequester, reservation: LaneReservation | undefined): StartFacts {
+  const { source } = requester;
+  return {
+    // A reservation's own ID is new after "not sent", so the row goes by the start ID or the request ID, which stay.
+    // Without a reservation a request ID can come back for a second agent, as a web page's does, so it names no row.
+    startId: reservation === undefined ? undefined : reservation.startId,
+    requestId: message.requestId,
+    attemptId: reservation?.id,
+    via: source?.via ?? "unknown",
+    requesterNode: source?.machine,
+    requesterName: source?.agent,
+    nodeId: message.nodeId,
+    agentName: message.name,
+    agentKind: message.kind,
+    resumeSessionId: message.resumeSessionId,
+    ticket: requester.ticket ?? source?.ticket,
+  };
+}
+
+/** "unknown": a terminal was asked for and nothing says whether it opened. */
+type PaneState = "none" | "unknown" | "open";
+
+/** "failed" and "not sent" need proof; anything less stays unconfirmed until one comes. */
+function startOutcome(result: ServerMessage | undefined, pane: PaneState, maybeSent: boolean, paneClosed: boolean): StartOutcomeName {
+  if (result?.type === "agent.spawned") return "started";
+  if (result?.type === "agent.spawn.pending" || pane === "unknown") return "unconfirmed";
+  return !maybeSent ? "not-sent" : paneClosed ? "failed" : "unconfirmed";
 }
 
 function legacyReserve(claim: ReturnType<SpawnHandler["claimReservation"]>, message: AgentSpawnMessage): (() => LaneReservation) | undefined {
@@ -467,6 +518,7 @@ export interface DaemonSpawnPort {
 }
 
 export type SpawnHandlerOptions = Readonly<{
+  starts?: Pick<ReadinessStartStore, "accepted"> | undefined;
   readStartAttempt?: ReadStartAttempt;
   machines: MachineDirectory;
   reservations?: LaneReservations;
@@ -724,6 +776,7 @@ function placedRoute(kind: string, route: ManagedRoute, { message, preflight }: 
 }
 
 export class SpawnHandler {
+  readonly #starts: SpawnHandlerOptions["starts"];
   readonly #machines: MachineDirectory;
   readonly #reservations: LaneReservations | undefined;
   readonly #readStartAttempt: ReadStartAttempt | undefined;
@@ -777,6 +830,7 @@ export class SpawnHandler {
     if (!Number.isFinite(busyRetryBackoffMs) || busyRetryBackoffMs <= 0) {
       throw new RangeError("busyRetryBackoffMs must be a positive finite number");
     }
+    this.#starts = options.starts;
     this.#machines = options.machines;
     this.#reservations = options.reservations;
     this.#readStartAttempt = options.readStartAttempt;
@@ -967,10 +1021,7 @@ export class SpawnHandler {
       }
       if (requester.isCurrent?.() === false) return response("reusable", { message: "Source disconnected" });
       const selection = this.selectPlacement(selected.placement, eligible, pool, placementPort);
-      if ("message" in selection) {
-        if (selection.code !== undefined) onRefusal?.(selection.code);
-        return response("reusable", { message: selection.message });
-      }
+      if ("message" in selection) return refusedPlacement(selection, requestId, response, onRefusal);
       const { candidate, route } = selection;
       nodeId = candidate.message.nodeId;
       const offer = placementOffer(nodeId, placement.startId, selected, route);
@@ -1118,7 +1169,7 @@ export class SpawnHandler {
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
     const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0 ? this.#fleetRefusal(checked) : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
-    if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
+    if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code, error: refusal };
     const selection = ready.find(entry => entry.candidate.message.nodeId === nodeId);
     if (selection !== undefined && placement.mode === "explicit" && pool.hasCapacityPolicy) pool.checkCapacity(placement.nodeId, 1);
     return selection ?? {
@@ -1131,7 +1182,7 @@ export class SpawnHandler {
   /** What to say when no machine can take an automatic start; a machine's own reason speaks only when all gave one. */
   #fleetRefusal(checked: readonly unknown[]): ErrorMessage | undefined {
     const refusals = checked.filter((entry): entry is ErrorMessage => typeof entry === "object" && entry !== null && "code" in entry);
-    const shared = refusals.find(entry => entry.fieldPath === "parentAgentId" || isNoAccountRefusal(entry.message)
+    const shared = refusals.find(entry => entry.fieldPath === "parentAgentId" || entry.fieldPath === "ticket" || isNoAccountRefusal(entry.message)
       || this.#paidRefusals.get(entry) === "start");
     const everyMachines = refusals.length === checked.length && refusals.every(entry => this.#paidRefusals.get(entry) === "machine");
     return shared ?? (everyMachines ? refusals[0] : undefined);
@@ -1178,12 +1229,50 @@ export class SpawnHandler {
         requester.onPaneClosed?.(pane);
       } };
     }
+    return await this.startRecorded(message, parentResolution, spawnRequester, reservation, resolvedWorkingDirectory, progress);
+  }
+
+  private async startRecorded(
+    message: AgentSpawnMessage,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    spawnRequester: SpawnRequester,
+    reservation: LaneReservation | undefined,
+    resolvedWorkingDirectory: string,
+    progress: SpawnProgress | undefined,
+  ): Promise<ServerMessage> {
+    // The one place every start passes, new or resumed; it only queues, so nothing here can hold the start up.
+    const recorded = this.#starts?.accepted(startFacts(message, spawnRequester, reservation));
+    let pane: PaneState = "none";
+    let paneClosed = false;
+    let maybeSent = false;
+    let result: ServerMessage | undefined;
+    const { onPaneClosed } = spawnRequester;
+    spawnRequester = { ...spawnRequester, onStartMaybeSent: () => { maybeSent = true; },
+      onPaneClosed: (closed) => { paneClosed = true; onPaneClosed?.(closed); } };
+    try {
+      result = await this.startInCopy(message, parentResolution, spawnRequester, resolvedWorkingDirectory, progress, reservation?.id,
+        state => { pane = state; });
+      return result;
+    } finally {
+      recorded?.ended(startOutcome(result, pane, maybeSent, paneClosed));
+    }
+  }
+
+  private async startInCopy(
+    message: AgentSpawnMessage,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    spawnRequester: SpawnRequester,
+    resolvedWorkingDirectory: string,
+    progress: SpawnProgress | undefined,
+    startId: string | undefined,
+    onPane: (pane: PaneState) => void,
+  ): Promise<ServerMessage> {
     const ask = this.copyAsker(message.nodeId, spawnRequester);
     // Not the reservation's ID: the machine never frees one of those that it refused, and a repeat needs the same copy.
-    const copyId = requestAttemptId(requester.admissionOwner ?? requester.ownerId, requester.placementStartId ?? message.requestId);
+    const copyId = requestAttemptId(spawnRequester.admissionOwner ?? spawnRequester.ownerId, spawnRequester.placementStartId ?? message.requestId);
     // One deadline for the copy, the start and, after a failure, the removal.
     const copyDeadline = this.#clock() + OWN_COPY_DEADLINE_MS;
-    const left = requester.copyTimeLeft ?? (() => copyDeadline - this.#clock());
+    const left = spawnRequester.copyTimeLeft ?? (() => copyDeadline - this.#clock());
     const copy = await this.ownCopy(ask, copyId, message, spawnRequester, resolvedWorkingDirectory, left);
     if (copy.kind === "refused") return this.preSendError(message, "spawn-failed", withDispatchDetail(copy.line, "not dispatched"));
     const folder = copy.kind === "copy" ? copy.folder : resolvedWorkingDirectory;
@@ -1191,8 +1280,8 @@ export class SpawnHandler {
     // After a copy the start gets what the answer's time leaves, so its reason still arrives.
     // Read before the terminal opens, so that opening it counts against the same time.
     const startBy = copy.kind === "copy" ? this.#clock() + Math.min(this.#startTimeoutMs, Math.max(1, left())) : undefined;
-    const result = await this.spawnInPane(message, parentResolution, spawnRequester, folder, progress, startBy);
-    return await this.withOwnCopy(result, copy, ask, copyId, left, reservation?.id);
+    const result = await this.spawnInPane(message, parentResolution, withCopyLine(spawnRequester, copy), folder, progress, startBy, onPane);
+    return await this.withOwnCopy(result, copy, ask, copyId, left, startId);
   }
 
   private copyAsker(nodeId: string, requester: SpawnRequester): AskForCopy {
@@ -1226,8 +1315,10 @@ export class SpawnHandler {
   }
 
   private async spawnInPane(message: AgentSpawnMessage, parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
-    spawnRequester: SpawnRequester, workingDirectory: string, progress: SpawnProgress | undefined, startBy: number | undefined): Promise<ServerMessage> {
+    spawnRequester: SpawnRequester, workingDirectory: string, progress: SpawnProgress | undefined, startBy: number | undefined,
+    onPane: (pane: PaneState) => void): Promise<ServerMessage> {
     let createdPane: CreatedPane;
+    onPane("unknown");
     try {
       createdPane = await this.#port.createPane(
         message.nodeId,
@@ -1235,8 +1326,11 @@ export class SpawnHandler {
         withCodexResume(message, spawnRequester),
       );
     } catch (error: unknown) {
-      return this.createPaneFailure(message, error, spawnRequester);
+      const failure = this.createPaneFailure(message, error, spawnRequester);
+      if (failure.dispatch === NOT_DISPATCHED) onPane("none");
+      return failure;
     }
+    onPane("open");
 
     spawnRequester.onPaneCreated?.(createdPane);
     const postCreateStartTime = this.#clock();
@@ -1606,7 +1700,21 @@ export class SpawnHandler {
     return requester.startOnly === undefined ? this.#agentArgs : [];
   }
 
-  private async preflightSpawn(
+  // Not async: without a ticket to ask about, the launch checks start in the caller's own turn.
+  private preflightSpawn(message: AgentSpawnMessage, requester: SpawnRequester, placed = false): ReturnType<SpawnHandler["preflightLaunch"]> {
+    return requester.ticketRefusal === undefined ? this.preflightLaunch(message, requester, placed)
+      : this.preflightTicketed(message, requester, requester.ticketRefusal, placed);
+  }
+
+  /** Refuses a ticket for its team before the launch checks; a managed start has read the machine's route by then. */
+  private async preflightTicketed(message: AgentSpawnMessage, requester: SpawnRequester, ticketRefusal: () => Promise<string | undefined>,
+    placed: boolean): ReturnType<SpawnHandler["preflightLaunch"]> {
+    const refused = await ticketRefusal();
+    if (refused === undefined) return await this.preflightLaunch(message, requester, placed);
+    return { kind: "error", response: this.preSendError(message, "validation-failed", refused, "ticket") };
+  }
+
+  private async preflightLaunch(
     message: AgentSpawnMessage,
     requester: SpawnRequester,
     placed = false,
@@ -1926,7 +2034,7 @@ export class SpawnHandler {
       if (this.#clock() >= spawnDeadline) {
         throw new SpawnAdapterFailure("Spawn deadline expired before agent start", { dispatch: "not dispatched" });
       }
-      return await this.startAgent(
+      const outcome = await this.startAgent(
         message,
         parentResolution,
         createdPane,
@@ -1935,8 +2043,12 @@ export class SpawnHandler {
         resolvedWorkingDirectory,
         delivery,
       );
+      if (outcome.kind === "started" || outcome.dispatch !== NOT_DISPATCHED) requester.onStartMaybeSent?.();
+      return outcome;
     } catch (error: unknown) {
-      return { kind: "failed", failure: error, dispatch: dispatchForFailure(error, DISPATCH_UNCONFIRMED) };
+      const dispatch = dispatchForFailure(error, DISPATCH_UNCONFIRMED);
+      if (dispatch !== NOT_DISPATCHED) requester.onStartMaybeSent?.();
+      return { kind: "failed", failure: error, dispatch };
     }
   }
 

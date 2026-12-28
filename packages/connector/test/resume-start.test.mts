@@ -3955,3 +3955,51 @@ void test("a muse resume is refused while the terminal of its record lists a Mus
   assert.equal(harness.reply().reason?.code, "session-live");
   assert.equal(harness.daemon.starts.length, 0);
 });
+
+const otherAgy = (cwd: string) => ({ terminal_id: "term-other", pane_id: "w9:p1", agent: "agy", name: "gem-one", cwd }) as ListedAgent;
+
+for (const [platform, folder, expected] of [
+  ["win32", "/spawn/project", refused("May be open in gem-one.")],
+  ["win32", "/spawn/other", undefined],
+  ["linux", "/spawn/project", undefined],
+] as const) void test(`a picked Gemini resume on ${platform} with an agy running in ${folder}`, posixLane, async context => {
+  const harness = await world(context, { startAttempts: true, admitted: true, gatewayMember: "configured", platform });
+  harness.receive({ label: "lane", workingDirectory: "/spawn/project", profile: null }, "create-1", "workspace.create");
+  await harness.replied();
+  harness.daemon.listed = [otherAgy(folder)];
+  harness.receive(resumePayload("gemini"));
+  await harness.replied(2);
+  const reason = harness.reply(1).reason as Readonly<{ cause?: string }> | undefined;
+  if (expected === undefined) assert.doesNotMatch(reason?.cause ?? "", /May be open/u);
+  else assert.deepEqual([reason, harness.daemon.starts], [expected, []]);
+});
+
+void test("a Gemini permission switch in its own pane passes on Windows while another agy runs in the folder", posixLane, async context => {
+  const harness = await world(context, { startAttempts: true, platform: "win32" });
+  harness.daemon.listed = [otherAgy("/spawn/project")];
+  harness.receive(resumePayload("gemini", { settingsFinal: true }));
+  await harness.replied();
+  assert.doesNotMatch((harness.reply().reason as Readonly<{ cause?: string }> | undefined)?.cause ?? "", /May be open/u);
+});
+
+void test("a Gemini agent comes back on Windows after a restart while another agy runs in its folder", async context => {
+  const { harness, target } = await geminiUpgrade(context, () => Promise.resolve("seeded"));
+  // Even in a pane this connector made and nothing was started in.
+  harness.receive({ label: "lane", workingDirectory: target.cwd, profile: null }, "create-1", "workspace.create");
+  await harness.replied();
+  harness.daemon.listed = [otherAgy(target.cwd)];
+  await harness.resume(target, 0);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a picked Gemini resume is refused when the agent list cannot be read", posixLane, async context => {
+  const harness = await world(context, { startAttempts: true, admitted: true, gatewayMember: "configured", platform: "win32" });
+  harness.receive({ label: "lane", workingDirectory: "/spawn/project", profile: null }, "create-1", "workspace.create");
+  await harness.replied();
+  harness.daemon.listed = "unreadable" as never;
+  harness.receive(resumePayload("gemini"));
+  await harness.replied(2);
+  assert.equal(harness.reply(1).outcome === "ok", false);
+  assert.equal(harness.log.includes("find") || harness.log.includes("gemini-open"), false, "refused before the conversation is looked up");
+  assert.deepEqual(harness.daemon.starts, []);
+});
