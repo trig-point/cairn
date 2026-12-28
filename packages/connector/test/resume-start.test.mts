@@ -2017,6 +2017,7 @@ void test("a fresh muse launch at the executor resumes the created session and r
 
 void test("a fresh muse start saves its model and effort, and its resume starts with them", async (t) => {
   const harness = await world(t, {
+    githubLane: true,
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
   });
   harness.receive(startPayload("muse", { name: "saved-muse", model: "muse-spark-1.3", effort: "xhigh" }));
@@ -2039,6 +2040,7 @@ void test("a muse resume takes the model and effort changed inside Muse over the
   const folder = join(museHome, "sessions", "2026", "12", "27", SESSION);
   await mkdir(folder, { recursive: true });
   const harness = await world(t, {
+    githubLane: true,
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
     sessionSettings: createSessionSettingsReader({ claudeHome: museHome, codexHome: museHome, codexServer: undefined, museHome }),
   });
