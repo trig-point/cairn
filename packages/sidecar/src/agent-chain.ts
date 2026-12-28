@@ -10,10 +10,10 @@ type RosterEntry = ReturnType<FeedConsumer["getRoster"]>[number];
 export const herdrName = ({ message }: RosterEntry): string | undefined => message.agentName ?? message.restoredName;
 
 /** The listed agents in the roster's order. Unreadable parent links can leave a stale reference, so it is dropped. */
-export function listedAgents(roster: readonly RosterEntry[]): ListedAgent[] {
+export function listedAgents(roster: readonly RosterEntry[], parentUnread: (entry: RosterEntry) => boolean = () => false): ListedAgent[] {
   return roster.map((entry) => {
     const { parentRef, ...agent } = toGroupable(entry);
-    const unreadable = entry.message.parentLinksUnavailable === true;
+    const unreadable = entry.message.parentLinksUnavailable === true || (parentRef === undefined && parentUnread(entry));
     return { ...agent, herdrName: herdrName(entry), linksUnreadable: unreadable,
       ...(unreadable || parentRef === undefined ? {} : { parentRef }) };
   });
@@ -36,17 +36,22 @@ export function mayBeAgent(saved: SavedIdentity, agent: AgentIdentity): boolean 
     || ((agent.cairnAgentId ?? undefined) === undefined && (agent.cairnAgentIdStatus === "unproven" || agent.cairnAgentIdStatus === "store-unreadable")));
 }
 
-/** The agent at `at`, then each parent above it, as indexes. `circle` says a link led back into the chain. */
-export function parentWalk(agents: readonly ListedAgent[], at: number): Readonly<{ chain: number[]; circle: boolean }> {
+/**
+ * The agent at `at`, then each parent above it, as indexes, and how the walk ended. `unknown`: a link that leads to no
+ * single settled row, or links that couldn't be read.
+ */
+export function parentWalk(agents: readonly ListedAgent[], at: number): Readonly<{ chain: number[]; end: "top" | "circle" | "unknown" }> {
   const chain: number[] = [];
+  let end: "top" | "unknown" = "top";
   let index = at;
   while (index >= 0 && !chain.includes(index)) {
     chain.push(index);
-    const parentRef = agents[index]!.parentRef;
+    const { parentRef, linksUnreadable } = agents[index]!;
     const parent = parentRef === undefined ? undefined : resolveFleetParentRef(agents, parentRef);
+    if (parent === undefined && (parentRef !== undefined || linksUnreadable === true)) end = "unknown";
     index = parent === undefined ? -1 : agents.indexOf(parent);
   }
-  return { chain, circle: index >= 0 };
+  return { chain, end: index >= 0 ? "circle" : end };
 }
 
 export const parentChain = (agents: readonly ListedAgent[], at: number): number[] => parentWalk(agents, at).chain;

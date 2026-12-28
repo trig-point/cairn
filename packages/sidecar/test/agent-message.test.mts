@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 
 import type { AgentMessageRequestMessage, AgentMessageResultMessage } from "@cairn/contract";
 
-import { agentMessageDisposition, hiddenPanes, mayStillWrite } from "../src/agent-message.ts";
+import { agentMessageDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
 import type { DirectorInboxMessage } from "../src/director-inbox.ts";
 import { TerminalRecord } from "../src/terminal-record.ts";
@@ -33,7 +33,7 @@ function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-message-"));
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
   context.after(() => { store.close(); rmSync(folder, { recursive: true, force: true }); });
-  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, unplaced: false, director: true, unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
+  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, director: true, inbox: new Set<string>(), rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
     agentId: agent.name, name: agent.name, agentName: agent.name, paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
@@ -44,7 +44,8 @@ function host(context: TestContext) {
       ? { kind: "session", node: "jetragon", value: JSON.stringify(["claude", `s-${agent.parent}`]) }
       : { kind: "cairn", node: world.agents.find((other) => other.name === agent.parent)?.node ?? "m5", value: `c-${agent.parent}` } }),
   } }) as never);
-  const fleet = { feed: { getRoster: roster, absenceProvenFor: (node: string) => !world.away.has(node) && !world.unproven.has(node) },
+  const fleet = { feed: { getRoster: roster, absenceProvenFor: (node: string) => !world.away.has(node) && !world.unproven.has(node),
+    parentRosterUnread: (_node: string, agent: string) => world.rosterUnread.has(agent) },
     director: () => (world.director ? { ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" } : null),
     machines: () => MACHINES,
     hidden: (_node: string, pane: string) => (world.recordUnreadable ? undefined : world.hidden.has(pane)) };
@@ -58,7 +59,8 @@ function host(context: TestContext) {
       if (world.fail === "after") return Promise.reject(new Error("broke after saving"));
       return Promise.resolve({ state: "pending" });
     } } },
-    inbox: { postMessage: (message) => { world.posted.push(message); return { kind: "entry" } as never; } },
+    inbox: { postMessage: (message) => { world.posted.push(message); return { kind: "entry" } as never; },
+      holdsMessage: (id) => world.inbox.has(id) },
   });
   let ids = 0;
   const send = async (from: string, more: Partial<AgentMessageRequestMessage>): Promise<AgentMessageResultMessage> => {
@@ -75,13 +77,14 @@ function host(context: TestContext) {
   const recheck = () => {
     const message = world.sent.at(-1)!;
     const target = world.agents.find((agent) => `c-${agent.name}` === (message.target as { cairnAgentId: string }).cairnAgentId);
-    return mayStillWrite(fleet, message as unknown as SavedAgentMessage,
-      target === undefined || world.unplaced ? undefined : { nodeId: target.node, occurrenceId: `o-${target.name}` });
+    return mayStillType(fleet, message as unknown as SavedAgentMessage,
+      target === undefined ? undefined : { nodeId: target.node, occurrenceId: `o-${target.name}` });
   };
   return { world, listed, send, recheck };
 }
 
 const LANE = "a lane writes only up its chain";
+const UNTOLD = "the host can't tell now who is under whom; try again";
 const ORCHESTRATOR = "an orchestrator writes only down its chain and to other orchestrators";
 
 void test("who may write to whom follows the place in the fleet", async (context) => {
@@ -179,96 +182,16 @@ void test("a repeated ID answers from the saved state and refuses another target
   assert.equal(world.sent.length, 1);
 });
 
-void test("the right to write is asked again before typing", async (context) => {
-  await context.test("a lane moved away from under its sender", async (cut) => {
-    const { listed, send, recheck } = host(cut);
-    await send("a-orch", { agent: "lane-a" });
-    assert.equal(recheck(), "yes");
-    listed("lane-a").parent = "b-orch";
-    assert.deepEqual(recheck(), { refused: ORCHESTRATOR });
-  });
-  await context.test("a new parent is named to the sender", async (cut) => {
-    const { listed, send, recheck } = host(cut);
-    await send("lane-a", { parent: true });
-    assert.equal(recheck(), "yes");
-    listed("lane-a").parent = "b-orch";
-    assert.deepEqual(recheck(), { refused: "your parent is now b-orch on um870. Send it again" });
-  });
-  await context.test("unreadable parent links wait", async (cut) => {
-    const { listed, send, recheck } = host(cut);
-    await send("lane-a", { parent: true });
-    listed("lane-a").unreadable = true;
-    assert.equal(recheck(), "wait");
-  });
-  await context.test("a sender that left is judged by what was saved", async (cut) => {
-    const { world, send, recheck } = host(cut);
-    await send("lane-a", { agent: "a-orch" });
-    world.agents = world.agents.filter((agent) => agent.name !== "lane-a");
-    assert.equal(recheck(), "yes");
-  });
-});
-
 void test("an agent in a pane the terminal protection hides is not reached", async (context) => {
-  const { world, send, recheck } = host(context);
+  const { world, send } = host(context);
   await send("a-orch", { agent: "lane-a" });
   world.hidden.add("pane-lane-a");
-  assert.deepEqual(recheck(), { refused: "that agent can't be reached" });
   assert.equal((await send("a-orch", { agent: "lane-a" })).reason, "no agent named lane-a");
   world.hidden.add("pane-a-orch");
   assert.equal((await send("lane-b", { agent: "a-orch" })).reason, "no agent named a-orch");
   world.hidden.delete("pane-lane-a");
   assert.equal((await send("lane-a", { parent: true })).reason, "your parent can't be reached");
   assert.equal(world.sent.length, 1);
-});
-
-void test("a sender that was cleared is still itself before typing", async (context) => {
-  const cases: [label: string, from: string, more: Partial<AgentMessageRequestMessage>][] = [
-    ["an orchestrator", "a-orch", { agent: "lane-a" }],
-    ["the director", "boss", { agent: "lane-b" }],
-  ];
-  for (const [label, from, more] of cases) {
-    await context.test(label, async (cut) => {
-      const { listed, send, recheck } = host(cut);
-      await send(from, more);
-      listed(from).session = "after-clear";
-      assert.equal(recheck(), "yes");
-    });
-  }
-  await context.test("a lane given a new parent", async (cut) => {
-    const { listed, send, recheck } = host(cut);
-    await send("lane-a", { parent: true });
-    Object.assign(listed("lane-a"), { session: "after-clear", parent: "b-orch" });
-    assert.deepEqual(recheck(), { refused: "your parent is now b-orch on um870. Send it again" });
-  });
-});
-
-void test("a director that left has the director's right only while it is still named", async (context) => {
-  const { world, listed, send, recheck } = host(context);
-  await send("boss", { agent: "lane-b" });
-  // With nobody under it, only the saved role says what it was.
-  listed("a-orch").parent = undefined;
-  world.agents = world.agents.filter((agent) => agent.name !== "boss");
-  assert.equal(recheck(), "yes");
-  world.director = false;
-  assert.deepEqual(recheck(), { refused: ORCHESTRATOR });
-});
-
-void test("a parent that is away is compared like with like, else the message waits", async (context) => {
-  const { world, listed, send, recheck } = host(context);
-  await send("lane-a", { parent: true });
-  listed("lane-a").sessionLink = true;
-  world.agents = world.agents.filter((agent) => agent.name !== "a-orch");
-  assert.equal(recheck(), "wait");
-  listed("lane-a").parent = "gone";
-  assert.deepEqual(recheck(), { refused: "your parent changed. Send it again" });
-});
-
-void test("a no before typing waits while any machine is unread", async (context) => {
-  const { world, listed, send, recheck } = host(context);
-  await send("a-orch", { agent: "lane-a" });
-  listed("lane-a").parent = "b-orch";
-  world.away.add("jetragon");
-  assert.equal(recheck(), "wait");
 });
 
 void test("a refusal names the machines that were not read", async (context) => {
@@ -315,69 +238,56 @@ void test("a parent is the sender's own, also while it is away", async (context)
 
 type Fixture = ReturnType<typeof host>;
 
-void test("before typing, a fact that is not known waits and only known facts are compared", async (context) => {
-  const circle = "the parent links form a circle";
-  const hidden = "that agent can't be reached";
-  const moved = "your parent is now b-orch on um870. Send it again";
-  const leave = ({ world }: Fixture, name: string) => { world.agents = world.agents.filter((agent) => agent.name !== name); };
-  const changes = {
-    nothing: () => undefined,
-    "sender cleared": ({ listed }: Fixture) => { listed("lane-a").session = "after-clear"; },
-    "sender unsettled": ({ listed }: Fixture) => { listed("lane-a").unsettled = true; },
-    "sender's machine unread": ({ world }: Fixture) => { world.away.add("m1"); },
-    "sender listed, its machine unproven": ({ world }: Fixture) => { world.unproven.add("m1"); },
-    "sender left": (fixture: Fixture) => { leave(fixture, "lane-a"); },
-    "sender left, its machine unproven": (fixture: Fixture) => { leave(fixture, "lane-a"); fixture.world.unproven.add("m1"); },
-    "sender left, another machine unread": (fixture: Fixture) => { leave(fixture, "lane-a"); fixture.world.away.add("um870"); },
-    "target away": ({ world }: Fixture) => { world.away.add("jetragon"); },
-    "target listed, no terminal yet": ({ world }: Fixture) => { world.unplaced = true; },
-    "target hidden": ({ world }: Fixture) => { world.hidden.add("pane-a-orch"); },
-    "record unreadable": ({ world }: Fixture) => { world.recordUnreadable = true; },
-    "links unreadable": ({ listed }: Fixture) => { listed("lane-a").unreadable = true; },
-    "links in a circle": ({ listed }: Fixture) => { listed("a-orch").parent = "lane-a"; },
-    "another machine unread": ({ world }: Fixture) => { world.away.add("um870"); },
-    "another parent": ({ listed }: Fixture) => { listed("lane-a").parent = "b-orch"; },
-    "another parent, another machine unread": ({ world, listed }: Fixture) => { listed("lane-a").parent = "b-orch"; world.away.add("m5"); },
-    "another parent, saved one away": ({ world, listed }: Fixture) => { listed("lane-a").parent = "b-orch"; leave({ world } as Fixture, "a-orch"); },
-  };
-  // By name, then with --parent: lane-a to a-orch.
-  const table: [change: keyof typeof changes, byName: unknown, byParent: unknown][] = [
-    ["nothing", "yes", "yes"],
-    ["sender cleared", "yes", "yes"],
-    ["sender unsettled", "wait", "wait"],
-    ["sender's machine unread", "wait", "wait"],
-    ["sender listed, its machine unproven", "yes", "yes"],
-    ["sender left", "yes", "yes"],
-    ["sender left, its machine unproven", "wait", "wait"],
-    ["sender left, another machine unread", "yes", "yes"],
-    ["target away", "wait", "wait"],
-    ["target listed, no terminal yet", "wait", "wait"],
-    ["target hidden", { refused: hidden }, { refused: hidden }],
-    ["record unreadable", "wait", "wait"],
-    ["links unreadable", "wait", "wait"],
-    ["links in a circle", { refused: circle }, { refused: circle }],
-    ["another machine unread", "yes", "yes"],
-    ["another parent", { refused: LANE }, { refused: moved }],
-    ["another parent, another machine unread", "wait", "wait"],
-    ["another parent, saved one away", "wait", { refused: moved }],
+void test("right before typing only a hidden pane and a changed parent stop a message", async (context) => {
+  const changed = { refused: "your parent changed. Send it again" };
+  const another = ({ listed }: Fixture) => { listed("lane-a").parent = "b-orch"; };
+  const table: [change: string, parent: boolean, expected: unknown, mutate: (fixture: Fixture) => void][] = [
+    ["nothing changed", true, "yes", () => undefined],
+    ["another parent", true, changed, another],
+    ["another parent, sent by name", false, "yes", another],
+    ["sender cleared, another parent", true, changed, (fixture) => { another(fixture); fixture.listed("lane-a").session = "after-clear"; }],
+    ["sender left", true, "yes", ({ world }) => { world.agents = world.agents.filter((agent) => agent.name !== "lane-a"); }],
+    ["sender unsettled, another parent", true, "yes", (fixture) => { another(fixture); fixture.listed("lane-a").unsettled = true; }],
+    ["links unreadable", true, "yes", (fixture) => { another(fixture); fixture.listed("lane-a").unreadable = true; }],
+    ["no parent now", true, "yes", ({ listed }) => { listed("lane-a").parent = undefined; }],
+    ["a link of another kind", true, "yes", (fixture) => { another(fixture); fixture.listed("lane-a").sessionLink = true; }],
+    ["target pane hidden", false, { refused: "that agent can't be reached" }, ({ world }) => { world.hidden.add("pane-a-orch"); }],
+    ["terminal record unreadable", false, "wait", ({ world }) => { world.recordUnreadable = true; }],
   ];
-  for (const [change, byName, byParent] of table) {
-    for (const [way, more, expected] of [["by name", { agent: "a-orch" }, byName], ["to the parent", { parent: true }, byParent]] as const) {
-      await context.test(`${change}, ${way}`, async (cut) => {
-        const fixture = host(cut);
-        await fixture.send("lane-a", more);
-        changes[change](fixture);
-        assert.deepEqual(fixture.recheck(), expected);
-      });
-    }
+  for (const [change, parent, expected, mutate] of table) {
+    await context.test(change, async (cut) => {
+      const fixture = host(cut);
+      await fixture.send("lane-a", parent ? { parent: true } : { agent: "a-orch" });
+      mutate(fixture);
+      assert.deepEqual(fixture.recheck(), expected);
+    });
   }
 });
 
-void test("a role that only the agents under it show waits while a link is unreadable", async (context) => {
-  const { listed, send, recheck } = host(context);
-  await send("lead", { agent: "b-orch" });
+void test("a role that only the agents under it show is not decided while a link is unreadable", async (context) => {
+  const { listed, send } = host(context);
   listed("helper").unreadable = true;
-  assert.equal(recheck(), "wait");
+  assert.equal((await send("lead", { agent: "b-orch" })).reason, UNTOLD);
+});
+
+void test("a chain that stops at an unsettled Cairn ID is not called a wrong direction", async (context) => {
+  const { listed, send } = host(context);
+  listed("a-orch").unsettled = true;
+  listed("a-orch").role = "lane";
+  assert.equal((await send("lane-a", { agent: "a-orch" })).reason, UNTOLD);
+});
+
+void test("an ID the inbox already took counts as delivered", async (context) => {
+  const { world, send } = host(context);
+  world.inbox.add("taken");
+  assert.equal((await send("lane-a", { parent: true, requestId: "taken" })).outcome, "delivered");
+  assert.equal(world.sent.length, 0);
+});
+
+void test("the director is its own director to an agent with none above it", async (context) => {
+  const { world, send } = host(context);
+  await send("boss", { agent: "lane-b" });
+  assert.partialDeepStrictEqual(world.sent[0]!.sender, { role: "director", relation: "your" });
 });
 
 void test("a circle at either end is a no", async (context) => {
@@ -405,4 +315,43 @@ void test("an unreadable terminal record is told apart from a hidden pane", (con
   const record = new TerminalRecord({ path: join(folder, "terminals.sqlite"), diagnostics: () => undefined });
   context.after(() => { record.close(); rmSync(folder, { recursive: true, force: true }); });
   assert.equal(hiddenPanes(record, { hidesPane: () => true })("m5", "p1", "t1"), undefined);
+});
+
+void test("an answer is a no only when the walk up the parents ended, by name and to the parent", async (context) => {
+  const circle = "the parent links form a circle";
+  // lane-deep, under lane-a, under a-orch, under boss: the link of each in turn ends the walk.
+  const table: [link: string, ending: "top" | "circle" | "unreadable", byName: string | undefined, byParent: string | undefined][] = [
+    ["lane-deep", "top", LANE, undefined],
+    ["lane-deep", "circle", circle, circle],
+    ["lane-a", "circle", circle, circle],
+    ["a-orch", "circle", circle, circle],
+    ["lane-deep", "unreadable", UNTOLD, UNTOLD],
+    ["lane-a", "unreadable", UNTOLD, undefined],
+    ["a-orch", "unreadable", UNTOLD, undefined],
+  ];
+  for (const [link, ending, byName, byParent] of table) {
+    for (const [way, more, reason] of [["by name", { agent: "b-orch" }, byName], ["to the parent", { parent: true }, byParent]] as const) {
+      await context.test(`${link}'s link ${ending}, ${way}`, async (cut) => {
+        const { world, listed, send } = host(cut);
+        world.agents.push({ name: "lane-deep", node: "m1", parent: "lane-a", role: "lane" });
+        listed("lane-a").role = "orchestrator";
+        if (ending === "circle") listed(link).parent = "lane-deep";
+        if (ending === "unreadable") listed(link).unreadable = true;
+        assert.equal((await send("lane-deep", more)).reason, reason);
+      });
+    }
+  }
+});
+
+void test("a yes from the part of a chain that was read stays a yes", async (context) => {
+  const { listed, send } = host(context);
+  listed("a-orch").unreadable = true;
+  assert.equal((await send("lane-a", { agent: "a-orch" })).outcome, "pending");
+});
+
+void test("an unread dispatch roster is not answered with no parent", async (context) => {
+  const { world, listed, send } = host(context);
+  listed("lane-a").parent = undefined;
+  world.rosterUnread.add("lane-a");
+  assert.equal((await send("lane-a", { parent: true })).reason, UNTOLD);
 });

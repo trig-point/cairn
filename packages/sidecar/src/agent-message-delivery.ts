@@ -209,8 +209,6 @@ export class AgentMessageDelivery {
       // Only the oldest message of a target may be typed, so two keep their order.
       const busy = new Set<string>(this.#tries.keys());
       const open = this.#options.store.open();
-      // A message that waits for a fact holds back only its own sender's later ones to that target.
-      const waiting = new Set<string>();
       for (const message of open) {
         if (message.state !== "held") {
           // Still `trying` with no try here: the write that should have ended it failed.
@@ -221,10 +219,10 @@ export class AgentMessageDelivery {
         const found = this.#find(message);
         // Asked on every pass, so a sender whose parent changed hears of the new one while the old one is away or busy.
         const may = this.#stillAllowed(message, typeof found === "object" && !("gone" in found) ? found : undefined);
-        if (typeof may === "object" || this.#expire(message, found) || this.#behindWaiting(waiting, message, may)) continue;
-        if (busy.has(message.targetKey)) continue;
+        if (typeof may === "object" || this.#expire(message, found) || busy.has(message.targetKey)) continue;
         busy.add(message.targetKey);
-        if (typeof found === "object" && !("gone" in found)) this.#start(message, found);
+        // What can wait is a fact about the target's pane, so it holds every message to it.
+        if (may === "yes" && typeof found === "object" && !("gone" in found)) this.#start(message, found);
       }
       this.#cancelTick();
       if (open.length === 0) return;
@@ -235,13 +233,6 @@ export class AgentMessageDelivery {
     } catch (error: unknown) {
       this.#options.diagnostics(error);
     }
-  }
-
-  /** True for a message that waits for a fact, and for its sender's later ones to that target. */
-  #behindWaiting(waiting: Set<string>, { senderKey, targetKey }: SavedAgentMessage, may: MayWrite): boolean {
-    const line = JSON.stringify([senderKey, targetKey]);
-    if (may === "wait") waiting.add(line);
-    return waiting.has(line);
   }
 
   #start(message: SavedAgentMessage, found: Found): void {

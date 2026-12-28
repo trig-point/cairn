@@ -551,15 +551,14 @@ void test("the right is asked while the target is busy, not only when it can be 
   assert.partialDeepStrictEqual(store.hear(message("b")), { state: "given-up" });
 });
 
-void test("a message that waits for a fact holds back only its sender's later ones to that target", async (context) => {
+void test("a message that waits keeps its target's later ones behind it, unread", async (context) => {
   const { world, agent, start } = host(context);
   agent();
   agent(lane);
   const { delivery } = start();
   world.waits.add("a");
   assert.deepEqual(await delivery.submit(message("a")), { state: "pending" });
-  assert.deepEqual(await delivery.submit(message("a-second")), { state: "pending" });
+  assert.deepEqual(await delivery.submit(message("b", { senderKey: "m5:p2" })), { state: "pending" });
   assert.equal(world.reads, 0, "no screen is read for one that waits");
-  assert.equal((await delivery.submit(message("b", { senderKey: "m5:p2" }))).state, "delivered");
-  assert.deepEqual(world.typed.map((typed) => typed.prompt), ["text b"]);
+  assert.deepEqual(world.typed, []);
 });
