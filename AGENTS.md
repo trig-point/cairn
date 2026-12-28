@@ -67,7 +67,7 @@ A CLI wait that can pass two seconds shows its step and elapsed time.
 
 What runs, what holds data and what talks to what: `apps/web/src/features/architecture/cairn-architecture.json`, a checked map. Read it for a question across programs; skip it when you know the file.
 
-A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates `apps/web/src/features/architecture/cairn-architecture.json` in the same PR, including its description and label text. Before pushing, run `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json` from the repository root. The check imports `@cairn/contract`, so on a fresh checkout run `pnpm install` and `pnpm turbo run build --filter=@cairn/contract` first. It checks the model's shape and verifies that every code pointer still resolves, not that the text is true, so read each changed box and connection against its code.
+A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates `apps/web/src/features/architecture/cairn-architecture.json` in the same PR, including its description and label text. The nightly `checks` job runs `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`; a lane does not run it before a push. It checks the model's shape and verifies that every code pointer still resolves, not that the text is true, so read each changed box and connection against its code.
 
 ## CI runners
 
@@ -96,6 +96,8 @@ Before starting install-testing work, read CAI-4308's child tickets and their bl
 These rules apply now. A named ticket that has not landed adds its automated check; until then review enforces the rule. Source cut removes unneeded package code. Test diet builds the missing journeys after the cuts, then applies the full validity procedure across the repo.
 
 Agent tooling lives in `agent-config/codex/cairn-tooling/`. Set `CAIRN_CHECKOUT` to an absolute built Cairn checkout and invoke tools through that directory's `run.mts`; `scripts/lane-allowlist.json` stays in Cairn.
+
+**A push starts no check on the machine.** A lane runs locally the test files it touched, what must be built for them, and the red proof on those files. Everything else is GitHub's, and a merge needs green `ci-result` on the exact head. Private install runs, and Windows or Mac behaviour that GitHub cannot show, stay as they are.
 
 **Lanes work only an approved ticket.** Findings outside its scope become proposed tickets, not work. Every start, resumption and fix-round prompt uses the shared approval through `run.mts lane-ticket-check.mts --ticket <KEY>`. Before merge, `run.mts merge-check.mts --ticket <KEY> --opened <pull request created_at> --path <changed-path>` (one `--path` for each changed file, a renamed file's old path included) verifies approval and that every path is on the `Package:` line of the ticket's description, under a folder on it, or in the fixed shared files. Checked by the ticket and merge checks and review.
 
