@@ -1636,32 +1636,6 @@ export const wireMessageTable = {
       },
     },
   },
-  "receipt-check.request": {
-    direction: "client-to-server",
-    unknownKeys: "strict",
-    fields: {
-      type: { kind: "literal", value: "receipt-check.request" },
-      requestId: requestIdField,
-      words: { kind: "string" },
-      message: { kind: "string", optional: true },
-      ask: { kind: "string", optional: true },
-    },
-  },
-  "receipt-check.result": {
-    direction: "server-to-client",
-    fields: {
-      type: { kind: "literal", value: "receipt-check.result" },
-      requestId: requestIdField,
-      result: {
-        kind: "union",
-        discriminator: "kind",
-        variants: {
-          checked: { check: { kind: "object", fields: receiptCheckFields } },
-          error: { code: { kind: "enum", values: ["unauthenticated", "invalid", "refused", "unavailable"] }, detail: nonEmptyStringField },
-        },
-      },
-    },
-  },
   "design-decision.result": {
     direction: "server-to-client",
     fields: {
