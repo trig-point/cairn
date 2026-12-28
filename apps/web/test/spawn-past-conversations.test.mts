@@ -117,3 +117,8 @@ void test("a listed conversation says its paid key, or that the paid record cann
     "paid · Paid key: work · Open in lane", "broken · Paid record unreadable · 5 min ago", "plain · 5 min ago",
   ]);
 });
+
+void test("a folder whose conversations could not all be read is not said to have none", () => {
+  const view = pastConversationsView({ kind: "listed", listing: listed({ entries: [], unreadable: 2 }) }, NOW);
+  assert.deepEqual(view.notes, ["2 could not be read"]);
+});

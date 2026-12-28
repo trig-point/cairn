@@ -69,10 +69,10 @@ async function gatewayAgyExecutable(platform: NodeJS.Platform, configured: strin
 
 /** Signed out, a gateway call works only from Cairn's own settings folder, so it is refused by name without one. */
 async function requireGatewayFolder(executable: string, env: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
-  readHelp: typeof readAgyAcpHelp, windowsPrivacy: AcpFolderPrivacy | undefined): Promise<void> {
+  readHelp: typeof readAgyAcpHelp, windowsPrivacy: AcpFolderPrivacy | undefined, signal: AbortSignal | undefined): Promise<void> {
   let help: string;
   try {
-    help = await readHelp(executable, env);
+    help = await readHelp(executable, env, signal);
   } catch (error: unknown) {
     onDiagnostic("Gemini gateway: agy's options could not be read", error);
     throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["start-refused"]);
@@ -89,6 +89,7 @@ export async function createGeminiAcpClient(
   route: GeminiGatewayLaunchRoute | undefined,
   seams: Readonly<{ platform?: NodeJS.Platform; readHelp?: typeof readAgyAcpHelp; resolveAgy?: WindowsAgyResolver | undefined; windowsPrivacy?: AcpFolderPrivacy;
     listing?: boolean;
+    signal?: AbortSignal;
     startChild?: (args: readonly string[], env: NodeJS.ProcessEnv, executable: string) => MuseServeChild }> = {},
 ): Promise<MuseServeClient> {
   const platform = seams.platform ?? process.platform;
@@ -107,7 +108,7 @@ export async function createGeminiAcpClient(
   const env = route === undefined ? environment : childEnvironment(environment, route.childEnv.set, route.childEnv.unset);
   // A list has no route. Cairn's folder lets agy read the saved conversations with no sign-in.
   const ownFolder = route !== undefined || seams.listing === true;
-  if (ownFolder) await requireGatewayFolder(executablePath, env, onDiagnostic, seams.readHelp ?? readAgyAcpHelp, seams.windowsPrivacy);
+  if (ownFolder) await requireGatewayFolder(executablePath, env, onDiagnostic, seams.readHelp ?? readAgyAcpHelp, seams.windowsPrivacy, seams.signal);
   // agy takes the route's flags only ahead of the subcommand, and the folder only after it.
   const commandArgs = ownFolder ? [...(route?.flags ?? []), "acp", GEMINI_ACP_FOLDER_ARGUMENT] : ["acp"];
   const clientVersion = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic);

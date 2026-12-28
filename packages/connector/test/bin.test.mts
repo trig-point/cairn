@@ -2602,6 +2602,10 @@ void test("a Gemini list on Windows runs the installed agy a gateway call runs",
   assert.deepEqual(started, [await realpath(installed)]);
 });
 
+void test("agy's help probe ends when the list it runs for is aborted", async () => {
+  await assert.rejects(readAgyAcpHelp(process.execPath, {}, AbortSignal.abort()), { name: "AbortError" });
+});
+
 void test("Gemini ACP preserves the route change refusal before creating a child", {
   skip: process.platform !== "darwin" && process.platform !== "linux",
 }, async () => {

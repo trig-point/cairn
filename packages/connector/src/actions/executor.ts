@@ -14,7 +14,7 @@ import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, isStartRefusalCause, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, isStartRefusalCause, mayBeOpenCause, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -1929,6 +1929,7 @@ export class ActionExecutor {
       return { ...result, entries };
     } catch (error: unknown) {
       if (error instanceof SessionListRefusal) {
+        this.onDiagnostic(error.message, error.cause ?? error);
         throw new ActionRefusalError(error.code, error.message);
       }
       throw error;
@@ -7560,6 +7561,7 @@ export class ActionExecutor {
     if ((kind !== "claude" && kind !== "codex" && kind !== "muse" && kind !== "gemini") || workingDirectory === undefined) {
       throw new ActionRefusalError("invalid-payload", "a resume needs a Claude Code, Codex, muse or gemini kind and a working directory");
     }
+    if (kind === "gemini") await this.refuseMaybeOpenGemini(entry, workingDirectory);
     let found: boolean;
     try {
       const gatewayRoute = route?.childEnv === undefined ? undefined : route;
@@ -7572,6 +7574,22 @@ export class ActionExecutor {
     }
     this.assertRunnable(entry);
     return { kind, sessionId };
+  }
+
+/**
+   * On Windows nothing tells which conversation a running agy holds after `/resume` or `/clear`, so none
+   * of the folder's is free while one runs there.
+   */
+  private async refuseMaybeOpenGemini(entry: PendingAction, workingDirectory: string): Promise<void> {
+    if (this.platform !== "win32") return;
+    const listing = await this.requestDaemon(entry, "agent.list", {}, "agent_list", undefined, { readOnly: true });
+    const folder = (path: unknown) => typeof path === "string" ? path.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase() : undefined;
+    const asked = folder(workingDirectory);
+    const running = (Array.isArray(listing.agents) ? listing.agents : []).map(asOptionalRecord)
+      .find((agent) => agent?.agent === "agy" && (folder(agent.foreground_cwd) === asked || folder(agent.cwd) === asked));
+    if (running === undefined) return;
+    const name = typeof running.name === "string" && running.name !== "" ? running.name : String(running.pane_id);
+    throw geminiLaunchRefused(mayBeOpenCause(name.replace(/[^A-Za-z0-9._:-]/gu, "-").slice(0, 64)));
   }
 
   /** Shared by a start and the question a switch asks before it closes the agent. */

@@ -47,7 +47,7 @@ function listerReturning(outcome: () => Promise<typeof LIST_RESULT>) {
   return { lister, requests };
 }
 
-function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister; stateRoot?: string; paid?: string; tokens?: SessionTokensReader; clock?: () => number }>): ActionExecutor {
+function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister; stateRoot?: string; paid?: string; tokens?: SessionTokensReader; clock?: () => number; diagnostics?: unknown[] }>): ActionExecutor {
   return new ActionExecutor({
     ...(options.stateRoot === undefined ? {} : { agentProfileStateRoot: options.stateRoot }),
     ...(options.paid === undefined ? {} : { paidConversationsPath: options.paid }),
@@ -58,6 +58,7 @@ function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverF
     maxBudgetMilliseconds: 5_000,
     maxOutstandingActions: 4,
     isCurrentLink: () => true,
+    ...(options.diagnostics === undefined ? {} : { onDiagnostic: (_message: string, error?: unknown) => { options.diagnostics!.push(error); } }),
     ...(options.resolver === undefined ? {} : { directoryResolver: options.resolver }),
     ...(options.lister === undefined ? {} : { sessionLister: options.lister }),
   });
@@ -105,6 +106,14 @@ void test("a Gemini list reaches the lister, and a Muse list is still refused", 
   const gemini = await replyTo(executor, listRequest("/p", "gemini"));
   const muse = await replyTo(executor, { ...listRequest("/p", "muse"), requestId: "list-2" });
   assert.deepEqual([gemini.outcome, muse.outcome, requests.map((request) => request.kind)], ["ok", "refused", ["gemini"]]);
+});
+
+void test("why a list failed is logged", async () => {
+  const cause = new Error("agy did not answer");
+  const { lister } = listerReturning(() => Promise.reject(new SessionListRefusal("gemini conversations could not be read", { cause })));
+  const diagnostics: unknown[] = [];
+  await replyTo(executorWith({ resolver: resolverFor({ absolutePath: "/p" }), lister, diagnostics }), listRequest("/p", "gemini"));
+  assert.deepEqual(diagnostics, [cause]);
 });
 
 void test("a directory outside the root is refused before any store is read", async () => {

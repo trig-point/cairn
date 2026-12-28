@@ -16,7 +16,7 @@ export type SessionListerOptions = Readonly<{
   /** Builds a dedicated ACP client for each gemini find; absent, a gemini find refuses as unreadable. */
   startGeminiServer?: (request: SessionFindRequest) => MuseSessionServer | Promise<MuseSessionServer>;
   /** Builds a dedicated ACP client for each gemini list; absent, a gemini list refuses as unreadable. */
-  startGeminiListServer?: (resolvedDirectory: string) => MuseSessionServer | Promise<MuseSessionServer>;
+  startGeminiListServer?: (resolvedDirectory: string, signal: AbortSignal) => MuseSessionServer | Promise<MuseSessionServer>;
   platform?: NodeJS.Platform;
   claudeFileSystem?: ClaudeSessionFileSystem;
 }>;
@@ -76,7 +76,7 @@ async function listHeldGeminiSessions(
     throw new SessionListRefusal("gemini conversations could not be read");
   }
   return await listGeminiSessions({
-    startServer: () => start(request.resolvedDirectory),
+    startServer: () => start(request.resolvedDirectory, request.signal),
     aliases: request.aliases,
     resolvedDirectory: request.resolvedDirectory,
     platform,

@@ -3855,3 +3855,17 @@ void test("a switch's resume knows its folder in a Windows pane that names it wi
     assert.equal(harness.daemon.starts.length, starts, String(starts));
   }
 });
+
+for (const [platform, folder, expected] of [
+  ["win32", "/spawn/project", refused("May be open in gem-one.")],
+  ["win32", "/spawn/other", undefined],
+  ["linux", "/spawn/project", undefined],
+] as const) void test(`a Gemini resume on ${platform} with an agy running in ${folder}`, posixLane, async context => {
+  const harness = await world(context, { startAttempts: true, platform });
+  harness.daemon.listed = [{ terminal_id: "term-other", pane_id: "w9:p1", agent: "agy", name: "gem-one", cwd: folder } as ListedAgent];
+  harness.receive(resumePayload("gemini"));
+  await harness.replied();
+  const reason = harness.reply().reason as Readonly<{ cause?: string }> | undefined;
+  if (expected === undefined) assert.doesNotMatch(reason?.cause ?? "", /May be open/u);
+  else assert.deepEqual([reason, harness.daemon.starts], [expected, []]);
+});

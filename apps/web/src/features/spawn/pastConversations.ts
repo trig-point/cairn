@@ -120,7 +120,7 @@ export function pastConversationsView(
   }
   const { entries, olderCount, complete, unreadable } = state.listing;
   const notes: string[] = [];
-  if (entries.length === 0 && olderCount === 0 && complete) {
+  if (entries.length === 0 && olderCount === 0 && complete && unreadable === 0) {
     notes.push("No saved conversations for this folder");
   }
   if (!complete) {
