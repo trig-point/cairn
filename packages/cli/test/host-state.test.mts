@@ -180,7 +180,7 @@ cases.push(suite.test("a way back puts back what the installer writes, with its 
 
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.deepEqual(words(), entries.map(({ name, kind, after: rule }) => {
-    const word = rule === "stays" ? "new" : "old";
+    const word = rule === "stays" || rule === "kept" ? "new" : "old";
     return [name, kind === "sqlite" ? [{ words: word }] : `${word} ${basename(live(name))}`];
   }));
   assert.deepEqual([existsSync(added), existsSync(ownPicture)], [false, true]);
@@ -190,6 +190,27 @@ cases.push(suite.test("a way back puts back what the installer writes, with its 
   assert.equal(lines.at(-4), "Tasks and settings put back: cairn.sidecar, cairn.extra, HERDR_SOCKET_PATH, HERDR_CONFIG_PATH.");
   assert.equal(lines.at(-3), "Removed what the update added: service-launchers.", "Herdr's task did not change, so nobody is asked to restart it");
   assert.equal(new Set(hostStateFiles(paths).map(({ entry }) => entry.name)).size, HOST_STATE.length);
+}));
+
+cases.push(suite.test("a way back never writes the saved messages back, also over a changed form or a missing file", async (context) => {
+  for (const change of [reshape, (path: string) => { rmSync(path); }]) {
+    const { live, lines, folder, host: saved } = host(context);
+    const messages = live("agent-messages");
+    assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+    change(messages);
+    const left = existsSync(messages) ? contents(messages) : "missing";
+    assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+    assert.deepEqual(existsSync(messages) ? contents(messages) : "missing", left, lines.join("\n"));
+  }
+  // Messages sent after a restore stopped are not changes to it.
+  const { live, lines, folder, host: saved } = smallHost(context, ["agent-messages"]), templates = live("lane-templates");
+  assert.equal(await saveHostState(saved, folder), 0);
+  rmSync(templates);
+  writeFileSync(live("config"), "{}");
+  assert.equal(await restoreHostState(stoppingAfter(saved, templates), folder), 1);
+  run(live("agent-messages"), "UPDATE kept SET words = 'sent since'");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(live("agent-messages"), "SELECT words FROM kept"), [{ words: "sent since" }]);
 }));
 
 cases.push(suite.test("a file that stays goes back, and is named, when the update changed its form or it is missing", async (context) => {
@@ -710,6 +731,23 @@ cases.push(suite.test("a first restore can go on over everything entered after t
   assert.deepEqual([asks, `${asks}.changed-1`].map((path) => query(path, "SELECT id FROM asks")), [[], [{ id: "new" }]]);
   assert.deepEqual([query(live("lane-attempts"), "SELECT request_id FROM lane_attempts"), query(live("director-inbox"), "SELECT id FROM entries"), readFileSync(credential("gone.json"), "utf8"), readFileSync(credential("added.json"), "utf8"), link.release, leftovers(root)],
     [[], [], "old", "new", "cairn-old", []]);
+}));
+
+cases.push(suite.test("a restore over changes leaves the messages between agents as they are, and never calls them missing", async (context) => {
+  for (const change of [reshape, (path: string) => { rmSync(path); }]) {
+    const { root, paths, live, lines, folder, host: saved } = smallHost(context, ["agent-messages"]), messages = live("agent-messages");
+    assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+    change(messages);
+    writeFileSync(paths.fleetStatePath, registry([], 2));
+    const state = () => existsSync(messages) ? contents(messages) : "missing", left = state();
+    for (const [replaceChanged, code] of [[false, 2], [true, 0]] as const) {
+      lines.length = 0;
+      assert.equal(await restoreHostState(saved, folder, replaceChanged), code, lines.join("\n"));
+      assert.deepEqual(lines.filter((line) => line.includes("agent-messages")), []);
+      assert.deepEqual(state(), left);
+    }
+    assert.deepEqual(readdirSync(root, { recursive: true }).filter((name) => String(name).includes(".changed-")), [join("state", "fleet-revocation.json.changed-1")]);
+  }
 }));
 
 cases.push(suite.test("a refusal names the changed rows beside a table in another form", async (context) => {

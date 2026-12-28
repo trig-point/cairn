@@ -279,7 +279,8 @@ function corpusChanged({ live, saved }: StateFile, folder: string): boolean {
   return now !== undefined && now !== null && now !== corpusOwner(join(folder, saved));
 }
 
-const savedFiles = (set: SavedSet): StateFile[] => set.files.map(({ live, saved }) => ({ live, saved, entry: entryOf(saved)! }));
+/** Leaves out what is never written back, so nothing here mistakes such a file for a missing or changed one. */
+const savedFiles = (set: SavedSet): StateFile[] => set.files.map(({ live, saved }) => ({ live, saved, entry: entryOf(saved)! })).filter(({ entry }) => entry.after !== "kept");
 
 /** What was there at the save and is gone. In a folder that stays, its own service removes single files; only an empty one is missing. */
 function missingFiles(set: SavedSet): StateFile[] {
@@ -502,7 +503,7 @@ const movedLines = ({ back, extra, inPlace }: Moved, settings: readonly string[]
 
 /** Every file that the plan moves has its digest here, or a later run could not tell that somebody changed it. */
 function planFor(set: SavedSet, system: HostSystem | undefined, { back, extra, inPlace }: Moved, tasks: Plan["tasks"], settings: readonly string[], lines: readonly string[]): Plan {
-  const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry }) => entry.after !== "stays" && entry.inPlace !== true);
+  const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry }) => entry.after !== "stays" && entry.after !== "kept" && entry.inPlace !== true);
   const plain = (each: readonly StateFile[]) => each.map(({ live, saved }) => ({ live, saved }));
   const herdr = tasks.changed.some(isHerdrService) || back.some(({ entry, live }) => entry.name === "service-launchers" && isHerdrService(parse(live).name));
   return {

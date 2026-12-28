@@ -2558,6 +2558,7 @@ export type AgentStateMessage = {
   parentLinksUnavailable?: boolean | undefined;
   parentLabel?: string | undefined;
   role?: "orchestrator" | "lane" | "director" | undefined;
+  startedRole?: "orchestrator" | "lane" | "director" | undefined;
   agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
   harness?: string | undefined;
   model?: string | undefined;
@@ -2568,6 +2569,7 @@ export type AgentStateMessage = {
   questionNeedsOpen?: boolean | undefined;
   occurrenceId: string;
   reviewPullRequest?: number | undefined;
+  ticketFinished?: boolean | undefined;
   oneShot?: boolean | undefined;
   changedAt?: string | undefined;
   sidecarNow?: string | undefined;

@@ -705,9 +705,9 @@ the new release. If the new release does not start, run the command that the res
 It puts the saved files back and keeps each one that it replaces or removes beside it as `<file>.changed-1`, a damaged
 store and an edited `config.json` too. Only the `cairn` commands, the task launchers and what the host writes again by
 itself have no copy. The pictures of answers from after the save go into the folder `<store>.changed-1.sent-images`, and
-the restore names it. Cairn does not read those copies: enter again what you still need from them. The saved machine
-list and credentials come back as well, so a machine that you removed after the save can connect again until you remove
-it again.
+the restore names it. Cairn does not read those copies: enter again what you still need from them. Messages between agents
+are never put back, so none is sent twice. The saved machine list and credentials come back as well, so a machine that
+you removed after the save can connect again until you remove it again.
 
 A store that another program still has open, an empty one, and one that cannot be compared stop the restore with
 `--replace-changed` too. Stop Cairn's tasks and run it again.

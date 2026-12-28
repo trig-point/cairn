@@ -30,13 +30,22 @@ export function workflowPathProblem(path: string): string | undefined {
   return undefined;
 }
 
+/** Git takes a commit's headline apart from its body, so the host and the press refuse alike. */
+export const workflowTitleLineProblem = (title: string): string | undefined => /[\r\n]/u.test(title) ? "The title must be one line" : undefined;
+
+function titleProblem(title: string): string | undefined {
+  if (title === "" || title.length > WORKFLOW_CHANGE_MAX_TITLE_CHARS) return `Give a title of at most ${WORKFLOW_CHANGE_MAX_TITLE_CHARS} characters`;
+  return workflowTitleLineProblem(title);
+}
+
 /** Why a change cannot be taken, or undefined. */
 export function workflowChangeProblem(change: WorkflowChange): string | undefined {
   const { repository, branch, head, title, ticket, reason, files } = change;
   if (normalizeRepositoryKey(repository) !== repository) return "The repository must be a GitHub owner/name in lower case";
   if (branch === "" || branch.length > MAX_NAME_CHARS) return "Give the branch's full name";
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(head)) return "The head must be a full commit id";
-  if (title === "" || title.length > WORKFLOW_CHANGE_MAX_TITLE_CHARS) return `Give a title of at most ${WORKFLOW_CHANGE_MAX_TITLE_CHARS} characters`;
+  const titleRefusal = titleProblem(title);
+  if (titleRefusal !== undefined) return titleRefusal;
   if ((ticket?.length ?? 0) > MAX_NAME_CHARS) return "The ticket key is too long";
   if ((reason?.length ?? 0) > WORKFLOW_CHANGE_MAX_REASON_CHARS) return `The reason can have at most ${WORKFLOW_CHANGE_MAX_REASON_CHARS} characters`;
   if (files.length === 0) return "No workflow file differs";
