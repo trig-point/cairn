@@ -13,6 +13,7 @@ import {
   readComposer,
   readPromptScreen,
   readTextPromptScreen,
+  geminiTurnShowing,
   type ClaudeImagePrompt,
 } from "../src/actions/claude-prompt-input.ts";
 
@@ -408,4 +409,15 @@ void test("promptStandsInLine rejects trailing-suffix matches and embedded Codex
   assert.equal(promptStandsInLine("gemini", [RULE, "> unrelated prefix", "  hello there", RULE].join("\n"), "hello there"), "unclear");
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m stale [Pasted Content 4986 chars]", RULE].join("\n"), fiveK), "unclear");
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars] extra", RULE].join("\n"), fiveK), "unclear");
+});
+
+void test("agy's turn shows by its spinner or footer, and not at rest or over a background task", () => {
+  const rule = "─".repeat(40);
+  const screen = (activity: string, footer: string, strip: readonly string[] = []) =>
+    [activity, rule, ">", rule, ...strip.flatMap((row) => [row, rule]), footer].join("\n");
+  assert.equal(geminiTurnShowing(screen("⣾ Running command... 7s", "esc to cancel                Gemini 4 · high")), true);
+  assert.equal(geminiTurnShowing(screen("⣷ Generating...", "? for shortcuts             Gemini 4 · high")), true);
+  assert.equal(geminiTurnShowing(screen("  done", "? for shortcuts             Gemini 4 · high")), false);
+  assert.equal(geminiTurnShowing(screen("  done", "? for shortcuts             Gemini 4 · high",
+    ["  ● [05:09:10] sleep 7171 running"])), false);
 });
