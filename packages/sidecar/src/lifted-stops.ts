@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { liftSchema, reasonsLeft, stopReasonKey, stopReasonOf, stopSubjectKey, type Lift, type StartReason, type StopReason, type StopSubject } from "@cairn/contract/lifted-stops";
 import { openWalStore } from "./director-inbox.ts";
+import { stopText } from "./tracked-work-judge-start.ts";
 import { writeTransaction } from "./tracked-work-store.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS lifts (id TEXT PRIMARY KEY NOT NULL, subject TEXT NOT NULL, record TEXT NOT NULL) STRICT;
@@ -19,15 +20,6 @@ export function stopDigest(subject: StopSubject, reasons: readonly StartReason[]
 export function digestOf(subject: StopSubject, reasons: readonly StopReason[]): string {
   const keys = reasons.map(stopReasonKey);
   return createHash("sha256").update(JSON.stringify([stopSubjectKey(subject), [...new Set(keys)].sort()])).digest("hex");
-}
-
-export function stopText(reason: StartReason): string {
-  switch (reason.kind) {
-    case "plan-task": return `Waits for ${reason.ticket ?? `task ${reason.task}`} in the plan ${reason.change}`;
-    case "blocker": return `Blocked by ${reason.ticket}`;
-    case "wait": return `Waits for: ${reason.words}`;
-    case "finished": return "The ticket is finished";
-  }
 }
 
 type LiftInput = Readonly<{ subject: StopSubject; ticket: string; why: string; by: string; reasons: readonly StartReason[] }>;

@@ -44,6 +44,15 @@ export type StartReasonsOptions = Readonly<{
 type Found = { reasons: StartReason[]; unread: StartUnread[] };
 type Read = <Value>(cause: StartUnread, work: () => Promise<Value> | Value) => Promise<Value | undefined>;
 
+export function stopText(reason: StartReason): string {
+  switch (reason.kind) {
+    case "plan-task": return `Waits for ${reason.ticket ?? `task ${reason.task}`} in the plan ${reason.change}`;
+    case "blocker": return `Blocked by ${reason.ticket}`;
+    case "wait": return `Waits for: ${reason.words}`;
+    case "finished": return "The ticket is finished";
+  }
+}
+
 /** Ends a read with the judgment's time, also one that ignores its signal. */
 function within<Value>(signal: AbortSignal, work: Promise<Value>): Promise<Value> {
   return new Promise((resolve, reject) => {

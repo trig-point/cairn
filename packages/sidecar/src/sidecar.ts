@@ -62,7 +62,6 @@ import { SESSION_COMMAND_CAPABILITY } from "@cairn/contract/fleet";
 import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
-import type { LiftedStopsRoute } from "./lifted-stops-route.ts";
 import type { HostMoveRoute } from "./host-move.ts";
 import type { WorkflowChangeRoute } from "./workflow-change-route.ts";
 import { directLoopbackRequest, FLEET_OCCUPANCY_PATH, LANE_COUNT_PATH, serveLoopbackReading } from "./lane-count-http.ts";
@@ -135,6 +134,8 @@ function inputOriginForConnection(
 ): InputOrigin {
   return connection.operator || !connection.accessConfigured ? "operator" : "automation";
 }
+
+export type LiftedStopsRoute = (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined) => boolean;
 
 export type StartSidecarOptions = Readonly<{
   /** The real release this sidecar runs from; defaults to the folder above its own built module. */

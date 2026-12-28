@@ -9,13 +9,12 @@ import { roleOf } from "./agent-command.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
-import { digestOf, stopDigest, stopText, type LiftedStopStore } from "./lifted-stops.ts";
+import { digestOf, stopDigest, type LiftedStopStore } from "./lifted-stops.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
+import type { LiftedStopsRoute } from "./sidecar.ts";
 import { readSettingsJson, replySettings } from "./settings-http.ts";
-import { START_JUDGE_LIMITS, type ReadStartReasons, type StartReasons, type StartUnreadKind } from "./tracked-work-judge-start.ts";
+import { START_JUDGE_LIMITS, stopText, type ReadStartReasons, type StartReasons, type StartUnreadKind } from "./tracked-work-judge-start.ts";
 import type { ReadinessStartStore } from "./readiness-start-store.ts";
-
-export type LiftedStopsRoute = (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined) => boolean;
 
 /** The stops list shows tickets whose newest judged start is this young. */
 const WAITING_MS = 7 * 24 * 60 * 60 * 1_000;
