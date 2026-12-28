@@ -1,0 +1,8 @@
+#!/bin/sh
+# Only findings (exit 3) stop a push. A check that cannot run says so and lets it through: CI is the gate.
+command -v node >/dev/null 2>&1 || { echo "NOT CHECKED: node is not on PATH" >&2; exit 0; }
+node scripts/push-checks.mts
+status=$?
+[ "$status" -eq 3 ] && exit 1
+[ "$status" -eq 0 ] || echo "NOT CHECKED: the push checks ended with exit $status" >&2
+exit 0

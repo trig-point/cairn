@@ -17,9 +17,10 @@ CI uses Node 22.23.4 and pnpm 11.2.2.
 
 | Layer | Where it runs | When it starts | What it covers |
 |---|---|---|---|
-| `ci.yml`, Linux jobs | GitHub-hosted `ubuntu-latest` | Every ready PR; every push to main (all packages) | Package tests and typecheck, web tests, story tests, lint and repository checks; changed-line coverage runs on PRs only |
-| `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs that touch platform paths (see the trigger map); never on a push to main | Package tests on the native OS; typecheck on macOS only |
-| `ci-result` and `platform-result` | `ubuntu-latest` | Every ready PR and every push; `ci-result` also runs on a draft PR and fails there | One pass or fail answer for the Linux jobs, and one for the platform jobs |
+| `ci.yml`, Linux jobs | GitHub-hosted `ubuntu-latest` | Every ready PR; main at most every two hours, when it has moved, and by hand (all packages) | Package tests and typecheck, web tests, story tests, lint and repository checks; changed-line coverage runs on PRs only |
+| `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs that touch platform paths (see the trigger map); never on main's run | Package tests on the native OS; typecheck on macOS only |
+| `ci-result` and `platform-result` | `ubuntu-latest` | Every ready PR and each run on main; `ci-result` also runs on a draft PR and fails there | One pass or fail answer for the Linux jobs, and one for the platform jobs |
+| `main-ci-schedule.yml` | `ubuntu-latest` | Every push to main, and a timer once an hour | Starts `ci.yml` on main when its newest commit has no run yet and none started on main in the last two hours; canceled runs don't count |
 | `guardrails.yml` | `ubuntu-latest` | Every ready PR and every push to main; also when the PR body or labels change | Rules about the PR and about CI itself |
 | `install-route-guard.yml`, `openspec.yml`, `powershell-choke-point.yml` | `ubuntu-latest` | Install route guard: lints the hosted install, build and guard workflows on PRs that touch them or `ci/install-route-jobs.*`, and daily. OpenSpec: PRs that touch `openspec/`. PowerShell choke point: every PR and push to main | Narrow checks on their own files |
 | `nightly.yml` | Linux, Windows, macOS | Daily, or by hand | The slow suites below |
@@ -71,7 +72,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 `scripts/ci-package-selection.mts` reads the PR's changed paths (`git diff HEAD^1 HEAD` on the merge commit) and applies these rules in order.
 
-1. A push to main, or an empty diff, selects every package (the `full` mode). An unreadable PR diff fails `route`.
+1. A run on main, or an empty diff, selects every package (the `full` mode). An unreadable PR diff fails `route`.
 2. Markdown files outside `packages/` and `apps/`, whose path has no segment containing `fixtures`, do not count as code. If nothing else changed, the PR is docs-only and selects no package.
 3. `scripts/lane-allowlist.json` is skipped as if it had not changed (`IGNORED_ROOT_DATA_FILES`).
 4. Any one of these selects every package:
@@ -135,7 +136,7 @@ The macOS job runs three shards, and each runs a third of a package's test files
 
 | | Every ready PR | Nightly only |
 |---|---|---|
-| Linux package tests | Affected packages and their dependents; all packages on a push to main | Nothing extra |
+| Linux package tests | Affected packages and their dependents; all packages on main's run | Nothing extra |
 | Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
 | macOS package tests | Changed packages only, when a macOS path is touched, 7 minutes per package in an 8 minute step | Every package, 10 minutes per package; `@cairn/cli` runs in two parts, one after the other, with 10 minutes each, and is red when a test file finished in no part or in both |
 | Journeys | Mocked-networking browser journeys and the supervisor and hosted-install unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
