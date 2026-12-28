@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import "../../../test-support/isolated-home.mts";
+import "../../../test-support/require-isolated-home.mts";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

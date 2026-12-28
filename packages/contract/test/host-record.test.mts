@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import "../../../test-support/isolated-home.mts";
+import "../../../test-support/require-isolated-home.mts";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

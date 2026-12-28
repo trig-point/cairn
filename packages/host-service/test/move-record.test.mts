@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import "../../../test-support/isolated-home.mts";
+import "../../../test-support/require-isolated-home.mts";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -335,6 +337,20 @@ void test("a machine that was ahead stays so while it gives no answer, and only 
     assert.equal(await atDone.start(), "again");
     assert.deepEqual(await atDone.ahead(), { ...known, machine: "old", runsOn: "third" }, offline ?? "all there");
   }
+});
+
+void test("an old machine that was ahead and fits again is forgotten on the way back, although the new machine gives no answer", async (context) => {
+  const home = await machines(context);
+  const { state, start, cutAt, ahead } = await move(home, THREE, { failing: "copy" });
+  await cutAt("start old again");
+  await put(home("old"), [said("done", { machine: "third" })]);
+  assert.equal(await start(), "again");
+  assert.deepEqual(await ahead(), { machine: "old", role: "gateways", number: 7, runsOn: "third" });
+  await put(home("old"), [said("went-back")]);
+  state.offline = "new";
+  await cutAt("start old again");
+  assert.equal(await ahead(), undefined);
+  assert.equal(await start(), "went-back");
 });
 
 void test("a machine that says it is ahead when the move opens, and then gives no answer, keeps the old side off", async (context) => {
