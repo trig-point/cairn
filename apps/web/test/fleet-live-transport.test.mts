@@ -1990,6 +1990,13 @@ void test("tracked work tells each refusal apart by its error code, never by its
   assert.equal(older.sent.length, 2);
 });
 
+void test("tracked work reads a missing Linear key from the host's not-configured answer with the Linear config key", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  tracked.deliver(JSON.stringify({ type: "error", requestId: tracked.requestId(), code: "not-configured", message: "Linear is not connected", configKey: "sidecar.linear" }));
+  assert.deepEqual(tracked.reader.read(), { kind: "failed", failure: "no-linear", last: null });
+});
+
 void test("tracked work refuses an invalid, mismatched or oversized reply and passes on frames that are not its own", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const sample = trackedWorkSamplePage();
