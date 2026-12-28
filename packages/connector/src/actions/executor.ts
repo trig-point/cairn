@@ -733,6 +733,7 @@ function retryScreenReading(kind: "claude" | "codex", screen: string): string {
   if (state === "blocked") return "menu";
   return state === "empty" && codexComposerRows(screen) === 1 ? "ready" : "unconfirmed";
 }
+const RETRY_PROMPT_FIELDS: ReadonlySet<string> = new Set(["paneId", "text", "requireFailedTurn"]);
 const REPLAY_EVICTION_LOG_INTERVAL_MS = 60_000;
 // At the measured collapse rate of about one in two, three screen-high replies in a row is about one in 8.
 const MAX_RECENT_READS = 3;
@@ -9482,9 +9483,9 @@ function decodedPromptImages(attachments: readonly Readonly<{ data: string }>[])
 
 function invalidPayloadCode(request: ConnectorActionRequestFrame): UplinkRefusalCode | undefined {
   if (request.action === "agent.prompt") {
-    const { attachments, requireIdleEmpty, requireFailedTurn, delivery } = request.payload;
-    // The retry's check covers one plain text write.
-    if (requireFailedTurn !== undefined && (attachments !== undefined || delivery !== undefined || requireIdleEmpty !== undefined)) return "invalid-payload";
+    const { attachments, requireIdleEmpty, requireFailedTurn } = request.payload;
+    // A retry is one plain text write, and any other field would be dropped unread.
+    if (requireFailedTurn !== undefined && Object.keys(request.payload).some((field) => !RETRY_PROMPT_FIELDS.has(field))) return "invalid-payload";
     if (requireIdleEmpty?.sessionCommand === true && attachments !== undefined) return "invalid-payload";
     return attachments !== undefined && checkEncodedPromptAttachments(attachments) !== undefined
       ? "invalid-payload"

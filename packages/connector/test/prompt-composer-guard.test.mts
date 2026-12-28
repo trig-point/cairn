@@ -156,6 +156,7 @@ type SendOptions = Readonly<{
   verifySubmission?: true;
   expectedAgent?: { terminalId: string; sessionId: string };
   commandProof?: CommandProofReader; requireIdleEmpty?: string; sessionCommand?: string;
+  extra?: Record<string, unknown>;
   requireFailedTurn?: { sessionId: string; turnId: string }; failedTurns?: ActionExecutorOptions["failedTurns"];
   beforePrompt?: (executor: ActionExecutor, link: ActionControlLink) => Promise<void>; afterPrompt?: () => Promise<void>;
 }>;
@@ -194,7 +195,7 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     action: "agent.prompt",
     payload: { ...(guarded ? { ...withImages, composerGuard: true } : withImages),
       ...(options.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: options.requireIdleEmpty, ...(options.sessionCommand === undefined ? {} : { sessionCommand: true as const }) } }),
-      ...(options.requireFailedTurn === undefined ? {} : { requireFailedTurn: options.requireFailedTurn }) },
+      ...(options.requireFailedTurn === undefined ? {} : { requireFailedTurn: options.requireFailedTurn }), ...options.extra },
   }, link);
   await options.afterPrompt?.();
   const replyOf = () => frames
@@ -850,11 +851,19 @@ void test("a retry types nothing and names what failed", hang, async () => {
     assert.deepEqual(reply.outcome === "refused" ? reply.reason : reply, { code }, name);
     assert.equal(daemon.typed(), false, name);
   }
-  // Two checks at once: the retry's path would drop the other one unread.
-  const both = new GuardDaemon("claude", AFTER_ERROR_SCREEN);
-  const mixed = await sendPrompt(both, false, { requireIdleEmpty: SESSION_ID, requireFailedTurn: { sessionId: SESSION_ID, turnId: "turn-1" } });
-  assert.equal(refusalCode(mixed), "invalid-payload");
-  assert.equal(both.typed(), false);
+  // Beside the retry's condition every other field would be dropped unread.
+  for (const extra of [
+    { requireIdleEmpty: { claudeSessionId: SESSION_ID } }, { verifySubmission: true }, { composerGuard: true }, { inputLineCheck: true },
+    { delivery: "queue" }, { attachments: [{ data: PNG_BASE64 }] }, { expectedAgent: { terminalId: "term_fixture", sessionId: SESSION_ID } },
+    { firstClaudeBrief: { terminalId: "term_fixture", sessionId: SESSION_ID } },
+  ]) {
+    const both = new GuardDaemon("claude", AFTER_ERROR_SCREEN);
+    both.status = "idle";
+    const mixed = await sendPrompt(both, false, { extra, requireFailedTurn: { sessionId: SESSION_ID, turnId: "turn-1" },
+      failedTurns: { readTurn: () => Promise.resolve(FAILED) } });
+    assert.equal(refusalCode(mixed), "invalid-payload", Object.keys(extra)[0]);
+    assert.equal(both.typed(), false);
+  }
 });
 
 void test("a retry whose write got no answer is reported as unknown, not as refused", hang, async () => {
