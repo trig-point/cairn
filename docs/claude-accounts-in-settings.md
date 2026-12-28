@@ -18,7 +18,7 @@ With no account to show, the row can also read:
 
 - "No accounts": press Add account. The button is missing unless you are signed in as the operator, and while the row says "Live list unavailable".
 - "Agents use their machine's own sign-in": your fleet has no model gateway, and nothing is wrong. To share accounts, see [below](#set-up-shared-accounts).
-- "Gateway doesn't include Claude": your fleet has a model gateway without Claude, so Claude Code agents don't start on any machine. See [Add Claude to the gateway](#add-claude-to-the-gateway).
+- "Gateway doesn't include Claude": your fleet has a model gateway without Claude, so Claude Code agents don't start on any machine. See [Include Claude in the gateway](#include-claude-in-the-gateway).
 - "Waiting for usage": usage has not been read yet.
 
 Some names and states in the list need a word:
@@ -35,11 +35,11 @@ Run these on the host unless the step names another machine. If you installed wi
 **The fleet has no model gateway.** See [Add a model gateway](wiki/install/day-two.md#add-a-model-gateway).
 
 - Installed with `cairn setup`: run `cairn setup --add-gateway`. Name every agent kind you use: a kind you leave out stops starting on every machine.
-- Installed with `cairn install`: run the command in [Add Claude to the gateway](#add-claude-to-the-gateway), naming every kind you use.
+- Installed with `cairn install`: run the command in [Include Claude in the gateway](#include-claude-in-the-gateway), naming every kind you use.
 
 **The gateway is a member that hasn't been rerun.** On that member, run `cairn setup --join <host address>` if you installed with `cairn setup`, else `cairn install --role member --node-id <gateway node> --model-gateway`.
 
-## Add Claude to the gateway
+## Include Claude in the gateway
 
 Until you do, Claude Code agents don't start on any machine. Run these on the host.
 

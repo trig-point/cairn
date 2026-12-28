@@ -74,7 +74,7 @@ With no account to show, a row can also read:
 
 - "No accounts": press Add account. The button is missing without a codex-lb login for Cairn, or unless you are signed in as the operator, and while the row says "Live list unavailable".
 - "Agents use their machine's own sign-in": your fleet has no model gateway, and nothing is wrong. To share accounts, see [below](#set-up-shared-accounts).
-- "Gateway doesn't include Codex": your fleet has a model gateway without Codex, so Codex agents don't start on any machine. See [Add Codex to the gateway](#add-codex-to-the-gateway).
+- "Gateway doesn't include Codex": your fleet has a model gateway without Codex, so Codex agents don't start on any machine. See [Include Codex in the gateway](#include-codex-in-the-gateway).
 - "No codex-lb login for Cairn": do [Set it up](#set-it-up).
 - "Waiting for usage": usage has not been read yet.
 
@@ -87,11 +87,11 @@ Run these on the host unless the step names another machine. If you installed wi
 **The fleet has no model gateway.** See [Add a model gateway](wiki/install/day-two.md#add-a-model-gateway).
 
 - Installed with `cairn setup`: run `cairn setup --add-gateway`. Name every agent kind you use: a kind you leave out stops starting on every machine.
-- Installed with `cairn install`: run the command in [Add Codex to the gateway](#add-codex-to-the-gateway), naming every kind you use.
+- Installed with `cairn install`: run the command in [Include Codex in the gateway](#include-codex-in-the-gateway), naming every kind you use.
 
 **The gateway is a member that hasn't been rerun.** On that member, run `cairn setup --join <host address>` if you installed with `cairn setup`, else `cairn install --role member --node-id <gateway node> --model-gateway`.
 
-## Add Codex to the gateway
+## Include Codex in the gateway
 
 Until you do, Codex agents don't start on any machine. Run these on the host.
 

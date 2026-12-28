@@ -191,8 +191,8 @@ void test("a gateway without Claude or Codex says so on that row, and never that
   const rows = providerRows(settingsMarkup(reading, undefined, client)).slice(0, 2);
   assert.deepEqual(rows.map((row) => lines(row)), [["Gateway doesn&#x27;t include Claude"], ["Gateway doesn&#x27;t include Codex"]]);
   assert.deepEqual(rows.map((row) => links(row).map(([text, href = ""]) => [text, href.slice(docs.length)])), [
-    [["Add it to the gateway", "claude-accounts-in-settings.md#add-claude-to-the-gateway"]],
-    [["Add it to the gateway", "codex-accounts-in-settings.md#add-codex-to-the-gateway"]],
+    [["Add it to the gateway", "claude-accounts-in-settings.md#include-claude-in-the-gateway"]],
+    [["Add it to the gateway", "codex-accounts-in-settings.md#include-codex-in-the-gateway"]],
   ]);
 });
 

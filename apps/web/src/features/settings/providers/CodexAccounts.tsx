@@ -170,7 +170,7 @@ export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonl
     : reason === "not-configured" ? { text: "Agents use their machine's own sign-in", link: "Set up shared accounts",
       path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#set-up-shared-accounts` }
     : reason === "not-in-gateway" ? { text: `Gateway doesn't include ${kind}`, link: "Add it to the gateway",
-      path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#add-${kind.toLowerCase()}-to-the-gateway` }
+      path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#include-${kind.toLowerCase()}-in-the-gateway` }
     : reason === "no-login" ? { text: "No codex-lb login for Cairn", link: "Set up the login", path: "docs/codex-accounts-in-settings.md#set-it-up" }
     : undefined;
   return (
