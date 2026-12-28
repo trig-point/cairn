@@ -169,6 +169,7 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     ...(time === undefined ? {} : { clock: time.clock, timer: time.timer }),
     ...(options.resizePane === undefined ? {} : { resizePane: options.resizePane }),
     client: daemon,
+    defaultModel: async () => null,
     ...(options.commandProof === undefined ? {} : { commandProof: options.commandProof }),
     maxBudgetMilliseconds: BUDGET_MILLISECONDS,
     maxOutstandingActions: 4,
@@ -699,6 +700,13 @@ void test("a session command refuses a working agent over an empty line", hang, 
   const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
   daemon.status = "working";
   assert.equal(refusalCode(await sendPrompt(daemon, false, SESSION_COMMAND_OPTIONS)), "busy");
+  assert.equal(daemon.typed(), false);
+});
+
+void test("a model switch opens no menu over a working agent", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "working";
+  assert.equal(refusalCode(await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, sessionCommand: "/session-model opus" })), "busy");
   assert.equal(daemon.typed(), false);
 });
 
