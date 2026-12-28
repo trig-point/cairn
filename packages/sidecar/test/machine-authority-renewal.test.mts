@@ -240,18 +240,6 @@ void test("a lease event raises the fence only when an unresolved write depends 
   }
 });
 
-void test("a restart's start on a released session is left alone when another session is granted", () => {
-  const world = writeWorld();
-  world.send(world.caller("restarted"), "agent.start", { restartRelaunch: true });
-  assert.equal(world.raisedBy(() => world.grant("director", "delivery", 1)), false);
-});
-
-void test("a restart's start is voided when its own session is granted to somebody else", () => {
-  const world = writeWorld();
-  world.send(world.caller("restarted"), "agent.start", { restartRelaunch: true });
-  assert.equal(world.raisedBy(() => world.grant("restarted", "taker", 2)), true);
-});
-
 void test("kill's close, which names no pane keys, is left alone by its own release and by other sessions", () => {
   const world = writeWorld();
   world.grant("killed", "writer", 1);

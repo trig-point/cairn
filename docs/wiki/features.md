@@ -36,9 +36,12 @@ shows the departure page.
   (`Rewound here · messages above were abandoned`).
 - **Tool calls** turns each tool call on or off. With it off, a run of tool calls collapses to one
   marker you can click. A clipped tool result offers **Show full output**.
+- **Fixed size** keeps the agent's terminal at 120 columns by 40 rows on every device; each view shrinks
+  the text to fit, then scrolls. It can't be kept while something on that machine, such as an attached
+  Herdr window, sets its own size, and the page then says so.
 - Scroll up for older messages. A gap reads `Messages missing here`, with **Load them**.
-- Chat works for Claude Code, Codex and Gemini (`agy`) agents. The tab reads `Chat · unavailable`
-  for a Muse agent, when the machine's feed isn't live, or when the machine's connector is too old
+- Chat works for Claude Code, Codex, Gemini (`agy`) and Muse agents. The tab reads
+  `Chat · unavailable` when the machine's feed isn't live, or when the machine's connector is too old
   to serve conversations. It also appears when the agent kind is missing or a non-Codex pane has
   no reported session. Use Terminal in those cases (`apps/web/src/features/chat/availability.ts`).
 - The page remembers which view you picked and whether tool calls are shown.
@@ -563,6 +566,33 @@ each with its reason and, where one can be given, the command that resumes it on
 stays listed until it is seen again, its pane is closed or it is dismissed. A machine reads `Off`
 until an install with this behaviour has run on it. The director session reads the same list
 with the `agents_not_back_read` tool and drops an entry with `agents_not_back_dismiss`.
+
+## Lanes' own copies of the code
+
+A copy is a separate Git worktree that Cairn makes for one lane, on its own `agent/` branch, so the lane
+never edits your main checkout. It lies under `paths.spawnRoot` on that machine, in
+`cairn-copies/<owner>/<repository>/`.
+
+`cairn lane copies` lists the copies on every machine of the fleet, or on one with `--machine <node>`. Each
+copy shows its folder, agent, ticket, branch and why it is still there:
+
+- `Its agent runs.`
+- `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
+- `Half made: its start did not finish making it.`
+- `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
+
+An agent that left while its terminal's shell stays open can still read as running.
+
+`Kept:` gives the reason from the last time Cairn tried to take the copy away and left it.
+
+Where no agent runs, `Push it with:` shows the command that pushes the copy's branch. Run it on that
+machine: it pushes from the main checkout, because Cairn refuses your own push inside a copy. It sends
+commits only, not uncommitted files.
+
+A machine that reads `Did not answer` was not read and may have copies; the command then exits 1.
+`None` means that the machine answered and has none. `The fleet could not be read` means that the host does
+not know its machines, so none is listed. The director session reads the same list with the
+`lane_copies_read` tool.
 
 ## Corpus and agent documents
 

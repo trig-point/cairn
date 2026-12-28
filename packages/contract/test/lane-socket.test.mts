@@ -27,6 +27,7 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
     "fleet.health.get",
     "gateway.move.agents.request",
     "gateway.pause.request",
+    "lane.copies.request",
     "lease.claim",
     "lease.release",
     "operator.ask.request",

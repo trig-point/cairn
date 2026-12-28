@@ -105,7 +105,7 @@ function capturePlainToolProcess(context: SetupToolContext, program: string, arg
     const collect = (chunk: Buffer, standard: boolean): void => {
       size += chunk.byteLength;
       if (size > (options.maxOutputBytes ?? 1024 * 1024)) stop(new Error("Tool output limit exceeded"));
-      else if (standard) stdout += chunk.toString("utf8");
+      else if (standard) { const text = chunk.toString("utf8"); stdout += text; options.onStdout?.(text); }
       else stderr += chunk.toString("utf8");
     };
     child.stdout!.on("data", (chunk: Buffer) => collect(chunk, true));

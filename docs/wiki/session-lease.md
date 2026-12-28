@@ -6,7 +6,8 @@ no holder label. Typing is enough.
 
 ## Typing takes control
 
-Type, send a prompt or answer a question, and your tab takes the lease. If another tab held it,
+Type, send a prompt, answer a question, rename the agent, choose its orchestrator or switch its
+permissions, and your tab takes the lease. If another tab held it,
 yours takes over silently, and the other tab takes it back the same way when someone types there. Watching never needs the lease, so the
 other tab keeps its live view.
 

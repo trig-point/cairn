@@ -2,7 +2,6 @@ import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-clie
 import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
 import {
   MAX_PANE_READ_LINES,
-  type AgentStartActionPayload,
   type AgentStartActionResult,
   type AgentPaidModelReadActionPayload,
   type AgentPaidModelReadResult,
@@ -20,8 +19,7 @@ import type {
 } from "../connector-uplink/machine-authority.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import { RemoteKillObservationPort } from "../kill/observation-port.ts";
-import type { RestartEffect, RestartProcess } from "./holds.ts";
-import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStartLimits, type RestartStep } from "./index.ts";
+import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStep } from "./index.ts";
 import type { SavedSwitchPort, SwitchPromptStep, SwitchTarget, SwitchStep } from "./saved-switch.ts";
 
 export type RemoteRestartPortOptions = Readonly<{
@@ -98,7 +96,6 @@ function writeStep<TAction extends RestartWriteAction>(action: TAction, settleme
   return { kind: "done", ...(submission === undefined ? {} : { submission }) };
 }
 
-const FENCE_WAIT_EXPIRED = "fence-wait-expired";
 
 /** The switch's writes and reads, sent over the agent's machine connector like every other action. */
 export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
@@ -193,32 +190,6 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
       ...(reading.capture.geminiConversation === undefined ? {} : { conversation: reading.capture.geminiConversation }) } : undefined;
   }
 
-  public async processExited(nodeId: string, process: RestartProcess): Promise<boolean> {
-    const reading = await this.#processes.rereadProcesses({ nodeId, caller: readCaller(nodeId), pids: [process.pid] });
-    const row = reading.kind === "ok" ? reading.rows.get(process.pid) : undefined;
-    return row?.kind === "absent" || ((row?.kind === "valid" || row?.kind === "identity")
-      && row.startedAtMs > process.startedAtMs);
-  }
-
-  public async submitPrompt(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep> {
-    return await this.#write(nodeId, caller, "agent.prompt", { paneId, text }, this.#options.callDeadlineMs, effect);
-  }
-
-  public async sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep> {
-    return await this.#write(nodeId, caller, "pane.keys", { paneId, keys: [...keys] }, this.#options.callDeadlineMs, effect);
-  }
-
-  public async sendText(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep> {
-    return await this.#write(nodeId, caller, "pane.input", { paneId, text }, this.#options.callDeadlineMs, effect);
-  }
-
-  public async start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void, onSent?: () => void, limits?: RestartStartLimits): Promise<RestartStep> {
-    const leftMs = limits?.leftMs ?? Number.POSITIVE_INFINITY;
-    const budgetMs = Math.max(1, Math.floor(Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS, leftMs)));
-    return await this.#write(nodeId, caller, "agent.start", payload, budgetMs, effect, beforeDispatch, onSent, limits?.minimumMs);
-  }
-
   public connection(nodeId: string): object | undefined {
     return this.#options.authority.controlReadiness(nodeId).leg;
   }
@@ -227,7 +198,7 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
     // The end waits for the process to leave, so it gets what a start gets.
     const budgetMs = payload.step === "end"
       ? Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS) : this.#options.callDeadlineMs;
-    const step = await this.#write(nodeId, caller, "agent.switch", payload, budgetMs, undefined, undefined, undefined, 0, link);
+    const step = await this.#write(nodeId, caller, "agent.switch", payload, budgetMs, link);
     if (step.kind !== "done") return step;
     return step.switch === undefined ? { kind: "unknown" } : { kind: "done", switch: step.switch };
   }
@@ -236,26 +207,14 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
     text: string, link: object): Promise<SwitchPromptStep> {
     const step = await this.#write(nodeId, caller, "agent.prompt",
       { paneId, text, verifySubmission: true, composerGuard: true, inputLineCheck: true, expectedAgent: { sessionId, terminalId } },
-      this.#options.callDeadlineMs, undefined, undefined, undefined, 0, link);
+      this.#options.callDeadlineMs, link);
     // No reading of the box is no proof that the message was taken.
     return step.kind === "done" ? { kind: "done", submission: step.submission ?? "unconfirmed" } : step;
   }
 
   public async escapeQuestion(nodeId: string, caller: RestartCaller, { paneId, terminalId }: SwitchTarget, link: object): Promise<RestartStep> {
     return await this.#write(nodeId, caller, "pane.keys", { paneId, keys: ["Escape"], expectedTerminalId: terminalId },
-      this.#options.callDeadlineMs, undefined, undefined, undefined, 0, link);
-  }
-
-  public herdrRun(nodeId: string): number | undefined {
-    return this.#options.authority.controlReadiness(nodeId).daemonGeneration;
-  }
-
-  public async paneEmpty(nodeId: string, paneId: string): Promise<boolean> {
-    const outcome = this.#options.authority.dispatch(nodeId, readCaller(nodeId), "pane.occupancy", { paneId },
-      { deadline: Deadline.after(this.#options.callDeadlineMs, this.#clock), mutation: false });
-    if (outcome.kind === "refused") return false;
-    const { settlement } = await outcome.settled;
-    return settlement.outcome === "ok" && settlement.result.status === "empty";
+      this.#options.callDeadlineMs, link);
   }
 
   async #write<TAction extends RestartWriteAction>(
@@ -264,43 +223,32 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
     action: TAction,
     payload: RestartWritePayload<TAction>,
     budgetMs: number,
-    effect: RestartEffect | undefined,
-    beforeDispatch?: () => void,
-    onSent?: () => void,
-    minimumMs = 0,
     expectedLeg?: object,
   ): Promise<RestartStep> {
     const startedAt = this.#clock();
     const deadline = Deadline.after(budgetMs, this.#clock);
-    const ready = await withCurrentFenceReadiness<AuthorityOutcome<TAction> | typeof RESTART_OPERATOR_REQUIRED | typeof FENCE_WAIT_EXPIRED | undefined>({
+    const ready = await withCurrentFenceReadiness<AuthorityOutcome<TAction> | typeof RESTART_OPERATOR_REQUIRED | undefined>({
       authority: this.#options.authority,
       nodeId,
       deadline,
       timer: this.#timer,
       runReady: () => caller.operatorCurrent?.() === false ? RESTART_OPERATOR_REQUIRED
-        // The fence wait is over here, so this is what the start would really get.
-        : deadline.remainingMs() < minimumMs ? FENCE_WAIT_EXPIRED
         : this.#options.authority.dispatch(nodeId, caller, action, payload as never, { deadline, mutation: true,
-          ...(effect === undefined ? {} : { restartEffect: effect }),
-          ...(beforeDispatch === undefined ? {} : { beforeDispatch }),
-          ...(onSent === undefined ? {} : { onSent }),
-          ...(action === "agent.start" ? { restartRelaunch: true } : {}),
           ...(caller.operatorCurrent === undefined ? {} : { restartOperatorCurrent: caller.operatorCurrent }),
           ...switchGrant(action, caller, expectedLeg),
         }),
-      onTimedOut: () => action === "agent.start" ? FENCE_WAIT_EXPIRED : undefined,
+      onTimedOut: () => undefined,
       onWaitRejected: () => undefined,
     });
     if (ready === undefined) {
       if (action === "agent.prompt") this.#options.authority.promptNotDispatched("not-connected", this.#clock() - startedAt, undefined);
       return { kind: "refused", code: "not-connected" };
     }
-    if (ready === RESTART_OPERATOR_REQUIRED || ready === FENCE_WAIT_EXPIRED) return { kind: "refused", code: ready };
+    if (ready === RESTART_OPERATOR_REQUIRED) return { kind: "refused", code: ready };
     if (ready.kind === "refused") {
       return { kind: "refused", code: ready.reason };
     }
     const { settlement } = await ready.settled;
-    if (effect !== undefined && settlement.requestId !== effect.id) return { kind: "unknown" };
     return writeStep(action, settlement);
   }
 }

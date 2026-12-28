@@ -95,6 +95,7 @@ import type {
   PaneDetachMessage,
   PaneRecentReadMessage,
   AgentCommandRequestMessage,
+  LaneCopiesRequestMessage,
   AgentRestartsRequestMessage,
   AgentSessionsListMessage,
   TranscriptReadMessage,
@@ -130,6 +131,7 @@ import type {
   AgentKillMessage,
   AgentParentSetMessage,
   AgentTicketSetMessage,
+  AgentPaneSizeSetMessage,
   FleetMachineNameSavedMessage,
   FleetMachineNameSetMessage,
   AgentRenameMessage,
@@ -150,6 +152,7 @@ import type {
   PaneDetachedMessage,
   PaneRecentMessage,
   AgentCommandResultMessage,
+  LaneCopiesResultMessage,
   AgentRestartsResultMessage,
   AgentSessionsListedMessage,
   TranscriptPageMessage,
@@ -186,6 +189,7 @@ import type {
   AgentKillReportMessage,
   AgentForgetResultMessage,
   AgentParentSetResultMessage,
+  AgentPaneSizeSetResultMessage,
   AgentTicketSetResultMessage,
   AgentRenameResultMessage,
   AgentRestartResultMessage,
@@ -1858,7 +1862,7 @@ export const transportDropSchema = zod.object({
   "startedAtMs": zod.number().int().min(0),
   "durationMs": zod.number().int().min(0),
   "closeCode": zod.literal([1000, 1001, 1002, 1003, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015]).optional(),
-  "closeReason": zod.enum(["", "redacted", "router-closed", "access-assertion-invalid", "connection-handler-failed", "hello-failed", "hello-ack-send-failed", "hello-error-send-failed", "validation-failed", "version-mismatch", "service-restart"]).optional(),
+  "closeReason": zod.enum(["", "redacted", "router-closed", "access-assertion-invalid", "connection-handler-failed", "hello-failed", "hello-ack-send-failed", "hello-error-send-failed", "validation-failed", "version-mismatch", "service-restart", "signed-out"]).optional(),
   "httpStatus": zod.number().int().min(400).max(599).optional(),
 }).strip();
 export const agentFeedSubscribeSchema = zod.object({
@@ -1951,6 +1955,11 @@ export const agentCommandRequestSchema = zod.object({
     "kind": zod.enum(["cairn", "session", "pane"]),
     "value": zod.string().min(1),
   }).strip(),
+}).strict();
+export const laneCopiesRequestSchema = zod.object({
+  "type": zod.literal("lane.copies.request"),
+  "requestId": zod.string().min(1),
+  "nodeId": zod.string().min(1).optional(),
 }).strict();
 export const agentRestartsRequestSchema = zod.object({
   "type": zod.literal("agent.restarts.request"),
@@ -2406,6 +2415,14 @@ export const agentTicketSetSchema = zod.object({
   "agentId": zod.string().min(1),
   "occurrenceId": zod.string().min(1),
   "ticket": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),
+}).strip();
+export const agentPaneSizeSetSchema = zod.object({
+  "type": zod.literal("agent.pane-size.set"),
+  "requestId": zod.string().min(1),
+  "nodeId": zod.string().min(1),
+  "paneId": zod.string().min(1),
+  "cairnAgentId": zod.string().min(1),
+  "keep": zod.boolean(),
 }).strip();
 export const fleetMachineNameSavedSchema = zod.object({
   "type": zod.literal("fleet.machine.name.saved"),
@@ -3097,6 +3114,7 @@ export const agentStateSchema = zod.object({
   "sidecarNow": zod.string().min(1).optional(),
   "nativeRows": zod.number().int().min(1).optional(),
   "nativeColumns": zod.number().int().min(1).optional(),
+  "paneSize": zod.enum(["off", "kept", "setting", "cannot-keep", "unavailable"]).optional(),
   "inputReady": zod.boolean().optional(),
   "hasWorked": zod.boolean().optional(),
   "cairnAgentId": zod.string().min(1).nullable().optional(),
@@ -3402,6 +3420,24 @@ export const agentCommandResultSchema = zod.object({
   "requestId": zod.string().min(1),
   "outcome": zod.enum(["done", "refused", "not-confirmed"]),
   "reason": zod.string().min(1).optional(),
+}).strip();
+export const laneCopiesResultSchema = zod.object({
+  "type": zod.literal("lane.copies.result"),
+  "requestId": zod.string().min(1),
+  "fleetNotRead": zod.boolean().optional(),
+  "machines": zod.array(zod.object({
+    "nodeId": zod.string().min(1),
+    "state": zod.enum(["listed", "no-answer"]),
+    "reason": zod.string().min(1).optional(),
+    "copies": zod.array(zod.object({
+      "folder": zod.string().min(1),
+      "agent": zod.string().min(1),
+      "ticket": zod.string().min(1),
+      "branch": zod.string().min(1),
+      "why": zod.string().min(1),
+      "push": zod.string().min(1).optional(),
+    }).strip()).optional(),
+  }).strip()),
 }).strip();
 export const agentRestartsResultSchema = zod.object({
   "type": zod.literal("agent.restarts.result"),
@@ -4214,6 +4250,11 @@ export const agentParentSetResultSchema = zod.object({
   "feedDueMs": zod.number().int().min(1),
   "outcome": zod.enum(["updated", "parent-not-found", "not-orchestrator", "self-parent", "cycle", "agent-starting", "unsupported", "write-failed", "stale-fence", "stale-leg", "stale-daemon-generation", "budget-expired", "budget-too-large", "cancelled"]),
 }).strip();
+export const agentPaneSizeSetResultSchema = zod.object({
+  "type": zod.literal("agent.pane-size.set.result"),
+  "requestId": zod.string().min(1),
+  "outcome": zod.enum(["done", "unavailable"]),
+}).strip();
 export const agentTicketSetResultSchema = zod.object({
   "type": zod.literal("agent.ticket.set.result"),
   "requestId": zod.string().min(1),
@@ -4239,11 +4280,9 @@ export const agentRestartResultSchema = zod.object({
   "agentId": zod.string().min(1),
   "occurrenceId": zod.string().min(1),
   "permissionMode": zod.enum(["default", "bypass"]),
-  "outcome": zod.enum(["restarted", "switching", "unsent-text", "same-mode", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "home-folder", "exit-not-entered", "in-progress", "wrap-up-timeout", "stop-timeout", "start-failed", "start-unconfirmed"]),
+  "outcome": zod.enum(["switching", "unsent-text", "same-mode", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "home-folder", "in-progress", "wrap-up-timeout"]),
   "sessionId": zod.string().min(1).optional(),
   "switchId": zod.string().min(1).optional(),
-  "startCode": zod.string().min(1).optional(),
-  "droppedFlags": zod.array(zod.string().regex(new RegExp("^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|other arguments)$", "u"))).optional(),
 }).strip();
 
 export const wireMessageSchemas = {
@@ -4334,6 +4373,7 @@ export const wireMessageSchemas = {
   "pane.detach": paneDetachSchema,
   "pane.recent.read": paneRecentReadSchema,
   "agent.command.request": agentCommandRequestSchema,
+  "lane.copies.request": laneCopiesRequestSchema,
   "agent.restarts.request": agentRestartsRequestSchema,
   "agent.sessions.list": agentSessionsListSchema,
   "transcript.read": transcriptReadSchema,
@@ -4369,6 +4409,7 @@ export const wireMessageSchemas = {
   "agent.kill": agentKillSchema,
   "agent.parent.set": agentParentSetSchema,
   "agent.ticket.set": agentTicketSetSchema,
+  "agent.pane-size.set": agentPaneSizeSetSchema,
   "fleet.machine.name.saved": fleetMachineNameSavedSchema,
   "fleet.machine.name.set": fleetMachineNameSetSchema,
   "agent.rename": agentRenameSchema,
@@ -4389,6 +4430,7 @@ export const wireMessageSchemas = {
   "pane.detached": paneDetachedSchema,
   "pane.recent": paneRecentSchema,
   "agent.command.result": agentCommandResultSchema,
+  "lane.copies.result": laneCopiesResultSchema,
   "agent.restarts.result": agentRestartsResultSchema,
   "agent.sessions.listed": agentSessionsListedSchema,
   "transcript.page": transcriptPageSchema,
@@ -4425,6 +4467,7 @@ export const wireMessageSchemas = {
   "agent.kill.report": agentKillReportSchema,
   "agent.forget.result": agentForgetResultSchema,
   "agent.parent.set.result": agentParentSetResultSchema,
+  "agent.pane-size.set.result": agentPaneSizeSetResultSchema,
   "agent.ticket.set.result": agentTicketSetResultSchema,
   "agent.rename.result": agentRenameResultSchema,
   "agent.restart.result": agentRestartResultSchema,
@@ -4481,6 +4524,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   paneDetachValidator,
   paneRecentReadSchema,
   agentCommandRequestSchema,
+  laneCopiesRequestSchema,
   agentRestartsRequestSchema,
   agentSessionsListSchema,
   transcriptReadSchema,
@@ -4514,6 +4558,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   agentKillSchema,
   agentParentSetSchema,
   agentTicketSetSchema,
+  agentPaneSizeSetSchema,
   fleetMachineNameSetSchema,
   agentRenameSchema,
   agentRestartSchema,
@@ -4575,6 +4620,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   paneDetachedValidator,
   paneRecentSchema,
   agentCommandResultSchema,
+  laneCopiesResultSchema,
   agentRestartsResultSchema,
   agentSessionsListedSchema,
   transcriptPageSchema,
@@ -4611,6 +4657,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   agentKillReportSchema,
   agentForgetResultSchema,
   agentParentSetResultSchema,
+  agentPaneSizeSetResultSchema,
   agentTicketSetResultSchema,
   agentRenameResultSchema,
   agentRestartResultSchema,
@@ -4666,6 +4713,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   paneDetachValidator,
   paneRecentReadSchema,
   agentCommandRequestSchema,
+  laneCopiesRequestSchema,
   agentRestartsRequestSchema,
   agentSessionsListSchema,
   transcriptReadSchema,
@@ -4699,6 +4747,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   agentKillSchema,
   agentParentSetSchema,
   agentTicketSetSchema,
+  agentPaneSizeSetSchema,
   fleetMachineNameSetSchema,
   agentRenameSchema,
   agentRestartSchema,
@@ -4758,6 +4807,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   paneDetachedValidator,
   paneRecentSchema,
   agentCommandResultSchema,
+  laneCopiesResultSchema,
   agentRestartsResultSchema,
   agentSessionsListedSchema,
   transcriptPageSchema,
@@ -4794,6 +4844,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   agentKillReportSchema,
   agentForgetResultSchema,
   agentParentSetResultSchema,
+  agentPaneSizeSetResultSchema,
   agentTicketSetResultSchema,
   agentRenameResultSchema,
   agentRestartResultSchema,
@@ -4980,6 +5031,8 @@ type PaneRecentReadMessageConformance = AssertMutuallyAssignable<PaneRecentReadM
 void (true satisfies PaneRecentReadMessageConformance);
 type AgentCommandRequestMessageConformance = AssertMutuallyAssignable<AgentCommandRequestMessage, zod.infer<typeof agentCommandRequestSchema>>;
 void (true satisfies AgentCommandRequestMessageConformance);
+type LaneCopiesRequestMessageConformance = AssertMutuallyAssignable<LaneCopiesRequestMessage, zod.infer<typeof laneCopiesRequestSchema>>;
+void (true satisfies LaneCopiesRequestMessageConformance);
 type AgentRestartsRequestMessageConformance = AssertMutuallyAssignable<AgentRestartsRequestMessage, zod.infer<typeof agentRestartsRequestSchema>>;
 void (true satisfies AgentRestartsRequestMessageConformance);
 type AgentSessionsListMessageConformance = AssertMutuallyAssignable<AgentSessionsListMessage, zod.infer<typeof agentSessionsListSchema>>;
@@ -5050,6 +5103,8 @@ type AgentParentSetMessageConformance = AssertMutuallyAssignable<AgentParentSetM
 void (true satisfies AgentParentSetMessageConformance);
 type AgentTicketSetMessageConformance = AssertMutuallyAssignable<AgentTicketSetMessage, zod.infer<typeof agentTicketSetSchema>>;
 void (true satisfies AgentTicketSetMessageConformance);
+type AgentPaneSizeSetMessageConformance = AssertMutuallyAssignable<AgentPaneSizeSetMessage, zod.infer<typeof agentPaneSizeSetSchema>>;
+void (true satisfies AgentPaneSizeSetMessageConformance);
 type FleetMachineNameSavedMessageConformance = AssertMutuallyAssignable<FleetMachineNameSavedMessage, zod.infer<typeof fleetMachineNameSavedSchema>>;
 void (true satisfies FleetMachineNameSavedMessageConformance);
 type FleetMachineNameSetMessageConformance = AssertMutuallyAssignable<FleetMachineNameSetMessage, zod.infer<typeof fleetMachineNameSetSchema>>;
@@ -5090,6 +5145,8 @@ type PaneRecentMessageConformance = AssertMutuallyAssignable<PaneRecentMessage, 
 void (true satisfies PaneRecentMessageConformance);
 type AgentCommandResultMessageConformance = AssertMutuallyAssignable<AgentCommandResultMessage, zod.infer<typeof agentCommandResultSchema>>;
 void (true satisfies AgentCommandResultMessageConformance);
+type LaneCopiesResultMessageConformance = AssertMutuallyAssignable<LaneCopiesResultMessage, zod.infer<typeof laneCopiesResultSchema>>;
+void (true satisfies LaneCopiesResultMessageConformance);
 type AgentRestartsResultMessageConformance = AssertMutuallyAssignable<AgentRestartsResultMessage, zod.infer<typeof agentRestartsResultSchema>>;
 void (true satisfies AgentRestartsResultMessageConformance);
 type AgentSessionsListedMessageConformance = AssertMutuallyAssignable<AgentSessionsListedMessage, zod.infer<typeof agentSessionsListedSchema>>;
@@ -5162,6 +5219,8 @@ type AgentForgetResultMessageConformance = AssertMutuallyAssignable<AgentForgetR
 void (true satisfies AgentForgetResultMessageConformance);
 type AgentParentSetResultMessageConformance = AssertMutuallyAssignable<AgentParentSetResultMessage, zod.infer<typeof agentParentSetResultSchema>>;
 void (true satisfies AgentParentSetResultMessageConformance);
+type AgentPaneSizeSetResultMessageConformance = AssertMutuallyAssignable<AgentPaneSizeSetResultMessage, zod.infer<typeof agentPaneSizeSetResultSchema>>;
+void (true satisfies AgentPaneSizeSetResultMessageConformance);
 type AgentTicketSetResultMessageConformance = AssertMutuallyAssignable<AgentTicketSetResultMessage, zod.infer<typeof agentTicketSetResultSchema>>;
 void (true satisfies AgentTicketSetResultMessageConformance);
 type AgentRenameResultMessageConformance = AssertMutuallyAssignable<AgentRenameResultMessage, zod.infer<typeof agentRenameResultSchema>>;

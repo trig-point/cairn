@@ -39,12 +39,29 @@ export function otherAccount(chosen: Account | undefined, part: string, environm
 }
 
 /** The steps of the day, in order, each with what it says until a run records more. CAI-7465 and CAI-7466 fill them. */
-const DAY_STEPS = [["page opened", "not tested"], ["GitHub key saved", "not tested"], ["agent started on the page", "not tested"],
+// The page can't take the key without a web address; CAI-7554 opens Settings at the computer's own.
+const DAY_STEPS: readonly (readonly [string, Part["outcome"], string?])[] = [["page opened", "not tested"],
+  ["GitHub key entered in Settings", "not built yet", "CAI-7554"], ["GitHub key saved", "not tested"], ["agent started on the page", "not tested"],
   ["file changed and committed", "not tested"], ["pull request opened", "not tested"], ["review", "not built yet"], ["board", "not built yet"],
-  ["ledger answer", "not built yet"]] as const;
+  ["ledger answer", "not built yet"]];
 export const dayFile = "one-computer.json";
+/** The guest's private file with the test repository's key; only the day reads it. */
+export const DAY_KEY_FILE = "one-computer.key";
+const DAY_KEY = "CAIRN_ONE_COMPUTER_GITHUB_KEY";
+let taken: string | undefined;
+/** The key, if the run has one, for what must never be published. */
+export const takenDayKeys = (): string[] => [takeDayKey()].filter(key => key !== undefined);
+/** Takes the key out of the environment on first use, so that no program started afterwards inherits it. */
+export function takeDayKey(environment = process.env): string | undefined {
+  taken = environment[DAY_KEY] || taken;
+  delete environment[DAY_KEY];
+  return taken;
+}
 /** The stage "one-computer" of both drivers. `detail` says why a step that exists wasn't tested. */
-export const dayParts = (detail?: string): Part[] => DAY_STEPS.map(([part, outcome]) => ({ part, outcome, ...detail && outcome === "not tested" ? { detail } : {} }));
+export const dayParts = (detail?: string): Part[] => DAY_STEPS.map(([part, outcome, why]) => {
+  const said = outcome === "not tested" ? detail : why;
+  return { part, outcome, ...said ? { detail: said } : {} };
+});
 export const dayOutcome = (parts: Part[]): string => parts.map(({ part, outcome, detail }) => `${part}: ${outcome}${detail ? ` (${detail})` : ""}`).join("; ");
 
 const isPart = (value: unknown): value is Part => {

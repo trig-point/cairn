@@ -1720,6 +1720,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                 noticeTarget={noticeTarget}
               />
             </>}
+            agent={props.agent ?? undefined}
             identity={identity}
             notices={phone ? null : notices}
             onBack={phone ? onBack : undefined}
@@ -1827,6 +1828,7 @@ export function HeaderCommands({ agent, actions, canSend, asking, noticeTarget }
 }
 
 function SurfaceHeadSlots({
+  agent,
   backCount,
   chat,
   classes,
@@ -1837,6 +1839,7 @@ function SurfaceHeadSlots({
   phone,
   viewState,
 }: {
+  agent: AgentRow | undefined;
   backCount: number | undefined;
   chat: TerminalChat | null;
   classes: SurfaceClasses;
@@ -1859,6 +1862,7 @@ function SurfaceHeadSlots({
           <>
             {chat === null ? null : (
               <AgentViewRow
+                agent={agent}
                 chatTabLabel={chat.tabLabel}
                 onSelect={viewState.setView}
                 onToolCallsChange={viewState.setToolCalls}
