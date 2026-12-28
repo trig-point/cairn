@@ -17,7 +17,7 @@ export interface MenuPane {
 }
 
 /** `refused` chose nothing and left no menu standing. */
-export type MenuOutcome = "switched" | "refused" | "unknown";
+type MenuOutcome = "switched" | "refused" | "unknown";
 
 type Row = Readonly<{ name: string; detail: string; cursor: boolean }>;
 /** `choose` is the key the footer itself names for this session only. */
@@ -41,7 +41,7 @@ function rowsOf(screen: string): readonly Row[] {
 }
 
 /** The menu on the screen, known by its title and footer together; undefined for anything else. */
-export function readModelMenu(kind: MenuKind, screen: string): Menu | undefined {
+function readModelMenu(kind: MenuKind, screen: string): Menu | undefined {
   // Only the newest title counts, so an older menu in the scrollback is not read.
   const title = kind === "claude" ? /^\s*(?:Select model|Switch model\?)\s*$/u : /^\s*Select (?:Model and Effort|Reasoning Level for .+)$/u;
   const lines = screen.trimEnd().split("\n");

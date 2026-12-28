@@ -5,7 +5,7 @@ import { switchThroughMenu, type MenuKey, type MenuKind, type readDefaultModel }
 import { classifyPaneAgent, type DeliveryScreenReading } from "./claude-prompt-input.ts";
 
 /** What the switch needs of the executor, bound to one pane and one action. */
-export interface ModelSwitchPane {
+interface ModelSwitchPane {
   readonly agent: () => Promise<unknown>;
   readonly read: () => Promise<string>;
   readonly codexInputLine: () => Promise<DeliveryScreenReading>;
