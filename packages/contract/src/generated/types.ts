@@ -2124,6 +2124,7 @@ export type AgentSpawnPlacementMessage = {
     cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
     permissionMode?: "default" | "bypass" | undefined;
   } | undefined;
+  orchestratorRole?: "not-set" | undefined;
   offer?: {
     nodeId: string;
     startId: string;

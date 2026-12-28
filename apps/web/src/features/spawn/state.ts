@@ -785,7 +785,8 @@ export class SpawnStateStore {
       && (automaticReplay || replayNode === result.nodeId)
       && (record.numberTakenName === true || result.name === record.name)
       && message.message === undefined) {
-      return acknowledgedSpawn(record, { type: "agent.spawned", requestId: message.requestId, ...result });
+      return acknowledgedSpawn(record, { type: "agent.spawned", requestId: message.requestId, ...result,
+        ...(message.orchestratorRole === undefined ? {} : { orchestratorRole: message.orchestratorRole }) });
     }
     if (offer === undefined && result === undefined && (expectedNode === undefined || nodeId === undefined || nodeId === expectedNode)) {
       if (status === "reusable" && message.message !== undefined) return { ...record, status, errorMessage: message.message };

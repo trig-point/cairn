@@ -2704,6 +2704,7 @@ export const wireMessageTable = {
       requestId: requestIdField,
       status: { kind: "enum", values: ["confirm", "reusable", "consumed", "replay"] },
       result: { kind: "object", optional: true, fields: spawnedFields, refinements: spawnedRefinements },
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
       offer: { ...managedOfferField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },

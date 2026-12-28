@@ -245,7 +245,8 @@ void test("only the operator's own page starts an orchestrator, and its role is 
     const start = context.mock.method(harness.port, "startAgent");
     const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
     const startRole = () => operatorStartRole({ feed: consumer, published: () => undefined, onError: () => undefined,
-      identities: { setRole: (ref, role) => {
+      identities: { roleForRef: (ref) => saved.some((row) => row.startsWith(`${ref.kind}:${"value" in ref ? ref.value : ""}:`)) ? "orchestrator" : undefined,
+        setRole: (ref, role) => {
         if (storeFails) throw new Error("disk full");
         saved.push(`${ref.kind}:${"value" in ref ? ref.value : ""}:${role}`);
         return { ref, role, updatedAt: "" };
@@ -282,6 +283,38 @@ void test("only the operator's own page starts an orchestrator, and its role is 
     storeFails = true;
     assert.equal(await said({ ...fresh, requestId: "spawn-unsaved", name: "boss-two" }, operator), "not-set");
   });
+});
+
+void test("a start's role is written by the start alone, and every reply reports what the store holds", (context) => {
+  const rows = new Map<string, string>();
+  const errors: string[] = [];
+  let writes = 0;
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  context.after(() => consumer.close());
+  const role = operatorStartRole({ feed: consumer, onError: (error) => errors.push(error.message),
+    published: () => { throw new Error("no page"); },
+    identities: { roleForRef: (ref) => rows.get(JSON.stringify(ref)) as "orchestrator" | "lane" | undefined,
+      setRole: (ref, set) => {
+        writes += 1;
+        rows.set(JSON.stringify(ref), set);
+        return { ref, role: set, updatedAt: "" };
+      } } });
+  const facts = { type: "agent.spawned", requestId: "one", nodeId: IDENTITY_NODE_ID, occurrenceId: "occurrence-one",
+    cairnAgentId: "boss-id", cairnAgentIdStatus: "recorded" } as unknown as AgentSpawnedMessage;
+  const said = (reply: ServerMessage) => "orchestratorRole" in reply ? reply.orchestratorRole : "saved";
+  const replayed = { type: "agent.spawn.placement", requestId: "one", status: "replay", result: facts } as unknown as ServerMessage;
+  role.minted(IDENTITY_NODE_ID, "boss-id");
+  role.started(facts);
+  assert.deepEqual([writes, said(role.answered(facts)), said(role.answered(replayed))], [1, "saved", "saved"]);
+  const [key] = [...rows.keys()];
+  rows.set(key!, "lane");
+  assert.deepEqual([said(role.answered(facts)), rows.get(key!), writes], ["saved", "lane", 1]);
+  rows.clear();
+  assert.deepEqual([said(role.answered(facts)), said(role.answered(replayed)), writes], ["not-set", "not-set", 1]);
+  const unrecorded = { ...facts, cairnAgentIdStatus: "unproven" } as unknown as AgentSpawnedMessage;
+  role.started(unrecorded);
+  assert.deepEqual([writes, said(role.answered(unrecorded))], [1, "not-set"]);
+  assert.match(errors.at(-1)!, /no recorded Cairn ID and no conversation/u);
 });
 
 void test("an orchestrator start carries the role, and names the Cairn ID it sends", async (context) => {

@@ -2301,8 +2301,8 @@ function isAutomationConnection(context: RouterHandlerContext): boolean {
   return context.laneNodeId !== undefined || context.automationExpiresAt !== undefined;
 }
 
-const orchestratorRequest = (role: ReturnType<typeof operatorStartRole> | undefined): Pick<SpawnRequester, "orchestrator" | "onCairnAgentId"> =>
-  role === undefined ? {} : { orchestrator: true, onCairnAgentId: role.minted };
+const orchestratorRequest = (role: ReturnType<typeof operatorStartRole> | undefined): Pick<SpawnRequester, "orchestrator" | "onCairnAgentId" | "onStarted"> =>
+  role === undefined ? {} : { orchestrator: true, onCairnAgentId: role.minted, onStarted: role.started };
 
 /** Why this one-shot start could never be closed, as the reply that refuses it. */
 function unclosableOneShot(message: AgentSpawnMessage | AgentSpawnManagedMessage): ErrorMessage | undefined {

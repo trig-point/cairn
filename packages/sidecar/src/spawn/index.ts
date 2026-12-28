@@ -153,6 +153,8 @@ export type SpawnRequester = Readonly<{
   orchestrator?: true;
   /** Told the new agent's Cairn ID before its start is sent, so a late or unseen start keeps its role. */
   onCairnAgentId?: (nodeId: string, cairnAgentId: string) => void;
+  /** Told once, by the start that ran; a repeated request never reaches it. */
+  onStarted?: (spawned: AgentSpawnedMessage) => void;
   startOnly?: Readonly<{ remainingMs?: (() => number) | undefined; diagnose(paneId: string, budget?: number): Promise<SpawnStartupReason> }>;
   /** True when this start's pane shows an expired Codex sign-in above a returned shell prompt. */
   codexSignInExpired?: (nodeId: string, paneId: string) => Promise<boolean>;
@@ -1458,13 +1460,15 @@ export class SpawnHandler {
     if (pending !== undefined) {
       return pending;
     }
-    return this.handleStartOutcome(
+    const settled = await this.handleStartOutcome(
       message,
       createdPane,
       spawnRequester,
       parentResolution,
       startOutcome,
     );
+    if (settled.type === "agent.spawned") spawnRequester.onStarted?.(settled);
+    return settled;
   }
 
   // The usual failure handling still decides what happens to the pane. Only the code and the words change.
@@ -2443,7 +2447,7 @@ export class SpawnHandler {
       nodeId: message.nodeId,
       agentId: identity.agentId,
       ...(identity.agentKind === undefined ? {} : { agentKind: identity.agentKind }),
-      ...(identity.role === undefined ? {} : { role: identity.role }),
+      ...(identity.role === undefined || message.orchestrator === true ? {} : { role: identity.role }),
       harness: identity.agentKind ?? message.kind,
       startedState: identity.startedState,
       sessionId: identity.sessionId,
@@ -2483,7 +2487,8 @@ export class SpawnHandler {
     const { agentName, harness, model, effort } = this.launchFor(message);
     return {
       name: agentName, harness, model: model ?? UNRECORDED_LAUNCH_VALUE,
-      effort: effort ?? UNRECORDED_LAUNCH_VALUE, role: roleForAgentName(agentName),
+      effort: effort ?? UNRECORDED_LAUNCH_VALUE,
+      role: message.orchestrator === true ? "orchestrator" : roleForAgentName(agentName),
       parentAgentId: parent.kind === "standalone" ? null : parent.parentAgentId,
       ...(parent.kind === "standalone" ? {} : {
         parentRef: fleetParentRefToWire({ kind: "name", node: parent.parentNode, name: parent.parentName }),
