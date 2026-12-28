@@ -6,6 +6,44 @@ import { isManagedLaneRow, LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTE
 type SourceIssue = Readonly<{ label: string; failed: boolean }>;
 export type LaneAttempts = { ended: AttemptRow[]; open: OpenAttempt[]; liveSessions: Set<string>; issue?: SourceIssue };
 
+// Beside lane_attempts in the same file: agents the host saw listed, so one that had no attempt row is still found once it ends.
+export const SEEN_AGENTS_SCHEMA = "CREATE TABLE IF NOT EXISTS seen_agents (id INTEGER PRIMARY KEY AUTOINCREMENT, node_id TEXT NOT NULL, "
+  + "kind TEXT NOT NULL, session_id TEXT NOT NULL, name TEXT NOT NULL, working_directory TEXT, model TEXT, effort TEXT, "
+  + "cairn_agent_id TEXT, ended_at INTEGER, UNIQUE (node_id, kind, session_id)) STRICT";
+// Page cursors below this are lane_attempts rowids, cursors above it are seen_agents IDs.
+export const SEEN_CURSOR_BASE = 2 ** 40;
+
+const conversationOf = (machine: string, sessionId: string): string => JSON.stringify([machine, sessionId]);
+
+/** Ended seen rows as attempt rows, and which conversations the attempt rows already cover. */
+function readSeenEnds(database: DatabaseSync) {
+  const rows = new Map<string, AttemptRow>();
+  const covered = new Set<string>();
+  if (database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seen_agents'").get() === undefined) return { rows, covered };
+  const seen = database.prepare("SELECT id, node_id, kind, session_id, name, working_directory, model, effort, ended_at FROM seen_agents WHERE ended_at IS NOT NULL ORDER BY id").all();
+  if (seen.length === 0) return { rows, covered };
+  for (const record of seen) {
+    const machine = String(record.node_id), sessionId = String(record.session_id);
+    rows.set(conversationOf(machine, sessionId), {
+      rowid: SEEN_CURSOR_BASE + Number(record.id), phase: "done", machine, name: String(record.name), kind: String(record.kind), sessionId,
+      workingDirectory: textOf(record.working_directory), endedAtMs: Number(record.ended_at),
+      model: recordedText(record.model), effort: recordedText(record.effort), managed: false,
+    });
+  }
+  for (const record of database.prepare("SELECT rowid, state FROM lane_attempts").all()) {
+    const parsed = typeof record.rowid === "number" ? parseAttemptRow(record.rowid, record.state) : undefined;
+    const attempt = parsed?.row ?? parsed?.open;
+    if (attempt?.sessionId !== undefined) covered.add(conversationOf(attempt.machine, attempt.sessionId));
+  }
+  return { rows, covered };
+}
+
+/** One conversation shows once: its attempt row, ended at whichever of the two ends is newer. */
+function endedLater(attempt: AttemptRow, seen: ReadonlyMap<string, AttemptRow>): AttemptRow {
+  const other = seen.get(conversationOf(attempt.machine, attempt.sessionId))?.endedAtMs;
+  return other === undefined || (attempt.endedAtMs ?? 0) >= other ? attempt : { ...attempt, endedAtMs: other };
+}
+
 export function attemptEnded(phase: string): boolean { return phase === "done"; }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -69,22 +107,35 @@ export function readLaneAttemptPage(database: DatabaseSync, after: number): Lane
   let scanned = 0;
   // Leave room for the request ID, cursor, and framing around the serialized rows.
   let bytes = 512;
-  const records = database.prepare("SELECT rowid, state FROM lane_attempts WHERE rowid > ? ORDER BY rowid LIMIT ?")
-    .iterate(after, LANE_ATTEMPTS_PAGE_ROWS + 1);
-  for (const record of records) {
-    if (scanned === LANE_ATTEMPTS_PAGE_ROWS) return { kind: "rows", rows, next };
-    if (typeof record.rowid !== "number") return { kind: "store-unavailable" };
-    const parsed = parseAttemptRow(record.rowid, record.state);
-    if (parsed === undefined) return { kind: "store-unavailable" };
-    const row = parsed.row ?? parsed.open;
-    if (row !== undefined) {
-      bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
-      if (bytes >= MAX_LANE_ATTEMPTS_REPLY_BYTES) {
-        return next === after ? { kind: "store-unavailable" } : { kind: "rows", rows, next };
+  const seen = readSeenEnds(database);
+  const full = (): LaneAttemptsResult => next === after ? { kind: "store-unavailable" } : { kind: "rows", rows, next };
+  const fits = (row: AttemptRow | OpenAttempt): boolean => {
+    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+    return bytes < MAX_LANE_ATTEMPTS_REPLY_BYTES;
+  };
+  if (after < SEEN_CURSOR_BASE) {
+    const records = database.prepare("SELECT rowid, state FROM lane_attempts WHERE rowid > ? ORDER BY rowid LIMIT ?")
+      .iterate(after, LANE_ATTEMPTS_PAGE_ROWS + 1);
+    for (const record of records) {
+      if (scanned === LANE_ATTEMPTS_PAGE_ROWS) return { kind: "rows", rows, next };
+      if (typeof record.rowid !== "number") return { kind: "store-unavailable" };
+      const parsed = parseAttemptRow(record.rowid, record.state);
+      if (parsed === undefined) return { kind: "store-unavailable" };
+      const row = parsed.row === undefined ? parsed.open : endedLater(parsed.row, seen.rows);
+      if (row !== undefined) {
+        if (!fits(row)) return full();
+        rows.push(row);
       }
-      rows.push(row);
+      next = record.rowid;
+      scanned += 1;
     }
-    next = record.rowid;
+  }
+  for (const [conversation, row] of seen.rows) {
+    if (row.rowid <= after || seen.covered.has(conversation)) continue;
+    if (scanned === LANE_ATTEMPTS_PAGE_ROWS) return { kind: "rows", rows, next };
+    if (!fits(row)) return full();
+    rows.push(row);
+    next = row.rowid;
     scanned += 1;
   }
   return { kind: "rows", rows };
@@ -101,6 +152,7 @@ export function readLaneAttempts(attemptsPath: string): LaneAttempts {
     if (database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'lane_attempts'").get() === undefined) {
       return { ...result, issue: { label: "lane-attempts.sqlite missing lane_attempts table", failed: true } };
     }
+    const seen = readSeenEnds(database);
     let badRow = false;
     for (const row of database.prepare("SELECT rowid, state FROM lane_attempts ORDER BY rowid ASC").all()) {
       const parsed = isRecord(row) && typeof row.rowid === "number" ? parseAttemptRow(row.rowid, row.state) : undefined;
@@ -109,9 +161,10 @@ export function readLaneAttempts(attemptsPath: string): LaneAttempts {
         result.open.push(parsed.open);
         if (parsed.open.sessionId !== undefined) result.liveSessions.add(parsed.open.sessionId);
       } else if (parsed.row !== undefined) {
-        result.ended.push(parsed.row);
+        result.ended.push(endedLater(parsed.row, seen.rows));
       }
     }
+    for (const [conversation, row] of seen.rows) if (!seen.covered.has(conversation)) result.ended.push(row);
     return badRow ? { ...result, issue: { label: "lane-attempts.sqlite row unreadable", failed: true } } : result;
   } catch { return { ...result, issue: { label: "lane-attempts.sqlite unreadable", failed: true } }; }
   finally { database?.close(); }

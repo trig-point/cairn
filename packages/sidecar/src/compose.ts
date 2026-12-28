@@ -1836,6 +1836,9 @@ async function composeStartedSidecar(
   uplink?.useSpawnRelay(spawnRelay);
   const onboardingStarts = composeOnboardingStarts(repositoryMaps, reservations, uplink, { relay: spawnRelay, hostNodeId, diagnostics, roster: () => consumer.getRoster() });
   uplink?.useLaneAttempts(after => reservations?.readSavedAttempts(after) ?? { kind: "store-unavailable" });
+  const seenAgents = reservations?.openSeenAgents(diagnostics);
+  consumer.onRosterComplete(nodeId => seenAgents?.observe(nodeId,
+    consumer.getRoster({ completedOnly: true }).filter(entry => entry.nodeId === nodeId).map(entry => entry.message)));
   const directoryListingPort = createDirectoryListingPort({
     uplink,
     machineAuthority,
@@ -2353,7 +2356,8 @@ async function composeStartedSidecar(
       readFleetOccupancy: readOccupancy,
       readLaneCounts: () => countLiveLanes(consumer.laneCountInventory()),
       readRecentLanes: () => (
-        reservations === undefined ? { lanes: [] } : readRecentLaneHistory(reservations.closedLaneCandidates(), consumer)
+        reservations === undefined ? { lanes: [] }
+          : readRecentLaneHistory([...reservations.closedLaneCandidates(), ...seenAgents?.candidates() ?? []], consumer)
       ),
       readTeamKeys: trackedWork.teamKeys,
       readRepositories: async () => await repositoryMaps?.list() ?? { kind: "unavailable" },

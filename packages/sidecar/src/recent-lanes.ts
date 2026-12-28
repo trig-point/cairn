@@ -40,7 +40,7 @@ function toEntry(
     effort,
   };
   const key = normalizedSession === undefined ? `${machine}:${kind}:${name}:${candidate.order}` : `${machine}:${kind}:${normalizedSession}`;
-  return { key, sortMs: endedMs ?? -1, order: candidate.order, lane };
+  return { key, sortMs: endedMs ?? -1, order: candidate.order, lane, seen: candidate.seen === true };
 }
 
 export function selectRecentClosedLanes(
@@ -56,12 +56,16 @@ export function selectRecentClosedLanes(
       if (liveSession !== undefined) normalizedLive.add(liveSession);
     }
   }
-  const merged = new Map<string, { sortMs: number; order: number; lane: RecentClosedLane }>();
+  const merged = new Map<string, NonNullable<ReturnType<typeof toEntry>>>();
   for (const candidate of candidates) {
     const entry = toEntry(candidate, normalizedLive, freshMachines);
     if (entry === undefined) continue;
     const previous = merged.get(entry.key);
-    if (previous === undefined || entry.sortMs > previous.sortMs || (entry.sortMs === previous.sortMs && entry.order >= previous.order)) {
+    if (previous !== undefined && previous.seen !== entry.seen) {
+      // The attempt row says what the lane was; the newer of the two ends says when it ended.
+      const [row, other] = previous.seen ? [entry, previous] : [previous, entry];
+      merged.set(entry.key, other.sortMs <= row.sortMs ? row : { ...row, sortMs: other.sortMs, lane: { ...row.lane, endedAt: other.lane.endedAt } });
+    } else if (previous === undefined || entry.sortMs > previous.sortMs || (entry.sortMs === previous.sortMs && entry.order >= previous.order)) {
       merged.set(entry.key, entry);
     }
   }

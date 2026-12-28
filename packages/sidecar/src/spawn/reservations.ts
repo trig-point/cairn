@@ -13,12 +13,15 @@ import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
+import { SeenAgents } from "../seen-agents.ts";
 
 export type ClosedLaneCandidate = Readonly<{
   name: string; machine: string; kind: string; phase: string; order: number;
   workingDirectory?: string | undefined; endedAt?: string | undefined;
   startedAt?: string | undefined; occurrenceId?: string | undefined;
   sessionId?: string | null | undefined; model?: string | undefined; effort?: string | undefined;
+  /** From the roster's record, which gives way to an attempt row of the same conversation. */
+  seen?: true;
 }>;
 
 export type ReservationPolicy = Readonly<{
@@ -342,6 +345,11 @@ export class LaneReservations {
   public startedAt(id: string): string | undefined {
     for (const row of this.#rows.values()) if (row.id === id) return row.liveAt ?? row.createdAt;
     return undefined;
+  }
+
+  /** The roster's record shares this store's file, so one file answers what has ended. */
+  public openSeenAgents(onError: (error: Error) => void): SeenAgents {
+    return new SeenAgents(this.database, onError);
   }
 
   public readSavedAttempts(after: number) {
