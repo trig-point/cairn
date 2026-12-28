@@ -50,6 +50,7 @@ import type { ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { blockerStateReader, planHolds, projectStatus, type BlockerState, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredInitiative, StoredObservation } from "./tracked-work-store.ts";
 import { buildTokensOf } from "./tracked-work-build-tokens.ts";
+import { namesOfReviews, presentAddress, type RepositoryNames } from "./repository-names.ts";
 import { medianOf, pullKey, reviewedAtMergeOf, reviewTokensOf, type MergedPull, type MergedWindow } from "./tracked-work-review-tokens.ts";
 
 /** The V1 tiers in display order. Registration accepts only these; a stored item on any other tier is listed after them. */
@@ -405,7 +406,10 @@ class PullReads {
   readonly windowStart: number;
   readonly #now: number;
 
-  constructor(now: number) {
+  readonly #names: RepositoryNames;
+
+  constructor(now: number, names: RepositoryNames) {
+    this.#names = names;
     this.#now = now;
     this.windowStart = now - NUMBERS_WINDOW_DAYS * 86_400_000;
   }
@@ -426,7 +430,7 @@ class PullReads {
     // Access is the operator's to give, so waiting for the next read would not complete the number.
     const noAccess = confirmed === null && row !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS;
     if (!noAccess && (snapshot === null || open)) this.cover(row, limitMs);
-    const { repository, number } = linkedPull(prRef, snapshot);
+    const { repository, number } = linkedPull(prRef, snapshot, this.#names);
     const key = pullKey({ repository, number });
     const pull = this.pulls.get(key) ?? { repository, number, merged: [], settled: false, noAccess: false };
     this.pulls.set(key, pull);
@@ -444,7 +448,7 @@ class PullReads {
     ticket.doubt ||= doubt;
     for (const { prRef } of links) {
       const known = readsOf(prRef).flatMap((row) => row !== undefined && "latest" in row ? row.confirmed?.snapshot ?? [] : []);
-      const key = pullKey(linkedPull(prRef, known[0]));
+      const key = pullKey(linkedPull(prRef, known[0], this.#names));
       if (known.length === 0) ticket.unread.add(key);
       else if (!known.every((read) => isClosedByArchive(read) || isClosedUnmerged(read.state))) ticket.pulls.add(key);
     }
@@ -469,9 +473,9 @@ class PullReads {
 }
 
 /** A repository can be renamed after the link was made, so the name that was read wins. */
-function linkedPull(prRef: ExternalRef, snapshot: Readonly<{ repositoryRef: ExternalRef }> | null | undefined): Readonly<{ repository: string; number: number }> {
+function linkedPull(prRef: ExternalRef, snapshot: Readonly<{ repositoryRef: ExternalRef }> | null | undefined, names: RepositoryNames): Readonly<{ repository: string; number: number }> {
   const [repository = "", number] = prRef.externalId.split("#");
-  return { repository: snapshot?.repositoryRef.externalId ?? repository, number: Number(number) };
+  return { repository: names.first(snapshot?.repositoryRef.externalId ?? repository), number: Number(number) };
 }
 
 /** One project's reads: a completed ticket's links and merges, and every other ticket's open links and statuses. */
@@ -534,10 +538,10 @@ function openDuration({ merged, settled, noAccess }: LinkedPull, windowStart: nu
 }
 
 /** What the pull requests of the window are read from. */
-export type MergedInput = Pick<PageInput, "items" | "evaluatedAt" | "policyFor" | "openTicketReads" | "prStatusOf">;
+export type MergedInput = Pick<PageInput, "items" | "evaluatedAt" | "policyFor" | "openTicketReads" | "prStatusOf" | "reviews">;
 
 function pullReads(input: MergedInput): PullReads {
-  const reads = new PullReads(input.evaluatedAt);
+  const reads = new PullReads(input.evaluatedAt, namesOfReviews(input.reviews));
   for (const entry of input.items) readProjectPulls(reads, entry, input);
   return reads;
 }
@@ -682,12 +686,13 @@ type RoundField = (prRef: ExternalRef, head: string | null) => Readonly<{ review
 
 /** The round field of an open pull request's row; nothing for a ref that names no pull request. */
 function reviewRounds(reviews: Observation<"reviews"> = { outcome: "unread" }, now: number, prStatusOf?: PageInput["prStatusOf"]): RoundField {
+  const names = namesOfReviews(reviews);
   return (prRef, head) => {
     const match = PULL_REQUEST_REF.exec(prRef.externalId);
     // A merge is final, so a status read of any age that saw one outranks an older merge read.
     const status = match === null || prStatusOf === undefined ? null : confirmedPrStatus(prStatusOf(prRef));
     if (match === null || status?.snapshot.state === "merged") return {};
-    const pullRequest = { repository: `${match[1]!}/${match[2]!}`, number: Number(match[3]!) };
+    const pullRequest = { repository: names.first(`${match[1]!}/${match[2]!}`), number: Number(match[3]!) };
     const review = pullRequestReview(reviews, pullRequest, head, now);
     // Neither a result nor the commit it was given for: the row has nothing to report.
     const known = review.state === "failed" ? review.lastGood?.review : review;
@@ -701,14 +706,14 @@ function startedPrReadsFor(member: PresentMember, reads: StartedPrReads | undefi
   return member.category === "started" ? reads?.get(refKey(member.issueRef)) ?? [] : [];
 }
 
-function shortName({ externalId }: ExternalRef, planRepository: string | undefined): { shortName?: string } {
-  const match = PULL_REQUEST_REF.exec(externalId);
+function shortName({ externalId }: ExternalRef, planRepository: string | undefined, names: RepositoryNames): { shortName?: string } {
+  const match = PULL_REQUEST_REF.exec(presentAddress(externalId, names));
   if (match === null) return {};
-  const own = `${match[1]!}/${match[2]!}`.toLowerCase() === planRepository?.toLowerCase();
+  const own = planRepository !== undefined && names.first(`${match[1]!}/${match[2]!}`.toLowerCase()).toLowerCase() === names.first(planRepository.toLowerCase()).toLowerCase();
   return { shortName: `${own ? "" : match[2]!}#${match[3]!}` };
 }
 
-function startedPrRows(reads: ReturnType<typeof startedPrReadsFor>, now: number, roundOf: RoundField, planRepository: string | undefined): StartedPrRow[] {
+function startedPrRows(reads: ReturnType<typeof startedPrReadsFor>, now: number, roundOf: RoundField, planRepository: string | undefined, names: RepositoryNames): StartedPrRow[] {
   const rank = ({ state, draft, checks }: StartedPrRow) => {
     if (state !== "open") return 3;
     return draft ? 2 : checks === "failed" ? 0 : checks === "pending" ? 1 : 2;
@@ -719,7 +724,7 @@ function startedPrRows(reads: ReturnType<typeof startedPrReadsFor>, now: number,
     const { state, draft, checks, headOid } = confirmed.snapshot;
     const old = now - Date.parse(confirmed.readAt) > PR_STATUS_MAX_AGE_MS;
     return [{ prRef, state, draft, checks: old ? "unknown" : checks,
-      name: prRef.externalId.slice(0, 200), url: pullRequestUrl(prRef.externalId), ...(state === "open" ? { ...roundOf(prRef, old ? null : headOid), ...shortName(prRef, planRepository) } : {}) }];
+      name: presentAddress(prRef.externalId, names).slice(0, 200), url: pullRequestUrl(presentAddress(prRef.externalId, names)), ...(state === "open" ? { ...roundOf(prRef, old ? null : headOid), ...shortName(prRef, planRepository, names) } : {}) }];
   }).sort((left, right) => rank(left) - rank(right) || compareText(left.prRef.externalId, right.prRef.externalId) || compareText(left.prRef.connectionId, right.prRef.connectionId));
 }
 
@@ -728,6 +733,7 @@ function startedPrRows(reads: ReturnType<typeof startedPrReadsFor>, now: number,
  * fields are built here once, so the page, the summary and every slice read the same task mapping.
  */
 type Selection = Readonly<{
+  names: RepositoryNames;
   item: TrackedItem;
   present: readonly PresentMember[] | null;
   delivery: readonly Delivery[];
@@ -744,12 +750,12 @@ type Selection = Readonly<{
 type Selected = Selection & Readonly<{ derived: Derived; blockerState: BlockerState; readAt: number; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; next: Pick<ProjectDetail, "nextStep" | "noNextStep">; namedElsewhere: ReadonlySet<IssueKey> }>;
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
-function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: ResolvePlan, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, roundOf: RoundField, tickets?: KeelTickets,
+function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: ResolvePlan, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, roundOf: RoundField, names: RepositoryNames, tickets?: KeelTickets,
   statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt">, answers = NO_ANSWERS, rows?: RowReads, newest: ReadonlyMap<string, NewestRead> = new Map()): Selection {
   const present = confirmedMembers(evidence);
   const links = indexRows(evidence.links);
   const merges = indexRows(evidence.merges);
-  const delivery = (present ?? []).map((member) => memberDelivery(member, links, merges, roundOf));
+  const delivery = (present ?? []).map((member) => memberDelivery(member, links, merges, roundOf, names));
   const stored = keelSnapshot(item, evidence);
   // The plan's rows are judged by the newest read of each ticket; the project's own lists show its own read.
   const judged = present === null ? null : asNewestRead(present, newest);
@@ -759,16 +765,16 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
   const planRepository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
   const started = (present ?? []).flatMap((member) => {
     const reads = startedPrReadsFor(member, statuses?.startedPrReads);
-    return reads.length === 0 ? [] : [{ issueRef: member.issueRef, reads, rows: startedPrRows(reads, statuses!.evaluatedAt, roundOf, planRepository) }];
+    return reads.length === 0 ? [] : [{ issueRef: member.issueRef, reads, rows: startedPrRows(reads, statuses!.evaluatedAt, roundOf, planRepository, names) }];
   });
   for (const { issueRef, rows } of started) if (rows.some(({ state }) => state === "open")) openPullRequests.push(issueRef);
   const startedNoAccess = started.flatMap(({ reads }) => reads.flatMap(({ prRef, row }) => {
-    const owner = PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
+    const owner = PULL_REQUEST_REF.exec(presentAddress(prRef.externalId, names))?.[1]?.toLowerCase();
     return owner !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS ? [owner] : [];
   }));
   const worked = lanes === null ? null : new Set([...lanes.map(({ issueRef }) => issueRef), ...openPullRequests].map(refKey));
   return {
-    item, present, delivery, startedNoAccess, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
+    item, present, delivery, startedNoAccess, names, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
     startedPrRows: new Map(started.map(({ issueRef, rows }) => [refKey(issueRef), rows.slice(0, MAX_MEMBER_PULL_REQUESTS)])),
     keelNotMerged: snapshot === null ? keelNotMerged(item, evidence) : undefined,
     resolvedTickets: placed.tracked, ...keelView(snapshot, judged, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answers, rowVerdicts(item, evidence, snapshot, judged, placed, answers, rows, newest), tickets?.namedElsewhere),
@@ -790,7 +796,7 @@ const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean =
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, blockerState: BlockerState): Selected {
   const resolve = planResolver(input.items, input.outsideTickets)(derived.item);
   const selection = selectProject(derived.item, derived.evidence, resolve, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
-    reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId),
+    reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), namesOfReviews(input.reviews), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId),
     rowReads(input, derived.item.projectRef.connectionId, blockerState), newestReads(railOrder(input.items), derived.item.itemId));
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
   const readAt = Date.parse(newestConfirmed(derived.evidence.membership)?.readAt ?? "");
@@ -842,7 +848,7 @@ function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: Resolv
 }
 
 /** What a plan's ready tickets and their order are read from. */
-type PlanInput = Pick<PageInput, "items" | "evaluatedAt" | "outsideTickets" | "readsTeam"> & Readonly<{ policyFor: (connectionId: string) => Pick<ConnectionPolicy, "staleAfterMs"> }>;
+type PlanInput = Pick<PageInput, "items" | "evaluatedAt" | "outsideTickets" | "readsTeam" | "reviews"> & Readonly<{ policyFor: (connectionId: string) => Pick<ConnectionPolicy, "staleAfterMs"> }>;
 
 function outsideAnswersOf(input: PlanInput, connectionId: string): OutsideAnswers {
   const { staleAfterMs } = input.policyFor(connectionId);
@@ -885,7 +891,7 @@ const hasNoPlan = (item: TrackedItem, evidence: KeelEvidence): boolean => !hasPl
 /** Every ready ticket of one project's plan, in the order whose first one the page names as the next step. */
 export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet">, answer: ReadyWaitsAnswer): ReadyOrder {
   const tickets = buildKeelTicketResolver(railOrder(input.items), input.evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs, input.outsideTickets)(item);
-  const selection = selectProject(item, evidence, planResolver(input.items, input.outsideTickets)(item), undefined, null, () => ({}), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId),
+  const selection = selectProject(item, evidence, planResolver(input.items, input.outsideTickets)(item), undefined, null, () => ({}), namesOfReviews(input.reviews), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId),
     rowReads(input, item.projectRef.connectionId, blockerStateReader(countedFor(input.items, item.itemId), input.outsideTickets)), newestReads(railOrder(input.items), item.itemId));
   const order = planReadyOrder(orderInputOf({ item, evidence }, input, selection, lanesNeverSetUp(input.fleet) ? undefined : answer).order);
   const keys = new Map((selection.keel?.tasks ?? []).map(({ task, ticket }) => [task, ticket?.identifier]));
@@ -1296,7 +1302,7 @@ export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, pr
   const fixed = (result: TrackedWorkSlice["result"]): SliceDraft => ({ available: 0, slice: () => ({ request, readAt, result }) });
   // As on the page, a named director has no items yet.
   if (found === undefined || request.directors.scope === "director") return fixed({ kind: "missing" });
-  const selection = selectProject(found.item, found.evidence, planResolver(items.length === 0 ? [found] : items, outsideTickets)(found.item), undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf),
+  const selection = selectProject(found.item, found.evidence, planResolver(items.length === 0 ? [found] : items, outsideTickets)(found.item), undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf), namesOfReviews(reviews),
     undefined, undefined, undefined, undefined, newestReads(railOrder(items), found.item.itemId));
   const rows = listRows(selection, request.list, selection.taskMapping);
   if (revisionOf(selection, rows) !== request.revision) return fixed({ kind: "stale" });
@@ -1370,7 +1376,7 @@ function classChangesOf(member: PresentMember): { classChanges?: PageClassChange
  * A completed member's stage and PR rows from the confirmed reads at its current completion and link generation.
  * A read not confirmed yet leaves the stage pending; a links read or a linked PR confirmed gone leaves it unknown.
  */
-function memberDelivery(member: PresentMember, links: Rows<"links">, merges: Rows<"merge">, roundOf: RoundField): Delivery {
+function memberDelivery(member: PresentMember, links: Rows<"links">, merges: Rows<"merge">, roundOf: RoundField, names: RepositoryNames): Delivery {
   if (member.completion === null) return { stage: "not-done", pullRequests: [], generations: [] };
   const completion = member.completion;
   const linkRead = links.get(refKey(member.issueRef))?.get(scopeKey({ role: "links", completion }))?.confirmed ?? null;
@@ -1380,11 +1386,11 @@ function memberDelivery(member: PresentMember, links: Rows<"links">, merges: Row
   const pullRequests = linkRead.snapshot.links.map(({ prRef, linkGeneration }): PullRequestRow => {
     const scope = { role: "merge", memberRef: member.issueRef, completion, linkGeneration } as const;
     const row = merges.get(refKey(prRef))?.get(scopeKey(scope));
-    if (row?.latest.failure === GITHUB_NO_ACCESS) noAccess.push(PULL_REQUEST_REF.exec(prRef.externalId)![1]!.toLowerCase());
+    if (row?.latest.failure === GITHUB_NO_ACCESS) noAccess.push(PULL_REQUEST_REF.exec(presentAddress(prRef.externalId, names))![1]!.toLowerCase());
     const view = mergeView(row?.confirmed ?? null);
     // No read gives a finished ticket's head, and an older pr-status head would be wrong.
     const round = view.merge?.state === "open" ? roundOf(prRef, null) : {};
-    return { prRef, issueRef: member.issueRef, name: prRef.externalId.slice(0, 200), url: pullRequestUrl(prRef.externalId), ...view, ...round };
+    return { prRef, issueRef: member.issueRef, name: presentAddress(prRef.externalId, names).slice(0, 200), url: pullRequestUrl(presentAddress(prRef.externalId, names)), ...view, ...round };
   });
   const generations = linkRead.snapshot.links.map(({ linkGeneration }) => linkGeneration);
   if (pullRequests.length === 0) return { stage: "done-without-pr", pullRequests, generations };
@@ -1397,9 +1403,9 @@ function memberDelivery(member: PresentMember, links: Rows<"links">, merges: Row
 }
 
 /** `memberDelivery` over one project's evidence, whose rows are indexed once. */
-export function deliveryReader(evidence: ItemEvidence): (member: PresentMember) => Pick<Delivery, "stage" | "pullRequests"> {
+export function deliveryReader(evidence: ItemEvidence, names: RepositoryNames): (member: PresentMember) => Pick<Delivery, "stage" | "pullRequests"> {
   const [links, merges] = [indexRows(evidence.links), indexRows(evidence.merges)];
-  return (member) => memberDelivery(member, links, merges, () => ({}));
+  return (member) => memberDelivery(member, links, merges, () => ({}), names);
 }
 
 /** The page's merge field and optional title: the title rides beside the agreed merge fields, never inside them, and the opening time and the head stay in the store. */
@@ -1414,11 +1420,11 @@ function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<Pul
 }
 
 /** Sorted owners with a refused PR or plan read; absent when every owner is readable. */
-function noAccessField({ item, delivery, startedNoAccess, derived }: Selected): Pick<ProjectDetail, "noAccess"> {
+function noAccessField({ item, delivery, startedNoAccess, derived, names }: Selected): Pick<ProjectDetail, "noAccess"> {
   const owners = new Set([...startedNoAccess, ...delivery.flatMap(({ noAccess = [] }) => noAccess)]);
   const keel = keelObservation(item, derived.evidence);
   if (keel !== undefined && "latest" in keel && keel.latest.failure === GITHUB_NO_ACCESS) {
-    owners.add(keelSourceOf(item, newestConfirmed(derived.evidence.project))!.repository.split("/")[0]!.toLowerCase());
+    owners.add(names.present(keelSourceOf(item, newestConfirmed(derived.evidence.project))!.repository).split("/")[0]!.toLowerCase());
   }
   return owners.size === 0 ? {} : { noAccess: [...owners].sort(compareText) };
 }

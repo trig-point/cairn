@@ -11,6 +11,7 @@ export const githubUserRightSchema = z.object({
 });
 export const githubRefusedRightSchema = z.object({ error: z.string().min(1) });
 export const githubUserSchema = numbered;
+export const githubOperatorSchema = numbered.extend({ login: z.string().min(1) });
 export const githubUserInstallationsSchema = z.object({ installations: z.array(numbered) });
 export const githubInstallationRepositoriesSchema = z.object({ repositories: z.array(numbered.extend({ full_name: z.string() })) });
 export const githubSendRepositorySchema = numbered.extend({ default_branch: z.string().min(1) });

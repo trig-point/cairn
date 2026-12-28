@@ -4,6 +4,7 @@ packages/cli/src/launcher-source.ts
 packages/cli/src/outside-command-limits.ts
 packages/cli/src/path-identity.ts
 packages/cli/src/release-link.ts
+packages/cli/src/setup-agent-types.ts
 packages/cli/src/setup-prerequisites.ts
 packages/cli/src/setup-selection.ts
 packages/cli/src/setup-tool-registry.ts

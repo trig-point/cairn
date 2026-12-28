@@ -1,3 +1,4 @@
+import { extractMachineVerdict } from "./review-verdict.ts";
 export const previousReviewEnvelopeVersion = 10;
 export const currentEnvelopeVersion = 11;
 export const museReviewSeatId = "musewonder-1.0";
@@ -68,6 +69,13 @@ export function scoreBucket(outcome: SeatOutcome): ScoreSemantics {
 }
 
 export { extractMachineVerdict } from "./review-verdict.ts";
+
+/** The one place a reviewer's answer becomes a verdict, for the panel and for the host that stores it. */
+export function panelSeatVerdict(status: string, text: string): "SHIP" | "HOLD" | null {
+  if (status !== "reviewed") return null;
+  const { verdict } = extractMachineVerdict(text);
+  return verdict === "SHIP" || verdict === "HOLD" ? verdict : null;
+}
 
 const zonedDateTime = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
 

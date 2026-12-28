@@ -11,6 +11,8 @@ export type RepositoryLinkOptions = Readonly<{
   /** Undefined where the host cannot reach a review store. */
   reviews: HostReviewRead | undefined;
   stopping: AbortSignal;
+  /** Called after the review store answered that the links are as asked. */
+  changed: () => void;
   onError: (error: Error) => void;
 }>;
 
@@ -85,6 +87,9 @@ export function repositoryLinkDisposition(options: RepositoryLinkOptions): Route
     void changeRepositoryLink(options, operation).catch((error: unknown) => {
       options.onError(new Error("A repository rename could not be recorded", { cause: error }));
       return refused("The rename could not be recorded");
-    }).then((answer) => { context.send({ type: "repository.rename.result", requestId, ...answer }); });
+    }).then((answer) => {
+      if (answer.outcome === "done") options.changed();
+      context.send({ type: "repository.rename.result", requestId, ...answer });
+    });
   } };
 }

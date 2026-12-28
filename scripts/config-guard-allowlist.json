@@ -1947,6 +1947,7 @@
           "cli\u002egithub\u002ecom",
           "code\u002eclaude\u002ecom",
           "developers\u002eopenai\u002ecom",
+          "antigravity\u002egoogle",
           "www\u002edocker\u002ecom"
         ],
         "reason": "Prerequisite download links name fixed public vendor sites\u002e"
@@ -1996,6 +1997,7 @@
           "cli\u002egithub\u002ecom",
           "code\u002eclaude\u002ecom",
           "developers\u002eopenai\u002ecom",
+          "antigravity\u002egoogle",
           "www\u002edocker\u002ecom",
           "learn\u002emicrosoft\u002ecom",
           "Git\u002eGit"
@@ -2023,9 +2025,10 @@
         "className": "hostname",
         "values": [
           "code\u002eclaude\u002ecom",
-          "developers\u002eopenai\u002ecom"
+          "developers\u002eopenai\u002ecom",
+          "antigravity\u002egoogle"
         ],
-        "reason": "The table case writes both agents' install pages by hand\u002e"
+        "reason": "The table case writes the agents' install pages by hand\u002e"
       },
       {
         "className": "hostname",
