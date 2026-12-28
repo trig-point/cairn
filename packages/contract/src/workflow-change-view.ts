@@ -9,6 +9,8 @@ export const WORKFLOW_CHANGE_DISCARD_API_PATH = "/cairn/workflow-changes/discard
 export const WORKFLOW_CHANGE_PRESS_API_PATH = "/cairn/workflow-changes/press";
 /** The operator confirms that access is gone when handing it back could not be proven. */
 export const WORKFLOW_CHANGE_REMOVED_API_PATH = "/cairn/workflow-changes/removed";
+/** Asks GitHub for one more approval that is only used to delete it. */
+export const WORKFLOW_CHANGE_HAND_BACK_API_PATH = "/cairn/workflow-changes/hand-back";
 
 const kindSchema = z.enum(["added", "changed", "deleted"]);
 const changeFields = {
@@ -24,6 +26,8 @@ const changeFields = {
 
 export const workflowChangeListSchema = z.strictObject({
   changes: z.array(z.strictObject({ ...changeFields, files: z.array(z.strictObject({ path: z.string(), change: kindSchema })) })),
+  /** No longer open, but still readable at its address. */
+  sent: z.array(z.strictObject({ id: changeFields.id, version: changeFields.version })).optional(),
 });
 export type WorkflowChangeList = z.infer<typeof workflowChangeListSchema>;
 

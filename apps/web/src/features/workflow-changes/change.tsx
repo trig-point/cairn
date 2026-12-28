@@ -86,11 +86,12 @@ export type ChangeDetailsProps = Readonly<{
   busy: boolean;
   onSend: (digest: string) => void;
   onRemoved: () => void;
+  onHandBack: () => void;
   /** Buttons beside Send. */
   children?: ReactNode;
 }>;
 
-export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, onRemoved, children }: ChangeDetailsProps): React.JSX.Element {
+export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, onRemoved, onHandBack, children }: ChangeDetailsProps): React.JSX.Element {
   const blocked = sendBlock(view, sending, stale);
   return <div className="grid min-w-0 grid-cols-1 gap-5">
     <h2 className="m-0 break-words text-step-2"><ExactText text={view.title} /></h2>
@@ -117,6 +118,7 @@ export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, o
     <ul className="m-0 list-none p-0 text-ink-2">{LIMITS.map((limit) => <li key={limit}>{limit}</li>)}</ul>
     {sending.state === "unproven" && <div className="flex flex-wrap items-center gap-3">
       <a className="inline-flex min-h-11 items-center underline" href={sending.settingsUrl} target="_blank" rel="noreferrer">Open GitHub settings</a>
+      <Button variant="outline" disabled={busy} onClick={onHandBack}>Hand access back</Button>
       <Button variant="outline" disabled={busy} onClick={onRemoved}>I removed it</Button>
     </div>}
     <div className="flex flex-wrap items-center gap-3">

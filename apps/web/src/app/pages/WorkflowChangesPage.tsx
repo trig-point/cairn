@@ -8,7 +8,7 @@ import { ChangeDetails } from "../../features/workflow-changes/change.tsx";
 import { ExactText } from "../../features/workflow-changes/exact-text.tsx";
 import { WorkflowChangeRows } from "../../features/workflow-changes/list.tsx";
 import {
-  confirmAccessRemoved, discardWorkflowChange, pressSend, readWorkflowChange, readWorkflowChanges, workflowChangeKeys, WorkflowProblem,
+  confirmAccessRemoved, discardWorkflowChange, pressHandBack, pressSend, readWorkflowChange, readWorkflowChanges, workflowChangeKeys, WorkflowProblem,
 } from "../../features/workflow-changes/requests.ts";
 import { AgentActionConfirmation } from "../../shared/components/AgentActionConfirmation.tsx";
 import { Button } from "../../shared/ui/button.tsx";
@@ -70,6 +70,14 @@ function Change({ id, version, gone, unchecked }: Readonly<{
       else void read.refetch();
     },
   });
+  const handBack = useMutation({
+    networkMode: "always",
+    mutationFn: pressHandBack,
+    onSuccess: (answer) => {
+      if (answer.outcome === "github") window.location.assign(answer.url);
+      else void read.refetch();
+    },
+  });
   const removed = useMutation({ networkMode: "always", mutationFn: confirmAccessRemoved, onSuccess: () => void read.refetch() });
   const discard = useMutation({
     networkMode: "always",
@@ -81,18 +89,19 @@ function Change({ id, version, gone, unchecked }: Readonly<{
     },
     onSettled: () => setDiscarding(false),
   });
-  const busy = press.isPending || removed.isPending || discard.isPending;
-  const failed = press.error ?? removed.error ?? discard.error;
+  const busy = press.isPending || handBack.isPending || removed.isPending || discard.isPending;
+  const failed = press.error ?? handBack.error ?? removed.error ?? discard.error;
   const discardButton = <Button variant="outline" disabled={busy || gone} onClick={() => setDiscarding(true)}>Discard</Button>;
   return <>
     {gone && <p role="alert">This change was replaced or withdrawn</p>}
     {read.isError && <p role="alert">{problemLine(read.error)}</p>}
     {read.data === undefined ? !read.isError && <p role="status">Reading from GitHub</p>
       : read.data.outcome === "view" && <ChangeDetails view={read.data.view} sending={read.data.sending} lastPress={read.data.lastPress}
-        stale={gone || unchecked || read.isError || !read.isFetchedAfterMount} busy={busy} onSend={press.mutate} onRemoved={() => removed.mutate()}>{discardButton}</ChangeDetails>}
+        stale={gone || unchecked || read.isError || !read.isFetchedAfterMount} busy={busy} onSend={press.mutate} onRemoved={() => removed.mutate()} onHandBack={() => handBack.mutate()}>{discardButton}</ChangeDetails>}
     {read.data?.outcome === "refused" && <p role="alert"><ExactText text={read.data.reason} /></p>}
     {read.data?.outcome !== "view" && <div>{discardButton}</div>}
     {press.data?.outcome === "refused" && <p role="alert"><ExactText text={press.data.reason} /></p>}
+    {handBack.data?.outcome === "refused" && <p role="alert"><ExactText text={handBack.data.reason} /></p>}
     {failed !== null && <p role="alert">{problemLine(failed)}</p>}
     {discarding && <AgentActionConfirmation modal title="Discard this change?" label="Discard change" confirmText="Discard"
       onCancel={() => setDiscarding(false)} onConfirm={busy ? undefined : () => discard.mutate()} />}
@@ -101,7 +110,7 @@ function Change({ id, version, gone, unchecked }: Readonly<{
 
 function ChangeLoader({ changeId }: Readonly<{ changeId: string }>): React.JSX.Element {
   const list = useChangeList();
-  const found = list.data?.changes.find((change) => change.id === changeId);
+  const found = list.data?.changes.find((change) => change.id === changeId) ?? list.data?.sent?.find((change) => change.id === changeId);
   // The first version seen stays on screen: a newer one must not swap in under the operator.
   const [shown, setShown] = useState<number>();
   if (shown === undefined && found !== undefined) setShown(found.version);

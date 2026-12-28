@@ -30,7 +30,7 @@ const view: WorkflowChangeView = {
 
 const nothing = () => undefined;
 const render = (over: Partial<ChangeDetailsProps> = {}) => renderToStaticMarkup(createElement(page.ChangeDetails,
-  { view, sending: { state: "ready" }, lastPress: null, stale: false, busy: false, onSend: nothing, onRemoved: nothing, ...over }));
+  { view, sending: { state: "ready" }, lastPress: null, stale: false, busy: false, onSend: nothing, onRemoved: nothing, onHandBack: nothing, ...over }));
 const words = (markup: string) => markup.replace(/<[^>]+>/gu, "\n");
 
 void test("the change page compares each file with both branches, shows other differences and names three limits", () => {
@@ -108,7 +108,7 @@ void test("a press shows sending, commit and handing back apart, with GitHub's l
   const settingsUrl = "http://127.0.0.1/settings/applications";
   const markup = render({ sending: { state: "unproven", settingsUrl }, lastPress: { outcome: "sent", reason: null, commit: "c".repeat(40), handedBack: false } });
   const shown = words(markup);
-  assert.deepEqual(["\nSent\n", "c".repeat(40), "Handing back not proven", "I removed it"].filter((line) => !shown.includes(line)), []);
+  assert.deepEqual(["\nSent\n", "c".repeat(40), "Handing back not proven", "Hand access back", "I removed it"].filter((line) => !shown.includes(line)), []);
   assert.ok(markup.includes(`href="${settingsUrl}"`));
   assert.match(words(render({ lastPress: { outcome: "not-sent", reason: "The branch moved", commit: null, handedBack: true } })),
     /Not sent\n+The branch moved[\s\S]*No commit[\s\S]*Access handed back/u);

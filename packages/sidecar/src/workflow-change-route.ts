@@ -1,12 +1,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH, workflowChangeViewRequestSchema,
-  type WorkflowChangeList, type WorkflowChangeViewResponse,
+  WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH,
+  WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH, WORKFLOW_CHANGES_PAGE_PATH, workflowChangePressRequestSchema, workflowChangeViewRequestSchema,
+  type WorkflowChangeList, type WorkflowChangePressResponse, type WorkflowChangeViewResponse,
 } from "@cairn/contract/workflow-change-view";
 import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
 import { readSettingsJson, replySettings } from "./settings-http.ts";
 import type { LookUpWorkflowChange } from "./workflow-change-view.ts";
-import type { StoredWorkflowChange } from "@cairn/contract";
+import { GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, type StoredWorkflowChange } from "@cairn/contract";
+import type { WorkflowPresses } from "./workflow-press.ts";
 
 export type WorkflowChangeRoute = (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined) => boolean;
 
@@ -17,7 +19,12 @@ type Options = Readonly<{
     listOpen(): readonly StoredWorkflowChange[];
     read(id: string, version: number): StoredWorkflowChange | undefined;
     discard(id: string, version: number): boolean;
+    shown(id: string, version: number): StoredWorkflowChange | undefined;
+    listSent(): readonly StoredWorkflowChange[];
+    isSending(id: string): boolean;
   }>;
+  /** Absent where nothing can send. */
+  presses?: WorkflowPresses;
   lookUp: LookUpWorkflowChange;
   diagnostics: (message: unknown) => void;
 }>;
@@ -27,45 +34,105 @@ const listed = ({ id, version, repository, branch, title, ticket, ownerName, upd
   files: files.map(({ path, change }) => ({ path, change })),
 });
 
-const POSTS: ReadonlySet<string> = new Set([WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGE_DISCARD_API_PATH]);
+const POSTS: ReadonlySet<string> = new Set([
+  WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH,
+  WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH,
+]);
+
+type Operator = Readonly<{ email: string | undefined; live: () => boolean }>;
+
+async function readOperator(request: IncomingMessage, verifier: AccessAssertionVerifier | undefined): Promise<Operator> {
+  const identity = await verifier?.verify(request.headers);
+  const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
+  return {
+    email: operatorAccess?.email,
+    live: () => operatorAccess !== undefined && isLiveOperator({ operatorAccess }) && request.headers.authorization === undefined,
+  };
+}
+
+const signIn = (response: ServerResponse) => replySettings(response, 403, { error: "Operator sign-in required" });
+const gone = (response: ServerResponse) => replySettings(response, 404, { error: "No open change at that version" });
+
+function replyPress(response: ServerResponse, answer: WorkflowChangePressResponse | undefined): void {
+  if (answer === undefined) return signIn(response);
+  replySettings(response, 200, answer);
+}
 
 /** For the operator only: a verified Access sign-in, never the local token. An agent has its own list. */
-export function createWorkflowChangeRoute({ origin, changes, lookUp, diagnostics }: Options): WorkflowChangeRoute {
-  async function handle(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): Promise<void> {
-    const identity = await verifier?.verify(request.headers);
-    const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
-    const live = () => operatorAccess !== undefined && isLiveOperator({ operatorAccess }) && request.headers.authorization === undefined;
-    const signIn = () => replySettings(response, 403, { error: "Operator sign-in required" });
-    if (!live()) return signIn();
-    if (request.url === WORKFLOW_CHANGES_API_PATH && request.method === "GET") {
-      return replySettings(response, 200, { changes: changes.listOpen().map(listed) } satisfies WorkflowChangeList);
-    }
-    if (!POSTS.has(request.url ?? "") || request.method !== "POST" || origin === undefined || request.headers.origin !== origin) {
-      return replySettings(response, 403, { error: "Workflow change request refused" });
-    }
-    const asked = workflowChangeViewRequestSchema.safeParse(await readSettingsJson(request));
-    if (!asked.success) return replySettings(response, 400, { error: "Send the change's ID and version" });
-    const gone = () => replySettings(response, 404, { error: "No open change at that version" });
-    if (request.url === WORKFLOW_CHANGE_DISCARD_API_PATH) {
-      if (!live()) return signIn();
-      return changes.discard(asked.data.id, asked.data.version) ? replySettings(response, 200, { outcome: "discarded" }) : gone();
-    }
-    const change = changes.read(asked.data.id, asked.data.version);
-    if (change === undefined) return gone();
+export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, diagnostics }: Options): WorkflowChangeRoute {
+  /** GitHub's own navigation back, so no origin to check; its query holds the code and is never repeated. */
+  function comeBack(response: ServerResponse, operator: Operator, query: URLSearchParams): void {
+    const location = presses?.returned(query, operator.live() ? operator.email : undefined) ?? WORKFLOW_CHANGES_PAGE_PATH;
+    response.writeHead(303, { location, "cache-control": "no-store", "referrer-policy": "no-referrer" }).end();
+  }
+
+  /** The two requests that are about earlier access, not about one change. */
+  async function clear(path: string, response: ServerResponse, { email, live }: Operator): Promise<void> {
+    if (presses === undefined || email === undefined) return replySettings(response, 409, { error: "Sending isn't set up" });
+    if (path === WORKFLOW_CHANGE_HAND_BACK_API_PATH) return replyPress(response, await presses.handBack(email, live));
+    if (!live()) return signIn(response);
+    presses.remove(email);
+    replySettings(response, 200, { outcome: "removed" });
+  }
+
+  async function view(response: ServerResponse, change: StoredWorkflowChange, live: () => boolean): Promise<void> {
     const settle = await lookUp(change);
-    if (!live()) return signIn();
+    const sending = await presses?.sending(change.repository) ?? { state: "not-set-up" as const };
+    if (!live()) return signIn(response);
     // It may have been withdrawn or handed in again during the GitHub read.
-    if (changes.read(change.id, change.version) === undefined) return gone();
+    if (changes.shown(change.id, change.version) === undefined) return gone(response);
     const answer = settle();
-    // Nothing on this host can send yet.
     replySettings(response, 200, (answer.outcome === "view"
-      ? { ...answer, sending: { state: "not-set-up" }, lastPress: null }
+      ? { ...answer, sending, lastPress: presses?.lastPress(change.id) ?? null }
       : answer) satisfies WorkflowChangeViewResponse);
   }
 
+  async function press(request: IncomingMessage, response: ServerResponse, { email, live }: Operator): Promise<void> {
+    const asked = workflowChangePressRequestSchema.safeParse(await readSettingsJson(request));
+    if (!asked.success) return replySettings(response, 400, { error: "Send the change's ID, version and digest" });
+    const change = changes.read(asked.data.id, asked.data.version);
+    if (change === undefined) return gone(response);
+    if (presses === undefined || email === undefined) return replyPress(response, { outcome: "refused", reason: "Sending isn't set up." });
+    replyPress(response, await presses.begin(change, asked.data.digest, email, live));
+  }
+
+  async function post(path: string, request: IncomingMessage, response: ServerResponse, operator: Operator): Promise<void> {
+    if (path === WORKFLOW_CHANGE_PRESS_API_PATH) return press(request, response, operator);
+    if (path === WORKFLOW_CHANGE_HAND_BACK_API_PATH || path === WORKFLOW_CHANGE_REMOVED_API_PATH) return clear(path, response, operator);
+    const asked = workflowChangeViewRequestSchema.safeParse(await readSettingsJson(request));
+    if (!asked.success) return replySettings(response, 400, { error: "Send the change's ID and version" });
+    const { id, version } = asked.data;
+    if (path === WORKFLOW_CHANGE_DISCARD_API_PATH) {
+      if (!operator.live()) return signIn(response);
+      if (changes.isSending(id)) return replySettings(response, 409, { error: "This change is being sent" });
+      return changes.discard(id, version) ? replySettings(response, 200, { outcome: "discarded" }) : gone(response);
+    }
+    const change = changes.shown(id, version);
+    return change === undefined ? gone(response) : view(response, change, operator.live);
+  }
+
+  async function handle(path: string, request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): Promise<void> {
+    const operator = await readOperator(request, verifier);
+    if (path === GITHUB_WORKFLOW_PUSH_CALLBACK_PATH) {
+      return comeBack(response, operator, new URL(request.url!, "http://host.invalid").searchParams);
+    }
+    if (!operator.live()) return signIn(response);
+    if (path === WORKFLOW_CHANGES_API_PATH && request.method === "GET") {
+      return replySettings(response, 200, {
+        changes: changes.listOpen().map(listed), sent: changes.listSent().map(({ id, version }) => ({ id, version })),
+      } satisfies WorkflowChangeList);
+    }
+    if (!POSTS.has(path) || request.method !== "POST" || origin === undefined || request.headers.origin !== origin) {
+      return replySettings(response, 403, { error: "Workflow change request refused" });
+    }
+    await post(path, request, response, operator);
+  }
+
   return (request, response, verifier) => {
-    if (request.url !== WORKFLOW_CHANGES_API_PATH && !POSTS.has(request.url ?? "")) return false;
-    void handle(request, response, verifier).catch((error: unknown) => {
+    const whole = request.url ?? "";
+    const path = whole.startsWith(`${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}?`) && request.method === "GET" ? GITHUB_WORKFLOW_PUSH_CALLBACK_PATH : whole;
+    if (path !== WORKFLOW_CHANGES_API_PATH && path !== GITHUB_WORKFLOW_PUSH_CALLBACK_PATH && !POSTS.has(path)) return false;
+    void handle(path, request, response, verifier).catch((error: unknown) => {
       diagnostics(error);
       if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Workflow changes unavailable" });
     });

@@ -403,7 +403,7 @@ export type WorkflowChangeResultMessage = {
         path: string;
         change: "added" | "changed" | "deleted";
       }>;
-      state: "open" | "withdrawn";
+      state: "open" | "withdrawn" | "sent";
       updatedAt: string;
     };
   } | {
@@ -418,7 +418,7 @@ export type WorkflowChangeResultMessage = {
         path: string;
         change: "added" | "changed" | "deleted";
       }>;
-      state: "open" | "withdrawn";
+      state: "open" | "withdrawn" | "sent";
       updatedAt: string;
     }>;
   } | {
