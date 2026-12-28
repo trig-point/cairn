@@ -93,7 +93,7 @@ function reasonFor(outcome: SeatOutcome, findingCount: number): string {
 }
 type ReviewEventBase = Pick<ReviewEvent, "schemaVersion" | "ts" | "correlationId" | "trigger">;
 function seatEventFor(round: ReviewRoundInput, base: ReviewEventBase, comparable: Comparability, subjectKey: string, census: SeatCensus): ReviewEvent {
-  const seatFindings = census.outcome.status === "reviewed"
+  const seatFindings = census.outcome.status === "reviewed" || census.outcome.status === "under_delivered"
     ? round.findings.filter((finding) => finding.foundBy === census.seatId || finding.corroboratedBy.includes(census.seatId))
     : [];
   const acceptedSeatFindings = seatFindings.filter((finding) => findingAssessment(finding) === "accepted");

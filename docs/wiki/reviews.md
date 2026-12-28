@@ -74,3 +74,35 @@ They are in `.local/state/cairn/review-runs/<request ID>/` under your home folde
 The terminal also prints the whole result as one very long line of JSON. There, `sidecarRunDir`
 names the folder, and `panelStatus` says whether enough reviewers answered. `passed` means more
 than half gave a verdict. It does not mean they said `SHIP`, so read each verdict.
+
+## Check a repair
+
+If a review passed with findings and you then changed the branch, another model can read what changed
+and answer pass or fail. The pull request's last review must be recorded on the host and must
+have passed.
+
+1. Push your changes to the pull request.
+2. From the top folder of the project, run:
+
+   ```text
+   cairn review-repair --pr 12 --pr-repo owner/name --head <full commit> --author claude-opus-5-6 --request-id my-repair-1
+   ```
+
+`--author` names every model that wrote part of the changes, by its full name. Repeat it for each one,
+and use `person` for a person. None of them reads the repair.
+
+If you moved a finding to a ticket, add `--moved <finding ID>=<ticket>`. The repair may then leave
+that finding open.
+
+The command prints one line of JSON. `result` is one of:
+
+- `pass`: the repair is good.
+- `fail`: a finding is still open, the changes bring a new fault, or they hold something unrelated.
+  `text` has the reasons, or `receipt` has them for an answer the host
+  already had. Push a new commit and check that one.
+- `not-needed`: this commit has a passed review of its own.
+- `not-checked`: nothing was decided. `cause` says why. Fix that and use a new request ID, unless it says
+  to repeat the same request.
+- `not-read`: the stored reviews could not be read. `cause` says why.
+
+A commit is checked once. If a finding is added or changed later, the answer stops counting.
