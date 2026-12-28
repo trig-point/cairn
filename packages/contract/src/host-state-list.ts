@@ -144,6 +144,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],
   }),
   ...leftAlone("Left by a write that stopped.", { state: ["*.tmp"], connector: ["*.tmp"], publisher: ["*.tmp"], fleet: ["*.tmp", ".next", "*.restore*", "*.original*"], config: ["*.tmp", "*.installing", "*.stale", "*.member-backup"] }),
+  ...leftAlone("Pictures that a restore kept with a changed store.", { fleet: ["*.changed-*.sent-images"] }),
   ...leftAlone("Made at each start.", { connector: ["*.sock", "*-ingress-port", "env-probe.json", "pane-harness-*", "agy-settings*.json", "lane-bin"] }),
   ...leftAlone("Running agents read it.", { connector: ["claude-settings", "gemini-windows"] }),
   ...leftAlone("Nothing reads it any more.", { state: ["gemini-gateway-capabilities.json"] }),

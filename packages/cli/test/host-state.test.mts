@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,7 +17,7 @@ import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath } from "@cairn/contrac
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
-import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { WebSocket } from "ws";
 import { registeredAgents, runHostStateCommand } from "../src/host-state-command.ts";
 import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
@@ -675,11 +677,11 @@ cases.push(suite.test("a first restore can go on over everything entered after t
   for (const name of ["changed.json", "gone.json"]) writeFileSync(credential(name), "old");
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
   const asks = live("operator-asks"), writer = new DatabaseSync(asks);
-  writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; INSERT INTO asks VALUES ('new', 1, '{}')");
+  writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; INSERT INTO asks VALUES ('new', 1, '{}'); INSERT INTO rail_groups VALUES (1, '[]')");
   const onlyInWal = ["", "-wal"].map((side) => [asks + side, readFileSync(asks + side)] as const);
   writer.close();
   for (const [path, bytes] of onlyInWal) writeFileSync(path, bytes);
-  run(live("tracked-work"), "CREATE TABLE fresh (one)");
+  run(live("tracked-work"), "CREATE TABLE fresh (one); CREATE TABLE later (one)");
   // As after the host's own look at a start that it had lost.
   run(live("lane-attempts"), `INSERT INTO lane_attempts VALUES ('new', '${lane("new", "ended")}')`);
   const plain: readonly (readonly [string, string, string])[] = [
@@ -694,7 +696,8 @@ cases.push(suite.test("a first restore can go on over everything entered after t
   assert.equal(await restoreHostState(saved, folder), 2);
   assert.deepEqual(lines, [
     "Restore blocked by changes in fleet-registry.", "If the saved machine list comes back, a machine that was removed since can connect again.", "Restore blocked by changes in config.",
-    "Restore blocked by changes in credentials: added.json, changed.json, gone.json.", "Restore blocked by changes in tracked-work.fresh.", "Restore blocked by changes in operator-asks.asks.",
+    "Restore blocked by changes in credentials: added.json, changed.json, gone.json.", "Restore blocked by changes in tracked-work.fresh.", "Restore blocked by changes in tracked-work.later.",
+    "Restore blocked by changes in operator-asks.asks.", "Restore blocked by changes in operator-asks.rail_groups.",
     "Restore blocked: the director-inbox store is damaged (file is not a database)", "Restore blocked by changes in lane-attempts.lane_attempts.",
     `${credential("gone.json")} was deleted since. The saved one would come back.`, STAYS, over(folder)]);
   assert.deepEqual([link.release, ...plain.map(([path]) => readFileSync(path, "utf8")), existsSync(join(folder, "restore-plan.json"))], ["cairn-new", ...plain.map(([, words]) => words), false]);
@@ -708,6 +711,80 @@ cases.push(suite.test("a first restore can go on over everything entered after t
     [[], [], "old", "new", "cairn-old", []]);
 }));
 
+cases.push(suite.test("a refusal names the changed rows beside a table in another form", async (context) => {
+  const { live, lines, folder, host: saved } = smallHost(context, ["operator-rulings", "operator-asks"]);
+  assert.equal(await saveHostState(saved, folder), 0);
+  run(live("operator-asks"), "CREATE TABLE fresh (one); INSERT INTO asks VALUES ('new', 1, '{}')");
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 2);
+  assert.deepEqual(lines, ["Restore blocked by changes in operator-asks.fresh.", "Restore blocked by changes in operator-asks.asks.", STAYS, over(folder)]);
+}));
+
+cases.push(suite.test("a picture of an answer after the save lies beside with the kept asks, where the next start doesn't delete it", async (context) => {
+  for (const linked of [true, false]) {
+    const { root, paths, live, lines, folder, host: saved } = smallHost(context, ["operator-asks", "sender-identity"]), asks = live("operator-asks");
+    const images = `${paths.fleetStatePath}.sent-images`, [before, since] = [`ask-${randomUUID()}`, `ask-${randomUUID()}`];
+    const answer = (id: string, position: number): void => {
+      run(asks, `INSERT INTO asks VALUES ('${id}', ${String(position)}, '{}'); INSERT INTO ask_images VALUES ('${id}', '${id}', 0, 'image/png', 1, 'digest')`);
+      mkdirSync(join(images, "ask-answers"), { recursive: true });
+      writeFileSync(join(images, "ask-answers", id), id);
+    };
+    answer(before, 1);
+    assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+    answer(since, 2);
+    // A sent picture belongs to the message store, which goes back when the update changed its form.
+    writeFileSync(join(images, "0123456789ab-1"), "sent");
+    reshape(live("sender-identity"));
+    lines.length = 0;
+    const link = fs.linkSync;
+    if (!linked) {
+      fs.linkSync = (from, to) => { if (String(to).startsWith(root)) throw Object.assign(new Error("EXDEV"), { code: "EXDEV" }); link(from, to); };
+      syncBuiltinESMExports();
+    }
+    try { assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n")); }
+    finally { fs.linkSync = link; syncBuiltinESMExports(); }
+    const [own, sent] = [`${asks}.changed-1`, `${live("sender-identity")}.changed-1`];
+    for (const store of [own, sent]) assert.ok(lines.includes(`Pictures from after the save are kept in ${store}.sent-images`), lines.join("\n"));
+    reconcileAskImages(asks);
+    reconcileAskImages(own);
+    assert.deepEqual(readdirSync(join(images, "ask-answers")), [before], "the next start keeps only what the saved asks name");
+    assert.deepEqual(readdirSync(join(`${own}.sent-images`, "ask-answers")), [since]);
+    assert.deepEqual([readFileSync(join(`${own}.sent-images`, "ask-answers", since), "utf8"), readFileSync(join(`${sent}.sent-images`, "0123456789ab-1"), "utf8"), leftovers(root)], [since, "sent", []]);
+  }
+}));
+
+cases.push(suite.test("a first restore over changes keeps each file that it replaces or removes, except what only the host or a release writes", async (context) => {
+  const { root, paths, live, lines, folder, host: saved } = smallHost(context, ["review-places"]);
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  const added = join(dirname(live("install-admission")), "new-machine.json");
+  const kept = [...["config", "config-before-upgrade", "setup-answers", "tunnel-config", "publisher-config", "install-admission"].map((name) => live(name)), added];
+  const others = ["service-launchers", "command", "command-record", "fleet-mode"].map((name) => live(name));
+  for (const path of [...kept, ...others]) writeFileSync(path, "edited");
+  // Only a typed name is new, so the machines are the same and nothing refuses. The list is in place and stays.
+  writeFileSync(paths.fleetStatePath, registry(["host-a"], 1, "my name"));
+  reshape(live("review-places"));
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n"));
+  for (const path of kept) {
+    assert.ok(lines.includes(`${path} was changed since. It is kept as ${path}.changed-1`), `${path}\n\n${lines.join("\n")}`);
+    assert.deepEqual([readFileSync(`${path}.changed-1`, "utf8"), existsSync(path)], ["edited", path !== added]);
+  }
+  const places = live("review-places");
+  assert.deepEqual([places, `${places}.changed-1`].map((path) => query(path, "SELECT words FROM kept")), [[{ words: "old" }], [{ words: "new" }]]);
+  assert.match(readFileSync(paths.fleetStatePath, "utf8"), /my name/u);
+  assert.deepEqual(readdirSync(root, { recursive: true }).map((name) => join(root, String(name))).filter((path) => path.includes(".changed-")).sort(), [...kept, places].map((path) => `${path}.changed-1`).sort());
+  assert.deepEqual(leftovers(root), []);
+}));
+
+cases.push(suite.test("a damaged store that is written in place is kept as it lies there", async (context) => {
+  const { live, lines, folder, host: saved } = smallHost(context, ["review-places"]), places = live("review-places");
+  assert.equal(await saveHostState(saved, folder), 0);
+  writeFileSync(places, "damaged ".repeat(100));
+  // Writing into the damaged file itself is another matter; its copy comes first.
+  await restoreHostState(saved, folder, true);
+  assert.equal(readFileSync(`${places}.changed-1`, "utf8"), "damaged ".repeat(100), lines.join("\n"));
+}));
+
 cases.push(suite.test("a first restore over changes that stops at any step ends the same when it runs again, with every kept file whole", async (context) => {
   const each = smallHost(context, ["operator-asks"]), { root, paths, live, tasks, link, lines, folder, host: saved } = each, asks = live("operator-asks");
   const enter = (): void => {
@@ -717,16 +794,16 @@ cases.push(suite.test("a first restore over changes that stops at any step ends 
     tasks.set("cairn.sidecar", "<Task>new</Task>");
     link.release = "cairn-new";
   };
-  const end = () => [query(asks, "SELECT id FROM asks"), query(`${asks}.changed-1`, "SELECT id FROM asks"), ...[paths.fleetStatePath, live("credentials")].flatMap((path) => [readFileSync(path, "utf8"), readFileSync(`${path}.changed-1`, "utf8")]),
-    readFileSync(live("config"), "utf8"), readFileSync(live("command"), "utf8"), tasks.get("cairn.sidecar"), [...each.off], link.release, leftovers(root), readdirSync(root, { recursive: true }).filter((name) => String(name).includes(".changed-")).length];
+  const end = () => [query(asks, "SELECT id FROM asks"), query(`${asks}.changed-1`, "SELECT id FROM asks"), ...[paths.fleetStatePath, live("credentials"), live("config")].flatMap((path) => [readFileSync(path, "utf8"), readFileSync(`${path}.changed-1`, "utf8")]),
+    readFileSync(live("command"), "utf8"), tasks.get("cairn.sidecar"), [...each.off], link.release, leftovers(root), readdirSync(root, { recursive: true }).filter((name) => String(name).includes(".changed-")).length];
   assert.equal(await saveHostState(saved, folder), 0);
   enter();
   const whole = stopping(each, Infinity, false);
   assert.equal(await restoreHostState(whole.host, folder, true), 0, lines.join("\n"));
   const expected = end();
-  assert.deepEqual(expected.slice(0, 6), [[], [{ id: "new" }], registry(["host-a"]), registry([], 2), "old file", "new"]);
+  assert.deepEqual(expected.slice(0, 8), [[], [{ id: "new" }], registry(["host-a"]), registry([], 2), "old file", "new", "old config.json", "new"]);
   for (let when = 1; when <= whole.done(); when += 1) {
-    for (const path of [asks, paths.fleetStatePath, live("credentials")]) rmSync(`${path}.changed-1`);
+    for (const path of [asks, paths.fleetStatePath, live("credentials"), live("config")]) rmSync(`${path}.changed-1`);
     enter();
     assert.equal(await restoreHostState(stopping(each, when, false).host, folder, true), 1);
     lines.length = 0;
@@ -986,7 +1063,7 @@ cases.push(suite.test("a key file comes back byte for byte, and a key folder's l
 cases.push(suite.test("a path on neither list is named, and one that stays alone is not", async (context) => {
   const { root, lines, folder, host: saved } = host(context);
   const unknown = ["state/new-store.sqlite", "state/fleet-revocation.json.new-store", "connector/new-folder/file", "launcher/tools/newtool/file"];
-  for (const path of [...unknown, "state/install-record.json.1.id.tmp", "state/install-record.json.original", "config/config.json.restore", "config/config.json.changed-1", "state/fleet-revocation.json.terminals.sqlite.changed-2-wal", "launcher/tools/launcher.json.original", "state/agent-usage.json", "state/review-runs/run/file", "state/setup-cloudflare/node/credentials.json", "connector/claude-agent-profiles/node/file", "launcher/tools/releases/cairn-new/file"]) {
+  for (const path of [...unknown, "state/install-record.json.1.id.tmp", "state/install-record.json.original", "config/config.json.restore", "config/config.json.changed-1", "state/fleet-revocation.json.terminals.sqlite.changed-2-wal", "state/fleet-revocation.json.operator-asks.changed-1.sent-images/ask-answers/file", "launcher/tools/launcher.json.original", "state/agent-usage.json", "state/review-runs/run/file", "state/setup-cloudflare/node/credentials.json", "connector/claude-agent-profiles/node/file", "launcher/tools/releases/cairn-new/file"]) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), "12345");
   }

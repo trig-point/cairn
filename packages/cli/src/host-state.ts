@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
@@ -316,8 +316,10 @@ async function changesSince(set: SavedSet, folder: string): Promise<Changes> {
   unclear.push(...empty.map(({ entry, live }) => `The ${entry.name} store is empty, and what it held is not known: ${live}`));
   const compared = stores.filter((file) => !empty.includes(file)).map(({ entry, live }) => ({ name: entry.name as Parameters<typeof storeChanges>[0][number]["name"], livePath: live }));
   for (const change of storeChanges(compared, folder)) {
-    if ("table" in change) changed(`${change.name}.${change.table}`, change.livePath);
-    else if (change.damaged) {
+    if ("tables" in change) {
+      change.tables.forEach((table) => { changed(`${change.name}.${table}`, change.livePath); });
+      if (change.rest !== undefined) lines.push(`The other tables of ${change.name} cannot be compared: ${change.rest}`);
+    } else if (change.damaged) {
       await checkClosed(stores.find(({ live }) => live === change.livePath)!);
       lines.push(`Restore blocked: the ${change.name} store is damaged (${change.problem})`);
       files.add(change.livePath);
@@ -521,14 +523,18 @@ async function planRestore(set: SavedSet, folder: string, host: Host, earlier: P
 /** A file and its side files, null for one that is not there. */
 const digests = (live: string): (string | null)[] => ["", ...SIDE_SUFFIXES].map((side) => existsSync(live + side) ? sha256(live + side) : null);
 
+const savedDigest = (set: SavedSet, live: string, folder: string): string | undefined => {
+  const file = set.files.find((each) => each.live === live);
+  return file === undefined ? undefined : file.sha256 ?? sha256(join(folder, file.saved));
+};
+
 /** The files that are neither as the stopped restore found them nor as it puts them back: somebody else was here since. */
 function changedSinceStop(set: SavedSet, { back, extra, found }: Pick<Plan, "back" | "extra" | "found">, folder: string): string[] {
   const moves = new Set([...back, ...extra].map(({ live }) => live));
   return Object.entries(found).filter(([live, before]) => {
     // Only a file that this restore moves can be missing because of the stop.
     if (!moves.has(live) && before[0] !== null && !existsSync(live)) return true;
-    const file = set.files.find((each) => each.live === live);
-    const saved = file === undefined ? undefined : file.sha256 ?? sha256(join(folder, file.saved));
+    const saved = savedDigest(set, live, folder);
     return digests(live).some((now, part) => now !== null && now !== before[part] && !(part === 0 && now === saved));
   }).map(([live]) => live);
 }
@@ -537,6 +543,46 @@ const otherRelease = (set: SavedSet, plan: Plan, system: HostSystem | undefined)
   const release = system?.readRelease();
   return release !== undefined && release !== plan.from && release !== set.release;
 };
+
+const isCommand = ({ entry }: Pick<StateFile, "entry">): boolean => entry.root === "launcher" || entry.root === "commands";
+const isRelease = (file: StateFile): boolean => isCommand(file) || file.entry.name === "service-launchers" || isHostOnly(file.entry);
+
+/** Goes back without a look for a person's words in it, and is not as it was saved. */
+function goesUnread(set: SavedSet, folder: string, file: StateFile): boolean {
+  if (isRelease(file) || file.entry.kind === "sqlite" && file.entry.after === "refuses") return false;
+  const saved = savedDigest(set, file.live, folder);
+  return digests(file.live).some((now, part) => now !== null && (part > 0 || now !== saved));
+}
+
+type Picture = Readonly<{ from: string; to: string }>;
+const picturesFolder = (own: string): string => `${own}.sent-images`;
+
+/**
+ * The pictures of what was entered after the save. The next start deletes each one that the store it opens does not name,
+ * so a store that is kept takes its own along. The asks code looks for them under this name.
+ */
+function picturesSince(set: SavedSet, kept: Readonly<Record<string, string>>): Picture[] {
+  const { fleetStatePath } = set.paths, known = new Set(set.files.map(({ live }) => live));
+  return hostStateFiles(set.paths).filter(({ entry, live }) => entry.name === "images" && !known.has(live)).flatMap(({ live }) => {
+    const path = relative(picturesFolder(fleetStatePath), live), store = dirname(path) === "ask-answers" ? "operator-asks" : "sender-identity";
+    const own = kept[normalize(hostStatePath("fleet", fleetStatePath, HOST_STATE.find(({ name }) => name === store)!.path))];
+    return own === undefined ? [] : [{ from: live, to: join(picturesFolder(own), path) }];
+  });
+}
+
+/** Whole under its name or not there, so a second run can go on. */
+function linkOrCopy({ from, to }: Picture): void {
+  if (existsSync(to)) return;
+  mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+  try { linkSync(from, to); }
+  catch (unlinked) {
+    // Another disk, or one without links.
+    try {
+      copyFileSync(from, stagedPath({ livePath: to }));
+      renameSync(stagedPath({ livePath: to }), to);
+    } catch (error) { throw new Error(`${from} cannot be kept: ${(error as Error).message} (${(unlinked as Error).message})`, { cause: error }); }
+  }
+}
 
 const NOTHING_YET: Omit<Plan, "tasks" | "from"> = { back: [], extra: [], inPlace: [], settings: [], lines: [], found: {} };
 
@@ -548,25 +594,30 @@ async function planOver(set: SavedSet, folder: string, host: Host, stopped: Plan
   const before = new Set([...earlier.back, ...earlier.extra, ...earlier.inPlace].map(({ live }) => live)), named = new Set<string>();
   // A file that the first run did not know came since.
   const found = { ...Object.fromEntries([...all.back, ...all.extra].filter(({ entry }) => !isHostOnly(entry)).map(({ live }) => [live, [null, null, null, null]])), ...earlier.found };
-  // A person's words can be in every file that stays, so it is kept too when it goes back for its form.
-  const changed = stopped === undefined ? new Set([...since, ...[...all.back, ...all.extra].filter(({ entry }) => entry.after === "stays").map(({ live }) => live)])
-    : new Set(changedSinceStop(set, { ...stopped, found }, folder));
   const kept = new Map(Object.entries(earlier.kept ?? {})), lines = [...earlier.lines];
-  if (stopped !== undefined && otherRelease(set, stopped, host.system)) lines.push("The current release was changed since. The saved one is back.");
-  for (const { live, entry } of [...all.back, ...all.extra]) {
-    const there = ["", ...SIDE_SUFFIXES].some((side) => existsSync(live + side));
-    if (there ? !changed.has(live) : before.has(live) || isHostOnly(entry)) continue;
+  const changed = new Set([...stopped === undefined ? since : changedSinceStop(set, { ...stopped, found }, folder),
+    ...[...all.back, ...all.extra].filter((file) => !kept.has(file.live) && goesUnread(set, folder, file)).map(({ live }) => live)]);
+  const keep = (live: string): void => {
     named.add(live);
-    if (!there) {
-      lines.push(`${live} was deleted since. The saved one is back.`);
-      continue;
-    }
     let count = 1;
     while (existsSync(`${live}.changed-${String(count)}`)) count += 1;
     const own = `${live}.changed-${String(count)}`;
     kept.set(live, own);
     lines.push(`${live} was changed since. It is kept as ${own}`);
+  };
+  if (stopped !== undefined && otherRelease(set, stopped, host.system)) lines.push("The current release was changed since. The saved one is back.");
+  for (const { live, entry } of [...all.back, ...all.extra]) {
+    const there = ["", ...SIDE_SUFFIXES].some((side) => existsSync(live + side));
+    if (there ? !changed.has(live) : before.has(live) || isHostOnly(entry)) continue;
+    if (there) keep(live);
+    else {
+      named.add(live);
+      lines.push(`${live} was deleted since. The saved one is back.`);
+    }
   }
+  now.files.inPlace.filter(({ live }) => !kept.has(live)).forEach(({ live }) => { keep(live); });
+  const pictures = picturesSince(set, Object.fromEntries(kept));
+  lines.push(...[...kept.values()].map(picturesFolder).filter((own) => pictures.some(({ to }) => to.startsWith(own))).map((own) => `Pictures from after the save are kept in ${own}`));
   const moved = new Set([...all.back, ...all.extra].map(({ live }) => live));
   lines.push(...[...since].filter((live) => !moved.has(live)).map((live) => `${live} came after the save. It stays.`));
   const fresh = (files: readonly StateFile[]): StateFile[] => files.filter(({ live }) => !before.has(live) && !named.has(live));
@@ -586,7 +637,6 @@ async function savePlan(folder: string, plan: Plan): Promise<Plan> {
   return plan;
 }
 
-const isCommand = ({ entry }: StateFile): boolean => entry.root === "launcher" || entry.root === "commands";
 const planned = (files: Plan["back"]): StateFile[] => files.map((file) => ({ ...file, entry: entryOf(file.saved)! }));
 
 /** A file that somebody changed goes to its `own` name once; what is there afterwards is this restore's. */
@@ -594,6 +644,16 @@ async function moveAside(live: string, own: string | undefined, renamer: Renamer
   for (const side of ["", ...SIDE_SUFFIXES].filter((each) => existsSync(live + each))) {
     await renamer.renameTemporaryDocument(live + side, own === undefined || existsSync(own + side) ? live + side + ORIGINAL_SUFFIX : own + side);
   }
+}
+
+/** Programs that use this file hold it open, so it is copied. One that SQLite cannot open is copied as it is. */
+async function copyBeside(file: StateFile, own: string): Promise<void> {
+  if (existsSync(own)) return;
+  const copy = stagedPath({ livePath: file.live });
+  rmSync(copy, { force: true });
+  if (await checkClosed(file) === undefined) await withLiveStore(file, "", (store) => backup(store, copy));
+  else for (const side of ["-wal", "-journal", ""]) if (existsSync(file.live + side)) copyFileSync(file.live + side, side === "" ? copy : own + side);
+  renameSync(copy, own);
 }
 
 async function putSettingsBack(set: SavedSet, system: HostSystem): Promise<void> {
@@ -606,13 +666,16 @@ async function putSettingsBack(set: SavedSet, system: HostSystem): Promise<void>
 
 async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<void> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
+  picturesSince(set, plan.kept ?? {}).forEach(linkOrCopy);
   for (const file of back) await stage(file, folder);
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {
     await moveAside(file.live, plan.kept?.[file.live], renamer);
     if (back.includes(file)) await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
   }
-  for (const { live, saved } of plan.inPlace) {
+  for (const file of planned(plan.inPlace)) {
+    const { live, saved } = file, own = plan.kept?.[live];
+    if (own !== undefined) await copyBeside(file, own);
     // The same file, whose identity its users have pinned.
     const source = new DatabaseSync(join(folder, saved), { readOnly: true });
     try { await backup(source, live); } finally { source.close(); }

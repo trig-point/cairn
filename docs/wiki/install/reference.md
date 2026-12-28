@@ -660,8 +660,8 @@ are stopped. The folder holds keys: delete it when you no longer need it.
 What you entered after the save stays: GitHub and Linear access, machine names, agent roles, lane templates and
 pictures. If the update changed the form of such a file, the saved one comes back and the restore names it. The
 restore refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rulings, the director's inbox,
-lane starts, credentials or the machine list changed after the save, or if you set up a corpus since. It names every one
-of them, and each deleted file that would come back. What Cairn itself writes there does not count, and neither
+lane starts, credentials or the machine list changed after the save, or if you set up a corpus since. It names every
+changed table, and each deleted file that would come back. What Cairn itself writes there does not count, and neither
 does opening an answer: it shows as unread again. It also refuses a set from another machine and a damaged one.
 
 The restore names every Cairn program that still runs and changes nothing until you stop it. Then it switches Cairn's
@@ -684,9 +684,12 @@ restore printed. Never attach files from those folders.
 
 A first run that says `Restore blocked by changes in <store>.` has changed nothing. Start Cairn's tasks again to stay on
 the new release. If the new release does not start, run the command that the restore printed, with `--replace-changed`.
-It puts the saved files back and keeps each changed one beside it as `<file>.changed-1`, a damaged store too. Cairn does
-not read those copies: enter again what you still need from them. The saved machine list and credentials come back as
-well, so a machine that you removed after the save can connect again until you remove it again.
+It puts the saved files back and keeps each one that it replaces or removes beside it as `<file>.changed-1`, a damaged
+store and an edited `config.json` too. Only the `cairn` commands, the task launchers and what the host writes again by
+itself have no copy. The pictures of answers from after the save go into the folder `<store>.changed-1.sent-images`, and
+the restore names it. Cairn does not read those copies: enter again what you still need from them. The saved machine
+list and credentials come back as well, so a machine that you removed after the save can connect again until you remove
+it again.
 
 A store that another program still has open, an empty one, and one that cannot be compared stop the restore with
 `--replace-changed` too. Stop Cairn's tasks and run it again.
