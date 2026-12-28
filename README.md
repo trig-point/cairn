@@ -20,7 +20,7 @@ Every pull request gets read by models from the companies you have a plan with, 
 
 It all runs on your own machines, with your own accounts. There's no Tidewaiter cloud. One computer and one Claude, Codex or Gemini account are enough to start. An old Mac or Windows laptop in a drawer can run agents too. For your phone or a second computer you also need a Cloudflare account and a domain.
 
-I built it for one person: me. It runs on macOS and Windows. [Here's how to install it](#install-tidewaiter). If something breaks or makes no sense, open an issue, and please open one before you send a pull request too.
+Tidewaiter runs on macOS and Windows. [Here's how to install it](#install-tidewaiter). If something breaks or makes no sense, open an issue, and please open one before you send a pull request too.
 
 ## Install Tidewaiter
 
