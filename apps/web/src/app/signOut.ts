@@ -3,6 +3,7 @@ import {
   isAuthenticatedContext,
   type AuthContext,
 } from "./auth.ts";
+import { endLocalSignIn } from "../features/transport/localSignIn.ts";
 import { forgetRememberedAgent, type AgentsViewStorage } from "./layout/agentsViewTarget.ts";
 import {
   ACCESS_LOGOUT_PATH,
@@ -20,11 +21,11 @@ export function canSignOut(auth: AuthContext | null): boolean {
 }
 
 function resolveSignOutDestination(
-  auth: Pick<AuthContext, "accessSession">,
+  auth: Pick<AuthContext, "accessSession" | "signInMode">,
   servedLocation: ServedLocation | undefined = browserServedLocation(),
   configuredTunnelOrigin?: string,
 ): SignOutDestination {
-  const tunnelReading = servedLocation === undefined
+  const tunnelReading = servedLocation === undefined || (auth.signInMode !== undefined && auth.signInMode !== "access")
     ? "not-tunnel"
     : readTunnelServedOrigin(servedLocation, configuredTunnelOrigin);
   return auth.accessSession === true || tunnelReading !== "not-tunnel"
@@ -38,6 +39,12 @@ export function signOut(
   navigate: (destination: SignOutDestination) => void = navigateToDestination,
   agentsViewStorage?: AgentsViewStorage,
 ): void {
+  if (auth.localSignIn !== undefined) {
+    forgetRememberedAgent(agentsViewStorage);
+    // The host first: a page that has forgotten its sign-in can't end it anymore.
+    void endLocalSignIn(auth.localSignIn).then((notice) => auth.forgetToken?.(notice));
+    return;
+  }
   const destination = resolveSignOutDestination(auth, servedLocation);
   if (destination === LOCAL_SIGN_OUT_PATH) {
     clearStoredAuthToken();

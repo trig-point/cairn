@@ -4,7 +4,7 @@ import { RailGroupsContext } from "../features/fleet/state/useRailGroups.ts";
 import { RailGroupsStore } from "../features/fleet/state/railGroupsStore.ts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ParentContext, ParentStateStore, type ParentTransport } from "../features/parent/index.ts";
 import { transportReporter, useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
@@ -101,6 +101,7 @@ import { router } from "./router.tsx";
 import { Toaster } from "../shared/ui/index.ts";
 import { resetAppSessionState } from "./session.js";
 import type { AuthContext } from "./auth.ts";
+import { LOCAL_SIGN_IN_STORAGE_KEY, SIGNED_OUT, clearLocalSignIn, readHostSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse } from "../features/transport/localSignIn.ts";
 
 const queryClient = new QueryClient();
 const emptyAuthContext: AuthContext = {};
@@ -131,17 +132,50 @@ export function App({
     storeAuthToken(nextToken);
     setToken(nextToken);
   }, []);
-  const forgetManagedToken = useCallback((): void => {
+  const { signInMode } = auth;
+  const [localSignIn, setLocalSignIn] = useState(auth.localSignIn);
+  const [signInNotice, setSignInNotice] = useState(auth.signInNotice);
+  const forgetManagedToken = useCallback((notice?: string): void => {
     clearStoredAuthToken();
     setToken(undefined);
+    if (localSignIn !== undefined) clearLocalSignIn(localSignIn);
+    setLocalSignIn(undefined);
+    setSignInNotice(notice);
+  }, [localSignIn]);
+  const enterCode = useCallback(async (code: string): Promise<string | undefined> => {
+    const traded = await redeemSignInCode(code);
+    if ("problem" in traded) return traded.problem;
+    setLocalSignIn(traded.signIn);
+    return undefined;
   }, []);
+  const checkSignIn = useCallback(async () => {
+    if (await readHostSignIn(localSignIn) === "ended") forgetManagedToken(SIGNED_OUT);
+    // Any other answer is an outage: the socket keeps trying with the same sign-in.
+    return "unreachable" as const;
+  }, [forgetManagedToken, localSignIn]);
+  useEffect(() => localSignIn === undefined ? undefined : reportSignInUse(window, localSignIn), [localSignIn]);
+  // Another tab of this browser signed in or out.
+  useEffect(() => {
+    if (signInMode !== "local") return undefined;
+    const follow = ({ key }: StorageEvent): void => {
+      if (key !== LOCAL_SIGN_IN_STORAGE_KEY && key !== null) return;
+      const next = readLocalSignIn();
+      if (next === undefined) forgetManagedToken(SIGNED_OUT);
+      else setLocalSignIn(next);
+    };
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, [forgetManagedToken, signInMode]);
   const accessSession = auth.accessSession === true;
   const managedAuth = useMemo<AuthContext>(() => ({
     ...(token === undefined ? {} : { token }),
     ...(accessSession ? { accessSession: true, signInExpiry, signInExpired } : {}),
+    ...(signInMode === undefined ? {} : { signInMode }),
+    ...(signInMode === "local" ? { localSignIn, signInNotice, enterCode } : {}),
+    ...(localSignIn === undefined ? {} : { checkSignIn }),
     setToken: setManagedToken,
     forgetToken: forgetManagedToken,
-  }), [accessSession, forgetManagedToken, setManagedToken, signInExpired, signInExpiry, token]);
+  }), [accessSession, checkSignIn, enterCode, localSignIn, signInMode, signInNotice, forgetManagedToken, setManagedToken, signInExpired, signInExpiry, token]);
 
   if (fleetSource === undefined) {
     return (
@@ -500,7 +534,7 @@ function AppContent({
   const activeCorpusStore = corpusStore ?? fallbackCorpusStore;
   const fallbackPaneRecentStore = useMemo(() => new PaneRecentStore(), []);
   const activePaneRecentStore = paneRecentStore ?? fallbackPaneRecentStore;
-  const forgetToken = useCallback((): void => {
+  const forgetToken = useCallback((notice?: string): void => {
     transportReporter.signOut();
     closeSocket?.();
     resetAppSessionState({
@@ -517,7 +551,7 @@ function AppContent({
     });
     activeCorpusStore.clear();
     activeForgetStore.reset();
-    auth.forgetToken?.();
+    auth.forgetToken?.(notice);
   }, [
     activeForgetStore,
     activeKillStore,

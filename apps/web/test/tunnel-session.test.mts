@@ -16,12 +16,18 @@ import {
 
 import {
   isAuthenticatedContext,
+  isPersonContext,
+  personNeeded,
+  type AuthContext,
+  type AuthProvider,
   readAccessRefusal,
   rememberAccessRefusal,
   type AuthStorage,
 } from "../src/app/auth.ts";
 import { isTunnelServedOrigin, type ServedLocation } from "../src/app/tunnelSession.ts";
 import { isUnauthenticatedFailure } from "../src/features/transport/hello.ts";
+import { readLocalSignIn } from "../src/features/transport/localSignIn.ts";
+import { probeLoginCredential } from "../src/features/transport/loginProbe.ts";
 import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -55,11 +61,15 @@ class MemoryAuthStorage implements AuthStorage {
 // Node's type stripping does not handle JSX, so a .tsx page reaches this test through Vite. The
 // render cases live here rather than in their own file so the suite gains one worker, not two.
 let LoginPage!: LoginPageModule["LoginPage"];
+// The page's own copy: a context from another copy would not reach it.
+let Provider!: typeof AuthProvider;
 
 before(async function setupLoginPageModule() {
-  const [loginPageModule] = await loadWebSsrModules([
+  const [loginPageModule, authModule] = await loadWebSsrModules([
     "/src/app/pages/LoginPage.tsx",
-  ]) as [LoginPageModule];
+    "/src/app/auth.ts",
+  ]) as [LoginPageModule, { AuthProvider: typeof AuthProvider }];
+  Provider = authModule.AuthProvider;
   LoginPage = loginPageModule.LoginPage;
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
@@ -84,7 +94,7 @@ function withServedWindow<TResult>(
   render: () => TResult,
 ): TResult {
   const priorWindow = Reflect.get(globalThis, "window") as unknown;
-  Reflect.set(globalThis, "window", { location: servedLocation, sessionStorage });
+  Reflect.set(globalThis, "window", { location: servedLocation, sessionStorage, localStorage: sessionStorage });
   try {
     return render();
   } finally {
@@ -100,6 +110,7 @@ function withServedWindow<TResult>(
 async function renderLoginPage(
   props: LoginPageProps,
   sessionStorage: AuthStorage = new MemoryAuthStorage(),
+  auth: AuthContext = {},
 ): Promise<string> {
   const rootRoute = createRootRoute();
   const loginRoute = createRoute({
@@ -116,7 +127,7 @@ async function renderLoginPage(
   return withServedWindow(
     props.servedLocation,
     sessionStorage,
-    () => renderToStaticMarkup(createElement(RouterProvider, { router } as never)),
+    () => renderToStaticMarkup(createElement(Provider, { value: auth, children: createElement(RouterProvider, { router } as never) })),
   );
 }
 
@@ -150,6 +161,27 @@ void test("an Access session is authenticated without a stored passphrase", () =
   assert.equal(isAuthenticatedContext({ accessSession: false }), false);
 });
 
+void test("a local sign-in is the person as an Access session is; the passphrase alone never is, and the page says what to do", () => {
+  const person: AuthContext[] = [{ accessSession: true }, { signInMode: "local", localSignIn: "the-sign-in" }];
+  const passphrase: AuthContext[] = [{ token: "a-passphrase", signInMode: "local", localSignIn: undefined }, { token: "a-passphrase", signInMode: "access" }];
+  assert.deepEqual([...person, ...passphrase].map(isPersonContext), [true, true, false, false]);
+  assert.deepEqual([...person, ...passphrase].map(isAuthenticatedContext), [true, true, true, true]);
+  assert.deepEqual(passphrase.map(personNeeded), ["Run cairn open to sign in", "Open this page at its public address"]);
+});
+
+void test("the passphrase form tests the passphrase alone, also in a browser that holds a sign-in", async () => {
+  const storage = new MemoryAuthStorage();
+  storage.setItem("cairn.sign-in", "the-sign-in");
+  const offered: string[] = [];
+  const createSocket = (_url: string, protocols: string[]): WebSocket => { offered.push(...protocols); throw new Error("not opened"); };
+  const tested = withServedWindow(servedAt("http://localhost:4319"), storage, () => {
+    assert.equal(readLocalSignIn(), "the-sign-in");
+    return probeLoginCredential({ url: "ws://localhost:4319/ws", token: "wrong", environment: { createSocket } });
+  });
+  assert.equal((await tested).accepted, false);
+  assert.deepEqual(offered, ["cairn-auth-v1", `cairn-token.${Buffer.from("wrong").toString("base64url")}`]);
+});
+
 void test("a refused Access assertion routes to sign-in, exactly as a refused passphrase does", () => {
   assert.equal(isUnauthenticatedFailure("access-refusal"), true);
   assert.equal(isUnauthenticatedFailure("credential-refusal"), true);
@@ -164,6 +196,15 @@ void test("an https origin that is not the pinned tunnel still reaches the passp
   assert.match(markup, /data-walk="login-passphrase-disclosure"/u);
   assert.match(markup, /data-walk="login-passphrase"/u);
   assert.match(markup, /data-walk="login-submit"/u);
+});
+
+void test("a host that says it has no Cloudflare is never shown as one, whatever its address looks like", async () => {
+  const servedLocation = servedAt(LAN_ORIGIN);
+  const plain = await renderLoginPage({ servedLocation }, undefined, { signInMode: "passphrase" });
+  assert.match(plain, /Enter your passphrase/u);
+  const local = await renderLoginPage({ servedLocation }, undefined, { signInMode: "local", signInNotice: "Signed out. Run cairn open.", enterCode: () => Promise.resolve(undefined) });
+  assert.match(local, /Run cairn open on the host computer[\s\S]*name="code"[\s\S]*role="alert">Signed out\. Run cairn open\.[\s\S]*Sign in with a passphrase instead/u);
+  assert.doesNotMatch(plain + local, /Cloudflare/u);
 });
 
 void test("pinned origin with a refusal offers the passphrase disclosure and form", async () => {

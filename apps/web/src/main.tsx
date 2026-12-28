@@ -1,5 +1,6 @@
 import "@cairn/contract/browser-validation";
-// Must run before ./app, which creates the router.
+// Both must run before ./app, which creates the router.
+import { arrivedSignInCode } from "./app/arrivedSignInCode.ts";
 import "./features/settings/github-apps/githubAppReturn.ts";
 
 import { StrictMode } from "react";
@@ -7,9 +8,10 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./app/index.ts";
 import { readStoredAuthToken } from "./app/auth.ts";
-import type { AuthContext } from "./app/auth.ts";
+import { startSignIn } from "./app/startSignIn.ts";
 import { browserServedLocation, isTunnelServedOrigin } from "./app/tunnelSession.ts";
 import { applyStoredTheme, applyStoredUiZoom, followTheme, followUiZoomAcrossTabs } from "./features/settings/index.ts";
+import { signedFetch } from "./features/transport/localSignIn.ts";
 import "./styles.css";
 
 applyStoredUiZoom();
@@ -23,11 +25,6 @@ const developerToken: string | undefined = import.meta.env.DEV
 const storedToken = readStoredAuthToken();
 const entryToken = storedToken ?? developerToken;
 const servedLocation = browserServedLocation();
-const accessSession = servedLocation !== undefined && isTunnelServedOrigin(servedLocation);
-const entryAuthContext: AuthContext = {
-  ...(entryToken === undefined ? {} : { token: entryToken }),
-  ...(accessSession ? { accessSession: true } : {}),
-};
 
 const rootElement = document.getElementById("root");
 
@@ -35,8 +32,16 @@ if (rootElement === null) {
   throw new Error("Cairn web root element is missing");
 }
 
-createRoot(rootElement).render(
+const root = createRoot(rootElement);
+const signIn = await startSignIn({
+  code: arrivedSignInCode,
+  tunnelServed: servedLocation !== undefined && isTunnelServedOrigin(servedLocation),
+  developing: import.meta.env.DEV,
+  onWaiting: (text) => root.render(<main className="page-shell"><p role="status">{text}</p></main>),
+});
+if (signIn.signInMode === "local") window.fetch = signedFetch(window.fetch.bind(window), window.location.origin);
+root.render(
   <StrictMode>
-    <App auth={entryAuthContext} />
+    <App auth={{ ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) }} />
   </StrictMode>,
 );

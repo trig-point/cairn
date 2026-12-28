@@ -1,6 +1,8 @@
 /** Signing a browser in on a host without Cloudflare Access. */
 export const LOCAL_SIGN_IN_COMMAND = "cairn open";
 
+/** The page's address that takes the code, behind a #, so no request carries it. */
+export const LOCAL_SIGN_IN_PAGE_PATH = "/signin";
 export const LOCAL_SIGN_IN_PATH = "/cairn/sign-in";
 export const LOCAL_SIGN_IN_CODE_PATH = "/cairn/sign-in/code";
 export const LOCAL_SIGN_IN_END_PATH = "/cairn/sign-in/end";

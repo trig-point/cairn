@@ -241,7 +241,9 @@ A person with one computer and only a Claude, a Codex or a Gemini account can do
 A person who has no domain uses Cairn at the computer's own address, with a sign-in of its own. The machines of a fleet reach each other directly.
 
 - [ ] 15.1 CAI-7551 Without a web address the host gives this browser a sign-in for a one-time code from `open`, and can end it (host and command)
-- [ ] 15.2 CAI-7586 The page signs in with the code from `open`, keeps the sign-in, and shows a new one at once with "End it" (depends on: 15.1)
+- [ ] 15.2 CAI-7586 The page signs in with the code from `open`, keeps the sign-in, and can sign out (depends on: 15.1)
+  - The page reports a click or a key press to the host, at most once an hour, so a sign-in in use doesn't end after 30 days.
+  - A new sign-in shows at once on every open page with "End it": CAI-7772.
 - [ ] 15.3 CAI-7587 Without a web address the passphrase makes a program and never the person, and the host answers only at its own name (depends on: 15.2)
 - [ ] 15.4 CAI-7554 Settings can save at the computer's own address, so a person without a web address can add a GitHub token, a Linear key or an account (depends on: 15.3, 15.1)
 - [ ] 15.5 CAI-7553 The corpus machine accepts the page's own sign-in for approving a document, not only Cloudflare's (depends on: 15.3, 15.1)

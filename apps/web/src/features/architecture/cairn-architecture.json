@@ -134,7 +134,7 @@
       "name": "Web app",
       "technology": "React, static files",
       "description": "The page the operator uses: fleet rail, agent screens, terminal, Tracked Work, maps, settings, workflow changes.",
-      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
+      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. Without Cloudflare Access it trades the code from cairn open for a sign-in and keeps that in local storage. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract"
@@ -142,7 +142,7 @@
       "pointers": [
         {
           "path": "apps/web/src/main.tsx",
-          "symbol": "createRoot(rootElement).render("
+          "symbol": "createRoot(rootElement)"
         }
       ]
     },

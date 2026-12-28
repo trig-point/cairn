@@ -1,0 +1,132 @@
+import {
+  LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
+} from "@cairn/contract";
+
+export const LOCAL_SIGN_IN_STORAGE_KEY = "cairn.sign-in";
+export const SIGNED_OUT = `Signed out. Run ${LOCAL_SIGN_IN_COMMAND}.`;
+/** A use is reported this often at most; the host writes it down no more often either. */
+export const USE_REPORT_INTERVAL_MS = 60 * 60 * 1_000;
+const REQUEST_LIMIT_MS = 5_000;
+
+export type SignInStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+/** Undefined where the browser forbids storage; reading the property alone can throw. */
+function browserStorage(): SignInStorage | undefined {
+  try {
+    return typeof window === "undefined" ? undefined : window.localStorage;
+  } catch (error) {
+    console.error("This browser forbids storage", error);
+    return undefined;
+  }
+}
+
+export const readLocalSignIn = (storage = browserStorage()): string | undefined => storage?.getItem(LOCAL_SIGN_IN_STORAGE_KEY) ?? undefined;
+
+/** Removes only the sign-in that ended: another tab may have stored a newer one. */
+export function clearLocalSignIn(signIn: string, storage = browserStorage()): void {
+  if (readLocalSignIn(storage) === signIn) storage?.removeItem(LOCAL_SIGN_IN_STORAGE_KEY);
+}
+
+/** Takes the code from behind the # and clears the address, so that no history entry keeps the code. */
+export function takeSignInCode(address: Pick<Location, "hash" | "pathname" | "search">, replaceAddress: (path: string) => void): string | undefined {
+  if (address.pathname !== LOCAL_SIGN_IN_PAGE_PATH) return undefined;
+  const code = new URLSearchParams(address.hash.slice(1)).get("code");
+  replaceAddress("/");
+  return code === null || code === "" ? undefined : code;
+}
+
+/** Trades the one-time code for a sign-in and keeps it in this browser. */
+export async function redeemSignInCode(code: string, send: typeof fetch = fetch, storage = browserStorage()): Promise<Readonly<{ signIn: string } | { problem: string }>> {
+  try {
+    // Tried first, so that a browser that keeps nothing doesn't use up the code. Other tabs follow the real key.
+    const trial = `${LOCAL_SIGN_IN_STORAGE_KEY}.trial`;
+    storage!.setItem(trial, "1");
+    storage!.removeItem(trial);
+  } catch (error) {
+    console.error("This browser can't keep the sign-in", error);
+    return { problem: "This browser can't keep the sign-in" };
+  }
+  try {
+    const response = await send(LOCAL_SIGN_IN_PATH, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }), signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
+    });
+    const reply = await response.json() as { signIn?: unknown; error?: unknown } | null;
+    if (response.ok && typeof reply?.signIn === "string") {
+      storage!.setItem(LOCAL_SIGN_IN_STORAGE_KEY, reply.signIn);
+      return { signIn: reply.signIn };
+    }
+    if (typeof reply?.error === "string") return { problem: reply.error };
+  } catch (error) {
+    console.error("The sign-in code could not be traded", error);
+  }
+  return { problem: `No answer. Run ${LOCAL_SIGN_IN_COMMAND}.` };
+}
+
+/** Only "ended" says that this sign-in is over. */
+type HostSignIn = SignInReading | "ended" | "unreadable" | "no-answer";
+
+/** Asks the host how it signs people in and whether this sign-in still counts. */
+export async function readHostSignIn(signIn: string | undefined, send: typeof fetch = fetch): Promise<HostSignIn> {
+  try {
+    const response = await send(LOCAL_SIGN_IN_PATH, {
+      cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(REQUEST_LIMIT_MS), ...(signIn === undefined ? {} : { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } }),
+    });
+    // A proxy's own error pages are HTML; only the host answers in JSON.
+    if (response.headers.get("content-type")?.includes("json") !== true) return "no-answer";
+    if (response.status === 401 && signIn !== undefined) return "ended";
+    if (response.status === 503) return "unreadable";
+    const reading = await response.json() as Partial<SignInReading> | null;
+    if (response.ok && (reading?.mode === "access" || reading?.mode === "local" || reading?.mode === "passphrase")) return { mode: reading.mode, person: reading.person === true };
+  } catch (error) {
+    console.warn("The host did not say how it signs people in", error);
+  }
+  return "no-answer";
+}
+
+/** Ends the sign-in on the host and resolves to the line for the sign-in page. */
+export async function endLocalSignIn(signIn: string, send: typeof fetch = fetch): Promise<string> {
+  try {
+    const response = await send(LOCAL_SIGN_IN_END_PATH, { method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn }, signal: AbortSignal.timeout(REQUEST_LIMIT_MS) });
+    if (response.ok || response.status === 401) return SIGNED_OUT;
+  } catch (error) {
+    console.error("The host did not answer the sign-out", error);
+  }
+  return "Signed out here. The host didn't save it.";
+}
+
+/** Adds the sign-in to every request to the page's own host, and to no other. */
+export function signedFetch(send: typeof fetch, pageOrigin: string, read: () => string | undefined = readLocalSignIn): typeof fetch {
+  return (input, init) => {
+    const signIn = read();
+    const url = new URL(input instanceof Request ? input.url : input, pageOrigin);
+    if (signIn === undefined || url.origin !== pageOrigin) return send(input, init);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    // A request about a specific sign-in names it itself.
+    if (!headers.has(LOCAL_SIGN_IN_HEADER)) headers.set(LOCAL_SIGN_IN_HEADER, signIn);
+    // The host takes one or the other, never both.
+    headers.delete("authorization");
+    return send(input, { ...init, headers });
+  };
+}
+
+/** Tells the host after a real click or key press that the person is here. Returns how to stop. */
+export function reportSignInUse(
+  page: Pick<Window, "addEventListener" | "removeEventListener">, signIn: string, send: typeof fetch = fetch, now: () => number = Date.now,
+): () => void {
+  let reportedAt = Number.NEGATIVE_INFINITY;
+  let sending = false;
+  const act = (event: Event): void => {
+    if (!event.isTrusted || sending || now() - reportedAt < USE_REPORT_INTERVAL_MS) return;
+    sending = true;
+    const at = now();
+    send(LOCAL_SIGN_IN_USE_PATH, { method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn }, signal: AbortSignal.timeout(REQUEST_LIMIT_MS) })
+      // An unanswered report is sent again with the next click.
+      .then((response) => { if (response.ok) reportedAt = at; }, (error: unknown) => { console.warn("The host did not take the report of use", error); })
+      .finally(() => { sending = false; });
+  };
+  const events = ["pointerdown", "keydown"] as const;
+  // The terminal keeps its key presses to itself.
+  const early = { capture: true };
+  for (const name of events) page.addEventListener(name, act, early);
+  return () => { for (const name of events) page.removeEventListener(name, act, early); };
+}
