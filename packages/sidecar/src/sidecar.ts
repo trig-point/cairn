@@ -62,6 +62,7 @@ import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_HEADER } from "@cairn/contract"
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
 import type { HostMoveRoute } from "./host-move.ts";
+import type { WorkflowChangeRoute } from "./workflow-change-route.ts";
 import { directLoopbackRequest, FLEET_OCCUPANCY_PATH, LANE_COUNT_PATH, serveLoopbackReading } from "./lane-count-http.ts";
 import { createStaticWebHandler } from "./static-web.ts";
 import { openLocalSignIns, type LocalSignIn, type LocalSignInOptions, type LocalSignIns } from "./local-sign-in.ts";
@@ -141,6 +142,7 @@ export type StartSidecarOptions = Readonly<{
   transportDropsHosted?: boolean;
   agentProfile?: AgentProfileRoutes;
   hostMove?: HostMoveRoute | undefined;
+  workflowChanges?: WorkflowChangeRoute | undefined;
   githubAccess?: GitHubAccessRoutes | undefined;
   githubApps?: GitHubAppRoutes | undefined;
   linearConnections?: LinearConnectionRoutes | undefined;
@@ -300,7 +302,7 @@ export async function startSidecar(
     if (pullRequests?.(request, response) === true) return;
     if (commits?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
-    if (options.hostMove?.(request, response, accessVerifier) === true) return;
+    if ([options.hostMove, options.workflowChanges].some((route) => route?.(request, response, accessVerifier) === true)) return;
     if (laneTemplates?.(request, response) === true) return;
     void handleHttpRequest(request, response, startedAt, { verification: accessConfigured ? "on" : localSignIns === undefined ? "off" : "local", operatorEmailMissing }, staticWeb, {
       build: options.build ?? RELEASE_BUILD_UNKNOWN,
