@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { requestLocalReviewHistory } from "@cairn/connector";
 import { loadConfig } from "@cairn/contract/config";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { runReviewPanelCommand } from "./command.ts";
+import { joinAloneSeats, runReviewPanelCommand } from "./command.ts";
 import { parseReviewPanelOptions, reviewHeadOption } from "./options.ts";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 import { adaptReviewEnvelope } from "./review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "./run-state.ts";
+import { readReviewConfig } from "./seat-login.ts";
 
 const usage = [
   "cairn review-panel ship run --expected-head <sha> --request-id <id> --prompt-file <path> [review-panel options]",
@@ -60,8 +61,10 @@ function readEvidence(raw: string, options: PanelOptions, expectedHead: string, 
 }
 
 async function runReview(args: string[], execution: PanelExecution) {
-  const options = parseReviewPanelOptions(args);
-  if (options === "help") throw new Error("Use ship --help for adapter options");
+  const parsed = parseReviewPanelOptions(args);
+  if (parsed === "help") throw new Error("Use ship --help for adapter options");
+  // The panel adds a lone company's second model, so the evidence is checked against the same choice.
+  const options = joinAloneSeats(parsed, readReviewConfig());
   const expectedHead = reviewHeadOption(options.expectedHead);
   const outputs: string[] = [];
   const exit = await runReviewPanelCommand(args, text => outputs.push(text), execution);

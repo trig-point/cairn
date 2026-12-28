@@ -88,7 +88,7 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "g
   if (seat.kind === "gateway" && login.reviewGateway) return undefined;
   if (seat.kind === "gateway" || seat.kind === "direct") return routeNotSetUp(seat.kind, env);
   if (seat.kind === "neon" || seat.kind === "gemini") return login.gemini === undefined
-    ? "This machine's config has no Gemini gateway route; to add one: cairn setup --add-gateway" : undefined;
+    ? "This machine's config has no Gemini gateway route; to add one, on the host: cairn setup --add-gateway" : undefined;
   const program = seat.kind === "codex" || seat.kind === "muse" ? seat.kind : "claude";
   // A pool seat signs in through the gateway, so the pool setting alone sets it up.
   if (cliWasSetUp(program, env, home) || (login.kind === "pool" && program !== "muse")) return undefined;

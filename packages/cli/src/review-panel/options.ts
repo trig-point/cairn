@@ -89,6 +89,8 @@ interface PanelOptions {
   readonly seats: readonly ReviewPanelSeat[];
   /** Join `seats` where their company is the only one set up; absent when --include chose. */
   readonly aloneSeats?: readonly ReviewPanelSeat[];
+  /** Second models that --exclude took out, so that such a request has a name of its own. */
+  readonly excludedSecondSeats?: readonly string[];
   readonly toolCapability: PanelEnvelope["toolCapability"];
   readonly finalDisposition?: Required<Pick<PanelEnvelope, "disposition" | "dispositionReason" | "survivingRequirements">>;
 }
@@ -110,6 +112,12 @@ function optionalReviewHead(value: string | undefined): { expectedHead?: string 
 function selectPanelSeats(include: ReadonlySet<string>, exclude: ReadonlySet<string>): ReviewPanelSeat[] {
   const candidates = include.size === 0 ? defaultSeats : reviewPanelRoster.filter(seat => include.has(seat.callerId));
   return candidates.filter(seat => !exclude.has(seat.callerId));
+}
+
+function secondSeatOptions(include: ReadonlySet<string>, exclude: ReadonlySet<string>) {
+  if (include.size > 0) return {};
+  const excluded = aloneSeats.filter(seat => exclude.has(seat.callerId)).map(seat => seat.id);
+  return { aloneSeats: aloneSeats.filter(seat => !exclude.has(seat.callerId)), ...(excluded.length > 0 && { excludedSecondSeats: excluded }) };
 }
 
 function leftOutOption(values: readonly string[] | undefined): { leftOutPaths?: readonly string[] } {
@@ -173,7 +181,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
     promptFile: resolve(promptFile), requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
-    ...(include.size === 0 && { aloneSeats: aloneSeats.filter(seat => !exclude.has(seat.callerId)) }),
+    ...secondSeatOptions(include, exclude),
     targetBranch, baseRemote,
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),

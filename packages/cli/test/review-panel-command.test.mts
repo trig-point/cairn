@@ -1,3 +1,4 @@
+import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
@@ -724,6 +725,55 @@ void test("writes a complete failed census under private run and sidecar parents
   if (process.platform !== "win32") {
     for (const path of [root, sidecarRoot]) assert.equal(statSync(path).mode & 0o777, 0o700);
   }
+});
+
+void test("a host that never answers the risk question holds up no command", posix, async context => {
+  const { args, scratch } = requestSandbox(context);
+  emptyCommitCheckout(scratch);
+  const head = readFileSync(join(scratch, ".git", "HEAD"), "utf8").trim();
+  mkdirSync(join(scratch, ".git", "refs", "remotes", "origin"), { recursive: true });
+  writeFileSync(join(scratch, ".git", "refs", "remotes", "origin", "main"), `${head}\n`);
+  writeFileSync(join(scratch, ".git", "config"), `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git\n`);
+  const directory = await admissionFixture(context);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const asked: { question: unknown; signal: AbortSignal }[] = [];
+  const output: string[] = [];
+  await runReviewPanelCommand(args("risk-unanswered").map(value => value === "fixture" ? "origin" : value), line => output.push(line), {
+    openAdmission: () => ReviewAdmission.open(directory, fixtureHost()),
+    askRisk: (question, signal) => {
+      asked.push({ question, signal });
+      return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)));
+    },
+  });
+  assert.deepEqual(asked.map(call => [call.question, call.signal.aborted]), [[{ repo: "owner/repo", commit: head, base: "main", baseCommit: head }, true]], stderr.join(""));
+  assert.doesNotMatch(stderr.join(""), /risk question/u);
+  assert.equal(output.length, 1);
+});
+
+void test("a panel with files left out asks no risk question", posix, async context => {
+  const { args, scratch } = requestSandbox(context);
+  const git = (...arguments_: string[]) => gitIn(scratch, arguments_);
+  git("init", "-q");
+  git("remote", "add", "origin", `git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git`);
+  writeFileSync(join(scratch, "left-out.md"), "one\n");
+  writeFileSync(join(scratch, "kept.md"), "one\n");
+  git("add", "left-out.md", "kept.md");
+  git("-c", "user.name=Seat", "-c", "user.email=seat@example.invalid", "commit", "-qm", "base");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  writeFileSync(join(scratch, "left-out.md"), "two\n");
+  writeFileSync(join(scratch, "kept.md"), "two\n");
+  git("-c", "user.name=Seat", "-c", "user.email=seat@example.invalid", "commit", "-qam", "change");
+  const directory = await admissionFixture(context);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const asked: unknown[] = [];
+  const run = (id: string, extra: string[]) => runReviewPanelCommand([...args(id).map(value => value === "fixture" ? "origin" : value), ...extra], () => {},
+    { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), askRisk: question => { asked.push(question); return Promise.resolve(); } });
+  await run("risk-whole", []);
+  assert.equal(asked.length, 1, stderr.join(""));
+  await run("risk-left-out", ["--leave-out", "left-out.md"]);
+  assert.equal(asked.length, 1, stderr.join(""));
 });
 
 async function rulesRound(context: TestContext, rules: string | undefined) {
@@ -2801,6 +2851,10 @@ void test("with another company set up the request and the profile are named as 
   const round = joinAloneSeats(options, {});
   assert.equal(requestFingerprint(round, "prompt", undefined, {}, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
     "66f4d6b15a966e3f71752c9e8caf4ef46e1e5046d0c474cb594b1e5b4c306824");
+  const excluding = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "opus"]);
+  assert.ok(excluding !== "help");
+  assert.notEqual(requestFingerprint(excluding, "prompt", undefined, {}, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
+    requestFingerprint(options, "prompt", undefined, {}, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
   assert.equal(reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" }).key, "review-panel-v1:578e4f51632a067aaef38bcd184ad43510abde35d9a483f5f809b320e59c1b63");
 });
 
@@ -2840,7 +2894,7 @@ void test("only a reviewer that is plainly not set up is called so", posix, cont
     { name: "muse is not installed", kind: "muse", absent: true },
     { name: "muse is below its floor", kind: "muse", absent: false, programs: ["muse"],
       files: { "bin/.muse-version": "1.0.0\n", ".config/muse/settings.json": "{}" } },
-    { name: "the config has no Gemini gateway", kind: "neon", absent: true, programs: ["agy"], says: /cairn setup --add-gateway/u },
+    { name: "the config has no Gemini gateway", kind: "neon", absent: true, programs: ["agy"], says: /on the host: cairn setup --add-gateway/u },
     { name: "agy is not installed", kind: "neon", absent: false, login: gemini },
     { name: "the Gemini gateway and agy are there", kind: "neon", absent: false, programs: ["agy"], login: gemini },
     { name: "the config cannot be read", kind: "neon", absent: false, login: unreadable },
