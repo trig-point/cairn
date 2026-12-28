@@ -24,6 +24,7 @@ void test("each machine's update line is the one its status and latest run stand
     ["no commands", { ...member, updateBlocked: "no-terminal" }, undefined, "Can't run commands"],
     ["no commands while away", { ...member, updateBlocked: "no-terminal", unavailable: "offline" }, undefined, "Update available"],
     ["held back by a move", { ...member, updateBlocked: "moving" }, undefined, "A move is running"],
+    ["held back, nobody can tell", { ...member, updateBlocked: "move-unknown" }, undefined, "Can't tell whether a move is running"],
     ["failed, then held back by a move", { ...member, updateBlocked: "moving" }, run({ state: "not-started", note: "Folder is invalid" }), "Update did not start, A move is running"],
     ["going", member, run({}), "Updating"],
     ["waiting", member, ended, "Updating"],

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { resolveInstallLockPath } from "@cairn/contract/install-config";
+import { resolveInstallLockPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { RESUME_TASK_NAME, TASK_NAME } from "../../../scripts/host-deploy-runner.mts";
 import { readRunningInstall } from "../src/running-install.ts";
 import { tryTakeRunLock } from "../src/run-lock.ts";
@@ -16,22 +16,27 @@ async function machine(context: TestContext) {
   return { HOME: root };
 }
 
-void test("a held install lock is seen with or without its holder's name, is free again after the look, and a broken one is no \"free\"", async (context) => {
+void test("a held install or setup lock is seen with or without its holder's name, is free again after the look, and a broken one is no \"free\"", async (context) => {
   const environment = await machine(context);
-  const path = resolveInstallLockPath(environment);
-  for (const [command, seen] of [["cairn install --role host", "cairn install --role host"], [undefined, "an install"]] as const) {
+  const path = resolveInstallLockPath(environment), setup = resolveSetupLockPath(environment);
+  for (const [path, command, seen] of [[resolveInstallLockPath(environment), "cairn install --role host", "cairn install --role host"],
+    [resolveInstallLockPath(environment), undefined, "an install"], [setup, undefined, "cairn setup"]] as const) {
     const attempt = await tryTakeRunLock(path, command);
     assert.ok(attempt.kind === "held");
     assert.equal(await readRunningInstall(environment, "darwin"), seen);
     attempt.lock.release();
     assert.equal(await readRunningInstall(environment, "darwin"), undefined);
   }
-  const next = await tryTakeRunLock(path);
-  assert.ok(next.kind === "held");
-  next.lock.release();
-  const broken = await machine(context);
-  await mkdir(resolveInstallLockPath(broken), { recursive: true });
-  await assert.rejects(readRunningInstall(broken, "darwin"), /run-lock-failed/u);
+  for (const lockPath of [path, setup]) {
+    const next = await tryTakeRunLock(lockPath);
+    assert.ok(next.kind === "held");
+    next.lock.release();
+  }
+  for (const resolve of [resolveInstallLockPath, resolveSetupLockPath]) {
+    const broken = await machine(context);
+    await mkdir(resolve(broken), { recursive: true });
+    await assert.rejects(readRunningInstall(broken, "darwin"), /run-lock-failed/u);
+  }
 });
 
 void test("on Windows a running host update counts too, and a task nobody can read is no \"free\"", async (context) => {

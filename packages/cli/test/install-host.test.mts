@@ -15,6 +15,7 @@ import { deriveLaneStartKey, loadSpawnRelayKey, startSpawnRelayListener } from "
 import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, resolveTaskLedgerPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { readHostStanding, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
+import { endMoveByHand } from "@cairn/contract/program-run";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
@@ -618,7 +619,7 @@ void test("an install refuses before writing when the record or a fault names an
   const calm = await readFile(recordPath, "utf8");
   const move = await recordOpenMove({ role: "gateways", machine: "studio", previousMachine: request.nodeId, by: "operator", how: "button" }, environment);
   const moving = await readFile(recordPath, "utf8");
-  const refused = { status: "refused", reason: "Gateways are moving to studio. See: cairn role-move status" };
+  const refused = { status: "refused", reason: `Gateways are moving to studio. ${endMoveByHand(environment)}` };
   let before = await treeBytes(fixture.root);
   assert.deepEqual(await runInstall(rerun, fixture.context), refused);
   assert.deepEqual(await runHostInstall(rerun, fixture.context, "check"), refused);

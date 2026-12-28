@@ -119,6 +119,7 @@ void test("the host's command and block decide an offer, and a going update take
     ["needs the Mac password", { ...behind, updateBlocked: "mac-password" }, undefined, "copy"],
     ["the host says it is updating", { ...behind, updateBlocked: "updating" }, undefined, undefined],
     ["held back by a move", { ...behind, updateBlocked: "moving" }, undefined, undefined],
+    ["held back, nobody can tell", { ...behind, updateBlocked: "move-unknown" }, undefined, undefined],
     ["going, ahead of the status", behind, ran("running"), undefined],
     ["failed", behind, ran("exited", { exitCode: 7 }), "run"],
   ];

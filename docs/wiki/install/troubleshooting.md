@@ -339,6 +339,20 @@ host.
 If the record can't be read when the connector starts, nothing of the gateways opens until it can.
 After you repair the file, the gateways open within five minutes, without a restart.
 
+## An install says something is moving
+
+`Gateways are moving to <machine>.` or `Host is moving to <machine>.` means that this machine's record has that move open.
+Until it is over, nothing is installed, updated or set up here.
+
+- **The move is running.** Wait for it. `cairn role-move status` on the host names the step it is at.
+- **The move is over, but this machine was off when it ended.** Connect the machine to the host. It then takes the
+  outcome from the host by itself.
+- **The host is gone.** Open `host-record.json` in Cairn's state folder and find the entry with the `outcome` `open` or
+  `started`. Change it to `done` if the new machine took over, or to `went-back` if it didn't.
+
+If the Update line on the page says `Can't tell whether a move is running`, the host can't read its record. The sidecar log
+names the file.
+
 ## No move can start
 
 The sidecar log has a line such as:

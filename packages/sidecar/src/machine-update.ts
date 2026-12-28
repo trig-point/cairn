@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { updateHoldReason, machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type ServerMessage } from "@cairn/contract";
+import { readUpdatesHeldSync } from "@cairn/contract/program-run";
 import { createCommandRuns, SLOW_MS, unrefTimer, type AskRunOptions } from "./ask-run.ts";
 import { runEnded, runView } from "./ask-run-store.ts";
 import { askTransaction } from "./ask-transaction.ts";
@@ -43,6 +44,19 @@ type Click = Readonly<{ nodeId: string; runId: string; build: string; endedRunId
 
 /** Of a stopping host's 10 seconds, the drain takes up to 5 and closing the pages 2, which leaves one spare. */
 const STOP_WAIT_MS = 2_000;
+/** Asked for each machine at each status, so an unreadable file is logged once, and again only after it could be read. */
+export function updateHoldReader(environment: NodeJS.ProcessEnv, diagnostics: (error: Error) => void): () => UpdateHold | undefined {
+  let logged: string | undefined;
+  return () => {
+    const failures: Error[] = [];
+    const held = readUpdatesHeldSync(environment, (error) => failures.push(error));
+    const [failure] = failures;
+    if (failure !== undefined && failure.message !== logged) diagnostics(failure);
+    logged = failure?.message;
+    return held;
+  };
+}
+
 const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 const UNAVAILABLE: Failure = { code: "internal", message: "Machine updates unavailable" };
 const NO_UPDATE: Failure = { code: "validation-failed", message: "No update for this machine" };

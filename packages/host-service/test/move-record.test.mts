@@ -400,14 +400,20 @@ void test("a move goes back before anything stops while Cairn is being installed
   }
 });
 
-void test("the way back starts the old side only if it doesn't run, and waits while nobody can tell", async (context) => {
+void test("the way back starts the old side only if it doesn't run and nothing installs there, and waits while nobody can tell", async (context) => {
   const lost = await move(await machines(context), THREE, { failing: "copy" });
   const { isOldRunning } = lost.parts;
   lost.parts.isOldRunning = () => Promise.reject(new MachineNotReached("old not reached"));
   assert.equal(await lost.start(), "again");
   assert.partialDeepStrictEqual(await lost.waitsFor(), { step: "start-old-again", reason: "Waiting for old: old not reached" });
-  assert.equal(lost.log.includes("start old again"), false);
   lost.parts.isOldRunning = isOldRunning;
+  for (const [installing, reason] of [["old", "cairn install is running on old."], ["old?", "Can't tell whether Cairn is being installed on old: no answer"]] as const) {
+    lost.state.installing = installing;
+    assert.equal(await lost.start(), "again", installing);
+    assert.partialDeepStrictEqual(await lost.waitsFor(), { step: "start-old-again", reason });
+  }
+  assert.equal(lost.log.includes("start old again"), false);
+  lost.state.installing = "new";
   assert.equal(await lost.start(), "went-back");
   assert.deepEqual(lost.log.slice(-2), ["start old again", "undo prepare"]);
 });

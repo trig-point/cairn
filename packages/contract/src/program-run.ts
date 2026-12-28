@@ -110,13 +110,14 @@ export async function followEndedMove(ended: EndedMove, environment: ConfigEnvir
   return endRunningMove(ended, environment, operations);
 }
 
-/** Why the host holds back a click on Update, or undefined. On the way back the record says "went-back" before the move is over, so the journal counts too. */
+/** Why the host holds back a click on Update, or undefined. On the way back the record says "went-back" before the move is over, so the journal counts too, from "open" on: a plan that waits for its yes holds nothing back. */
 export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): "moving" | "move-unknown" | undefined {
   const recorded = readRunningMoveSync(environment, onUnreadable);
   if (recorded !== undefined) return recorded === "unread" ? "move-unknown" : "moving";
   const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
   try {
-    return runSchema.parse(JSON.parse(readFileSync(path, "utf8"))).end === null ? "moving" : undefined;
+    const { end, steps } = runSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    return end === null && steps.some(({ name, state }) => name === "open" && state !== "waiting") ? "moving" : undefined;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     onUnreadable(new UnreadableHostFile(path, error));

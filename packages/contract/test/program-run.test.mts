@@ -5,8 +5,9 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { readUpdatesHeldSync, resolveHostRecordPaths } from "../src/host-record.ts";
-import { openProgramRun, programRunProgress, readInstallMoveRefusal, readProgramRun, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "../src/program-run.ts";
+import { endedMoveOf } from "../src/fleet/role-number.ts";
+import { readEndedMoveSync, readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "../src/host-record.ts";
+import { followEndedMove, openProgramRun, programRunProgress, readInstallMoveRefusal, readProgramRun, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "../src/program-run.ts";
 
 const START = "2027-01-15T18:30:00.000Z";
 const LATER = "2027-01-15T18:31:00.000Z";
@@ -35,29 +36,74 @@ void test("an install is refused while a move is open or started on this machine
   context.after(() => rm(root, { recursive: true, force: true }));
   const entry = (role: "host" | "gateways", outcome: string) => ({ version: 1, entries: [{ role, number: 1, machine: "studio", previousMachine: "desk", at: START, by: "operator", how: "button", outcome }] });
   const see = "See: cairn role-move status";
-  for (const [name, record, journal, refusal] of [
-    ["nothing", undefined, undefined, undefined],
-    ["open", entry("gateways", "open"), undefined, `Gateways are moving to studio. ${see}`],
-    ["started", entry("host", "started"), undefined, `Host is moving to studio. ${see}`],
-    ["over", entry("gateways", "done"), "completed", undefined],
-    ["undone", entry("host", "went-back"), "went-back", undefined],
-    ["journal", undefined, null, `The move host-2 isn't over. ${see}`],
-    ["bad-record", "{", undefined, "record"],
-    ["bad-journal", entry("host", "done"), "{", "journal"],
+  for (const [name, record, journal, refusal, held] of [
+    ["nothing", undefined, undefined, undefined, undefined],
+    ["open", entry("gateways", "open"), undefined, "Gateways are moving to studio. BY HAND", "moving"],
+    ["started", entry("host", "started"), undefined, "Host is moving to studio. BY HAND", "moving"],
+    ["another move's journal", entry("host", "open"), "completed", "Host is moving to studio. BY HAND", "moving"],
+    ["open, with the program here", entry("gateways", "open"), null, `Gateways are moving to studio. ${see}`, "moving"],
+    ["over", entry("gateways", "done"), "completed", undefined, undefined],
+    ["undone", entry("host", "went-back"), "went-back", undefined, undefined],
+    // The page holds nothing back while a plan waits for its yes.
+    ["plan", undefined, null, `The move host-2 isn't over. ${see}`, undefined],
+    ["way back", entry("host", "went-back"), "goes back", `The move host-2 isn't over. ${see}`, "moving"],
+    ["bad-record", "{", undefined, "record", "move-unknown"],
+    ["bad-journal", entry("host", "done"), "{", "journal", "move-unknown"],
   ] as const) {
     const environment = { HOME: join(root, name) };
     const { recordPath } = resolveHostRecordPaths(environment), journalPath = resolveProgramRunPath("role-move", environment);
     await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
     if (record !== undefined) await writeFile(recordPath, typeof record === "string" ? record : JSON.stringify(record), { mode: 0o600 });
-    if (journal !== undefined) await saveProgramRun({ ...await openProgramRun({ run: "role-move", id: "host-2", steps: ["copy"] }, environment), end: journal === "{" ? null : journal }, environment);
+    if (journal !== undefined) {
+      const run = await openProgramRun({ run: "role-move", id: "host-2", steps: ["plan", "open"] }, environment);
+      const end = journal === "completed" || journal === "went-back" ? journal : null;
+      await saveProgramRun({ ...run, end, steps: run.steps.map((step) => journal === "goes back" ? { ...step, state: "undone" } : step) }, environment);
+    }
     if (journal === "{") await writeFile(journalPath, journal);
     const said = await readInstallMoveRefusal(environment);
     const unreadable = new Map<string | undefined, string>([["record", recordPath], ["journal", journalPath]]).get(refusal);
-    if (unreadable === undefined) assert.equal(said, refusal, name);
+    const byHand = `If that move is over, connect this machine to the host, or set its outcome in ${recordPath} to done or went-back.`;
+    if (unreadable === undefined) assert.equal(said, refusal?.replace("BY HAND", byHand), name);
     else assert.ok(said?.startsWith(`Can't read ${unreadable}: `), name);
-    // The page goes by the record alone: a plan that still waits for its yes holds no update back.
-    assert.equal(readUpdatesHeldSync(environment), ["open", "started", "bad-record"].includes(name), name);
+    const logged: string[] = [];
+    assert.equal(readUpdatesHeldSync(environment, (error) => logged.push(error.message)), held, name);
+    assert.equal(logged[0]?.startsWith(`Can't read ${unreadable ?? ""}: `), unreadable === undefined ? undefined : true, name);
   }
+});
+
+void test("a machine left out of a move's end takes the host's word on that move, and only on that one", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const move = { role: "gateways", machine: "studio", previousMachine: "desk", by: "operator", how: "button", at: START } as const;
+  for (const [outcome, started] of [["done", false], ["done", true], ["went-back", false]] as const) {
+    const [host, left] = ["host", "left"].map((name) => ({ HOME: join(root, `${outcome}-${String(started)}`, name) })) as [{ HOME: string }, { HOME: string }];
+    for (const environment of [host, left]) await mkdir(dirname(resolveHostRecordPaths(environment).recordPath), { recursive: true, mode: 0o700 });
+    const open = await recordOpenMove(move, host);
+    await recordOpenMove({ ...move, number: 1 }, left);
+    assert.equal(readEndedMoveSync(open, host), undefined, "still running");
+    if (started) await recordMoveOutcome(open, "started", left);
+    if (outcome === "done") await recordMoveOutcome(open, "started", host);
+    assert.equal(readEndedMoveSync(open, host), undefined, "still running");
+    await recordMoveOutcome(open, outcome, host);
+    assert.equal(readEndedMoveSync({ role: "gateways", number: 2 }, host), undefined, "a move the host doesn't know");
+    const ended = readEndedMoveSync(open, host);
+    assert.deepEqual(ended, { role: "gateways", number: 1, machine: "studio", at: START, outcome });
+    for (const other of [{ ...ended!, at: LATER }, { ...ended!, machine: "desk" }, { ...ended!, role: "host" as const }]) assert.equal(await followEndedMove(other, left), false);
+    const run = await openProgramRun({ run: "role-move", id: "gateways-1", steps: ["open"] }, left);
+    assert.equal(await followEndedMove(ended!, left), false, "the program here ends it");
+    await saveProgramRun({ ...run, end: "completed" }, left);
+    assert.ok(await readInstallMoveRefusal(left) !== undefined);
+    assert.equal(await followEndedMove(ended!, left), true);
+    assert.deepEqual(await readRecordEntries(left), [{ ...open, outcome }]);
+    assert.equal(await readInstallMoveRefusal(left), undefined);
+    assert.equal(await followEndedMove(ended!, left), false, "nothing runs any more");
+  }
+  const ahead = { HOME: join(root, "went-back-false", "ahead") };
+  await mkdir(dirname(resolveHostRecordPaths(ahead).recordPath), { recursive: true, mode: 0o700 });
+  await recordMoveOutcome(await recordOpenMove(move, ahead), "started", ahead);
+  const back = { role: "gateways", number: 1, machine: "studio", at: START, outcome: "went-back" } as const;
+  assert.equal(await followEndedMove(back, ahead), false, "a started move never goes back");
+  assert.deepEqual([endedMoveOf(back), endedMoveOf({ ...back, outcome: "open" }), endedMoveOf({ ...back, at: undefined }), endedMoveOf(undefined)], [back, undefined, undefined, undefined]);
 });
 
 void test("the progress names the step a run is at, since when, what comes next in its direction, and why it failed", () => {

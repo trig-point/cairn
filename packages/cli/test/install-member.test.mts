@@ -8,6 +8,7 @@ import { hostname } from "node:os";
 import { loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
+import { endMoveByHand } from "@cairn/contract/program-run";
 import { configSchema, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { setImmediate } from "node:timers";
@@ -982,7 +983,7 @@ void test("a member install refuses before the first change while a move is open
   await admitted(fixture);
   const { environment } = fixture.context;
   const open = () => recordOpenMove({ role: "host", machine: "studio", previousMachine: "desk", by: "operator", how: "button" }, environment);
-  const refused = { status: "refused", reason: "Host is moving to studio. See: cairn role-move status" };
+  const refused = { status: "refused", reason: `Host is moving to studio. ${endMoveByHand(environment)}` };
   const move = await open();
   let before = await treeBytes(fixture.root);
   assert.deepEqual(await runMemberInstall(rerun, fixture.context), refused);

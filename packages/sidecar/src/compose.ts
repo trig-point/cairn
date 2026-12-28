@@ -121,7 +121,6 @@ import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
 import { gatewayMoveAgentsDisposition } from "./gateway-move-agents.ts";
 import { readEndedMoveSync, readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
-import { readUpdatesHeldSync } from "@cairn/contract/program-run";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -2010,19 +2009,10 @@ async function composeStartedSidecar(
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
-  let unreadableMove: string | undefined;
-  /** Asked for each machine at each status, so an unreadable file is logged once and again only after it could be read. */
-  const readUpdatesHeld = () => {
-    let failure: Error | undefined;
-    const held = readUpdatesHeldSync(options.stateEnvironment ?? process.env, (error) => { failure = error; });
-    if (failure !== undefined && failure.message !== unreadableMove) diagnostics(failure);
-    unreadableMove = failure?.message;
-    return held;
-  };
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds, hostBuild: options.releaseBuild,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
-    moving: readUpdatesHeld,
+    moving: updateHoldReader(options.stateEnvironment ?? process.env, diagnostics),
     onMoveChange: () => consumer.restateStatuses(consumer.availability().keys()),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,

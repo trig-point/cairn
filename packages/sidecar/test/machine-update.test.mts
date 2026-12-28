@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { machineUpdateOutcome, serverMessageSchema, UPDATE_RUNNING_CLOSE, type MachineUpdateCheck } from "@cairn/contract";
+import { machineUpdateOutcome, serverMessageSchema, UPDATE_RUNNING_CLOSE, type MachineUpdateCheck, type UpdateHold } from "@cairn/contract";
 import { LANE_MESSAGE_TYPES } from "@cairn/contract/fleet";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
-import { createMachineUpdates } from "../src/machine-update.ts";
+import { resolveHostRecordPaths } from "@cairn/contract/host-record";
+import { createMachineUpdates, updateHoldReader } from "../src/machine-update.ts";
 import type { MachineCheck } from "../src/machine-check.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { createTerminalOperator } from "../src/terminal-operator.ts";
@@ -49,7 +50,7 @@ function world(context: TestContext) {
     resolveMutations: () => undefined,
     unresolvedMutations: () => [],
   };
-  const machine = { admitted: true, terminals: true, signedIn: true, moving: false, update: { command: "SECRET-COMMAND", build: "new" } as { command: string; build: string; needsPassword?: true } | undefined };
+  const machine = { admitted: true, terminals: true, signedIn: true, moving: undefined as UpdateHold | undefined, update: { command: "SECRET-COMMAND", build: "new" } as { command: string; build: string; needsPassword?: true } | undefined };
 
   const kinds = ["claude", "gemini"];
   /** Every check the host started; `answer` settles the oldest one still open. */
@@ -83,7 +84,7 @@ function world(context: TestContext) {
       resolveFolder: (_node, path) => Promise.resolve(path === "." ? { absolutePath: "/machine-root" } : { reason: "invalid" }) });
     const asks = operatorAskDisposition(join(root, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined, () => true);
     const timers = new Set<() => void>();
-    const told: boolean[] = [];
+    const told: (boolean | UpdateHold | undefined)[] = [];
     const updates = createMachineUpdates({ onFailedChange: () => { told.push(updates.lastUpdateFailed(NODE)); }, database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
       deadlineMs: 50, monotonicNow: () => 0, diagnostics: (message) => logs.push(message),
       installedKinds: () => kinds, check, hostBuild: host.build,
@@ -314,16 +315,37 @@ void test("CAI-7312: a Mac with system services has no Update, and a click sent 
 void test("while a move is open no machine has an Update, a click sent anyway is refused, and the page hears of its begin and end once", async (context) => {
   const state = world(context);
   const sidecar = state.start();
-  state.machine.moving = true;
-  assert.equal(sidecar.updates.updateBlocked(NODE), "moving");
-  assert.equal((await sidecar.click(randomUUID())).message, "A move is running");
+  for (const [held, reason] of [["moving", "A move is running"], ["move-unknown", "Can't tell whether a move is running"]] as const) {
+    state.machine.moving = held;
+    assert.equal(sidecar.updates.updateBlocked(NODE), held);
+    assert.equal((await sidecar.click(randomUUID())).message, reason);
+    sidecar.updates.checkMove();
+    sidecar.updates.checkMove();
+  }
   assert.deepEqual(state.sent, []);
+  state.machine.moving = undefined;
   sidecar.updates.checkMove();
-  sidecar.updates.checkMove();
-  state.machine.moving = false;
-  sidecar.updates.checkMove();
-  assert.deepEqual(sidecar.told, [true, false]);
+  assert.deepEqual(sidecar.told, ["moving", "move-unknown", undefined]);
   assert.equal(sidecar.updates.updateBlocked(NODE), undefined);
+});
+
+void test("a move record that can't be read holds updates back, and the log names the file once until it can be read again", (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-update-hold-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const { recordPath } = resolveHostRecordPaths(environment);
+  mkdirSync(dirname(recordPath), { recursive: true });
+  const logged: string[] = [];
+  const held = updateHoldReader(environment, (error) => logged.push(error.message));
+  assert.equal(held(), undefined);
+  for (const times of [1, 2]) {
+    writeFileSync(recordPath, "{");
+    assert.deepEqual([held(), held()], ["move-unknown", "move-unknown"]);
+    assert.equal(logged.length, times);
+    assert.ok(logged.at(-1)!.startsWith(`Can't read ${recordPath}: `));
+    rmSync(recordPath);
+    assert.equal(held(), undefined);
+  }
 });
 
 void test("CAI-7075: a terminal closed before the exit code was read fails nothing on a machine that reported the new build", async (context) => {
