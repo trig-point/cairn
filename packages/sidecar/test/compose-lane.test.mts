@@ -2414,11 +2414,16 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
   const sent: ConnectorActionRequestFrame[] = [];
   let exitCode: number | undefined;
+  let heldAcknowledgements: (() => void)[] | undefined = [];
   const dial = async (release: string, generation: number, reports: Readonly<{ os?: string; updateNeedsPassword?: true }> = {}) => {
     const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
     member.on("message", (data: RawData) => {
       const frame = frameOf(data);
-      if (frame.type === "connector.fence") member.send(serializeFrame({ type: "connector.fence.ack", fence: Number(frame.fence), legId: release, daemonGeneration: 1 }));
+      if (frame.type === "connector.fence") {
+        const acknowledge = () => member.send(serializeFrame({ type: "connector.fence.ack", fence: Number(frame.fence), legId: release, daemonGeneration: 1 }));
+        if (heldAcknowledgements === undefined) acknowledge();
+        else heldAcknowledgements.push(acknowledge);
+      }
       if (frame.type !== "connector.action.request") return;
       const request = frame as unknown as ConnectorActionRequestFrame;
       sent.push(request);
@@ -2441,7 +2446,15 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   operator.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
   operator.socket.send(JSON.stringify({ type: "machine.update.subscribe", requestId: "updates" }));
   const old = await dial(oldBuild, 8);
-  // Changing actions are listed only once the machine has acknowledged the fence, which a first status can precede.
+  await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true, "the machine before it acknowledges the fence");
+  assert.deepEqual([...["terminal.run", "terminal.run.read"].map((action) => status()?.actionCapabilities?.some((listed) => listed === action)), status()?.updateBlocked],
+    [false, true, undefined]);
+  operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: "early", nodeId: OTHER_NODE_ID, runId: randomUUID(), build }));
+  await waitFor(() => operator.messages.some((message) => message.type === "error" && message.requestId === "early"), "a click refused before the fence is acknowledged");
+  assert.equal(run(), undefined, "a refused click records no run, so an earlier one keeps its output");
+  for (const acknowledge of heldAcknowledgements) acknowledge();
+  heldAcknowledgements = undefined;
+  // Changing actions are listed only once the machine has acknowledged the fence.
   await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true && status()?.actionCapabilities?.includes("terminal.run") === true,
     "the command of a machine behind that runs commands, which the page needs to offer Update");
   const { updateCommand } = status()!;
@@ -2480,7 +2493,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   // The composed host has to pass the word to stop an update on to the run.
   updated.terminate();
   const behind = await dial(oldBuild, 8);
-  await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true && status()?.updateBlocked === undefined, "the machine behind once more");
+  await waitFor(() => status()?.updateCommand !== undefined && status()?.actionCapabilities?.includes("terminal.run") === true, "the machine behind once more");
   exitCode = undefined;
   await click(randomUUID(), run()!.id);
   operator.socket.send(JSON.stringify({ type: "terminal.close", requestId: "stop", id: run()!.terminalId, stopUpdate: true }));

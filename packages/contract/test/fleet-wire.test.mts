@@ -2585,6 +2585,14 @@ void test("an expected terminal id survives parsing on every frame that carries 
   assert.deepEqual(parseSidecarFrame(JSON.stringify(observe)), observe);
 });
 
+void test("terminal.open carries that it is for a command only when the host says so", () => {
+  const parsed = (payload: Record<string, unknown>) => (parseSidecarFrame(JSON.stringify({ type: "connector.action.request", requestId: "r", nodeId: "n",
+    budgetMs: 1_000, fence: 1, daemonGeneration: 1, action: "terminal.open", payload })) as { payload: unknown }).payload;
+  const plain = { id: "one", workingDirectory: "/work" };
+  assert.deepEqual(parsed({ ...plain, forCommand: true }), { ...plain, forCommand: true });
+  for (const forCommand of [undefined, false, "yes"]) assert.deepEqual(parsed({ ...plain, forCommand }), plain, String(forCommand));
+});
+
 void test("terminal.run refuses a control character, a long command and a malformed nonce or result", () => {
   const run = { paneId: "p", expectedTerminalId: "t", folder: "/w", command: "echo '\u2019' \"x\" $y", nonce: "abc123def456" };
   const frame = (payload: object) => JSON.stringify({ type: "connector.action.request", requestId: "r", nodeId: "n",

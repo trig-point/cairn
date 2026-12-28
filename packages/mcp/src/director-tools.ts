@@ -9,7 +9,7 @@ import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/c
 import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, githubRepositoryNameSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
-import {type ReviewHistoryOperation, decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
+import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
 import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, storedReport, type RiskReadInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
@@ -582,8 +582,9 @@ function reportAnswer(reply: LocalReviewHistoryResult, data: boolean) {
 async function readStoredRuns(options: DirectorToolOptions, input: object) {
 	const asked = panelRunReadInput.safeParse(input);
 	if (!asked.success) return {...line("Give repository and commit, or machine and runId."), isError: true as const};
-	const reply = await askReviewHistory(options, {name: "review_run_read", arguments: asked.data});
-	if (!("kind" in reply)) return reply;
+	const sent = await askReviewHistory(options, {name: "review_run_read", arguments: asked.data});
+	if (!("reply" in sent)) return sent;
+	const {reply} = sent;
 	if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") return readFailure(reply);
 	const {isError, content} = reply.result.result;
 	const body = typeof content[0]?.text === "string" ? content[0].text : "";
@@ -602,17 +603,18 @@ async function askReviewHistory({environment}: DirectorToolOptions, operation: R
 	const {connector, reviewHistory} = config;
 	if (connector === undefined || reviewHistory === undefined) return reportFailure("not-configured");
 	const paths = {stateRoot: connector.paths.stateRoot, credentialPath: connector.uplink.credentialPath};
-	return requestLocalReviewHistory(paths, operation);
+	return {reply: await requestLocalReviewHistory(paths, operation)};
 }
 
 async function readReviewReport(options: DirectorToolOptions, date: string, data: boolean) {
-	const reply = await askReviewHistory(options, {name: "review_report", arguments: {date}});
-	return "kind" in reply ? reportAnswer(reply, data) : reply;
+	const asked = await askReviewHistory(options, {name: "review_report", arguments: {date}});
+	return "reply" in asked ? reportAnswer(asked.reply, data) : asked;
 }
 
 async function readRiskAnswer(options: DirectorToolOptions, question: RiskReadInput) {
-	const reply = await askReviewHistory(options, {name: "review_risk_read", arguments: question});
-	if (!("kind" in reply)) return reply;
+	const asked = await askReviewHistory(options, {name: "review_risk_read", arguments: question});
+	if (!("reply" in asked)) return asked;
+	const {reply} = asked;
 	if (reply.kind === "local-unavailable") return reportFailure(reply.reason);
 	if (reply.kind === "delivery-unconfirmed") return reportFailure(reply.kind);
 	const {result} = reply;
