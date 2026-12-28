@@ -14,7 +14,7 @@ import { quote } from "@cairn/host-service/windows-powershell";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
-import { agentStartEnvironment, configureGitHubWorktree, githubLaneProof, githubLaneSetup, installGitHubLaneCommands, posixAgentStartEnvironment, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
+import { agentStartEnvironment, typedMuseKeyUnset, configureGitHubWorktree, githubLaneProof, githubLaneSetup, installGitHubLaneCommands, posixAgentStartEnvironment, prepareWindowsGitHubShell, windowsPathToGitBash, writeGitRelayConfig } from "../src/github-lane-environment.ts";
 import { quoteForPosixShell } from "../src/environment-probe.ts";
 import { runGitHubCli } from "../src/github-lane-command.ts";
 import { commandRepositories } from "../src/github-lane-target.ts";
@@ -117,12 +117,17 @@ void test("only a muse start takes Muse's key out of the terminal, in each shell
       agentStartEnvironment({ kind, name: "lane-a" }));
     return shell === "ps" ? text : await readFile(join(setup, "setup.cmd"), "utf8");
   };
-  assert.match(posixAgentStartEnvironment(agentStartEnvironment({ kind: "muse", name: "lane-a" })), /; unset META_API_KEY$/u);
-  assert.match(await setupText("ps", "muse"), /\$env:META_API_KEY = \$null/u);
-  assert.match(await setupText("cmd", "muse"), /^@set "META_API_KEY="\r$/mu);
+  assert.match(posixAgentStartEnvironment(agentStartEnvironment({ kind: "muse", name: "lane-a" })), /; unset META_API_KEY; unset META_AI_KEY$/u);
+  const [ps, cmd] = [await setupText("ps", "muse"), await setupText("cmd", "muse")];
+  for (const name of ["META_API_KEY", "META_AI_KEY"]) {
+    assert.ok(ps.includes(`$env:${name} = $null`), name);
+    assert.ok(cmd.includes(`@set "${name}="\r\n`), name);
+  }
+  assert.deepEqual([typedMuseKeyUnset("ps"), typedMuseKeyUnset("cmd")],
+    ["$env:META_API_KEY = $null; $env:META_AI_KEY = $null", '@set "META_API_KEY=" & @set "META_AI_KEY="']);
   for (const kind of ["claude", "codex", "gemini"]) {
-    assert.doesNotMatch(posixAgentStartEnvironment(agentStartEnvironment({ kind, name: "lane-a" })), /META_API_KEY/u);
-    assert.doesNotMatch(await setupText("ps", kind), /META_API_KEY/u);
+    assert.doesNotMatch(posixAgentStartEnvironment(agentStartEnvironment({ kind, name: "lane-a" })), /META_A(?:PI|I)_KEY/u);
+    assert.doesNotMatch(await setupText("ps", kind), /META_A(?:PI|I)_KEY/u);
   }
 });
 

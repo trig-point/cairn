@@ -7,9 +7,9 @@ export function childEnvironment(base: NodeJS.ProcessEnv, set: Readonly<Record<s
   return { ...Object.fromEntries(Object.entries(base).filter(([name]) => !replaced.has(key(name)))), ...set };
 }
 
-/** Muse charges a card when this is set, whatever sign-in the machine has, so Cairn never hands it to Muse. */
-export const MUSE_API_KEY_NAME = "META_API_KEY";
+/** Muse charges a card when one of these is set, whatever sign-in the machine has, so Cairn never hands them to Muse. */
+export const MUSE_API_KEY_NAMES = ["META_API_KEY", "META_AI_KEY"] as const;
 
 export function withoutMuseKey(base: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
-  return childEnvironment(base, {}, [MUSE_API_KEY_NAME], platform);
+  return childEnvironment(base, {}, MUSE_API_KEY_NAMES, platform);
 }

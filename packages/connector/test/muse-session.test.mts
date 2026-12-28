@@ -493,7 +493,7 @@ void test("muse serve starts without Muse's key and the connector keeps it", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async context => {
   const directory = mkdtempSync(join(tmpdir(), "cairn-muse-serve-"));
-  const inherited = { PATH: process.env.PATH, META_API_KEY: process.env.META_API_KEY };
+  const inherited = { PATH: process.env.PATH, META_API_KEY: process.env.META_API_KEY, META_AI_KEY: process.env.META_AI_KEY };
   context.after(() => {
     for (const [name, value] of Object.entries(inherited)) {
       if (value === undefined) delete process.env[name];
@@ -502,13 +502,14 @@ void test("muse serve starts without Muse's key and the connector keeps it", {
     rmSync(directory, { recursive: true, force: true });
   });
   writeFileSync(join(directory, "muse"), `#!/bin/sh
-[ -n "\${META_API_KEY+x}" ] && echo set > seen || echo unset > seen
+[ -n "\${META_API_KEY+x}\${META_AI_KEY+x}" ] && echo set > seen || echo unset > seen
 `, { mode: 0o755 });
   process.env.PATH = `${directory}${delimiter}${inherited.PATH ?? ""}`;
   process.env.META_API_KEY = "made-up";
+  process.env.META_AI_KEY = "made-up";
   const client = createMuseServeClient(directory, () => undefined);
   await assert.rejects(client.call({ method: "session/list", params: {}, signal: context.signal, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS }), MuseServeError);
   await client.stopAndWaitForExit();
   assert.equal(readFileSync(join(directory, "seen"), "utf8"), "unset\n");
-  assert.equal(process.env.META_API_KEY, "made-up");
+  assert.deepEqual([process.env.META_API_KEY, process.env.META_AI_KEY], ["made-up", "made-up"]);
 });

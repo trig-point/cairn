@@ -368,14 +368,14 @@ void test("a muse check never hands Muse the key, so the key is no sign-in", {
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const executable = join(directory, "muse");
   writeFileSync(executable, `#!/bin/sh
-if [ -n "\${META_API_KEY+x}" ]; then
+if [ -n "\${META_API_KEY+x}\${META_AI_KEY+x}" ]; then
   [ "$1" = --version ] && echo 'Muse Code 1.0.0' || echo '{"schemaVersion":1,"allowance":{"tier":"card"}}'
 else
   [ "$1" = --version ] && echo 'Muse Code 2.0.0' || echo '{"schemaVersion":1,"allowance":null,"reason":"not logged in"}'
 fi
 `, { mode: 0o755 });
-  const env = { PATH: `${directory}${delimiter}/usr/bin${delimiter}/bin`, META_API_KEY: "made-up" };
+  const env = { PATH: `${directory}${delimiter}/usr/bin${delimiter}/bin`, META_API_KEY: "made-up", META_AI_KEY: "made-up" };
   assert.deepEqual(await readAgentSignIn("muse", { env }), { reading: "signed-out" });
   assert.deepEqual(await readExecutableVersion(executable, { env }), { status: "read", value: { version: "2.0.0" } });
-  assert.equal(env.META_API_KEY, "made-up");
+  assert.deepEqual([env.META_API_KEY, env.META_AI_KEY], ["made-up", "made-up"]);
 });

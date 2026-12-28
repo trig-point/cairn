@@ -1887,7 +1887,7 @@ void test("a muse agent.start with no repository takes Muse's key out of its ter
     return false;
   }, context.signal);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
-  assert.match(typedFirst, /(?:^|; )unset META_API_KEY(?:;|$)/u);
+  assert.match(typedFirst, /(?:^|; )unset META_API_KEY; unset META_AI_KEY(?:;|$)/u);
 });
 
 void test("a muse agent.start on a connector with no lane-bin types only the unset before the launch", async context => {
@@ -1908,7 +1908,7 @@ void test("a muse agent.start on a connector with no lane-bin types only the uns
   assert.equal(replies(world.link)[0]?.outcome, "ok");
   const written = client.calls.filter(call => ["pane.send_input", "agent.start"].includes(call.method));
   assert.deepEqual(written.map(call => call.method), ["pane.send_input", "agent.start"]);
-  assert.equal(written[0]?.params.text, "unset META_API_KEY");
+  assert.equal(written[0]?.params.text, "unset META_API_KEY; unset META_AI_KEY");
 });
 
 void test("agent.start returns null when the daemon acknowledgement has no session", async () => {
