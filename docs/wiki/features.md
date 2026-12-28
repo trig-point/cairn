@@ -520,7 +520,7 @@ shows the model and effort Muse itself recorded.
 
 **role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
 and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
-template keeps it.
+template keeps it. An agent whose name ends in `-orch` starts as an orchestrator even while the form shows Lane.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to

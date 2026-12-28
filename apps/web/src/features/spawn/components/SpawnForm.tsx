@@ -739,7 +739,7 @@ const ownCopyLineOf = (record: SpawnRecord | undefined): string | undefined =>
 
 /** What a started agent's page has to say before it is left. */
 const startNoticeLines = (record: SpawnRecord | undefined): string[] =>
-  [...(record?.roleNotSet === true ? [ORCHESTRATOR_NOT_SET] : []), ...(ownCopyLineOf(record) === undefined ? [] : [ownCopyLineOf(record)!])];
+  [...(record?.status === "acknowledged" && record.roleNotSet === true ? [ORCHESTRATOR_NOT_SET] : []), ...(ownCopyLineOf(record) === undefined ? [] : [ownCopyLineOf(record)!])];
 
 /** A start under way, one waiting for an answer, and one whose page stays with "Open agent" take no edits. */
 function isFormLocked(record: SpawnRecord | undefined): boolean {
