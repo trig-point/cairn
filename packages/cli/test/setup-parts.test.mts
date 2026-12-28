@@ -55,7 +55,7 @@ async function machine(context: TestContext, answers = host, record?: string, sa
     check: () => Promise.resolve({ state: ran.includes(id) ? "done-and-ours" : "absent" }), action: async () => { await action(); ran.push(id); } } });
   const run = (argumentsList: readonly string[], partSteps = [step("install", "files"), step("connect", "tunnel"), step("connect-only", "host-connect"), step("agents", "mcp")], signal?: AbortSignal,
     extra: Partial<Parameters<typeof runSetupCommand>[1]> = {}) =>
-    runSetupCommand([...argumentsList, ...(saved ? [] : ["--answers", answersPath])], { docker: ABSENT_DOCKER, environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root,
+    runSetupCommand([...argumentsList, ...(saved ? [] : ["--answers", answersPath])], { docker: ABSENT_DOCKER, readSavedKeys: () => Promise.resolve({ github: "saved", linear: "saved" }), environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root,
       print: line => lines.push(line), partSteps, now: () => Date.UTC(2026, 10, 12, 4), ...(signal === undefined ? {} : { signal }), ...extra });
   const parts = async () => (JSON.parse(await readFile(path, "utf8")) as { parts: unknown }).parts;
   const tree = async () => Promise.all((await readdir(root, { recursive: true })).sort().map(async name => [name, await readFile(join(root, name)).catch(() => "dir")]));

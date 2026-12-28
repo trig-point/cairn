@@ -48,7 +48,8 @@ function errorMessage(
 
 function refusalReason(reason: unknown): string {
   if (typeof reason === "object" && reason !== null && "code" in reason && typeof reason.code === "string") {
-    return reason.code;
+    // A connector's own sentence says more than the code, and the page shows this line.
+    return "cause" in reason && typeof reason.cause === "string" ? reason.cause : reason.code;
   }
   return String(reason);
 }
