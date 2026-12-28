@@ -16,6 +16,8 @@ export const WORKFLOW_CHANGE_USAGE = [
 const HOST_MILLISECONDS = 10_000;
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 
+const UNCONFIRMED = "The host did not confirm; the same command is safe to run again";
+
 type Io = Readonly<{
   environment: NodeJS.ProcessEnv;
   directory: string;
@@ -38,11 +40,17 @@ async function step<Value>(name: string, io: Io, work: () => Promise<Value>): Pr
   finally { cancel(); }
 }
 
+function parsed(args: readonly string[]) {
+  try {
+    return parseArgs({ args: [...args], strict: true, allowPositionals: true, options: {
+      branch: { type: "string" }, title: { type: "string" }, ticket: { type: "string" }, reason: { type: "string" },
+    } });
+  } catch (error) { throw new Refused(`${error instanceof Error ? error.message : String(error)}\n${WORKFLOW_CHANGE_USAGE}`, { cause: error }); }
+}
+
 async function operationOf(args: readonly string[], io: Io): Promise<Operation> {
   const [action, ...rest] = args;
-  const { values, positionals } = parseArgs({ args: rest, strict: true, allowPositionals: true, options: {
-    branch: { type: "string" }, title: { type: "string" }, ticket: { type: "string" }, reason: { type: "string" },
-  } });
+  const { values, positionals } = parsed(rest);
   const flags = Object.keys(values).length;
   if (action === "list" && flags === 0 && positionals.length === 0) return { action };
   const [id] = positionals;
@@ -67,7 +75,10 @@ async function ask(operation: Operation, paneId: string, io: Io): Promise<void> 
     // Last before the send, because the pane can change hands while the connection opens.
     const refused = await (io.checkPane ?? createPaneCheck(io.environment))(paneId);
     if (refused !== undefined) throw new Refused(CALLER_PANE_REFUSALS[refused.refusal]);
-    const reply = await sendAndWait(connection, request.data, signal);
+    const reply = await sendAndWait(connection, request.data, signal).catch((error: unknown) => {
+      throw operation.action === "list" ? error : new Refused(UNCONFIRMED, { cause: error });
+    });
+    if (reply.type === "error" && reply.code === "internal" && operation.action !== "list") throw new Refused(UNCONFIRMED);
     if (reply.type === "error") throw new Refused(reply.fieldPath === "type" ? "Update Cairn on the host to use this command" : reply.message);
     if (reply.type !== "workflow-change.result") throw new Refused("Unexpected reply from the host");
     if (reply.result.kind === "error") throw new Refused(reply.result.detail);

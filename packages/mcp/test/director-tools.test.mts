@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {tmpdir} from "node:os";
 import {rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {test, type TestContext} from "node:test";
@@ -739,14 +740,21 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	assert.equal(sidecar.connections.length, connected);
 });
 
-void test("workflow_change lists the caller's changes for its pane, and a Mac host's shared process is refused", async context => {
+void test("workflow_change lists the caller's changes for its pane, and a Mac host's shared process names the CLI command", async context => {
 	const sidecar = await host(context, () => ({type: ["workflow-change", "result"].join("."), result: {kind: "list", changes: []}}));
 	const request = {name: "workflow_change", arguments: {action: "list"}};
 	const {call} = await machine(context, sidecar.port);
 	assert.deepEqual(await call(request), {text: "No workflow changes.", isError: false});
 	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "workflow-change.request", paneId: PANE, operation: {action: "list"}});
 	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
-	assert.match((await shared.call(request)).text, /^\[pane-proof-needed\]/u);
+	const connected = sidecar.connections.length;
+	// The checkout is not read first, or this folder's own refusal would come back.
+	const send = {name: "workflow_change", arguments: {action: "send", checkout: tmpdir(), branch: "agent/work", title: "Run on tags"}};
+	for (const [asked, action] of [[request, "list"], [send, "send"]] as const) {
+		assert.deepEqual(await shared.call(asked), {text: `[pane-proof-needed] Run \`cairn workflow-change ${action}\` instead.`, isError: true});
+	}
+	assert.equal(sidecar.connections.length, connected);
+	assert.deepEqual(await call({...send, arguments: {...send.arguments, checkout: "."}}), {text: "[invalid] checkout must be an absolute path", isError: true});
 });
 
 void test("director_crew_set sends the caller's pane and the crew's name, and a Mac host's shared process names the CLI command", async context => {

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
-import type { WorkflowChangeRequestMessage } from "@cairn/contract";
+import type { ServerMessage, WorkflowChangeRequestMessage, WorkflowChangeResultMessage } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
@@ -15,6 +15,7 @@ import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as timeout } from "./support/back
 import { startFakePlane } from "./support/setup-plane.mts";
 
 const workflows = ".github/workflows";
+type ServerReply = (reply: (result: WorkflowChangeResultMessage["result"]) => ServerMessage, request: WorkflowChangeRequestMessage) => ServerMessage;
 
 /** A checkout whose origin reads as a GitHub address and is a bare repository on this disk. */
 async function checkout(context: TestContext) {
@@ -41,14 +42,16 @@ async function checkout(context: TestContext) {
   inRoot("add", "-A");
   inRoot("commit", "--quiet", "-m", "first");
   inRoot("push", "--quiet", "origin", "agent/work");
-  return { home, root, environment, put, head: inRoot("rev-parse", "HEAD").trim() };
+  return { home, root, environment, put, git: inRoot, head: inRoot("rev-parse", "HEAD").trim() };
 }
 
-async function member(context: TestContext, environment: NodeJS.ProcessEnv) {
+const noChanges: WorkflowChangeResultMessage["result"] = { kind: "list", changes: [] };
+
+async function member(context: TestContext, environment: NodeJS.ProcessEnv, answer: ServerReply = result => result(noChanges)) {
   const requests: WorkflowChangeRequestMessage[] = [];
   const plane = await startFakePlane({ statuses: [], path: "/lane", workflowReplies: message => {
     requests.push(message);
-    return [{ type: "workflow-change.result", requestId: message.requestId, result: { kind: "list", changes: [] } }];
+    return [answer(result => ({ type: "workflow-change.result", requestId: message.requestId, result }), message)];
   } });
   context.after(plane.close);
   const secret = randomBytes(32).toString("base64url");
@@ -93,7 +96,7 @@ void test("send hands in added, changed and deleted files with their exact bytes
   } }]);
   const said = sent.printed.join("\n");
   for (const part of ["(working tree)", head, `changed ${workflows}/ci.yml`, `added ${workflows}/new.yml`, `deleted ${workflows}/old.yml`,
-    "Push any script or action", "Not pushed: .github/actions/setup/action.yml"]) assert.ok(said.includes(part), part);
+    "Only these files are handed in", "Not pushed: .github/actions/setup/action.yml"]) assert.ok(said.includes(part), part);
 });
 
 void test("send compares and sends what git would commit under the checkout's line-end rule", { timeout }, async context => {
@@ -106,6 +109,92 @@ void test("send compares and sends what git would commit under the checkout's li
   assert.equal(sent.code, 0, sent.warned);
   assert.deepEqual(requests.map(({ operation }) => operation.action === "send" && operation.files),
     [[{ path: `${workflows}/old.yml`, change: "changed", text: "on: release\n" }]]);
+});
+
+void test("send hands in only what a commit would change, and leaves the checkout's index alone", { timeout }, async context => {
+  const { root, environment, put, git } = await checkout(context);
+  const requests = await member(context, environment);
+  const handedIn = async () => {
+    const index = git("ls-files", "-s");
+    const sent = await run(environment, root, ...send);
+    assert.equal(sent.code, 0, sent.warned);
+    assert.equal(git("ls-files", "-s"), index);
+    const operation = requests.at(-1)?.operation;
+    return operation?.action === "send" ? operation.files.map(({ path, change }) => `${change} ${path.slice(workflows.length + 1)}`) : [];
+  };
+  // A sparse checkout leaves the workflows off the disk without deleting them.
+  git("sparse-checkout", "set", "packages");
+  await put(`${workflows}/new.yml`, "on: release\n");
+  assert.deepEqual(await handedIn(), ["added new.yml"]);
+  git("sparse-checkout", "disable");
+  await rm(join(root, workflows, "new.yml"));
+
+  git("mv", `${workflows}/ci.yml`, `${workflows}/CI.yml`);
+  assert.deepEqual(await handedIn(), ["added CI.yml", "deleted ci.yml"]);
+  git("reset", "--quiet", "--hard");
+
+  git("rm", "--quiet", "--cached", `${workflows}/old.yml`);
+  await writeFile(join(root, ".git", "info", "exclude"), "old.yml\n");
+  assert.deepEqual(await handedIn(), ["deleted old.yml"]);
+  await writeFile(join(root, ".git", "info", "exclude"), "");
+  git("reset", "--quiet", "--hard");
+
+  await put(`${workflows}/windows.yml`, "on: push\r\n");
+  git("add", "-A");
+  git("commit", "--quiet", "-m", "stored with CRLF");
+  git("push", "--quiet", "origin", "agent/work");
+  git("config", "core.autocrlf", "true");
+  await put(`${workflows}/windows.yml`, "on: push\r\n");
+  await put(`${workflows}/new.yml`, "on: release\n");
+  assert.deepEqual(await handedIn(), ["added new.yml"]);
+});
+
+void test("send refuses a checkout that lacks the pushed head, a merge conflict and a linked folder", { timeout }, async context => {
+  const { home, root, environment, put, git, head } = await checkout(context);
+  const refused = async (message: RegExp) => {
+    const outcome = await run(environment, root, ...send);
+    assert.equal(outcome.code, 1);
+    assert.match(outcome.warned, message);
+  };
+  const other = join(home, "other");
+  const elsewhere = (...args: string[]) => git("-C", other, ...args);
+  git("clone", "--quiet", "--branch", "agent/work", join(home, "bare-origin"), other);
+  await writeFile(join(other, workflows, "ci.yml"), "on: schedule\n");
+  elsewhere("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-am", "moved on");
+  elsewhere("push", "--quiet", "origin", "agent/work");
+  await refused(/is not in this checkout; fetch agent\/work first/u);
+  git("fetch", "--quiet", "origin", "agent/work:refs/remotes/origin/agent/work");
+  await refused(/does not contain the pushed head [0-9a-f]{40}; merge origin\/agent\/work first/u);
+
+  await put(`${workflows}/ci.yml`, "on: release\n");
+  git("commit", "--quiet", "-am", "mine");
+  assert.throws(() => git("merge", "--quiet", "origin/agent/work"));
+  git("update-ref", "HEAD", "origin/agent/work");
+  await refused(/ci\.yml: resolve the merge conflict first/u);
+  git("reset", "--quiet", "--hard", "origin/agent/work");
+  assert.notEqual(git("rev-parse", "HEAD").trim(), head);
+  if (process.platform !== "win32") {
+    await rename(join(root, workflows), join(root, "linked"));
+    await symlink("../linked", join(root, workflows));
+    await refused(/\.github\/workflows: a symlink cannot be handed in/u);
+  }
+});
+
+void test("send prints the saved change, and says a lost answer can be sent again", { timeout }, async context => {
+  const { root, environment, put, head } = await checkout(context);
+  await put(`${workflows}/ci.yml`, "on: release\n");
+  const id = "11111111-1111-4111-8111-111111111111";
+  let lost = false;
+  await member(context, environment, (reply, { requestId }) => lost ? { type: "error", requestId, code: "internal", message: "broke" }
+    : reply({ kind: "saved", change: { id, version: 2, state: "open", repository: "acme/widgets", branch: "agent/work", head, title: "Run on tags",
+      files: [{ path: `${workflows}/ci.yml`, change: "changed" }], createdAt: "2026-12-27T00:00:00.000Z", updatedAt: "2026-12-27T00:00:00.000Z" } }));
+  const saved = await run(environment, root, ...send);
+  assert.equal(saved.code, 0, saved.warned);
+  assert.ok(saved.printed.join("\n").includes(`${id} v2 open acme/widgets agent/work`));
+  lost = true;
+  const outcome = await run(environment, root, ...send);
+  assert.equal(outcome.code, 1);
+  assert.match(outcome.warned, /did not confirm; the same command is safe to run again/u);
 });
 
 void test("send refuses what it cannot hand in, each with its own message", { timeout }, async context => {

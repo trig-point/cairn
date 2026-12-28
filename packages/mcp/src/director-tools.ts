@@ -3,6 +3,7 @@
  * review report ask the host, which checks the caller; that read goes to this machine's connector.
  */
 import {randomUUID} from "node:crypto";
+import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
 import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
@@ -550,14 +551,18 @@ function workflowChangeAnswer(reply: ServerMessage, read: readonly string[]) {
 
 const refusedInput = (text: string) => ({...line(`[invalid] ${text}`), isError: true as const});
 
-/** The owner is the caller's pane, so a shared server that cannot know it is refused, list included. */
 async function workflowChange(options: SessionToolOptions, {action, checkout, branch, title, ticket, reason, id}: WorkflowChangeToolInput) {
+	// The shared server of a Mac host cannot prove whose changes these are, list included.
+	if (options.environment.MCPMUX_ENGINE === "1") {
+		return {...line(`[pane-proof-needed] Run \`cairn workflow-change ${action}\` instead.`), isError: true as const};
+	}
 	const ask = (operation: WorkflowChangeRequestMessage["operation"], read: readonly string[] = []) => askAsSession(
 		paneId => ({type: "workflow-change.request", requestId: randomUUID(), paneId, operation}),
-		reply => workflowChangeAnswer(reply, read), "unconfirmed", {undoable: false}, options);
+		reply => workflowChangeAnswer(reply, read), action === "list" ? "no-answer" : "unconfirmed", {undoable: false}, options);
 	if (action === "list") return ask({action});
-	if (action === "withdraw") return id === undefined ? refusedInput("withdraw needs id") : ask({action, id});
+	if (action === "withdraw") return id === undefined ? refusedInput("withdraw needs id") : ask({action, id: id.toLowerCase()});
 	if (checkout === undefined || branch === undefined || title === undefined) return refusedInput("send needs checkout, branch and title");
+	if (!isAbsolute(checkout)) return refusedInput("checkout must be an absolute path");
 	let read: WorkflowCheckout;
 	try { read = await readWorkflowCheckout({directory: checkout, branch, environment: options.environment}); }
 	catch (error) {

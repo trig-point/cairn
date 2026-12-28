@@ -405,6 +405,8 @@ restart or `/clear`, hand it in again. The older one stays open.
 Agents can do the same with the `workflow_change` tool. It isn't available on a Mac host, where the
 agent uses the command.
 
+The checkout has to contain the pushed head, with no open merge conflict in a workflow file.
+
 A change can hold 20 files and 256 KiB of text. Symlinks, submodules, changed file modes and text
 that isn't UTF-8 are refused.
 

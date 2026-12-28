@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
-import { lstat, readlink } from "node:fs/promises";
-import { join } from "node:path";
+import { execFile, spawn } from "node:child_process";
+import { copyFile, lstat, mkdtemp, rm, stat, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
   normalizeRepositoryKey, WORKFLOW_CHANGE_FOLDER, workflowPathProblem,
@@ -10,9 +11,11 @@ import {
 const run = promisify(execFile);
 const ACTIONS_FOLDER = ".github/actions/";
 const GIT_MILLISECONDS = 60_000;
+/** The modes git writes for no file and for a submodule. */
+const ABSENT = "000000";
+const SUBMODULE = "160000";
+/** Far past what the host takes, so a huge file is refused. */
 const MAX_GIT_BYTES = 8 * 1024 * 1024;
-/** Far past what the host takes, so a huge file is refused before it is read. */
-const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 /** A refusal the person can act on; its message is shown as it is. */
 export class WorkflowCheckoutError extends Error {}
@@ -24,74 +27,87 @@ export type WorkflowCheckout = Readonly<{
   unpushedActions: readonly string[];
 }>;
 
-type Entry = Readonly<{ mode: string; object: string }>;
+const gitOptions = (environment: NodeJS.ProcessEnv, index?: string) => ({
+  env: { ...environment, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: index, GIT_TERMINAL_PROMPT: "0" },
+  timeout: GIT_MILLISECONDS, windowsHide: true,
+});
 
-async function gitBytes(root: string, environment: NodeJS.ProcessEnv, args: readonly string[]): Promise<Buffer> {
-  const { stdout } = await run("git", ["-C", root, ...args], {
-    env: { ...environment, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_TERMINAL_PROMPT: "0" }, timeout: GIT_MILLISECONDS, maxBuffer: MAX_GIT_BYTES, windowsHide: true, encoding: "buffer",
-  });
+async function gitBytes(root: string, environment: NodeJS.ProcessEnv, args: readonly string[], index?: string): Promise<Buffer> {
+  const { stdout } = await run("git", ["-C", root, ...args], { ...gitOptions(environment, index), maxBuffer: MAX_GIT_BYTES, encoding: "buffer" });
   return stdout;
 }
 
-const git = async (root: string, environment: NodeJS.ProcessEnv, args: readonly string[]): Promise<string> =>
-  (await gitBytes(root, environment, args)).toString("utf8");
+const git = async (root: string, environment: NodeJS.ProcessEnv, args: readonly string[], index?: string): Promise<string> =>
+  (await gitBytes(root, environment, args, index)).toString("utf8");
 
 const refuse = (message: string, cause?: unknown): never => { throw new WorkflowCheckoutError(message, { cause }); };
+const hasCode = (error: unknown, code: string): boolean => error instanceof Error && "code" in error && error.code === code;
+const records = (output: string): string[] => output.split("\0").filter(record => record !== "");
 
-/** Reads `git ls-tree` or `git ls-files -s` records, both NUL-ended with the path after a tab. */
-function entries(output: string, objectField: number): Map<string, Entry> {
-  return new Map(output.split("\0").filter(record => record !== "").map(record => {
-    const tab = record.indexOf("\t");
-    const fields = record.slice(0, tab).split(" ");
-    return [record.slice(tab + 1), { mode: fields[0]!, object: fields[objectField]! }];
-  }));
+/** Takes the paths' state on disk into the index at `index`, the way git would for a commit. */
+async function takeIn(root: string, environment: NodeJS.ProcessEnv, index: string, paths: readonly string[]): Promise<void> {
+  const child = spawn("git", ["-C", root, "update-index", "-z", "--add", "--remove", "--replace", "--stdin"],
+    { ...gitOptions(environment, index), stdio: ["pipe", "ignore", "pipe"] });
+  let said = "";
+  child.stderr.on("data", (chunk: Buffer) => { said += chunk.toString("utf8"); });
+  const ended = new Promise<number | null>((settle, fail) => { child.once("error", fail).once("close", settle); });
+  child.stdin.on("error", () => undefined).end(paths.map(path => `${path}\0`).join(""));
+  if (await ended !== 0) refuse(`git could not read the working tree: ${said.trim()}`);
 }
 
-async function statOf(path: string) {
-  try { return await lstat(path); }
-  catch (error) {
-    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return undefined;
+type Difference = Readonly<{ path: string; before: string; after: string; object: string }>;
+
+/**
+ * What a commit of these folders would change against `head`. Git decides it on a copy of the index, so line ends,
+ * sparse checkouts and renames come out as in a commit, and the checkout's own index stays as it is.
+ */
+async function differences(root: string, environment: NodeJS.ProcessEnv, head: string, folders: readonly string[]): Promise<Difference[]> {
+  const paths = [...new Set(records(await git(root, environment, ["ls-files", "-z", "--modified", "--others", "--exclude-standard", "--", ...folders])))];
+  const temporary = await mkdtemp(join(tmpdir(), "cairn-workflow-change-"));
+  try {
+    const index = join(temporary, "index");
+    const own = resolve(root, (await git(root, environment, ["rev-parse", "--git-path", "index"])).trim());
+    await copyFile(own, index);
+    // Git trusts an entry's size and time only when the index is newer, so the copy must not look newer than it is.
+    const seconds = Math.floor((await stat(own)).mtimeMs / 1_000);
+    await utimes(index, seconds, seconds);
+    // A nested repository is listed as a folder, with a slash. Git cannot take in one without a commit.
+    const nested = paths.filter(path => path.endsWith("/"));
+    await takeIn(root, environment, index, paths.filter(path => !path.endsWith("/")));
+    const raw = records(await git(root, environment, ["diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", head, "--", ...folders], index));
+    const found = nested.map(path => ({ path: path.slice(0, -1), before: ABSENT, after: SUBMODULE, object: "" }));
+    for (let at = 0; at + 1 < raw.length; at += 2) {
+      const [before, after, , object] = raw[at]!.slice(1).split(" ");
+      found.push({ path: raw[at + 1]!, before: before!, after: after!, object: object! });
+    }
+    return found.sort((left, right) => left.path < right.path ? -1 : 1);
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+}
+
+/** Why a difference cannot be handed in, or undefined when it can. */
+function modeProblem({ path, before, after }: Difference): string | undefined {
+  const modes = [before, after];
+  if (modes.includes(SUBMODULE)) return `${path}: a submodule cannot be handed in`;
+  if (modes.includes("120000")) return `${path}: a symlink cannot be handed in`;
+  if (after !== ABSENT && after !== (before === ABSENT ? "100644" : before)) return `${path}: a changed file mode cannot be handed in`;
+  return workflowPathProblem(path);
+}
+
+async function blobText(root: string, environment: NodeJS.ProcessEnv, { path, object }: Difference): Promise<string> {
+  const bytes = await gitBytes(root, environment, ["cat-file", "blob", object]).catch((error: unknown) => {
+    if (hasCode(error, "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")) return refuse(`${path}: the file is too large to hand in`, error);
     throw error;
-  }
-}
-
-type Reading = Readonly<{
-  root: string; environment: NodeJS.ProcessEnv; head: Map<string, Entry>; index: Map<string, Entry>; fileModes: boolean;
-}>;
-
-type Difference =
-  | Readonly<{ change: "added" | "changed"; object: string }>
-  | Readonly<{ change: "deleted" }>
-  | Readonly<{ refused: string }>;
-
-/** How one path differs from the pushed head, or undefined when it does not. */
-async function difference({ root, environment, head, index, fileModes }: Reading, path: string): Promise<Difference | undefined> {
-  const before = head.get(path);
-  const stat = await statOf(join(root, path));
-  if (before?.mode === "160000" || index.get(path)?.mode === "160000" || stat?.isDirectory() === true) {
-    return before !== undefined && index.get(path)?.object === before.object ? undefined : { refused: `${path}: a submodule cannot be handed in` };
-  }
-  if (stat === undefined) return before === undefined ? undefined : { change: "deleted" };
-  if (stat.isSymbolicLink()) {
-    const unchanged = before?.mode === "120000" && await git(root, environment, ["cat-file", "blob", before.object]) === await readlink(join(root, path));
-    return unchanged ? undefined : { refused: `${path}: a symlink cannot be handed in` };
-  }
-  if (!stat.isFile()) return { refused: `${path}: only a regular file can be handed in` };
-  if (before?.mode === "120000") return { refused: `${path}: a symlink cannot be handed in` };
-  // Without file modes (Windows) only the index knows the executable bit.
-  const mode = fileModes ? ((stat.mode & 0o100) === 0 ? "100644" : "100755") : index.get(path)?.mode ?? before?.mode ?? "100644";
-  if (mode !== (before?.mode ?? "100644")) return { refused: `${path}: a changed file mode cannot be handed in` };
-  if (stat.size > MAX_FILE_BYTES) return { refused: `${path}: the file is too large to hand in` };
-  // What git would commit, line-end conversion included. It is stored so that exactly these bytes are read back.
-  const object = (await git(root, environment, ["hash-object", "-w", "--", path])).trim();
-  if (object === before?.object) return undefined;
-  return { change: before === undefined ? "added" : "changed", object };
-}
-
-async function blobText({ root, environment }: Reading, path: string, object: string): Promise<string> {
-  const bytes = await gitBytes(root, environment, ["cat-file", "blob", object]);
+  });
   try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch (error) { return refuse(`${path}: the text is not UTF-8`, error); }
+}
+
+async function isSymlink(path: string): Promise<boolean> {
+  try { return (await lstat(path)).isSymbolicLink(); }
+  catch (error) {
+    if (hasCode(error, "ENOENT")) return false;
+    throw error;
+  }
 }
 
 /** Compares a checkout's working tree with the pushed head of a branch, under .github only. Sends nothing. */
@@ -109,31 +125,21 @@ export async function readWorkflowCheckout({ directory, branch, environment }:
     ?? refuse(`Branch ${branch} is not pushed to origin`);
   await git(root, environment, ["cat-file", "-e", `${head}^{commit}`])
     .catch((error: unknown) => refuse(`The pushed head ${head} is not in this checkout; fetch ${branch} first`, error));
-  for (const folder of [".github", ".github/workflows"]) {
-    if ((await statOf(join(root, folder)))?.isSymbolicLink() === true) refuse(`${folder}: a symlink cannot be handed in`);
-  }
+  await git(root, environment, ["merge-base", "--is-ancestor", head, "HEAD"])
+    .catch((error: unknown) => refuse(`The checkout does not contain the pushed head ${head}; merge origin/${branch} first`, error));
   const folders = [WORKFLOW_CHANGE_FOLDER, ACTIONS_FOLDER].map(folder => folder.slice(0, -1));
-  const reading: Reading = {
-    root, environment,
-    head: entries(await git(root, environment, ["ls-tree", "-r", "-z", "--full-tree", head, "--", ...folders]), 2),
-    index: entries(await git(root, environment, ["ls-files", "-s", "-z", "--", ...folders]), 1),
-    fileModes: (await git(root, environment, ["config", "--type=bool", "--default=true", "--get", "core.filemode"])).trim() === "true",
-  };
-  const untracked = (await git(root, environment, ["ls-files", "-z", "--others", "--exclude-standard", "--", ...folders])).split("\0");
-  const paths = [...new Set([...reading.head.keys(), ...reading.index.keys(), ...untracked])]
-    // A nested repository is listed as a folder, with a slash.
-    .filter(path => path !== "").map(path => path.replace(/\/$/u, "")).sort();
+  for (const folder of [".github", folders[0]!]) if (await isSymlink(join(root, folder))) refuse(`${folder}: a symlink cannot be handed in`);
+  const [conflict] = records(await git(root, environment, ["ls-files", "-z", "--unmerged", "--", folders[0]!]));
+  if (conflict !== undefined) refuse(`${conflict.slice(conflict.indexOf("\t") + 1)}: resolve the merge conflict first`);
   const files: WorkflowChangeFile[] = [];
   const unpushedActions: string[] = [];
-  for (const path of paths) {
-    const found = await difference(reading, path);
-    if (found === undefined) continue;
+  for (const found of await differences(root, environment, head, folders)) {
+    const { path, before, after } = found;
     if (path.startsWith(ACTIONS_FOLDER)) { unpushedActions.push(path); continue; }
-    if ("refused" in found) return refuse(found.refused);
-    const problem = workflowPathProblem(path);
+    const problem = modeProblem(found);
     if (problem !== undefined) refuse(problem);
-    files.push(found.change === "deleted" ? { path, change: found.change }
-      : { path, change: found.change, text: await blobText(reading, path, found.object) });
+    files.push(after === ABSENT ? { path, change: "deleted" }
+      : { path, change: before === ABSENT ? "added" : "changed", text: await blobText(root, environment, found) });
   }
   if (files.length === 0) refuse(`No file under ${WORKFLOW_CHANGE_FOLDER} differs from the pushed head of ${branch}`);
   return { root, repository, branch, head, files, unpushedActions };
@@ -144,7 +150,7 @@ export function workflowCheckoutLines({ root, branch, head, files, unpushedActio
   return [
     `Read ${root} (working tree), compared as git would commit it with origin/${branch} at ${head}`,
     ...files.map(({ path, change }) => `  ${change} ${path}`),
-    "Push any script or action these workflows need first; only the files above are handed in.",
+    "Only these files are handed in. Push needed scripts and actions first.",
     ...(unpushedActions.length === 0 ? [] : [`Not pushed: ${unpushedActions.join(", ")}`]),
   ];
 }
