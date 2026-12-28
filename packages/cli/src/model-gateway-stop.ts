@@ -66,19 +66,22 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
       return stopping ? await stop(run, agreed) : await start(run);
     });
   } catch (error) {
-    const problem = reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`);
-    const refusal = stopping ? await readGatewayMoveRefusal(context.environment) : undefined;
-    // The gate refuses the update that an unfinished one names, so the move comes first.
-    if (refusal !== undefined && problem === GATEWAY_MOVE_OPEN) {
-      context.print(refusal);
-      context.print("Then run: cairn model-gateway update");
-    } else {
-      context.print(problem);
-      if (refusal !== undefined) context.print(refusal);
-    }
-    if (stopping) context.print(failed.line === STOP_UNKNOWN && refusal === undefined ? `${STOP_UNKNOWN} Run: ${START}` : failed.line);
+    await printFailure(reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`), stopping, failed, context);
     return 1;
   }
+}
+
+async function printFailure(problem: string, stopping: boolean, failed: StopRun["failed"], context: GatewayStopContext): Promise<void> {
+  const refusal = stopping ? await readGatewayMoveRefusal(context.environment) : undefined;
+  // The gate refuses the update that an unfinished one names, so the move comes first.
+  if (refusal !== undefined && problem === GATEWAY_MOVE_OPEN) {
+    context.print(refusal);
+    context.print("Then run: cairn model-gateway update");
+  } else {
+    context.print(problem);
+    if (refusal !== undefined) context.print(refusal);
+  }
+  if (stopping) context.print(failed.line === STOP_UNKNOWN && refusal === undefined ? `${STOP_UNKNOWN} Run: ${START}` : failed.line);
 }
 
 /** The caller holds the run lock, and counts Ctrl+C in `signals`. */
