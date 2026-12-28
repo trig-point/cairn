@@ -218,7 +218,8 @@ void test("a package whose shard held none of its files passes, while an exit 0 
   assert.equal(renderClosing(results), "\n2 of 3 passed.\n");
 });
 
-type PartRun = Readonly<{ files?: readonly string[]; exitCode?: number; fail?: number; timedOut?: boolean }>;
+/** `tests: null` is a run that never printed its closing counts. */
+type PartRun = Readonly<{ files?: readonly string[]; exitCode?: number; tests?: number | null; fail?: number; timedOut?: boolean }>;
 
 /** Runs one package split in two; each part answers with the files and counts given for it. */
 async function runSplitFixture(first: PartRun, second: PartRun) {
@@ -241,10 +242,10 @@ async function runSplitFixture(first: PartRun, second: PartRun) {
       const part = answers.get(launch.env.CAIRN_TEST_SHARD!)!;
       now += 300_000;
       const timedOut = part.timedOut ?? false;
+      const tests = part.tests === undefined ? 3 : part.tests;
       return Promise.resolve({
         exitCode: timedOut ? null : part.exitCode ?? 0, timedOut, output: "", ...(part.files === undefined ? {} : { finishedFiles: part.files }),
-        // A run that was cut off never prints its closing counts.
-        counts: timedOut ? undefined : { tests: 3, pass: 3 - (part.fail ?? 0), fail: part.fail ?? 0, cancelled: 0, skipped: 0 },
+        counts: tests === null ? undefined : { tests, pass: tests - (part.fail ?? 0), fail: part.fail ?? 0, cancelled: 0, skipped: 0 },
       });
     },
   });
@@ -279,11 +280,19 @@ void test("a split package is red when its parts did not finish every file exact
 });
 
 void test("a part cut off by its ceiling leaves the package timed out, still runs the next part and names the files without a result", async () => {
-  const result = await runSplitFixture({ files: [], timedOut: true }, { files: ["test/b.test.mts"] });
+  const result = await runSplitFixture({ files: [], timedOut: true, tests: null }, { files: ["test/b.test.mts"] });
   assert.equal(result.exit, 1);
-  assert.match(result.output, /\| @cairn\/cli \| timed out \|/u);
+  assert.ok(result.output.includes("| @cairn/cli | timed out |  |  |  |  |  | 600 |\n"), result.output);
   assert.match(result.output, /\| @cairn\/cli part 2 of 2 \| passed \|/u);
   assert.match(result.output, /@cairn\/cli parts: test\/a\.test\.mts finished in no part\n/u);
+});
+
+void test("a split package has no counts when one part has none, so it is red though every part ended with 0 and named its files", async () => {
+  for (const tests of [null, 0]) {
+    const result = await runSplitFixture({ files: ["test/a.test.mts"] }, { files: ["test/b.test.mts"], tests });
+    assert.equal(result.exit, 1, String(tests));
+    assert.ok(result.output.includes("| @cairn/cli | no tests |  |  |  |  |  | 600 |\n"), result.output);
+  }
 });
 
 void test("the Nightly's second try runs a file that failed in one part once and explains the package's red with it", async (context) => {

@@ -19,7 +19,8 @@ import { isMainModule } from "./main-module.mts";
  *   node scripts/package-task-report.mts --task test --selection <turbo --dry=json> --ceiling-minutes 15 [--budget-minutes 20] [--exclude <package> | --only <package>]... [--allow-empty]
  *   node scripts/package-task-report.mts --touched-nightly-only --budget-minutes 44
  *
- * Exits 1 when a package fails, times out, misses the shared deadline, or counts no tests in test mode.
+ * Exits 1 when a package fails, times out, misses the shared deadline, counts no tests in test mode,
+ * or has parts that did not finish every test file exactly once.
  * An empty selection also exits 1 unless --allow-empty applies. Usage and selection errors exit 2.
  */
 
@@ -293,11 +294,13 @@ async function runInParts(packageName: string, launch: Launch, split: Split, run
     return finished;
   }, options);
   const failed = runs.find(part => part.exitCode !== 0);
+  const counts = parts.flatMap(part => part.counts !== undefined && part.counts.tests > 0 ? [part.counts] : []);
   return {
     exitCode: failed === undefined ? 0 : failed.exitCode,
     timedOut: runs.some(part => part.timedOut),
     output: "",
-    counts: sumTestCounts(parts.flatMap(part => part.counts ?? [])),
+    // A sum without one part would pass for the whole package, including in the Nightly's second try.
+    counts: counts.length === parts.length ? sumTestCounts(counts) : undefined,
     parts,
     partProblems: shardProblems(split.files, runs.map((part, position) => finishedFilesOf(part, parts[position]?.counts))),
   };
