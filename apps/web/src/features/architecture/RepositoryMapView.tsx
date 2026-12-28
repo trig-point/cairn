@@ -1,5 +1,5 @@
 import type { RepositoryRow } from "@cairn/contract";
-import { isCairnSourceRepository } from "@cairn/contract/config-values";
+import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 import { ArchitectureMap } from "./ArchitectureMap.tsx";
@@ -45,7 +45,7 @@ export function RepositoryMapView({ repository, row, access, onReply, search, on
   const { data, isError } = useRepositoryMap(repository, access, onReply);
   const setting = useLayoutSetting(repository, access.accessToken, data?.layout);
   const drawn = { search, onNavigate, layout: setting.layout, controls: <LayoutSelect {...setting} /> };
-  const bundled = isCairnSourceRepository(repository);
+  const bundled = repository === CAIRN_SOURCE_REPOSITORY;
   // Nothing is drawn before the host names the layout; with no host to ask, Cairn's map is Layered.
   if (data === undefined && !isError && (access.enabled || !bundled)) return <p>Loading the map.</p>;
   if (data === undefined || data.model === null) {

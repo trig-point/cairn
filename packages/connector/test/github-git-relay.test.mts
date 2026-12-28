@@ -285,8 +285,11 @@ void test("scheduled fetch validates origin and Git rewrites before updating the
   await git("config", conflict, origin);
   await failWith("conflicting-rewrite");
   await git("config", "--unset", conflict);
+  await git("remote", "set-url", "origin", `https://${GITHUB_HOST}/stranger/agent-config.git`);
+  await failWith("unexpected-origin");
   for (const [target, repository, branch] of [
     ["agent-config", "trig-point/agent-config", "master"],
+    ["agent-config", "tidewaiter/agent-config", "master"],
     ["review-runtime", reviewRuntimeRepository, "main"],
   ] as const) {
     const url = `https://${GITHUB_HOST}/${repository}.git`;

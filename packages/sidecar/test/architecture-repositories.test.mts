@@ -42,14 +42,6 @@ void test("the repository list answers only an operator's GET, Cairn first and t
   ]);
 });
 
-void test("the repository list puts Cairn's next address first", async context => {
-  const record = await recordAt(context);
-  for (const repository of ["alpha/first", "tidewaiter/harborwall"]) record.record(repository, "2026-12-01T00:00:00+00:00");
-  const url = await serving(context, () => new RepositoryMaps({ store: record, diagnostics: () => {} }).list());
-  const { repositories } = repositoryListResponseSchema.parse(await (await fetch(url, { headers })).json());
-  assert.deepEqual(repositories.map(row => row.repository), ["tidewaiter/harborwall", "alpha/first"]);
-});
-
 void test("a corrupt or absent repository record answers with its named error", async context => {
   const corrupt = await recordAt(context, "{");
   for (const [read, error] of [

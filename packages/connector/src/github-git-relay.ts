@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type ClientRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request, type RequestOptions } from "node:https";
 import { GITHUB_HOST } from "@cairn/contract/config";
-import { AGENT_CONFIG_REPOSITORIES, AGENT_CONFIG_REPOSITORY } from "@cairn/contract/config-values";
+import { AGENT_CONFIG_REPOSITORIES } from "@cairn/contract/config-values";
 import { GITHUB_ACCESS_SECTION_ID, githubOwnerSchema, type GitHubTokenResult } from "@cairn/contract/fleet";
 import { forwardFiltered } from "./github-lane-output.ts";
 import { closeServer } from "./local-socket.ts";
@@ -26,9 +26,9 @@ export function gitRelayAccess(key: Buffer): GitRelayAccess {
 }
 
 export function scheduledGitTarget(target: string, reviewRuntimeRepository: string | undefined) {
-  if (target === "agent-config") return { repository: AGENT_CONFIG_REPOSITORY, branch: "master" };
+  if (target === "agent-config") return { repositories: AGENT_CONFIG_REPOSITORIES, branch: "master" };
   if (target === "review-runtime" && reviewRuntimeRepository !== undefined) {
-    return { repository: reviewRuntimeRepository, branch: "main" };
+    return { repositories: [reviewRuntimeRepository], branch: "main" };
   }
   return undefined;
 }

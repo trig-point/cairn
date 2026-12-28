@@ -345,22 +345,16 @@ export class RepositoryMaps {
     const listing = await this.#options.store.list();
     if (listing.kind !== "read") return { repository: asked, known: undefined };
     const repository = listing.moved.get(target) ?? target;
-    return { repository, known: this.#isBundled(repository) || listing.repositories.some(row => row.repository === repository) };
+    return { repository, known: repository === this.#bundled() || listing.repositories.some(row => row.repository === repository) };
   }
 
   #bundled(): string | undefined {
     return "bundled" in this.#options ? this.#options.bundled : CAIRN_SOURCE_REPOSITORY;
   }
 
-  /** Cairn's next address counts before its rename is recorded, or its page would show an empty map. */
-  #isBundled(repository: string): boolean {
-    const bundled = this.#bundled();
-    return bundled !== undefined && (repository === bundled || (isCairnSourceRepository(bundled) && isCairnSourceRepository(repository)));
-  }
-
   /**
    * Reads the recorded renames and files everything under each repository's present name. Cairn's own keeps the
-   * bundled name, which is the one its page knows.
+   * bundled name, which is the one its page knows, at its next address too and before that rename is recorded.
    */
   #renames(): Renames {
     const names = this.#options.repositoryNames?.();
@@ -370,19 +364,19 @@ export class RepositoryMaps {
     }
     const bundled = this.#bundled();
     const own = bundled === undefined ? undefined : names?.linkOf(bundled);
+    const isOwnAddress = (name: string): boolean => bundled !== undefined && isCairnSourceRepository(bundled) && isCairnSourceRepository(name);
     const target = (name: string): string => {
+      if (isOwnAddress(name)) return bundled!;
       const link = names?.linkOf(name);
       if (link === undefined) return name;
       return link.githubId === own?.githubId ? bundled! : link.present.toLowerCase();
     };
     const linked = (name: string): boolean => names?.linkOf(name) !== undefined;
-    if (names !== undefined) {
-      const isFormer = (name: string): boolean => target(name) !== name;
-      this.#options.store.refile({ target, linked });
-      // Waiting times and failures of a former name must not reach whoever has it next.
-      for (const name of this.#looked.keys()) if (isFormer(name)) this.#looked.delete(name);
-      this.#starts?.forgetFailures(isFormer);
-    }
+    const isFormer = (name: string): boolean => target(name) !== name;
+    this.#options.store.refile({ target, linked });
+    // Waiting times and failures of a former name must not reach whoever has it next.
+    for (const name of this.#looked.keys()) if (isFormer(name)) this.#looked.delete(name);
+    this.#starts?.forgetFailures(isFormer);
     return {
       target,
       linked,
@@ -392,7 +386,7 @@ export class RepositoryMaps {
 
   /** The one place that decides which repository is served from the bundle instead of read from GitHub. */
   #load(repository: string, stored: StoredMap | undefined): View {
-    return this.#isBundled(repository) ? BUNDLED_VIEW : storedView(stored);
+    return repository === this.#bundled() ? BUNDLED_VIEW : storedView(stored);
   }
 
   /** A repository with an accepted map is never looked up. */
