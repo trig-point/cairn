@@ -105,7 +105,7 @@ void test("Send is off with one line for each reason", () => {
 });
 
 void test("a press shows sending, commit and handing back apart, with GitHub's link while unproven", () => {
-  const settingsUrl = "https://github.com/settings/applications";
+  const settingsUrl = "http://127.0.0.1/settings/applications";
   const markup = render({ sending: { state: "unproven", settingsUrl }, lastPress: { outcome: "sent", reason: null, commit: "c".repeat(40), handedBack: false } });
   const shown = words(markup);
   assert.deepEqual(["\nSent\n", "c".repeat(40), "Handing back not proven", "I removed it"].filter((line) => !shown.includes(line)), []);
