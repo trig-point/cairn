@@ -306,6 +306,15 @@ void test("absent optional muse and agy binaries are left unreported, never miss
   assert.equal(presence === undefined || Object.hasOwn(presence, "gemini"), false);
 });
 
+void test("a missing agy is reported by name when it is the only installed agent", async () => {
+  const read = (installedAgentKinds: NonNullable<AgentCliPresenceOptions["installedAgentKinds"]>) => probeAgentCliPresence({
+    platform: "darwin", installedAgentKinds, resolveCli: fixtureAgentResolution,
+    run: (command) => Promise.resolve(basename(command) === "claude" ? { kind: "exited", code: 0, stdout: "1.2.3" }
+      : { kind: "spawn-error", code: "ENOENT", message: `spawn ${command} ENOENT` }) });
+  assert.deepEqual(await read(["gemini"]), { gemini: "missing" });
+  assert.deepEqual(await read(["claude", "gemini"]), { claude: "present" });
+});
+
 function failingOptionalCliOptions(fail: (error: Error) => Promise<never>): AgentCliPresenceOptions {
   return {
     platform: "darwin",

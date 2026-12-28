@@ -14,7 +14,7 @@ import type { ExternalMemberHerdr, MemberInstallRecord, ResolvedMemberContext } 
 import { socketPath } from "./member-install-record.ts";
 import { readHerdrSocket } from "./herdr-socket.ts";
 import { discoverAntigravity } from "./install-antigravity.ts";
-import { NO_AGENT_CLI, recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
+import { keepRecordedGemini, NO_AGENT_CLI, recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
 import { memberConnectorService, memberServiceTarget } from "./member-connector-service.ts";
 import { yoAdapterServiceName } from "./member-yo-adapter.ts";
 import type { SetupAgent } from "./setup-agent-types.ts";
@@ -40,7 +40,7 @@ export async function planMemberServices(configInput: CairnConfigInput, paths: M
   if (agents === "uncertain" || agents === undefined || record.agentKinds === undefined) return [];
   const { snapshot, discovered } = agents;
   const previousProblems = problems.length;
-  const antigravityPaths = await discoverAntigravity(context.platform, problems, context.resolveCli);
+  const antigravityPaths = await discoverAntigravity(context.platform, problems, context.resolveCli, record, context.print);
   if (problems.length !== previousProblems) return [];
   const nodeProgram = context.nodeProgram ?? process.execPath;
   // A take-over plans the managed job while the old one is still verified as the owner.
@@ -128,7 +128,7 @@ async function memberAgentKinds(context: ResolvedMemberContext, manager: Service
     problems.push(NO_AGENT_CLI);
     return undefined;
   }
-  record.agentKinds = found("any");
+  record.agentKinds = keepRecordedGemini(found("any"), record.agentKinds);
   return { snapshot, discovered: found("login") };
 }
 

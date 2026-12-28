@@ -52,6 +52,18 @@ void test("discoverAntigravity still refuses lookup failures and preserves paire
   assert.match(errorProblems[0]!, /agy-launcher lookup failed/u);
 });
 
+void test("a failed agy lookup keeps the recorded paths beside another agent and is a problem without one", async () => {
+  const recorded = { binary: "/opt/antigravity/bin/agy" };
+  for (const [agentKinds, found, problem] of [[["claude", "gemini"], recorded, false], [["claude"], recorded, false], [["gemini"], undefined, true]] as const) {
+    const problems: string[] = [];
+    const printed: string[] = [];
+    const paths = await discoverAntigravity("darwin", problems, resolverFor({ agy: { absent: false, detail: "login shell failed" } }),
+      { agentKinds, antigravityPaths: recorded }, line => { printed.push(line); });
+    assert.deepEqual([paths, problems, printed], [found, problem ? ["Antigravity: agy lookup failed: login shell failed"] : [],
+      problem ? [] : ["Gemini left as it was: agy lookup failed: login shell failed"]]);
+  }
+});
+
 void test("antigravityRecordMatches compares binary-only and paired registrations", () => {
   const recordFor = (antigravityPaths: InstallRecord["antigravityPaths"]): InstallRecord => ({
     version: 1, services: {}, pendingRestarts: [], tunnelDigest: null,

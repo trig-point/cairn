@@ -18,7 +18,7 @@ export async function requiredHostServices(config: CairnConfig, configText: stri
   await recordInstalledAgentKinds(record, problems, context.resolveCli);
   if (record.agentKinds?.length === 0) return [];
   const previousProblems = problems.length;
-  const antigravityPaths = await discoverAntigravity(context.platform, problems, context.resolveCli);
+  const antigravityPaths = await discoverAntigravity(context.platform, problems, context.resolveCli, record, context.print);
   if (problems.length !== previousProblems) return [];
   const pairing = antigravityPaths == null ? {} : { antigravityPaths };
   const target = (name: string) => hostServiceTarget(context, name);

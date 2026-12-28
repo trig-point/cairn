@@ -1124,6 +1124,19 @@ void test("a macOS member whose only agent is agy installs both services with ag
   assert.equal((await member.update()).outcome.status, "written");
 }));
 
+void test("a member update whose agy lookup fails beside Claude Code changes neither service and says so once", launchdOnly, async () => sandbox(async (fixture) => {
+  const member = await deskMember(fixture, { claude: "a", agy: "g" });
+  const before = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const resolveCli: typeof member.desk.resolveCli = (command) => command === "agy"
+    ? Promise.resolve({ found: false, command, detail: "login shell failed" }) : member.desk.resolveCli(command);
+  const printed = fixture.output.length;
+  const run = await member.update(false, false, { member: { ...member.context.member, resolveCli } });
+  assert.equal(run.outcome.status, "written", run.outcome.status === "refused" ? run.outcome.reason : "");
+  const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  assert.deepEqual([run.herdr, run.connector, saved.agentKinds, saved.antigravityPaths], [[], [], ["claude", "gemini"], before.antigravityPaths]);
+  assert.deepEqual(fixture.output.slice(printed).filter(line => line.includes("Gemini")), ["Gemini left as it was: agy lookup failed: login shell failed"]);
+}));
+
 const LOSSES = [
   { lost: "a removed agent", before: { claude: "a", codex: "b" }, after: { claude: "a", agy: "g" } },
   { lost: "a moved agent", before: { claude: "a", codex: "b" }, after: { claude: "a", codex: "c" } },

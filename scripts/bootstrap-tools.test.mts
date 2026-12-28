@@ -9,11 +9,12 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { loginShellAgent } from "../test-support/agent-cli.mts";
+import { loginShellAgent, UNUSABLE_AGY } from "../test-support/agent-cli.mts";
 import { shellFixture } from "./test-fixtures/bootstrap/shell-fixture.mts";
 import { confirmedInstallCommit } from "../packages/journeys/support/install-run-files.mts";
 import { readReceipt } from "../packages/contract/src/install-receipt.ts";
 import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
+import { AGENT_SOURCES } from "../packages/cli/src/setup-prerequisites.ts";
 import { readSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload } from "../packages/cli/src/setup-selection.ts";
 import { bootstrapOutput, bootstrapSelection, nativeRun, processListing, provisionTools, terminalQuestions, timedRun } from "./bootstrap-tools.mts";
 import { withEmptyPath } from "../test-support/empty-path.mts";
@@ -272,6 +273,23 @@ void test("bootstrap runs the Codex shim from the login shell PATH", { skip: pro
     return result;
   } });
   assert.equal(version, "codex-cli 0.171.0");
+});
+
+for (const { state, script, reason } of UNUSABLE_AGY) void test(`a new install goes on beside Claude Code with agy ${state}`, { skip: process.platform === "win32" }, async context => {
+  const { root, runtime } = fixture(context);
+  const { executable, environment } = await loginShellAgent(root, "claude", 'console.log("2.1.319 (Claude Code)");');
+  if (script !== undefined) writeFileSync(join(dirname(executable), "agy"), script, { mode: 0o700 });
+  const runFixture = nativeRun(context.signal);
+  const provision = async (agents: ("claude" | "codex" | "gemini")[]) => {
+    const said: string[] = [];
+    await provisionTools({ ...runtime, selection: { ...runtime.selection, agents }, environment, say: text => { said.push(text); },
+      run: (command, args, interactive, timeout, cwd, env, outputMode) => command.startsWith(root) ? runFixture(command, args, interactive, timeout, cwd, env, outputMode)
+        : runtime.run(command, args, interactive, timeout) });
+    return said.filter(text => text.includes("without Gemini"));
+  };
+  assert.deepEqual(await provision(["claude", "gemini"]), [`Continuing without Gemini: ${reason}. ${AGENT_SOURCES.gemini}`]);
+  await assert.rejects(provision(["gemini"]), /- Gemini: /u);
+  await assert.rejects(provision(["claude", "codex"]), /- Codex: missing\./u);
 });
 
 void test("an interrupt stops the bootstrap's login shell and the lookup is timed", { skip: process.platform === "win32" }, async context => {

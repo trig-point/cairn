@@ -1,13 +1,13 @@
 import type { AgentCliResolution, createDockerBackendSelector } from "@cairn/host-service";
 import { installProgressClock, installStep, installWait, type ProgressContext } from "./install-progress.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
-import { SETUP_AGENTS, setupAgents, type SetupAgent } from "./setup-agent-types.ts";
+import { requiredAgentKinds, SETUP_AGENTS, setupAgents, type SetupAgent } from "./setup-agent-types.ts";
 
 type PrerequisiteSelection = Readonly<{ agents: readonly SetupAgent[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
 export const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/",
   gemini: "https://antigravity.google/docs/cli" } as const satisfies Record<SetupAgent, string>;
-const AGENT_VERSIONS = { claude: /^\d+\.\d+\.\d+ \(Claude Code\)$/u, codex: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u,
+export const AGENT_VERSIONS = { claude: /^\d+\.\d+\.\d+ \(Claude Code\)$/u, codex: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u,
   gemini: /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u } as const satisfies Record<SetupAgent, RegExp>;
 const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
@@ -19,6 +19,8 @@ type Runtime = Readonly<{
   visualCppPresent?: () => boolean;
   selectDockerBackend?: typeof createDockerBackendSelector;
   say?: (text: string) => void;
+  /** Takes the line about an agent setup goes on without; `say` when left out. */
+  note?: (text: string) => void;
   clock?: typeof installProgressClock;
 }>;
 
@@ -60,7 +62,7 @@ async function windowsDockerLine(runtime: Runtime): Promise<string | undefined> 
 
 export async function missingPrerequisites(runtime: Runtime): Promise<string[]> {
   const missing: string[] = [];
-  const { say, clock = installProgressClock } = runtime;
+  const { say, note = say, clock = installProgressClock } = runtime;
   const progress = say === undefined ? undefined : {
     isTerminal: false,
     write: (text: string) => say(text.trimEnd()),
@@ -71,6 +73,7 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
     argumentsList: string[],
     valid: (output: string) => boolean,
     source: string,
+    failures = missing,
   ): Promise<boolean> => {
     let result: Result;
     const agent = setupAgents.some(kind => SETUP_AGENTS[kind].command === command);
@@ -91,7 +94,7 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
       result = showProgress ? await installWait({ progress, heartbeat: true }, `checking ${name}`, clock, run)
         : await run();
     } catch (error) {
-      missing.push(`${name}: cannot check (${error instanceof Error ? error.message : String(error)}). ${source}`);
+      failures.push(`${name}: cannot check (${error instanceof Error ? error.message : String(error)}). ${source}`);
       return false;
     }
     if (result.code === 0 && valid(result.output.trim())) {
@@ -103,16 +106,20 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
     }
     const detail = result.output.trim().split(/\r?\n/u)[0];
     const reason = result.missing === true ? "missing" : result.code === 0 ? `unexpected version (${detail || "empty output"})` : "cannot verify";
-    missing.push(`${name}: ${reason}. ${source}`);
+    failures.push(`${name}: ${reason}. ${source}`);
     return false;
   };
   const commandLineTools = runtime.platform !== "darwin" || await check("Xcode Command Line Tools", "xcode-select", ["-p"], output => output.startsWith("/"), "Run xcode-select --install");
   if (commandLineTools) await check("Git", "git", ["--version"], output => output.startsWith("git version "), runtime.platform === "win32"
     ? "https://git-scm.com/download/win (winget install --id Git.Git)" : "https://git-scm.com/download/mac");
   else missing.push("Git: requires Command Line Tools. https://git-scm.com/download/mac");
+  const required = requiredAgentKinds(runtime.selection.agents);
+  const optional: string[] = [];
   for (const agent of new Set(runtime.selection.agents)) {
-    await check(SETUP_AGENTS[agent].name, SETUP_AGENTS[agent].command, ["--version"], output => AGENT_VERSIONS[agent].test(output), AGENT_SOURCES[agent]);
+    await check(SETUP_AGENTS[agent].name, SETUP_AGENTS[agent].command, ["--version"], output => AGENT_VERSIONS[agent].test(output), AGENT_SOURCES[agent],
+      required.includes(agent) ? missing : optional);
   }
+  optional.forEach(line => note?.(`Continuing without ${line}`));
   if (runtime.selection.gateway) {
     if (runtime.platform === "win32") {
       const line = await windowsDockerLine(runtime);
@@ -123,7 +130,7 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
   return missing;
 }
 
-/** The agents confirmed missing. A lookup that fails says nothing about its agent, so that one is left out. */
+/** The agents not to offer as a yes. A failed lookup says nothing about Claude Code or Codex; Gemini is optional, so it must be found. */
 export async function readAbsentAgents(resolve: Runtime["resolveAgentCli"], context: ProgressContext & { signal: AbortSignal }): Promise<SetupAgent[]> {
   const lookup = async (agent: SetupAgent): Promise<AgentCliResolution> => {
     const { command } = SETUP_AGENTS[agent];
@@ -131,7 +138,7 @@ export async function readAbsentAgents(resolve: Runtime["resolveAgentCli"], cont
     catch (error) { context.signal.throwIfAborted(); return { found: false, command, detail: String(error) }; }
   };
   const found = await installWait(context, "looking for Claude Code, Codex and Gemini", installProgressClock, () => Promise.all(setupAgents.map(lookup)));
-  return setupAgents.filter((_agent, index) => { const answer = found[index]!; return !answer.found && answer.absent === true; });
+  return setupAgents.filter((agent, index) => { const answer = found[index]!; return !answer.found && (answer.absent === true || agent === "gemini"); });
 }
 
 export function requireOneAgent(): never {

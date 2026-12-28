@@ -21,7 +21,7 @@ export async function checkSetupPrerequisites(answers: SetupAnswers, platform: N
   requireLegacySelection(proof.expected, answers);
   await preflightLegacyCorpus({ platform, environment }, proof);
   const checked = await installWait({ progress, signal }, "checking prerequisites", admissionClock,
-    () => checkPrerequisites(answers, platform, environment, signal));
+    () => checkPrerequisites(answers, platform, environment, signal, progress));
   if (platform === "darwin" || platform === "linux") {
     await checkSetupGitHubCli(checked.context, progress, checked.resolveLogin);
   }
@@ -67,7 +67,7 @@ async function checkSetupGitHubCli(context: SetupToolContext, progress: InstallP
   }
 }
 
-async function checkPrerequisites(answers: SetupAnswers, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, signal: AbortSignal) {
+async function checkPrerequisites(answers: SetupAnswers, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, signal: AbortSignal, progress: InstallProgress) {
   const selection = { agents: answers.agents, gateway: answers.nodeId === answers.destination.modelGatewayMachine };
   const alreadyChecked = environment.CAIRN_CHECKED_PREREQUISITES === JSON.stringify(selection);
   if (platform === "win32" && !alreadyChecked) {
@@ -85,6 +85,7 @@ async function checkPrerequisites(answers: SetupAnswers, platform: NodeJS.Platfo
   if (!alreadyChecked) requirePrerequisites(await missingPrerequisites({ platform, selection, selectDockerBackend: createDockerBackendSelector,
     resolveAgentCli: resolveLogin,
     run,
+    note: line => { installStep({ progress }, line); },
     runAgent: (lookup, args, timeout) => withOutsideCommandStepFallback(timeout,
       () => runResolvedAgentCli(lookup, args, platform, run)),
     visualCppPresent: () => root !== undefined && isAbsolute(root) && existsSync(join(root, "System32", "vcruntime140.dll")),

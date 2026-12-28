@@ -7,6 +7,7 @@ import type { MemberPaths } from "./member-install-materials.ts";
 import { socketPath, validMemberMetadata } from "./member-install-record.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import type { MemberInstallMetadata, ResolvedMemberContext } from "./member-install-types.ts";
+import { requiredAgentKinds } from "./setup-agent-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 
 type Qualified = Extract<DarwinConnectorQualification, { status: "qualified" }>;
@@ -44,7 +45,7 @@ export async function prepareAdoptedMemberRecord(input: AdoptedRecordInput) {
   if (definitions.length !== 1 || environment === undefined) {
     throw new Error("Cannot render the managed connector.");
   }
-  const versions = await Promise.all(connector.agentKinds.map(async kind => ({
+  const versions = await Promise.all(requiredAgentKinds(connector.agentKinds).map(async kind => ({
     kind, reading: await readAgentVersion(kind, { env: environment, cwd: spec.workingDirectory,
       resolveCli: command => Promise.resolve(resolveServiceAgentCli(command, environment)) }),
   })));

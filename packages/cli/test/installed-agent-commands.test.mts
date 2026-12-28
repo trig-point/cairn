@@ -27,6 +27,15 @@ void test("service PATH checks use recorded agents and retain required non-agent
   }
 });
 
+void test("a recorded Gemini stays while another agent is found and goes with the last one", async () => {
+  for (const [installed, kinds] of [[["claude"], ["claude", "gemini"]], [[], []]] as const) {
+    const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null, agentKinds: ["claude", "gemini"] };
+    await recordInstalledAgentKinds(record, [], (command) => Promise.resolve(installed.some((agent) => agent === command)
+      ? { found: true, command, directory: "/tools" } : { found: false, command, absent: true, detail: "not installed" }));
+    assert.deepEqual(record.agentKinds, kinds);
+  }
+});
+
 const SYSTEMS: readonly Readonly<{ system: string; target: ServiceTarget; paired: boolean; sole: readonly string[] }>[] = [
   { system: "macOS", target: { kind: "launchd", label: "test.herdr" }, paired: true, sole: [] },
   { system: "Linux", target: { kind: "systemd-user", unitName: "test.herdr" }, paired: true, sole: [] },

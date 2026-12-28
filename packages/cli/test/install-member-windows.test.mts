@@ -114,6 +114,22 @@ for (const present of ["claude", "codex", "agy", "neither"]) void test(`Windows 
   }
 }));
 
+void test("a Windows member keeps its services and its recorded Gemini when agy goes away beside Claude Code", async () => sandbox(async (fixture) => {
+  fixture.control.admission = { kind: "admitted", nodeId: "member-node" };
+  const windows = await windowsMember(fixture, { missing: ["codex"], agy: true });
+  const install = async (context: typeof windows.context, request: Parameters<typeof runMemberInstall>[0]) => {
+    const outcome = await runMemberInstall(request, context);
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    return (JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as import("../src/install-shared-types.ts").InstallRecord).agentKinds;
+  };
+  assert.deepEqual(await install(windows.context, memberRequest), ["claude", "gemini"]);
+  const operations = [...windows.scheduler.operations];
+  const resolveCli: NonNullable<NonNullable<typeof windows.context.member>["resolveCli"]> = (command) => command === "agy"
+    ? Promise.resolve({ found: false, command, absent: true, detail: "not installed" }) : windows.context.member!.resolveCli!(command);
+  assert.deepEqual(await install({ ...windows.context, member: { ...windows.context.member, resolveCli } }, { role: "member", overwrite: false }), ["claude", "gemini"]);
+  assert.deepEqual(windows.scheduler.operations, operations);
+}));
+
 for (const missing of ["herdr.exe"]) void test(`a Windows member missing ${missing} refuses before any write and names it`, async () => sandbox(async (fixture) => {
   const windows = await windowsMember(fixture, { missing: [missing] });
   const before = await treeBytes(fixture.root);

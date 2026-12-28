@@ -8,13 +8,13 @@ import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { test } from "node:test";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
-import { AGENT_SOURCES, missingPrerequisites, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
+import { AGENT_SOURCES, AGENT_VERSIONS, missingPrerequisites, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
 import { SETUP_AGENTS, setupAgents } from "../src/setup-agent-types.ts";
 import { agentCliExecutableFor, SETUP_AGENT_KINDS } from "@cairn/contract";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
-import { fixtureAgentResolution, loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
+import { fixtureAgentResolution, loginShellAgent, UNUSABLE_AGY, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 const resolveAgentCli = fixtureAgentResolution;
 
 void test("prerequisites list every missing selection and never run an installer", async () => {
@@ -66,6 +66,28 @@ void test("a chosen Gemini is checked as agy, and a missing one is listed like a
   assert.deepEqual(await check(0, "agy help"), [["Gemini: unexpected version (agy help). https://antigravity.google/docs/cli"], asked]);
 });
 
+void test("each agent has its own version pattern", () => {
+  assert.deepEqual(AGENT_VERSIONS, { claude: /^\d+\.\d+\.\d+ \(Claude Code\)$/u, codex: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u,
+    gemini: /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u });
+});
+
+for (const { state, script, reason } of UNUSABLE_AGY) void test(`an update goes on beside Claude Code with agy ${state}`, { skip: process.platform === "win32" }, async context => {
+  const home = await mkdtemp(join(tmpdir(), "prerequisite-optional-agy-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const { executable, environment } = await loginShellAgent(home, "claude", 'console.log("2.1.319 (Claude Code)");');
+  await writeFile(join(home, "git"), "#!/bin/sh\nprintf 'git version 2\\n'\n", { mode: 0o700 });
+  if (script !== undefined) await writeFile(join(dirname(executable), "agy"), script, { mode: 0o700 });
+  const check = async (agents: readonly string[]) => {
+    const printed: string[] = [];
+    const answers = { nodeId: "member", agents, destination: { modelGatewayMachine: null } } as Parameters<typeof checkSetupPrerequisites>[0];
+    await checkSetupPrerequisites(answers, "linux", environment, context.signal, { isTerminal: false, write: text => printed.push(text) });
+    return printed.filter(text => text.includes("Gemini"));
+  };
+  assert.deepEqual(await check(["claude", "gemini"]), [`cairn: Continuing without Gemini: ${reason}. ${AGENT_SOURCES.gemini}\n`]);
+  await assert.rejects(check(["gemini"]), /^Error: Install these prerequisites, then rerun:\n {2}- Gemini: /u);
+  await assert.rejects(check(["claude", "codex"]), /- Codex: missing\./u);
+});
+
 void test("only a confirmed absence counts as not installed, and a cancel ends the lookup", async () => {
   const absent = (command: string) => ({ found: false, command, absent: true, detail: "not there" }) as const;
   const read = (codex: () => ReturnType<Parameters<typeof readAbsentAgents>[0]>, signal = new AbortController().signal) =>
@@ -74,6 +96,8 @@ void test("only a confirmed absence counts as not installed, and a cancel ends t
   assert.deepEqual(await read(() => resolveAgentCli("codex")), []);
   assert.deepEqual(await read(() => Promise.resolve({ found: false, command: "codex", timedOut: true, detail: "took over 15 s" })), []);
   assert.deepEqual(await read(() => Promise.reject(new Error("timed out"))), []);
+  const failedAgy = readAbsentAgents(command => command === "agy" ? Promise.reject(new Error("timed out")) : resolveAgentCli(command), { signal: new AbortController().signal });
+  assert.deepEqual(await failedAgy, ["gemini"]);
   await assert.rejects(read(() => Promise.reject(new Error("timed out")), AbortSignal.abort(new Error("Setup cancelled."))), { message: "Setup cancelled." });
 });
 

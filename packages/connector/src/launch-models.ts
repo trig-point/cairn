@@ -555,8 +555,9 @@ export class AgentCliPresenceProbe {
   }
 
   public reading(): AgentCliPresence | undefined {
+    const onlyGemini = this.#installed.length > 0 && this.#installed.every((kind) => kind === "gemini");
     const known = Object.entries(this.#readings)
-      .filter(([kind, reading]) => (kind !== "muse" && kind !== "gemini") || reading === "present");
+      .filter(([kind, reading]) => (kind !== "muse" && kind !== "gemini") || reading === "present" || kind === "gemini" && onlyGemini);
     return known.length === 0 && this.#installed.length > 0 ? undefined : Object.fromEntries(known);
   }
 

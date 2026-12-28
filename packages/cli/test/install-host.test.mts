@@ -31,7 +31,7 @@ import type { InstallRecord, ServicePlan } from "../src/host-install-record.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { HostLauncherUpdateFailed, McpRegistrationFailed } from "../src/setup-types.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { readTaskJobProcesses, serviceName, withSharedPowerShell, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
+import { readTaskJobProcesses, serviceName, withSharedPowerShell, type AgentCliResolver, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
 import { hostServiceTarget } from "../src/host-install-services.ts";
 import { herdrRestartCheck } from "../src/install-herdr-lanes.ts";
 import { installCommandResult } from "../src/install-command-result.ts";
@@ -1385,6 +1385,24 @@ void test("a macOS host whose only agent is agy installs, and its record stays r
     assert.deepEqual([saved.agentKinds, saved.antigravityPaths], [["gemini"], { binary: join(tools, "agy") }]);
     assert.match(saved.services[fixture.service("connector")]!.recorded![0]!.text, /<key>CAIRN_INSTALLED_AGENT_KINDS<\/key><string>gemini<\/string>/u);
   }
+}));
+
+void test("a macOS host update whose agy lookup fails beside Claude Code changes no service and says so once", launchdOnly, async () => sandbox(async fixture => {
+  const desk = agentDesk(fixture.root);
+  await desk.install({ claude: "a", agy: "g" });
+  fixture.launchctl.control.proveAntigravity = true;
+  fixture.launchctl.control.resolveCli = desk.resolveCli;
+  const run = async (install: Parameters<typeof runInstall>[0], resolveCli: AgentCliResolver) => {
+    const [calls, printed]: [number, string[]] = [fixture.launchctl.calls.length, []];
+    const outcome = await runInstall(install, { ...fixture.context, print: line => { printed.push(line); }, host: { ...fixture.context.host, resolveCli } });
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    return { agents: [saved.agentKinds, saved.antigravityPaths], changed: fixture.launchctl.calls.slice(calls).filter(call => ["bootout", "bootstrap"].includes(call[1]!)), printed: printed.filter(line => line.includes("Gemini")) };
+  };
+  const first = await run(request, desk.resolveCli);
+  assert.deepEqual(first.agents, [["claude", "gemini"], { binary: join(desk.folder("g"), "agy") }]);
+  const failed = await run(rerun, command => command === "agy" ? Promise.resolve({ found: false, command, detail: "login shell failed" }) : desk.resolveCli(command));
+  assert.deepEqual(failed, { agents: first.agents, changed: [], printed: ["Gemini left as it was: agy lookup failed: login shell failed"] });
 }));
 
 void test("macOS host setup registers one Antigravity pair and refuses a changed approved executable", launchdOnly, async () => sandbox(async fixture => {

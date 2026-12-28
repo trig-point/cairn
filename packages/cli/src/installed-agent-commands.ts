@@ -10,6 +10,12 @@ export function canonicalAgentKinds(kinds: readonly SetupAgent[]): SetupAgent[] 
   return SETUP_AGENT_KINDS.filter((kind) => kinds.includes(kind));
 }
 
+/** A recorded Gemini stays while another agent is found, so that a lookup without agy never changes the installed connector. */
+export function keepRecordedGemini(found: readonly SetupAgent[], recorded: readonly SetupAgent[] | undefined): SetupAgent[] {
+  const kept = found.length > 0 && recorded?.includes("gemini") === true;
+  return SETUP_AGENT_KINDS.filter((kind) => found.includes(kind) || kept && kind === "gemini");
+}
+
 /** One discovery result keeps both service specs aligned with the saved kinds. */
 export async function recordInstalledAgentKinds(record: InstallRecord, problems: string[], resolveCli: AgentCliResolver = resolveAgentCliInLoginShell,
   checking = false): Promise<{ uncertain: boolean }> {
@@ -22,7 +28,7 @@ export async function recordInstalledAgentKinds(record: InstallRecord, problems:
     for (const lookup of uncertain) problems.push(`Could not check ${lookup.command}: ${lookup.detail}`);
     if (uncertain.length > 0) return { uncertain: true };
   }
-  record.agentKinds = found;
+  record.agentKinds = keepRecordedGemini(found, record.agentKinds);
   if (found.length === 0) problems.push(NO_AGENT_CLI);
   return { uncertain: false };
 }

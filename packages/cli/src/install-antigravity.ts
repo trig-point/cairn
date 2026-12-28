@@ -5,9 +5,21 @@ import {
 } from "@cairn/host-service";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { redactCommandText } from "./command-redaction.ts";
+import { requiredAgentKinds } from "./setup-agent-types.ts";
 
+const told = new WeakMap<(line: string) => void, Set<string>>();
+/** An install plans its services more than once; each output hears a line once. */
+function tellOnce(print: (line: string) => void, line: string): void {
+  const lines = told.get(print) ?? new Set();
+  if (lines.has(line)) return;
+  told.set(print, lines.add(line));
+  print(line);
+}
+
+/** Beside another agent a failed lookup keeps the recorded paths and prints one line; alone it is a problem. */
 export async function discoverAntigravity(platform: NodeJS.Platform, problems: string[],
-  resolveCli: AgentCliResolver = resolveAgentCliInLoginShell): Promise<InstallRecord["antigravityPaths"]> {
+  resolveCli: AgentCliResolver = resolveAgentCliInLoginShell, record?: Pick<InstallRecord, "agentKinds" | "antigravityPaths">,
+  print?: (line: string) => void): Promise<InstallRecord["antigravityPaths"]> {
   if (platform !== "darwin" && platform !== "linux") return undefined;
   const lookup = async (command: string): Promise<string | null> => {
     const result = await resolveCli(command);
@@ -23,7 +35,12 @@ export async function discoverAntigravity(platform: NodeJS.Platform, problems: s
     if (!validAntigravityPaths(paths)) throw new Error("agy requires a valid absolute path");
     return paths;
   } catch (error) {
-    problems.push(`Antigravity: ${redactCommandText(error instanceof Error ? error.message : String(error))}`);
+    const reason = redactCommandText(error instanceof Error ? error.message : String(error));
+    if (record?.agentKinds !== undefined && !requiredAgentKinds(record.agentKinds).includes("gemini")) {
+      if (print !== undefined) tellOnce(print, `Gemini left as it was: ${reason}`);
+      return record.antigravityPaths;
+    }
+    problems.push(`Antigravity: ${reason}`);
     return undefined;
   }
 }
