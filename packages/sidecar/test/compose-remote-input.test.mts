@@ -556,23 +556,26 @@ for (const { title, origin, offered, command, marked } of [
   });
 }
 
-void test("submitPrompt forwards delivery, skips verifySubmission for queue, and preserves not-proven refusals", async () => {
+void test("submitPrompt forwards delivery, requests verifySubmission for queued text, omits it for queued images, and preserves not-proven refusals", async () => {
   const sent: Record<string, unknown>[] = [];
   const authority = { dispatch: (...args: unknown[]) => {
     sent.push(args[3] as Record<string, unknown>);
-    const refusal = sent.length === 3
+    const refusal = sent.length === 4
       ? { outcome: "refused", reason: { code: "prompt-delivery-not-proven", cause: "Photo delivery \"now\" is not proven for codex on darwin" } }
-      : { outcome: "ok", result: { accepted: true } };
+      : sent.length === 2
+        ? { outcome: "ok", result: { accepted: true, attachmentPaths: ["/tmp/img.png"] } }
+        : { outcome: "ok", result: { accepted: true } };
     return { kind: "dispatched", settled: Promise.resolve({ settlement: refusal }) };
   } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
   const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
-    capabilitiesFor: () => ["agent.prompt"], clearLineFor: () => true });
+    capabilitiesFor: () => ["agent.prompt"], clearLineFor: () => true, promptAttachmentsFor: () => true });
   const admission: InputAdmissionValidator = {
     inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
     admit: () => ({ kind: "ok" }),
   };
 
   await remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "queue this", admission, undefined, undefined, { composerGuard: false, delivery: "queue" });
+  await remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "queue image", admission, undefined, [{ data: "iVBORw0KGgo=" }], { composerGuard: false, delivery: "queue" });
   await remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "send now", admission, undefined, undefined, { composerGuard: false, delivery: "now" });
   await assert.rejects(
     remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "photo", admission, undefined, undefined, { composerGuard: false, delivery: "now" }),
@@ -580,9 +583,85 @@ void test("submitPrompt forwards delivery, skips verifySubmission for queue, and
   );
 
   assert.equal(sent[0]?.delivery, "queue");
-  assert.equal(sent[0]?.verifySubmission, undefined);
-  assert.equal(sent[1]?.delivery, "now");
-  assert.equal(sent[1]?.verifySubmission, true);
+  assert.equal(sent[0]?.verifySubmission, true);
+  assert.equal(sent[1]?.delivery, "queue");
+  assert.equal(sent[1]?.verifySubmission, undefined);
+  assert.equal(sent[2]?.delivery, "now");
+  assert.equal(sent[2]?.verifySubmission, true);
+});
+
+void test("SessionInputHandler requests verifySubmission for queued text, omits it for queued images, and returns delivery-unconfirmed Prompt not submitted on held", async () => {
+  const source = new ScriptedFeedSource(REMOTE_NODE_ID);
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 20_000 });
+  source.open();
+  source.emit(agentList([rawAgent("queue-held", { pane_id: REMOTE_PANE_ID, terminal_id: "terminal-queue-held", agent_status: "working" })]));
+  const leases = new LeaseRegistry({ ttlMs: 20_000, schedule: () => () => undefined, onListenerError: () => undefined });
+  const grant = leases.claim({ nodeId: REMOTE_NODE_ID, sessionId: "session-queue-held" }, "owner", "claim-held");
+  assert.equal(grant.type, "lease.granted");
+  if (grant.type !== "lease.granted") throw new Error("expected lease grant");
+  const sent: Record<string, unknown>[] = [];
+  const authority = { dispatch: (...args: unknown[]) => {
+    sent.push(args[3] as Record<string, unknown>);
+    const result = sent.length === 1
+      ? { accepted: true, submission: "held" }
+      : { accepted: true, attachmentPaths: ["/tmp/img.png"] };
+    return {
+      kind: "dispatched",
+      settled: Promise.resolve({ settlement: { outcome: "ok", result } }),
+    };
+  } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+    capabilitiesFor: () => ["agent.prompt"], clearLineFor: () => true, promptAttachmentsFor: () => true });
+  const handler = new SessionInputHandler({
+    leases,
+    locator: consumer,
+    observer: { readRecent: () => Promise.resolve("❯\u00a0") },
+    port: remote,
+    deliveryTimeoutMs: 500, pollIntervalMs: 10, observationLines: 40, now: () => 0, timer: () => () => undefined,
+  });
+  try {
+    const delivered: unknown[] = [];
+    const heldReply = await handler.handleClientMessage({
+      type: "session.prompt",
+      requestId: "queue-held-1",
+      nodeId: REMOTE_NODE_ID,
+      sessionId: "session-queue-held",
+      epoch: grant.epoch,
+      prompt: "stay held",
+      delivery: "queue",
+    }, "owner", undefined, (stage) => { delivered.push(stage); }, undefined, "operator");
+
+    const imageReply = await handler.handleClientMessage({
+      type: "session.prompt",
+      requestId: "queue-img-1",
+      nodeId: REMOTE_NODE_ID,
+      sessionId: "session-queue-held",
+      epoch: grant.epoch,
+      prompt: "with photo",
+      attachments: [{ data: "iVBORw0KGgo=" }],
+      delivery: "queue",
+    }, "owner", undefined, (stage) => { delivered.push(stage); }, undefined, "operator");
+
+    assert.equal(sent[0]?.delivery, "queue");
+    assert.equal(sent[0]?.verifySubmission, true);
+    assert.deepEqual(delivered, []);
+    assert.deepEqual(heldReply, {
+      type: "error",
+      requestId: "queue-held-1",
+      code: "delivery-unconfirmed",
+      message: "Prompt not submitted",
+    });
+    assert.equal(sent[1]?.delivery, "queue");
+    assert.equal(sent[1]?.verifySubmission, undefined);
+    assert.deepEqual(imageReply, {
+      type: "prompt.delivered",
+      requestId: "queue-img-1",
+      sessionId: "session-queue-held",
+      epoch: grant.epoch,
+    });
+  } finally {
+    consumer.close();
+  }
 });
 
 void test("submitPrompt treats submission held and unconfirmed on delivery prompts without nothingTyped", async () => {

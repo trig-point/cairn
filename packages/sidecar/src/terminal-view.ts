@@ -27,6 +27,7 @@ export type TerminalViewOptions = Readonly<{
   fenceTimer?: FenceReadinessTimer | undefined;
   /** Drops what agent pages asked this pane to be, so none of it is applied over the terminal's size. */
   forgetSizes: (nodeId: string, paneId: string) => void;
+  sizeFor?: (nodeId: string, paneId: string, asked: TerminalResize["geometry"]) => TerminalResize["geometry"];
   /** Asks the machine what became of its terminals, one whose pane has moved included. */
   reconcile: (nodeId: string) => void;
   resizeStream: (target: PaneSourceTarget, geometry: Readonly<{ width: number; height: number }>) => void;
@@ -221,9 +222,10 @@ export function createTerminalView(options: TerminalViewOptions) {
     context.send({ type: "pane.detached", requestId, operatorTerminalId });
   };
 
-  const applySize = async (row: OpenRow, geometry: TerminalResize["geometry"], requestId: string,
+  const applySize = async (row: OpenRow, asked: TerminalResize["geometry"], requestId: string,
     context: RouterHandlerContext, deadline: Deadline): Promise<ServerMessage | Failure> => {
     const { id, nodeId, paneId, terminalId } = row;
+    const geometry = options.sizeFor?.(nodeId, paneId, asked) ?? asked;
     const grant = recordedGrant(record, { id, paneId, terminalId }, context);
     const outcome = authority.dispatch(nodeId, callerOf(nodeId, context),
       "pane.resize", { paneId, columns: geometry.width, rows: geometry.height, expectedTerminalId: terminalId },

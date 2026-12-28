@@ -4,10 +4,11 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { serverMessageSchema, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
+import { machineUpdateOutcome, serverMessageSchema, UPDATE_RUNNING_CLOSE, type MachineUpdateCheck } from "@cairn/contract";
 import { LANE_MESSAGE_TYPES } from "@cairn/contract/fleet";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/connector-uplink/machine-authority.ts";
 import { createMachineUpdates } from "../src/machine-update.ts";
+import type { MachineCheck } from "../src/machine-check.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { createTerminalOperator } from "../src/terminal-operator.ts";
 import { TerminalProtection, TerminalRecord } from "../src/terminal-record.ts";
@@ -50,6 +51,18 @@ function world(context: TestContext) {
   };
   const machine = { admitted: true, terminals: true, signedIn: true, update: { command: "SECRET-COMMAND", build: "new" } as { command: string; build: string; needsPassword?: true } | undefined };
 
+  const kinds = ["claude", "gemini"];
+  /** Every check the host started; `answer` settles the oldest one still open. */
+  const checks: { target: Reply; verdict: PromiseWithResolvers<MachineUpdateCheck>; signal: AbortSignal }[] = [];
+  const held = { checks: false };
+  const host = { build: "new" };
+  const check: MachineCheck = (target, signal) => {
+    const verdict = Promise.withResolvers<MachineUpdateCheck>();
+    checks.push({ target, verdict, signal });
+    if (!held.checks) verdict.resolve({ state: "passed" });
+    return verdict.promise;
+  };
+
   function start() {
     const record = new TerminalRecord({ path: join(root, "terminals.sqlite"), diagnostics: () => undefined, nowMs: () => 0 });
     const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
@@ -73,6 +86,7 @@ function world(context: TestContext) {
     const told: boolean[] = [];
     const updates = createMachineUpdates({ onFailedChange: () => { told.push(updates.lastUpdateFailed(NODE)); }, database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
       deadlineMs: 50, monotonicNow: () => 0, diagnostics: (message) => logs.push(message),
+      installedKinds: () => kinds, check, hostBuild: host.build,
       updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), opensTerminals: () => machine.terminals, runsCommands: () => machine.terminals,
       timer: (expire) => {
         const fire = () => { timers.delete(fire); expire(); };
@@ -124,7 +138,7 @@ function world(context: TestContext) {
     answer("terminal.close", ok({ alreadyGone: false }));
     answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
   };
-  return { start, machine, answer, opens, ends, sent, count, logs, filesHolding };
+  return { start, machine, answer, opens, ends, sent, count, logs, filesHolding, kinds, checks, held, host };
 }
 
 async function clicked(context: TestContext, line: Reply = sentLine) {
@@ -259,6 +273,7 @@ void test("CAI-7312: no close ends a going update, and the machine stays held un
   assert.equal((await sidecar.click(randomUUID(), runId)).result!.run!.id, runId, "a second click starts nothing");
   assert.equal(state.count("terminal.open"), 1);
   sidecar.updates.reported(NODE, "new");
+  await settle();
   assert.equal(sidecar.updates.updateBlocked(NODE), undefined);
 });
 
@@ -371,4 +386,145 @@ void test("CAI-7075: a start removes output that a crash left, and a broken data
   assert.equal(next.updates.lastUpdateFailed(NODE), false);
   for (const reply of [await next.output(), await next.click(randomUUID())]) assert.equal(reply.message, "Machine updates unavailable");
   assert.equal(state.logs.filter((line) => line.startsWith("Machine update failed: no such table")).length, 5);
+});
+
+/** An update whose installer ended and whose machine is back, with the check still open. */
+async function checking(context: TestContext, ends: "exit 0" | "no exit code" = "exit 0") {
+  const state = await clicked(context);
+  state.held.checks = true;
+  // Read at the click: what the machine loses afterwards is still expected.
+  state.kinds.length = 0;
+  if (ends === "exit 0") {
+    state.ends(0);
+    await state.sidecar.tick();
+  } else {
+    state.answer("terminal.run.read", refused("not-found"));
+    state.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
+    await state.sidecar.tick();
+  }
+  state.sidecar.updates.reported(NODE, "new");
+  return state;
+}
+
+void test("CAI-7329: an ended installer and the wanted build start the check, and only its pass reads Updated", async (context) => {
+  for (const ends of ["exit 0", "no exit code"] as const) {
+    const state = await checking(context, ends);
+    const { sidecar, runId } = state;
+    assert.deepEqual((await sidecar.state())!.check, { state: "checking" }, ends);
+    assert.deepEqual(state.checks.map(({ target }) => target), [{ nodeId: NODE, build: "new", kinds: ["claude", "gemini"] }], ends);
+    assert.equal((await sidecar.click(randomUUID(), runId)).result!.run!.id, runId, `${ends}: no other update while it checks`);
+    sidecar.updates.reported(NODE, "new");
+    assert.deepEqual([state.count("terminal.open"), state.checks.length, sidecar.updates.updateBlocked(NODE)], [1, 1, "updating"], ends);
+    state.checks[0]!.verdict.resolve({ state: "passed" });
+    await settle();
+    assert.deepEqual([(await sidecar.state())!.check, sidecar.updates.lastUpdateFailed(NODE)], [{ state: "passed" }, false], ends);
+  }
+});
+
+void test("CAI-7329: after any fault, Check again runs the check alone", async (context) => {
+  for (const fault of ["outside", "uncertain", "build"] as const) {
+    const state = await checking(context);
+    const { sidecar, runId } = state;
+    const verdict = { state: "failed", fault, code: "some-code", reason: "Claude is signed out" } as const;
+    state.checks[0]!.verdict.resolve(verdict);
+    await settle();
+    assert.deepEqual([(await sidecar.state())!.check, sidecar.updates.lastUpdateFailed(NODE)], [verdict, true], fault);
+    const reply = await sidecar.call({ type: "machine.update.check", nodeId: NODE, runId });
+    await sidecar.call({ type: "machine.update.check", nodeId: NODE, runId });
+    assert.deepEqual([(reply.result!.run!.check as MachineUpdateCheck).state, state.checks.length, state.count("terminal.open")],
+      ["checking", 2, 1], fault);
+  }
+});
+
+void test("CAI-7329: a host restart starts a going check again, and a run saved before there was a check stays updated", async (context) => {
+  const state = await checking(context);
+  state.sidecar.stop();
+  assert.equal(state.checks[0]!.signal.aborted, true);
+  const next = state.start();
+  next.updates.resume();
+  assert.deepEqual(state.checks.map(({ target }) => target.kinds), [["claude", "gemini"], ["claude", "gemini"]]);
+  next.asks.openDatabase()!.exec("UPDATE update_runs SET record = json_remove(record, '$.check', '$.expectKinds')");
+  next.stop();
+  const old = state.start();
+  old.updates.resume();
+  const run = (await old.state())!;
+  assert.deepEqual([run.reportedBuild, run.check, machineUpdateOutcome(run as never), state.checks.length], ["new", undefined, "updated", 2]);
+});
+
+void test("CAI-7329: another build ends a check that has not passed, and the wanted build is then checked again", async (context) => {
+  for (const before of ["going", "failed"] as const) {
+    const state = await checking(context);
+    const { sidecar } = state;
+    if (before === "failed") {
+      state.checks[0]!.verdict.resolve({ state: "failed", fault: "outside", code: "c", reason: "r" });
+      await settle();
+    }
+    const other = "b".repeat(40);
+    sidecar.updates.reported(NODE, other);
+    const run = (await sidecar.state())!;
+    assert.deepEqual([run.check, run.reportedBuild, state.checks[0]!.signal.aborted, sidecar.updates.updateBlocked(NODE)],
+      [undefined, other, before === "going", undefined], before);
+    sidecar.updates.reported(NODE, "new");
+    assert.deepEqual([(await sidecar.state())!.check, state.checks.length], [{ state: "checking" }, 2], before);
+  }
+});
+
+void test("CAI-7329: a stopping host waits for the check's helper to end, at most a short while, and saves no result", async (context) => {
+  for (const ends of ["helper ends", "helper hangs"] as const) {
+    const state = await checking(context);
+    const { sidecar } = state;
+    let stopped = false;
+    void sidecar.updates.stopChecks()!.then(() => { stopped = true; });
+    await settle();
+    assert.deepEqual([state.checks[0]!.signal.aborted, stopped], [true, false], ends);
+    if (ends === "helper ends") {
+      state.checks[0]!.verdict.resolve({ state: "failed", fault: "uncertain", code: "connection-lost", reason: "r" });
+      await settle();
+    } else await sidecar.tick();
+    assert.equal(stopped, true, ends);
+    sidecar.updates.reported(NODE, "new");
+    assert.deepEqual([(await sidecar.state())!.check, state.checks.length], [{ state: "checking" }, 1], ends);
+  }
+});
+
+void test("CAI-7329: an updated host removes a run of the older build that has no pass, never reading it Updated", async (context) => {
+  for (const before of ["going", "failed"] as const) {
+    const state = await checking(context);
+    if (before === "failed") {
+      state.checks[0]!.verdict.resolve({ state: "failed", fault: "outside", code: "c", reason: "r" });
+      await settle();
+    }
+    state.sidecar.stop();
+    state.host.build = "newer";
+    const next = state.start();
+    next.updates.resume();
+    assert.deepEqual([await next.state(), state.checks.length, next.updates.updateBlocked(NODE)], [undefined, 1, undefined], before);
+    const reply = await next.call({ type: "machine.update.check", nodeId: NODE, runId: state.runId });
+    assert.equal(reply.message, "No check for this machine", before);
+  }
+});
+
+void test("CAI-7329: a run still in its terminal when the host was updated is removed once it reaches the old build", async (context) => {
+  const state = await clicked(context);
+  state.sidecar.stop();
+  state.host.build = "newer";
+  const next = state.start();
+  next.updates.resume();
+  next.updates.reported(NODE, "new");
+  assert.equal((await next.state())!.state, "running");
+  state.ends(0);
+  await next.tick();
+  assert.deepEqual([await next.state(), state.checks.length, state.count("terminal.close")], [undefined, 0, 1]);
+});
+
+void test("CAI-7329: a result that cannot be saved is saved again later", async (context) => {
+  const state = await checking(context);
+  const { sidecar } = state;
+  sidecar.asks.openDatabase()!.exec("ALTER TABLE update_runs RENAME TO away");
+  state.checks[0]!.verdict.resolve({ state: "passed" });
+  await settle();
+  sidecar.asks.openDatabase()!.exec("ALTER TABLE away RENAME TO update_runs");
+  assert.deepEqual((await sidecar.state())!.check, { state: "checking" });
+  await sidecar.tick();
+  assert.deepEqual([(await sidecar.state())!.check, state.checks.length], [{ state: "passed" }, 1]);
 });

@@ -1,15 +1,26 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import test from "node:test";
-import { finishPairedMember, firstMemberUninstallError, installUntilCleanup, memberBootstrap, memberConfig, memberUninstallFailureSummary, stopMemberTask, verifyMemberReinstall } from "../support/install-macos-member.mts";
+import { finishPairedMember, firstMemberUninstallError, installUntilCleanup, memberBootstrap, memberConfig, memberLegPassed, memberUninstallFailureSummary, stopMemberTask, verifyMemberReinstall } from "../support/install-macos-member.mts";
 
 const config = { root: "/tart", image: "example/macos@sha256:abc", namePrefix: "cairn-member-nightly-", home: "/guest-home",
   workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", gh: "/opt/homebrew/bin/gh", codex: "/usr/local/bin/codex",
-  claude: "/usr/local/bin/claude", store: "/signins", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/usr/bin:/bin", provision: [] };
+  claude: "/usr/local/bin/claude", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/usr/bin:/bin", provision: [] };
 
 void test("the member guest takes only the member prefix", () => {
   assert.equal(memberConfig({ ...config }).namePrefix, "cairn-member-nightly-");
   for (const namePrefix of ["cai3840-host-", "cairn-host-member-"]) assert.throws(() => memberConfig({ ...config, namePrefix }), /must start with cairn-member-/u, namePrefix);
+});
+
+void test("the Mac member is green only when both checks for a GitHub login said no", context => {
+  context.mock.method(console, "log", () => undefined);
+  const start = "GitHub login at the start: no", end = "GitHub login at the end: no", stages = ["inventory", "verify"];
+  const passed = (answers: { gitHubLogins?: string[] }, verify = 0) => memberLegPassed({
+    run: "1", attempt: "1", sha: "a".repeat(40), image: config.image, desktop: true, finished: true, stages: { inventory: 0, verify }, ...answers,
+  }, stages, false);
+  assert.equal(passed({ gitHubLogins: [start, end] }), true);
+  assert.equal(passed({ gitHubLogins: [start, end] }, 1), false);
+  for (const answers of [{ gitHubLogins: ["GitHub login at the start: yes", end] }, { gitHubLogins: [start] }, {}]) assert.equal(passed(answers), false);
 });
 
 void test("the member installs the published build and refuses previous-release mode", () => {

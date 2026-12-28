@@ -174,10 +174,6 @@ export function argvDigest(argv: readonly string[]): string {
   return createHash("sha256").update(JSON.stringify(argv)).digest("hex");
 }
 
-export function isGeminiMarkerLink(path: string | undefined): boolean {
-  return path !== undefined && isAbsolute(path) && /\/cairn-agent-[a-f0-9-]+-\w+\/agy$/u.test(path);
-}
-
 export function markedProcess(info: unknown, marker: LaunchMarker): number | undefined {
   const argv = harnessArgv(info);
   return argv?.[0] === marker.link && argvDigest(argv) === marker.argvDigest ? agentProcessId(info) : undefined;

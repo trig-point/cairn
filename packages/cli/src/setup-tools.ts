@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { posix, win32 } from "node:path";
+import type { SetupAgent } from "./setup-agent-types.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createSetupToolRuntime } from "./setup-tool-runtime.ts";
 import type { SetupStep } from "./setup-runner.ts";
@@ -14,7 +15,7 @@ import { createWindowsTaskServiceManager, type ServiceManager } from "@cairn/hos
 import { createCairnLaunchdManager } from "./install-launchd.ts";
 import { keptHerdrLine, recordedHerdr, type HerdrVersionReader } from "./recorded-herdr.ts";
 
-type ToolSelection = Readonly<{ role: "host" | "member"; agents: readonly ("claude" | "codex")[] }>;
+type ToolSelection = Readonly<{ role: "host" | "member"; agents: readonly SetupAgent[] }>;
 type ToolStepContext<Answers> = Readonly<{ answers: Answers; platform: NodeJS.Platform; environment: NodeJS.ProcessEnv }>;
 /** A failed announcement, an unrecorded write or a line left behind stays the step's answer: a later check would find a working tool and pass it. */
 type ToolInstallCheck = SetupToolCheck & Readonly<{ announcementFailed?: true; unrecorded?: true; lineLeft?: true }>;

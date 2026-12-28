@@ -13,7 +13,8 @@ export const LIVE_PERMISSION_MODES = ["bypass", "default", "plan", "accept-edits
 export type LivePermissionMode = (typeof LIVE_PERMISSION_MODES)[number];
 
 /** The model and effort of the agent's last answer; unconfirmed while an effort key has had no answer since. */
-export type RawLiveLaunch = Readonly<{ model?: string; effort?: AgentEffortLevel; unconfirmed?: true }>;
+/** `effortUnnamed`: the session changed to an effort with no wire name, so no start value stands in. */
+export type RawLiveLaunch = Readonly<{ model?: string; effort?: AgentEffortLevel; effortUnnamed?: true; unconfirmed?: true }>;
 
 export type { AgentRole } from "../agent-role.ts";
 
@@ -106,6 +107,8 @@ export type RawAgentSnapshot = Readonly<{
   /** Present only for a Gemini lane on the gateway. */
   gemini_route?: "gateway";
   live_permission_mode?: LivePermissionMode;
+  /** Absent means not known, as while a turn runs. */
+  last_turn?: import("../generated/types.ts").AgentStateMessage["lastTurn"];
   live_launch?: RawLiveLaunch;
   // The owner/repo verified when Cairn launched this agent; absent when none was, or the launch cannot be matched.
   github_repo?: string;

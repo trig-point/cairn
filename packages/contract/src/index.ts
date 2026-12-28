@@ -20,8 +20,10 @@ export {
   SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
   SIDECAR_WEBSOCKET_PATH,
   SETUP_PROBE_DIRECTORY,
+  SETUP_FINAL_AGENTS,
+  SETUP_FINAL_CHECK_TIMEOUT_MS,
 } from "./protocol.ts";
-export { directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
+export { AGENT_ROLES, directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
   findSentIds, formatPromptSenderLine, isSlashPrompt, WRITES_LANDED_PHRASE, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender, sentImageId, type ToolsReconnectNotice, withoutSenderLine,
@@ -48,6 +50,7 @@ export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-opera
 export {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  SETUP_AGENT_KINDS,
   SUPPORTED_AGENT_KINDS,
   agentCliExecutableFor,
   agentKindForPeer,
@@ -56,7 +59,7 @@ export {
   herdrSessionSourceFor,
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
-export type { AgentCliPresence, LaunchModels, SupportedAgentKind } from "./agent-kinds.ts";
+export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
 export { CORPUS_BOOTSTRAP_COMMAND, NO_CORPUS_CONFIGURED_MESSAGE, NO_CORPUS_ON_MEMBER_MESSAGE, noCorpusMessageFor } from "./corpus-bootstrap.ts";
 export {
   CORPUS_SYNC_RECORD_LIMIT_BYTES, corpusSyncJobSchema, parseCorpusSyncRecord, equalCorpusSyncFileIdentity, type CorpusSyncJob,
@@ -175,7 +178,8 @@ export type {
 } from "./message-table.ts";
 export * from "./generated/index.ts";
 export { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, agentCommandToolInputSchema, type AgentCommandName } from "./agent-command.ts";
-export { directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE } from "./director-role.ts";
+export { directorCrewToolInputSchema, directorPaneSizeToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE } from "./director-role.ts";
+export { PINNED_PANE_SIZE, PINNED_SIZE_STATES, type PinnedSizeState } from "./pane-geometry.ts";
 export { CANCEL_CALL_DEADLINE_MILLISECONDS, MAX_INPUT_LINE_JSON_BYTES, MAX_INPUT_LINE_ROWS, fitsInputLine, inputLineRows, type InputLineRows } from "./input-line.ts";
 export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
@@ -184,7 +188,7 @@ export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { CANCEL_OUTCOMES, MAX_WAITING_SENDS, type CancelOutcome } from "./message-table.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
-export { CANNOT_RUN_COMMANDS, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
+export { CANNOT_RUN_COMMANDS, checkOffered, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateCheck, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
 export { CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
@@ -200,7 +204,7 @@ export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
 export * from "./launchd-missing.ts";
-export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
+export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 
@@ -233,6 +237,7 @@ export { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export * from "./workflow-change.ts";
 export * from "./workflow-change-send.ts";
+export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 export {
   LANE_TEMPLATES_FILE_NAME,
@@ -257,7 +262,12 @@ export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_A
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
 export {
   codexPasteMarker,
+  promptDeliveryChoices,
+  resolvePromptDelivery,
   stripControlsForPaste,
   type PromptDeliveryAgentKind,
+  type PromptDeliveryChoices,
+  type PromptDeliveryTakenAt,
+  type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
 export { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";

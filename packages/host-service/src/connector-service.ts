@@ -1,4 +1,5 @@
 import { posix, win32 } from "node:path";
+import type { SetupAgentKind } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
 import type { ServiceSpec, ServiceTarget } from "./service.ts";
 
@@ -10,7 +11,7 @@ export type ConnectorServiceOptions = Readonly<{
   configHome: string;
   stateHome: string;
   logPath: string;
-  installedAgentKinds?: readonly ("claude" | "codex")[] | undefined;
+  installedAgentKinds?: readonly SetupAgentKind[] | undefined;
   modelGatewayMode?: NonNullable<NonNullable<CairnConfig["connector"]>["modelGateway"]>["mode"] | undefined;
   antigravityPaths?: ServiceSpec["antigravityPaths"];
 }>;
@@ -27,7 +28,8 @@ export function connectorServiceSpec(options: ConnectorServiceOptions): ServiceS
     // Only the gateway connector administers balancer containers through Docker.
     agentCommands: ["codex", "claude", ...(options.modelGatewayMode === "gateway" && options.target.kind !== "windows-task" ? ["docker"] : [])],
     ...(options.target.kind === "launchd" ? {
-      optionalAgentCommands: (options.installedAgentKinds ?? ["codex", "claude"]).map((agent) => `${agent}-native`),
+      // Only Claude Code and Codex have a "-native" program behind a wrapper.
+      optionalAgentCommands: (options.installedAgentKinds ?? ["codex", "claude"]).filter((agent) => agent !== "gemini").map((agent) => `${agent}-native`),
     } : {}),
     ...(options.antigravityPaths === undefined ? {} : { antigravityPaths: options.antigravityPaths }),
     run: { kind: "always" },

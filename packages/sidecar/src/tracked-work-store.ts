@@ -229,6 +229,8 @@ export const MIGRATIONS = [
   `ALTER TABLE tracked_items ADD COLUMN on_own INTEGER NOT NULL DEFAULT 0;
     UPDATE tracked_items SET on_own = 1 WHERE initiative_id IS NULL;
     ALTER TABLE tracked_initiatives ADD COLUMN added_by TEXT`,
+  // Kept apart from the ticket rows, which go away or change crews while the hour still runs.
+  "CREATE TABLE notice_hours (listener TEXT PRIMARY KEY, told_at TEXT NOT NULL) STRICT",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -590,6 +592,19 @@ export class TrackedWorkStore {
     });
   }
 
+  /** When a notice was last typed, or may have been, to one listener. */
+  public noticeToldAt(listener: string): string | undefined {
+    const row = this.#database.prepare("SELECT told_at FROM notice_hours WHERE listener = ?").get(listener);
+    return row === undefined ? undefined : timestamp.parse(row.told_at);
+  }
+
+  public saveNoticeToldAt(listener: string, at: string): Busy | Readonly<{ kind: "saved" }> {
+    return writeTransaction(this.#database, () => {
+      this.#database.prepare("INSERT OR REPLACE INTO notice_hours VALUES (?, ?)").run(listener, at);
+      return { kind: "saved" } as const;
+    });
+  }
+
   /** The project's ready tickets, each with the time it was first seen with nobody on it. */
   public readyWaits(itemId: string): readonly ReadyWaitRow[] {
     return this.#database.prepare("SELECT * FROM ready_waits WHERE item_id = ? ORDER BY connection_id, issue_id").all(itemId).map(readWaitRow);
@@ -876,6 +891,32 @@ export class TrackedWorkStore {
       });
   }
 
+  /**
+   * Drops what a removed repository name could still be read by: the statuses filed under it, the open links that hold an
+   * address under it, and the review token counts. Answers the tickets whose links went.
+   */
+  public dropFiledUnder(repositories: ReadonlySet<string>): Busy | Readonly<{ kind: "dropped"; tickets: readonly ExternalRef[] }> {
+    const { "pr-status": status, "open-links": openLinks, "review-tokens": tokens } = evidenceRoleSchema.enum;
+    const under = (address: string) => repositories.has(address.split("#")[0]!.split("~")[0]!.toLowerCase());
+    return writeTransaction(this.#database, () => {
+      const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
+      const rows = this.#database.prepare("SELECT role, connection_id, external_id, confirmed_snapshot FROM observations WHERE role IN (?, ?, ?)").all(status, openLinks, tokens);
+      const tickets: ExternalRef[] = [];
+      for (const row of rows) {
+        const [role, connectionId, externalId] = [text(row.role), text(row.connection_id), text(row.external_id)];
+        if (role === status && !under(externalId)) continue;
+        if (role === openLinks) {
+          if (row.confirmed_snapshot === null) continue;
+          const { links } = storedSnapshotSchemas["open-links"].parse(JSON.parse(text(row.confirmed_snapshot)));
+          if (!links.some(({ prRef, addresses = [] }) => [prRef.externalId, ...addresses].some(under))) continue;
+          tickets.push({ connectionId, externalId });
+        }
+        drop.run(role, connectionId, externalId);
+      }
+      return { kind: "dropped", tickets } as const;
+    });
+  }
+
   /** Shares each role's rows for one synchronous read. */
   public withObservationRows<Value>(read: () => Value): Value {
     const previous = this.#observationRead;
@@ -1115,7 +1156,7 @@ function stamp(
     const generations = new Map((previous as StoredSnapshot<"links"> | null)?.links.map((link) => [refKey(link.prRef), link.linkGeneration]));
     return {
       links: (snapshot as SourceSnapshot<"links">).links.map((link) => ({
-        prRef: link.prRef,
+        ...link,
         linkGeneration: generations.get(refKey(link.prRef)) ?? ticket.sequence,
       })),
     };

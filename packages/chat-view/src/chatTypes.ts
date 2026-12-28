@@ -43,7 +43,7 @@ export interface ChatSentPrompt {
   readonly text: string;
   /** The browser's clock at the send, ISO 8601. */
   readonly sentAt: string;
-  readonly statusLabel?: "Not sent" | "Not confirmed";
+  readonly statusLabel?: "Not sent" | "Not confirmed" | "Sending" | "Queued" | "Held";
   /** The browser's own copy of each image sent, as a `data:` URL, in the order sent. */
   readonly images?: readonly string[];
   /** Offered while the message waits at the agent and can be taken back. */
