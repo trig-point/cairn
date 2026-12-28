@@ -161,6 +161,19 @@ function modeProblem(path: string, entry: Entry | undefined): string | undefined
   return `${path} is not a plain file on the branch.`;
 }
 
+/** What GitHub did not give, as sentences. */
+function unreadParts(read: Facts, files: readonly Readonly<{ path: string; head: WorkflowText; default: WorkflowText }>[], others: readonly Compared[]): string[] {
+  const unlisted = ({ workflows, actions }: Side, where: string) =>
+    ([[WORKFLOWS, workflows], [ACTIONS, actions]] as const).flatMap(([path, folder]) => folder === undefined ? [`${path} could not be read ${where}.`] : []);
+  const onMain = unlisted(read.main, "on the default branch");
+  // A deleted branch is already named, and all its files are unreadable.
+  if (read.branchCommit === undefined) return onMain;
+  const texts = [...files, ...others.flatMap(({ file }) => file.texts === undefined ? [] : [{ path: file.path, ...file.texts }])];
+  return [...unlisted(read.head, "on the branch"), ...onMain, ...texts
+    .filter((file) => file.head.kind === "unreadable" || file.default.kind === "unreadable")
+    .map(({ path }) => `${path} could not be read.`)];
+}
+
 /** The view of one change, or why there is none. `facts` is a sentence when GitHub gave nothing to compare. */
 function buildView(change: StoredWorkflowChange, facts: Facts | string): WorkflowChangeView | string {
   const read = typeof facts === "string" ? undefined : facts;
@@ -185,18 +198,7 @@ function buildView(change: StoredWorkflowChange, facts: Facts | string): Workflo
     ...differing(read.head.actions, read.main.actions, handedIn, false),
   ].sort((left, right) => byPath(left.file.path, right.file.path));
 
-  if (read !== undefined) {
-    const unlisted = [[read.head, "on the branch"], [read.main, "on the default branch"]] as const;
-    for (const [side, where] of unlisted) {
-      // A deleted branch is already named.
-      if (side === read.head && read.branchCommit === undefined) continue;
-      if (side.workflows === undefined) missing.push(`${WORKFLOWS} could not be read ${where}.`);
-      if (side.actions === undefined) missing.push(`${ACTIONS} could not be read ${where}.`);
-    }
-    const unreadable = [...files, ...others.flatMap(({ file }) => file.texts === undefined ? [] : [{ path: file.path, ...file.texts }])]
-      .filter((file) => file.head.kind === "unreadable" || file.default.kind === "unreadable");
-    if (read.branchCommit !== undefined) for (const { path } of unreadable) missing.push(`${path} could not be read.`);
-  }
+  if (read !== undefined) missing.push(...unreadParts(read, files, others));
 
   const { id, version, repository, branch, head, title, ticket, reason, ownerName, updatedAt } = change;
   const commitMessage = workflowCommitMessage(change);
