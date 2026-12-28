@@ -130,13 +130,15 @@ function countCommit(database: DatabaseSync, rows: readonly Row[], commit: strin
     const body = JSON.parse(row.body_json) as Body;
     return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
   });
-  const newest = runs.filter((run) => targetBranch === undefined || run.targetBranch === targetBranch)
-    .sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt)).at(-1);
+  const ordered = [...runs].sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt));
+  const newest = ordered.filter((run) => targetBranch === undefined || run.targetBranch === targetBranch).at(-1);
   if (!newest) return uncounted("not-recorded", "no stored run");
+  // What is set up is asked for the commit's newest run, whichever branch is read.
+  const { at } = ordered.at(-1)!;
   const group = (run: CountRun) => run.targetBranch === newest.targetBranch && run.mergeBase === newest.mergeBase;
   return countReview({
     runs: runs.filter(group), others: runs.filter((run) => !group(run)),
-    rounds: roundsOf(database, commit), setUp: setUpReports(database, newest.at), required, at: newest.at,
+    rounds: roundsOf(database, commit), setUp: setUpReports(database, at), required, at,
   });
 }
 

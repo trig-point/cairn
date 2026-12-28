@@ -129,7 +129,7 @@ function voters(seats: readonly Seat[], standing: readonly Seat[], declined: rea
 type Voter = ReturnType<typeof voters>[number];
 
 /** The companies set up at `at`: for each computer and reviewer the newest answer of the 30 days before it, and whoever answered. */
-function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Seat[]): Set<ReviewCompany> {
+function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Seat[]) {
   const until = Date.parse(at);
   const recent = setUp.filter((report) => Date.parse(report.at) <= until && Date.parse(report.at) >= until - 30 * 86_400_000)
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at) || Date.parse(left.receivedAt) - Date.parse(right.receivedAt));
@@ -145,7 +145,7 @@ function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Sea
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
   }
   const reported = [...newest.values()].filter((answer) => answer.setUp).map((answer) => answer.company);
-  return new Set([...reported, ...required, ...seats.map((seat) => seat.company)]);
+  return { reported: newest.size > 0, companies: new Set([...reported, ...required, ...seats.map((seat) => seat.company)]) };
 }
 
 /** What one file still lacks, or whether the votes pass it. `against` hold without having read it, so they fill no need. */
@@ -167,7 +167,8 @@ function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
   const counted = new Set(runs.map(keyOf));
   const named = rounds.filter((round) => round.runs.some((run) => counted.has(keyOf(run))));
   const judged = new Set(named.flatMap((round) => round.runs.map(keyOf)));
-  const open = named.flatMap((round) => round.findings ?? [])
+  // Which runs are judged comes from the names; what any round of the commit says about findings counts.
+  const open = rounds.flatMap((round) => round.findings ?? [])
     .filter(({ assessment }) => assessment !== "false_positive" && assessment !== "hallucination");
   return {
     critical: open.some(({ critical }) => critical === true),
@@ -175,7 +176,7 @@ function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
       // A review whose verdict is dropped can still hold a critical finding.
       ...runs.filter((run) => run.seats.some((seat) => seat.status === "reviewed" || seat.status === "under_delivered"))
         .map(keyOf).filter((key) => !judged.has(key)).map((key) => `no recorded round for run ${key}`),
-      ...(named.some((round) => round.findings === null) ? ["a recorded round without its findings"] : []),
+      ...(rounds.some((round) => round.findings === null) ? ["a recorded round without its findings"] : []),
       ...(open.some(({ critical }) => critical === undefined) ? ["an open finding not marked critical or not"] : []),
     ],
   };
@@ -196,16 +197,19 @@ export function countReview(input: CountInput): ReviewCount {
   const standing = verdicts(input.others).filter((seat) => seat.word === "HOLD");
   const declined = input.rounds.flatMap((round) => round.declinedHolds);
   const voted = voters(seats, standing, declined);
-  const companies = companiesSetUp(input, [...seats, ...standing]);
+  const { reported, companies } = companiesSetUp(input, [...seats, ...standing]);
   const paths = [...new Set(input.runs.flatMap((run) => run.changedFiles))].filter(needsReader).sort();
   // With no file that needs a reader, the rule is applied once, to the whole change.
   const files = paths.map((path) => ({ path, readers: voted.filter((voter) => voter.read.has(path)) }));
-  const judged = (files.length ? files : [{ readers: voted.filter((voter) => voter.inGroup) }]).map(({ readers }) =>
-    judgeFile(readers, voted.filter((voter) => !readers.includes(voter) && voter.read.size === 0), companies, input.required));
+  const subjects = files.length ? files : [{ readers: voted.filter((voter) => voter.inGroup) }];
+  // A reviewer who read none of them holds against every one.
+  const idle = voted.filter((voter) => !subjects.some(({ readers }) => readers.includes(voter)));
+  const judged = subjects.map(({ readers }) => judgeFile(readers, idle, companies, input.required));
   const findings = findingsOf(all, input.rounds);
   const unknown = [...new Set(all.flatMap((run) => run.seats)
     .filter((seat) => seat.verdict !== null && !bySeat.has(seat.seatId)).map((seat) => `${seat.seatId} answered and is not on the reviewer list`))];
-  const lacking = [...new Set([...judged.flatMap((file) => file.missing), ...unknown])];
+  const lacking = [...new Set([...judged.flatMap((file) => file.missing), ...unknown,
+    ...(reported ? [] : ["a report of what is set up from the 30 days before"])])];
   const held = findings.critical || judged.some((file) => file.missing.length === 0 && !file.passes);
   return {
     version: REVIEW_COUNT_VERSION,
@@ -220,7 +224,7 @@ export function countReview(input: CountInput): ReviewCount {
       .map(({ machine, runId }) => ({ machine, runId, reviewer: voter.reviewer }))),
     files: files.map(({ path, readers }) => ({ path, readers: readers.filter((voter) => !voter.aside).map((voter) => voter.reviewer) })),
     commit: first.commit, targetBranch: first.targetBranch, mergeBase: first.mergeBase,
-    oneCompany: companies.size <= 1,
+    ...(reported && { oneCompany: companies.size <= 1 }),
   };
 }
 
