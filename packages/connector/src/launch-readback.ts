@@ -615,11 +615,7 @@ export class LaunchReadback {
 
   async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined): Promise<CacheEntry> {
     if (previous?.recheck !== undefined) {
-      const version = previous.recheck.kind === "claude"
-        ? await this.#options.readSessionVersion?.(previous.recheck.session)
-        : previous.recheck.kind === "muse"
-          ? await this.#options.readMuseSessionVersion?.(previous.recheck.session)
-          : await this.#options.readGeminiSessionVersion?.(previous.recheck.session);
+      const version = await this.#readVersion(previous.recheck);
       if (version !== undefined && version === previous.recheck.version) {
         return previous;
       }
@@ -637,6 +633,12 @@ export class LaunchReadback {
     }
     const next = await this.#readLaunch(target);
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
+  }
+
+  async #readVersion(recheck: SessionRecheck): Promise<string | undefined> {
+    if (recheck.kind === "claude") return this.#options.readSessionVersion?.(recheck.session);
+    if (recheck.kind === "muse") return this.#options.readMuseSessionVersion?.(recheck.session);
+    return this.#options.readGeminiSessionVersion?.(recheck.session);
   }
 
   async #readAnswer(target: ReadTarget, session: ClaudeSessionLaunchTarget): Promise<SessionLaunch | undefined> {
