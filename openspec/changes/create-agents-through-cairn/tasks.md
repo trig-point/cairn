@@ -32,7 +32,7 @@ External prerequisites: `provider-settings` 3.1, 3.2, 3.3, 3.7 and 3.8 supply ki
 
 ## 4. Show reported values
 
-- [ ] 4.3 Publish model and effort as live only with verified per-fact order; recover verified at-start values including Codex effort across disconnect, without changing recorded launch or restart inputs
+- [ ] 4.3 Publish the model and effort of a Claude, Codex or Gemini agent's last answer, read from its session file in file order, else the at-start value, each with its source; mark effort unconfirmed after an effort key until a later request answers, without changing recorded launch or restart inputs
 - [ ] 4.4 Show model and effort sources, unknown counts and unverified versions in the fleet; do not change readiness or show an enforcement decision
 
 ## 5. Add CLI commands for lanes
@@ -72,7 +72,7 @@ External prerequisites: `provider-settings` 3.1, 3.2, 3.3, 3.7 and 3.8 supply ki
     { "task": "3.6", "ticket": null, "noPr": null, "dependsOn": ["3.5"], "complexity": "standard", "gate": null },
     { "task": "3.7", "ticket": null, "noPr": null, "dependsOn": ["3.2", "3.5", "7.4"], "complexity": "judgment", "gate": null },
     { "task": "3.8", "ticket": null, "noPr": null, "dependsOn": ["2.7", "3.6", "3.7", "4.4"], "complexity": "judgment", "gate": null },
-    { "task": "4.3", "ticket": null, "noPr": null, "dependsOn": ["2.4", "3.3", "3.4"], "complexity": "standard", "gate": null },
+    { "task": "4.3", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "4.4", "ticket": null, "noPr": null, "dependsOn": ["2.7", "4.3"], "complexity": "standard", "gate": null },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": ["5.4"], "complexity": "judgment", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.4"], "complexity": "judgment", "gate": null },

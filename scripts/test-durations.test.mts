@@ -125,3 +125,9 @@ void test("the test leg of build-test-rest without test file markers stays unmea
   assert.equal(await durationsCommand(() => Promise.resolve(withoutMarkers(name)), () => {}, (error) => { message = error; }), 1);
   assert.ok(message.includes(name), message);
 });
+
+void test("fewer main runs than asked for are reported", async () => {
+  const messages: string[] = [];
+  await durationsCommand(() => Promise.resolve(input()), () => {}, (message) => { messages.push(message); });
+  assert.ok(messages.includes("Only 1 of 7 main runs found."), messages.join("\n"));
+});
