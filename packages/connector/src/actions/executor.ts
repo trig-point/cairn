@@ -4074,7 +4074,7 @@ export class ActionExecutor {
       prompt: async (text, beforeWrite) => {
         await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, { writeWithConnect: true, beforeWrite });
       },
-      claudeInputEmpty: async () => (await this.inputLineOf(entry, paneId)).state === "empty",
+      claudeInputEmpty: async () => (await this.inputLineOf(entry, paneId, "claude")).state === "empty",
       write: async (method, params) => {
         await this.requestDaemon(entry, method, { pane_id: paneId, ...params }, "ok", undefined, {
           writeWithConnect: true,
