@@ -44,6 +44,9 @@ void test("only the same agent's new conversation replaces its row, and a listed
   assert.deepEqual(ended(), [`quit:${sid(2)}:1000`]);
   seen.observe(NODE, [agent("quit", 2)]);
   assert.equal(ended().some(row => row.startsWith("quit:")), false);
+  // A replaced conversation is gone for good, not a row that ends later.
+  seen.observe(NODE, []);
+  assert.equal(ended().some(row => row.includes(`:${sid(1)}:`)), false);
 });
 
 void test("ended rows are kept thirty days, and a failed write is reported without stopping the roster", (context) => {

@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MemoryRevocationStore } from "../src/connector-uplink/registry.ts";
 import nodeTest, { beforeEach, type TestContext } from "node:test";
-import {
+import { readLaneAttempts,
   AgentProcessReader,
   createAgentIdentities,
   recordAgentIdentity,
@@ -1527,6 +1527,31 @@ void test("load-timer recovery clears the slot after an operator releases a laun
           try { await sidecar?.close(); } finally { await daemon.close(); }
         }
       }
+    }
+  });
+});
+
+void test("an agent that left a member's roster with no attempt row is listed as ended, after a host restart too", async () => {
+  await withLocalWorld(async world => {
+    let composed = await composeWith(world, [world.remoteRow]);
+    let remote: RawControlLeg | undefined;
+    const ended = () => readLaneAttempts(`${world.statePath}.lane-attempts.sqlite`).ended.map(row => [row.name, row.machine, row.sessionId]);
+    const sessionId = "50000000-0000-4000-8000-000000000002";
+    try {
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "seen-agents");
+      const list = (agents: unknown[]) => remote!.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents } } as never));
+      list([{ terminal_id: "lane-terminal", agent_status: "working", agent: "claude", name: "builder", pane_id: "lane-pane",
+        workspace_id: "lane-workspace", agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId } }]);
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy != null, "the machine's agent list");
+      list([]);
+      await waitForCondition(() => ended().length === 1, "the agent's end");
+      remote.socket.terminate();
+      await composed.close();
+      composed = await composeWith(world, [world.remoteRow]);
+      assert.deepEqual(ended(), [["builder", REMOTE_NODE_ID, sessionId]]);
+    } finally {
+      remote?.socket.terminate();
+      await composed.close();
     }
   });
 });
