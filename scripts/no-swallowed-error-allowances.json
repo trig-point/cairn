@@ -973,7 +973,7 @@
   },
   "packages/connector/src/live-permission-mode.ts": {
     "count": 1,
-    "reason": "read: catch without a binding."
+    "reason": "followRecords: catch without a binding."
   },
   "packages/connector/src/local-resume.ts": {
     "count": 1,
@@ -1100,8 +1100,8 @@
     "reason": "listPage: catch without a binding; findCodexSession: caught error not rethrown, returned or recorded; findCodexSession: silent rejection handler."
   },
   "packages/connector/src/sessions/muse.ts": {
-    "count": 2,
-    "reason": "findMuseSession: caught error not rethrown, returned or recorded; findGeminiSession: catch without a binding."
+    "count": 1,
+    "reason": "findMuseSession: caught error not rethrown, returned or recorded."
   },
   "packages/connector/src/settings-reset.ts": {
     "count": 2,
@@ -1749,7 +1749,7 @@
   },
   "packages/mcp/src/forward/relay-client.ts": {
     "count": 1,
-    "reason": "exchangeRelay: catch without a binding."
+    "reason": "readReply: catch without a binding."
   },
   "packages/mcp/src/forward/route.ts": {
     "count": 3,
