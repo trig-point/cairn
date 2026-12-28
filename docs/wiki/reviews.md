@@ -1,0 +1,66 @@
+# Reviews
+
+A review has a few AI reviewers read the changes on your branch and say whether to ship them. You
+start it from a terminal on a computer that has Cairn. You read the result on that computer: nothing
+is posted to the pull request.
+
+The steps below use three reviewers: one from Codex and two from Claude. One of the Claude
+reviewers checks your project's own rules. Install Claude Code and Codex on the computer and sign
+in to both.
+
+## Set it up once
+
+On each computer where you run reviews:
+
+```text
+cairn review-panel activate
+```
+
+It prints `Review admission active for node <name>`.
+
+## Start a review
+
+1. Check out the pull request's branch, and commit anything you want reviewed. Then get the latest
+   main branch:
+
+   ```text
+   git fetch origin
+   ```
+
+2. Write what you want reviewed in a text file, for example `review.txt`. Keep it outside the
+   project folder. End it by asking each reviewer to finish with one line, `VERDICT: SHIP` or
+   `VERDICT: HOLD`. An answer without that line doesn't count.
+
+3. From the top folder of the project, run:
+
+   ```text
+   cairn review-panel --prompt-file ../review.txt --request-id my-change-1 --include "codex-gpt-6.2-sol,sonnet,conventions"
+   ```
+
+The request ID is a name you pick for this run: at least 8 lowercase letters or numbers, and `.`,
+`_` or `-` after the first. Use a new one for each new review. Reusing an ID returns the earlier result.
+
+If the pull request goes into a branch other than `main`, add `--target-branch <name>`.
+
+To use only one company's reviewers, shorten the list, for example `--include "codex-gpt-6.2-sol"`.
+
+## What you see
+
+While it runs, a line every 15 seconds says how many reviewers are done and how long it has been:
+
+```text
+Review panel: 1/3 seats settled, 45s elapsed
+```
+
+A review stops after 20 minutes.
+
+## Where the result is
+
+The result prints in the terminal as one block of JSON. Each reviewer has an entry under `seats`,
+with its `verdict` and the text it wrote.
+
+`panelStatus` says whether enough reviewers answered. `passed` means more than half gave a
+verdict. It does not mean they said `SHIP`, so read each verdict.
+
+Each reviewer's answer is also saved as a file in `.local/state/cairn/review-runs/<request ID>/`
+under your home folder.
