@@ -676,4 +676,24 @@ void test("Muse's continued, chunked request is checked whole and its answer str
   const [tooLarge] = await refused as [IncomingMessage];
   assert.equal(tooLarge.statusCode, 413);
   assert.equal(Buffer.concat(await Array.fromAsync(tooLarge as AsyncIterable<Buffer>)).toString(), "Muse request too large");
+  const answerTo = async (...parts: (string | Buffer)[]) => {
+    const sent = request({ host: "127.0.0.1", port, method: "POST", path: "/v1/responses" });
+    const answered = once(sent, "response");
+    for (const part of parts) sent.write(part);
+    sent.end();
+    const [reply] = await answered as [IncomingMessage];
+    return [reply.statusCode, Buffer.concat(await Array.fromAsync(reply as AsyncIterable<Buffer>)).toString()];
+  };
+  received = "";
+  // Under the limit as sent, over it once every invalid byte is written as three.
+  assert.deepEqual(await answerTo('{"model":"muse-spark","input":"', Buffer.alloc(PAID_CODEX_BODY_LIMIT / 3, 0xff), '"}'),
+    [413, "Muse request too large"]);
+  // Parses, but is too deep to be written anew.
+  const depth = 1_000_000;
+  assert.deepEqual(await answerTo('{"model":"muse-spark","input":', "[".repeat(depth), "]".repeat(depth), "}"),
+    [502, "Muse request failed (unreadable)"]);
+  const broken = connect(port, "127.0.0.1");
+  broken.end('POST /v1/responses HTTP/1.1\r\nHost: port\r\nContent-Length: 100\r\n\r\n{"model":"muse-spark"}');
+  await once(broken.resume(), "close");
+  assert.equal(received, "");
 });

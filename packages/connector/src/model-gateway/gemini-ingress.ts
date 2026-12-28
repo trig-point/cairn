@@ -126,10 +126,15 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
       if (raw === undefined) return refuse(incoming, response, 413, `${asker} request too large`, false, body);
       const checked = checkedBody(raw, "muse-");
       if (checked === undefined) return refuse(incoming, response, 403, "Only muse- models run for Muse", false, body);
+      // Invalid UTF-8 grows when written anew, so the limit holds for what is sent too.
+      if (Buffer.byteLength(checked) > bodyLimit(incoming)) return refuse(incoming, response, 413, `${asker} request too large`, false, body);
       delete headers["transfer-encoding"];
       headers["content-length"] = Buffer.byteLength(checked);
       send(Readable.from([Buffer.from(checked)]), response, path, key, headers, body, false, incoming);
-    }).catch(() => response.destroy());
+    }).catch((error: unknown) => {
+      // Only the code: a message can quote the request. A cut alone would read as a gateway that is down.
+      refuse(incoming, response, 502, `${asker} request failed (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`, false, body);
+    });
   }
 
   function send(source: Readable, response: ServerResponse, path: string, key: string, headers: OutgoingHttpHeaders,
