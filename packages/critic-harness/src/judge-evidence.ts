@@ -9,6 +9,10 @@ const maxBatchAnchors = 4_000;
 const maxBlobBytes = 5 * 1024 * 1024;
 const maxBatchBlobBytes = 64 * 1024 * 1024;
 const maxTreeBytes = 32 * 1024;
+// A listed folder brings its other children with it, so one listing is bounded far above one row.
+const maxListingBytes = 16 * 1024 * 1024;
+// Git takes these paths as arguments only, and an argument list has a length limit.
+const maxPathArgumentBytes = 24 * 1024;
 const evidenceTool = "cairn.critic-harness.evidence";
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -110,6 +114,37 @@ function treeEntry(bytes: Buffer, path: string, revision: string): TreeEntry | u
   return { mode, id, bytes: length };
 }
 
+function pathChunks(paths: Iterable<string>): string[][] {
+  const chunks: string[][] = [];
+  let size = Infinity;
+  for (const path of paths) {
+    const bytes = Buffer.byteLength(path) + 1;
+    if (size + bytes > maxPathArgumentBytes) {
+      chunks.push([]);
+      size = 0;
+    }
+    chunks.at(-1)!.push(path);
+    size += bytes;
+  }
+  return chunks;
+}
+
+/** A row that cannot be read is returned as unreadable for its own path and leaves the others usable. */
+function treeRows(listing: Buffer, wanted: ReadonlySet<string>, revision: string): Map<string, TreeEntry | null> {
+  if (listing.length && listing.at(-1) !== 0) throw new Error("Invalid recorded Git tree entry");
+  const rows = new Map<string, TreeEntry | null>();
+  for (let start = 0; start < listing.length;) {
+    const end = listing.indexOf(0, start) + 1;
+    const row = listing.subarray(start, end);
+    start = end;
+    const path = row.toString("utf8", row.indexOf(9) + 1, row.length - 1);
+    if (!wanted.has(path)) continue;
+    try { rows.set(path, treeEntry(row, path, revision)!); }
+    catch { rows.set(path, null); }
+  }
+  return rows;
+}
+
 function lineCount(content: Buffer): number {
   let lines = content.length !== 0 && content.at(-1) !== 10 ? 1 : 0;
   for (const byte of content) if (byte === 10) lines++;
@@ -133,6 +168,47 @@ function evidenceReader(checkout: EvidenceCheckout, revision: string) {
       entries.set(path, treeEntry(bytes, path, revision));
     }
     return entries.get(path);
+  }
+  async function lookupAll(paths: ReadonlySet<string>) {
+    const rows = new Map<string, TreeEntry | null>();
+    for (const chunk of pathChunks(paths)) {
+      checkout.signal.throwIfAborted();
+      const listing = await checkout.git(["ls-tree", "--full-tree", "-t", "-l", "-z", "--end-of-options", revision, "--", ...chunk], maxListingBytes);
+      for (const [path, entry] of treeRows(listing, paths, revision)) rows.set(path, entry);
+    }
+    for (const path of paths) {
+      const entry = rows.get(path);
+      if (entry !== null) entries.set(path, entry);
+    }
+  }
+  async function readAll(cited: Iterable<string>) {
+    const selected = new Map<string, { path: string; id: string; bytes: number }>();
+    let total = totalBlobBytes;
+    for (const path of cited) {
+      const entry = entries.get(path);
+      if (!entry || entry.bytes === undefined || (entry.mode !== "100644" && entry.mode !== "100755")) continue;
+      if (selected.has(entry.id) || entry.bytes > maxBlobBytes || total + entry.bytes > maxBatchBlobBytes) continue;
+      total += entry.bytes;
+      selected.set(entry.id, { path, id: entry.id, bytes: entry.bytes });
+    }
+    const blobs = await readCommittedBlobs([...selected.values()].filter(entry => entry.bytes), checkout.git);
+    const contents = new Map(blobs.map(blob => [blob.path, blob.bytes]));
+    for (const { path, id } of selected.values()) counts.set(id, { count: lineCount(contents.get(path) ?? Buffer.alloc(0)), reason: null });
+    totalBlobBytes = total;
+  }
+  /** Fills the caches with as few Git starts as it can; whatever it cannot fill is looked up and read one at a time. */
+  async function prefetch(anchors: readonly NormalizedAnchor[]) {
+    const paths = new Set<string>();
+    for (const { file } of anchors) {
+      for (let end = file.indexOf("/"); end !== -1; end = file.indexOf("/", end + 1)) paths.add(file.slice(0, end));
+      paths.add(file);
+    }
+    try {
+      await lookupAll(paths);
+      await readAll(anchors.flatMap(anchor => anchor.line === null ? [] : [anchor.file]));
+    } catch {
+      checkout.signal.throwIfAborted();
+    }
   }
   async function inspect(path: string): Promise<PathEvidence> {
     try {
@@ -189,7 +265,7 @@ function evidenceReader(checkout: EvidenceCheckout, revision: string) {
     if (id) counts.set(id, result);
     return result;
   }
-  return { inspect, count, read };
+  return { prefetch, inspect, count };
 }
 
 async function collectFindingChecks(
@@ -224,6 +300,11 @@ export async function collectEvidence(
   try {
     await checkout.verify();
     const acquiredAt = new Date().toISOString();
+    await reader.prefetch(findings.flatMap(finding => {
+      // A refused finding cites nothing here; its own turn below reports why.
+      try { return normalizeAnchors(finding); }
+      catch { return []; }
+    }));
     for (const finding of findings) {
       checkout.signal.throwIfAborted();
       const checks: EvidenceCheck[] = [];

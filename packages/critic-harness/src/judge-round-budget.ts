@@ -53,15 +53,14 @@ export class JudgeRoundTooLargeError extends Error {
 
 /**
  * One round's time, split into named phases and shortened as a whole when the connector stops.
- * The end starts at the ceiling; `plan` pulls it in to what the finding count needs, never below the floor.
+ * The end is the ceiling; time the findings don't need goes to the start. Before `plan`, history requests count from the floor.
  */
 export class JudgeRoundBudget {
   private readonly clock: JudgeClock;
   private readonly shares: JudgeRoundShares;
   private readonly ceilingMs: number;
-  private readonly ceilingEnd: number;
   private readonly floorEnd: number;
-  private end: number;
+  private readonly end: number;
   private stopAt = Infinity;
   private qualifyUntil: number | undefined;
   private readonly armed = new Set<Armed>();
@@ -71,9 +70,8 @@ export class JudgeRoundBudget {
     this.shares = shares;
     this.ceilingMs = capMs;
     const start = clock.now();
-    this.ceilingEnd = start + capMs;
     this.floorEnd = start + Math.min(floorMs, capMs);
-    this.end = this.ceilingEnd;
+    this.end = start + capMs;
   }
 
   private bound(deadline: number): number { return Math.min(deadline, this.stopAt); }
@@ -135,19 +133,17 @@ export class JudgeRoundBudget {
     const { qualificationMs, scoreMs } = this.shares;
     const needMs = qualificationMs + findings * scoreMs + this.executeReserveMs();
     if (needMs > this.ceilingMs) throw new JudgeRoundTooLargeError(`A round of ${findings} findings needs ${needMs} ms, over the ${this.ceilingMs} ms ceiling`);
-    const planNow = this.clock.now();
-    if (planNow + needMs > this.bound(this.ceilingEnd)) throw new JudgeBudgetExhaustedError();
-    this.end = Math.min(this.ceilingEnd, Math.max(this.floorEnd, planNow + needMs));
-    const qualifyUntil = planNow + qualificationMs;
-    this.qualifyUntil = qualifyUntil;
-    this.rearmPast(this.end);
+    if (this.clock.now() + needMs > this.bound(this.end)) throw new JudgeBudgetExhaustedError();
+    const launchUntil = (launchesLeft: number) =>
+      this.bound(this.end - this.executeReserveMs() - Math.max(0, Math.min(launchesLeft - 1, findings)) * scoreMs);
+    // More launches than findings are still the start: it runs until the first finding's reserve begins.
+    this.qualifyUntil = launchUntil(findings + 1);
     return {
       now: () => this.clock.now(),
       executeUntil: this.executeUntil,
       drainUntil: this.cleanupUntil,
       drainDeadline: () => this.cleanupUntil,
-      launchUntil: launchesLeft => this.bound(launchesLeft > findings ? qualifyUntil
-        : this.end - this.executeReserveMs() - Math.max(0, launchesLeft - 1) * scoreMs),
+      launchUntil,
       schedule: (deadline, callback) => this.schedule(deadline, callback),
     };
   }

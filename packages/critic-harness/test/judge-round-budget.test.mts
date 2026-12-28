@@ -55,28 +55,41 @@ void test("a three-finding subscription round fits its cap and keeps a reserve f
   }
   const empty = seatWork(new JudgeRoundBudget(clock, 120_000, subscriptionJudgeShares).plan(0));
   requireSubscriptionTime(empty, 2);
-  assert.equal(empty.launchUntil(2), 91_000 + subscriptionJudgeShares.qualificationMs);
+  assert.equal(empty.launchUntil(2), 202_000);
 });
 
 const ceilingMs = 540_000;
 const floorMs = 120_000;
 
-void test("a 540 s budget ends at today's 120 s for up to 4 findings, scales past that, fits 25 and refuses 26 as too large", () => {
+void test("a 540 s budget gives the start the time 1 to 25 findings leave spare, and refuses 26 as too large", () => {
   const clock = steppedClock();
-  const plannedEnd = (findings: number) => {
+  const planned = (findings: number) => {
     const budget = new JudgeRoundBudget(clock, ceilingMs, subscriptionJudgeShares, floorMs);
     const window = budget.plan(findings);
-    return [budget.replyUntil, window.executeUntil, window.drainUntil];
+    return [window.launchUntil(findings + 2), window.launchUntil(1), budget.replyUntil];
   };
-  assert.deepEqual([1, 4, 5, 11, 25].map(plannedEnd), [
-    [120_000, 111_000, 114_000], [120_000, 111_000, 114_000], [124_000, 115_000, 118_000],
-    [244_000, 235_000, 238_000], [524_000, 515_000, 518_000],
-  ], "planned reply, execute and drain deadlines per finding count");
+  assert.deepEqual([1, 11, 17, 25].map(planned), [
+    [511_000, 531_000, 540_000], [311_000, 531_000, 540_000], [191_000, 531_000, 540_000], [31_000, 531_000, 540_000],
+  ], "planned start cutoff, last score cutoff and reply deadline per finding count");
   assert.throws(() => new JudgeRoundBudget(clock, ceilingMs, subscriptionJudgeShares, floorMs).plan(26), JudgeRoundTooLargeError);
   assert.throws(() => new JudgeRoundBudget(clock, 120_000, subscriptionJudgeShares).plan(26), JudgeRoundTooLargeError);
 });
 
-void test("before planning, history deadlines come from the 120 s floor; after planning they follow the scaled end", () => {
+void test("a start of 20 s goes on in a round with room, and a round without spare time ends the start at 15 s", () => {
+  for (const [ceiling, startedMs, allowed] of [[540_000, 20_000, true], [84_000, 14_999, true], [84_000, 15_000, false]] as const) {
+    const clock = steppedClock();
+    const budget = new JudgeRoundBudget(clock, ceiling, subscriptionJudgeShares);
+    const work = seatWork(budget.plan(3));
+    clock.step(startedMs);
+    const start = () => requireSubscriptionTime(work, 5);
+    if (allowed) assert.doesNotThrow(start);
+    else assert.throws(start, JudgeBudgetExhaustedError);
+    const readiness = { name: "judge.preflight", arguments: { subscription: 1, check: "readiness", roundKey: "round" } } as const;
+    assert.equal(budget.historyUntil(readiness), work.launchUntil(5));
+  }
+});
+
+void test("before planning, history deadlines come from the 120 s floor; after planning they follow the ceiling", () => {
   const clock = steppedClock();
   const budget = new JudgeRoundBudget(clock, ceilingMs, subscriptionJudgeShares, floorMs);
   const readiness = { name: "judge.preflight", arguments: { subscription: 1, check: "readiness", roundKey: "round" } } as const;
@@ -88,30 +101,30 @@ void test("before planning, history deadlines come from the 120 s floor; after p
   clock.step(2_000);
   budget.plan(11);
   assert.deepEqual([budget.historyUntil(readiness), budget.historyUntil(receipts), budget.replyUntil],
-    [17_000, 244_000, 246_000], "post-plan readiness, receipts and reply deadlines");
+    [311_000, 538_000, 540_000], "post-plan readiness, receipts and reply deadlines");
 });
 
-void test("a reply timer armed before planning fires at the scaled end, and planning keeps an earlier shutdown cutoff", () => {
+void test("a reply timer armed before planning fires at the ceiling, and planning keeps an earlier shutdown cutoff", () => {
   const clock = steppedClock();
   const budget = new JudgeRoundBudget(clock, ceilingMs, subscriptionJudgeShares, floorMs);
   const fired: number[] = [];
   budget.schedule(budget.replyUntil, () => fired.push(clock.now()));
   clock.step(2_000);
   budget.plan(11);
-  clock.step(245_999);
-  assert.deepEqual(fired, [], "the reply timer fired before the scaled end at 246 s");
-  clock.step(246_000);
-  assert.deepEqual(fired, [246_000], "the reply timer did not fire at the scaled end of 246 s");
+  clock.step(539_999);
+  assert.deepEqual(fired, [], "the reply timer fired before the ceiling at 540 s");
+  clock.step(540_000);
+  assert.deepEqual(fired, [540_000], "the reply timer did not fire at the ceiling of 540 s");
 
   const stopping = new JudgeRoundBudget(clock, ceilingMs, subscriptionJudgeShares, floorMs);
   const stoppedAt: number[] = [];
   stopping.schedule(stopping.replyUntil, () => stoppedAt.push(clock.now()));
   stopping.shorten(100_000);
   const window = stopping.plan(1);
-  assert.deepEqual([stopping.replyUntil, window.executeUntil, window.drainUntil], [346_000, 346_000, 346_000],
-    "planning moved deadlines past the shutdown cutoff at 346 s");
-  clock.step(346_000);
-  assert.deepEqual(stoppedAt, [346_000], "the reply timer did not fire at the shutdown cutoff");
+  assert.deepEqual([stopping.replyUntil, window.executeUntil, window.drainUntil], [640_000, 640_000, 640_000],
+    "planning moved deadlines past the shutdown cutoff at 640 s");
+  clock.step(640_000);
+  assert.deepEqual(stoppedAt, [640_000], "the reply timer did not fire at the shutdown cutoff");
   const cutShort = new JudgeRoundBudget(clock, ceilingMs, subscriptionJudgeShares, floorMs);
   cutShort.shorten(30_000);
   assert.throws(() => cutShort.plan(1), JudgeBudgetExhaustedError);
@@ -124,7 +137,7 @@ void test("a round planned late refuses for the time left, while a count past th
   assert.throws(() => budget.plan(26), JudgeRoundTooLargeError);
   assert.throws(() => budget.plan(25), JudgeBudgetExhaustedError);
   const window = budget.plan(20);
-  assert.equal(window.executeUntil, 100_000 + 15_000 + 20 * 20_000, "a round that still fits plans after both refusals");
+  assert.equal(window.executeUntil, 531_000, "a round that still fits plans after both refusals");
   assert.throws(() => budget.plan(1), JudgeBudgetExhaustedError);
 });
 
@@ -163,7 +176,7 @@ void test("history requests get the deadline of the phase they belong to", () =>
     budget.historyUntil(runs)], [96_000, 116_000, 118_000, 118_000]);
   clock.step(2_000);
   budget.plan(2);
-  assert.equal(budget.historyUntil(preflight("readiness")), 17_000);
+  assert.equal(budget.historyUntil(preflight("readiness")), 71_000);
   const skip = new JudgeRoundBudget(clock, 60_000, skipJudgeShares);
   assert.deepEqual([skip.historyUntil(terminal), skip.historyUntil(runs), skip.cancelUntil, skip.replyUntil, skip.stopDrainMs],
     [61_000, 61_000, 62_000, 62_000, 1_000]);
