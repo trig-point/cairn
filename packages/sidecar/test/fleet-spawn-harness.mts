@@ -78,6 +78,8 @@ export class SpawnDispatcher implements AuthorityDispatcherPort {
   public readonly dispatchOptions: Array<Readonly<{ mutation: boolean }>> = [];
   public readonly deadlines: Deadline[] = [];
   public onDispatch: ((action: UplinkActionName) => void) | undefined;
+  /** As the connector: a call that asks for more time than this is refused unread. */
+  public budgetCeilingMs: number | undefined;
   private readonly pausedActions = new Set<UplinkActionName>();
   private readonly heldSettlements = new Map<UplinkActionName, Array<() => void>>();
   private readonly budgetedActions = new Set<UplinkActionName>();
@@ -123,7 +125,9 @@ export class SpawnDispatcher implements AuthorityDispatcherPort {
     this.dispatchOptions.push({ mutation: options.mutation });
     this.deadlines.push(options.deadline);
     this.onDispatch?.(action);
-    const scripted = this.scripts.get(action)?.shift() ?? defaultOutcome(action);
+    const scripted = this.budgetCeilingMs !== undefined && options.deadline.remainingMs() > this.budgetCeilingMs
+      ? { outcome: "refused" as const, reason: { code: "budget-too-large" } }
+      : this.scripts.get(action)?.shift() ?? defaultOutcome(action);
     const common = {
       requestId: `spawn-request-${this.requestNumber}`,
       action,

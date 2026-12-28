@@ -124,10 +124,9 @@ and reports **Not delivered**.
   orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
   answer; **No orchestrators open** means the list is complete and empty. Until the
   list changes, it is `sidecar.directorCopyCrews`; after that the setting is not read. The
-  director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
-  for their projects: a day after the crew was told, or at once when no orchestrator can take it.
-  With `sidecar.readyTicketNotices` set to `send`, that notice also names
-  [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets).
+  director gets a copy of each reply for those crews. With `sidecar.readyTicketNotices` set to `send`, it also gets the
+  notice about [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets), only
+  for their projects: a day after the crew was told, or when no orchestrator can take it.
   Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
@@ -169,6 +168,13 @@ so in **Set role**, with the time, and you change it there.
 - The page shows each crew the director added, with who added it and when. **Take off** removes it,
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
+
+### The director keeps an agent's terminal at one size
+
+With the MCP tool `director_pane_size` the director can have an agent's terminal stay at 120 columns by
+40 rows, whoever views it. `keep` turns it on, `release` turns it off and `read` says how it stands. It
+is off until the director turns it on. If something on that machine, such as an attached Herdr client,
+keeps putting its own size back, the tool says that the size cannot be kept.
 
 ### Running an ask's command
 
@@ -287,7 +293,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 ## Keel wave map
 
 `cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
-earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+earlier task, blocker or outside event it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
 
 A click on a project in the list marks it at once. A project you already opened since you came to the
 page shows its last content at once, and `Read <time>` in the header says how old it is until the new
@@ -469,6 +475,20 @@ with your sign-in. A change's page shows the commit message, each file against t
 default branch, and the other differences under the workflow and action folders. Hidden characters
 are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
 host can send.
+
+## A lane's own copy
+
+A new lane with a ticket works in its own copy of the repository: a Git worktree on a new branch,
+made from the latest default branch on GitHub. This happens when the folder you name is in the main
+checkout of a GitHub repository and `paths.spawnRoot` is set on that machine. A subfolder stays the
+same subfolder. Resuming a conversation makes no copy.
+
+`.env` files and installed dependencies are not in the copy. `cairn lane start` prints the copy's
+folder and branch, and the folders of other copies for the same ticket. To start in one of those,
+pass it as `--cwd`.
+
+When no copy can be made, for example because the fetch fails, nothing starts and the answer says
+why. A failed start removes its copy only while the copy holds no work.
 
 ## Spawning and reopening lanes
 
