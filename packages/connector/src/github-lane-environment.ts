@@ -11,6 +11,7 @@ import { quote } from "@cairn/host-service/windows-powershell";
 import { GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { EXPECTED_REPOSITORY_REFUSALS as REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS as WITHOUT_REPOSITORY } from "@cairn/contract/fleet";
+import { MUSE_INHERITED_KEYS } from "./child-environment.ts";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 import { quoteForPosixShell } from "./environment-probe.ts";
 import type { AgentRole } from "@cairn/contract";
@@ -476,14 +477,18 @@ export type AgentStartEnvironment = Readonly<{
   CAIRN_AGENT_KIND: AgentRole | undefined;
   /** Never set: each session compacts at the number in the user's settings. */
   CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined;
+  /** Unset in a Muse pane only: the person's own keys, which its shell may hold. */
+  META_API_KEY?: undefined;
+  META_AI_KEY?: undefined;
 }>;
 
 // With no known role, a "-director" name stays unset: agent-config's hooks then look up the live name, so a rename is followed.
 export function agentStartEnvironment(start: Readonly<{
-  name: string; agentRole?: AgentRole | null | undefined;
+  name: string; agentRole?: AgentRole | null | undefined; kind?: string | undefined;
 }>): AgentStartEnvironment {
   const role = start.agentRole ?? (start.name.endsWith("-director") ? undefined : roleForAgentName(start.name));
-  return { CAIRN_AGENT_KIND: role, CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined };
+  const keys = start.kind === "muse" ? Object.fromEntries(MUSE_INHERITED_KEYS.map((name) => [name, undefined])) : {};
+  return { CAIRN_AGENT_KIND: role, CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined, ...keys };
 }
 
 // The wire and the identity store accept only a known role.

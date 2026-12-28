@@ -1,4 +1,5 @@
--- SQLite schema and revision captured from the legacy writer at a22f0896.
+/** An empty revision 5 store, as the legacy writer made it at a22f0896. `revision-five-ddl.ts` holds the digest of each object. */
+export const REVISION_FIVE_SCHEMA = `-- SQLite schema and revision captured from the legacy writer at a22f0896.
 CREATE TABLE store_meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -415,3 +416,4 @@ CREATE TRIGGER review_finding_routing_append_only_delete
       END;
 
 INSERT INTO store_meta VALUES ('schema_revision', '5');
+`;

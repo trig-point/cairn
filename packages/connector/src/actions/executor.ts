@@ -49,7 +49,7 @@ import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPerm
 import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
-import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
+import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
   CLAUDE_SHIM_REMOVES, isForeignWindowsScript, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
@@ -264,6 +264,7 @@ import {
   type ProcessTableRow,
 } from "../process-table.ts";
 import {
+  isGeminiMarkerLink,
   captureProcessTree,
   switchWindowsBranch,
   membersStillRunning,
@@ -3367,7 +3368,7 @@ export class ActionExecutor {
   private async resolvePromptDeliveryTarget(
     entry: PendingAction,
     payload: PromptInputActionPayload,
-  ): Promise<Readonly<{ target: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
+  ): Promise<Readonly<{ target?: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
     const occupant = payload.expectedAgent !== undefined
       ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent)
       : asOptionalRecord(await this.paneAgent(entry, payload.paneId, { readOnly: true }));
@@ -3381,7 +3382,7 @@ export class ActionExecutor {
     way: PromptDeliveryWay,
     hasAttachments: boolean,
     geminiSettingChecked: boolean,
-  ): Promise<Readonly<{ target: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
+  ): Promise<Readonly<{ target?: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
     const kind = deliveryKindOfAgent(agent);
     const resolved = resolvePromptDelivery(kind, way, this.platform, hasAttachments);
     if (resolved.kind === "refused") {
@@ -3389,6 +3390,9 @@ export class ActionExecutor {
     }
     if (asOptionalRecord(agent)?.agent_status === "blocked") {
       throw new ActionRefusalError("daemon-refused", "the agent is waiting for interactive input");
+    }
+    if (isAgentAtRest(agent)) {
+      return { geminiSettingChecked };
     }
     let checked = geminiSettingChecked;
     if (kind === "gemini" && !checked) {
@@ -3435,8 +3439,9 @@ export class ActionExecutor {
       ? await this.resolvePromptDeliveryTarget(entry, payload)
       : undefined;
     const images = !hasImages ? undefined : await this.writePromptImages(entry, payload);
-    const verifyText = !hasImages && payload.verifySubmission === true && payload.delivery === undefined;
-    const textBaseline = verifyText ? await this.textPromptBaseline(entry, payload.paneId) : undefined;
+    let verifyText = !hasImages && payload.verifySubmission === true && payload.delivery === undefined;
+    let textBaseline = verifyText ? await this.textPromptBaseline(entry, payload.paneId) : undefined;
+    let deliveryTarget: PromptDeliveryTarget | undefined;
     let prompted: Readonly<Record<string, unknown>>;
     let guard: Readonly<{ transcriptMark?: number | undefined; firstBriefTarget?: ClaudeOccupant | undefined }>;
     try {
@@ -3444,7 +3449,7 @@ export class ActionExecutor {
       const agent = payload.expectedAgent !== undefined || hasImages || payload.delivery !== undefined
         ? await this.executePromptOccupant(entry, payload, hasImages)
         : undefined;
-      const deliveryTarget = payload.delivery === undefined
+      deliveryTarget = payload.delivery === undefined
         ? undefined
         : (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, payload.delivery, hasImages, preImageDelivery?.geminiSettingChecked ?? false)).target;
       const occupant = promptImageOccupant(payload, agent);
@@ -3456,22 +3461,39 @@ export class ActionExecutor {
         const result = await this.executeClaudeImagePrompt(entry, payload, images!.result, occupant, deliveryTarget);
         return guard.transcriptMark === undefined ? result : { ...result, transcriptMark: guard.transcriptMark };
       }
+      if (shouldVerifyPlainDeliveryFallback(verifyText, hasImages, payload.verifySubmission, deliveryTarget)) {
+        verifyText = true;
+        textBaseline = await this.textPromptBaseline(entry, payload.paneId);
+      }
       prompted = await this.writePromptDelivery(entry, payload.paneId, images?.text ?? payload.text, deliveryTarget);
     } catch (error: unknown) {
       await images?.afterFailure();
       throw error;
     }
-    if (guard.firstBriefTarget !== undefined && payload.delivery === undefined) {
+    if (guard.firstBriefTarget !== undefined && deliveryTarget === undefined) {
       await this.submitHeldFirstBrief(entry, guard.firstBriefTarget, payload.text, prompted.agent);
     }
+    return await this.finalizeExecutePrompt(entry, payload, images?.result, prompted, verifyText, textBaseline, guard.transcriptMark);
+  }
+
+  private async finalizeExecutePrompt(
+    entry: PendingAction,
+    payload: PromptInputActionPayload,
+    imagesResult: PromptActionResult | undefined,
+    prompted: Readonly<Record<string, unknown>>,
+    verifyText: boolean,
+    textBaseline: Readonly<{ occupant: ClaudeOccupant; turn: string | null }> | undefined,
+    transcriptMark: number | undefined,
+  ): Promise<PromptActionResult> {
     // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
-    const mark = guard.transcriptMark === undefined ? {} : { transcriptMark: guard.transcriptMark };
+    const mark = transcriptMark === undefined ? {} : { transcriptMark };
+    const base = imagesResult ?? { accepted: true };
     if (prompted.submission === "confirmed" || prompted.submission === "held" || prompted.submission === "unconfirmed") {
-      return { ...images?.result ?? { accepted: true }, submission: prompted.submission, ...mark };
+      return { ...base, submission: prompted.submission, ...mark };
     }
     return verifyText
       ? { ...await this.textPromptResult(entry, payload.text, prompted.agent, textBaseline), ...mark }
-      : { ...images?.result ?? { accepted: true }, ...mark };
+      : { ...base, ...mark };
   }
 
   private promptWriteHooks(entry: PendingAction, paneId: string, skipEmptyBoxCheck = false) {
@@ -3513,16 +3535,15 @@ export class ActionExecutor {
     imagePrompt: ClaudeImagePrompt | undefined,
     deadline: Deadline,
     checkAgent: boolean,
-  ): Promise<"ready" | "wait" | "abort"> {
-    if (checkAgent) {
-      const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
-      if (!sameDeliveryOccupant(delivery.initialAgent, agent) || asOptionalRecord(agent)?.agent_status === "blocked") {
-        return "abort";
-      }
+  ): Promise<"ready" | "rest" | "wait" | "abort"> {
+    const agent = checkAgent ? await this.paneAgent(entry, paneId, { readOnly: true }, deadline) : undefined;
+    if (checkAgent && (!sameDeliveryOccupant(delivery.initialAgent, agent) || asOptionalRecord(agent)?.agent_status === "blocked")) {
+      return "abort";
     }
     const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
     if (readDeliveryScreen(delivery.kind, screen).state === "blocked") return "abort";
-    return promptStandsInLine(delivery.kind, screen, text, imagePrompt) === "held" ? "ready" : "wait";
+    if (promptStandsInLine(delivery.kind, screen, text, imagePrompt) !== "held") return "wait";
+    return checkAgent && isAgentAtRest(agent) ? "rest" : "ready";
   }
 
   private async waitForDeliveryDraftBeforeKey(
@@ -3531,7 +3552,7 @@ export class ActionExecutor {
     delivery: PromptDeliveryTarget,
     text: string,
     imagePrompt?: ClaudeImagePrompt,
-  ): Promise<boolean> {
+  ): Promise<"ready" | "rest" | "abort"> {
     const pastedLength = stripControlsForPaste(text).length;
     const waitLimitMs = delivery.kind === "codex"
       ? Math.min(PROMPT_DELIVERY_PASTE_WAIT_MS, Math.max(2_000, pastedLength * 4))
@@ -3542,17 +3563,16 @@ export class ActionExecutor {
     );
     try {
       const first = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, true);
-      if (first !== "wait") return first === "ready";
+      if (first !== "wait") return first;
       while (!deadline.expired() && !entry.abort.signal.aborted) {
         await this.pause(Math.min(COMPOSER_REREAD_INTERVAL_MS, Math.max(1, deadline.remainingMs())), entry.abort.signal);
         const step = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, false);
-        if (step === "abort") return false;
-        if (step === "ready") return true;
+        if (step !== "wait") return step;
       }
     } catch (error: unknown) {
       this.onDiagnostic("Pre-key delivery check stopped", safeErrorName(error));
     }
-    return false;
+    return "abort";
   }
 
   private async confirmDeliveryPostKey(
@@ -3608,11 +3628,13 @@ export class ActionExecutor {
   ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
     if (imagePrompt === undefined) await this.checkInputLine(entry, paneId);
     await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined, this.promptWriteHooks(entry, paneId, true));
-    if (!(await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt))) {
+    const draftState = await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt);
+    if (draftState === "abort") {
       return { agent: undefined, submission: "held" };
     }
+    const keyParams = { pane_id: paneId, keys: [...(draftState === "rest" ? ["enter"] : delivery.spec.keys)] };
     try {
-      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: [...delivery.spec.keys] }, "ok", undefined, {
+      await this.requestDaemon(entry, "pane.send_keys", keyParams, "ok", undefined, {
         beforeWrite: async () => {
           if (entry.deadline.remainingMs() <= PROMPT_SUBMIT_REPLY_RESERVE_MS) {
             throw new DeliveryKeyHoldError();
@@ -3621,14 +3643,15 @@ export class ActionExecutor {
             Math.min(INPUT_LINE_CHECK_MS, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS),
             this.clock,
           );
-          let state: "ready" | "wait" | "abort";
+          let state: "ready" | "rest" | "wait" | "abort";
           try {
             state = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, preKeyDeadline, true);
           } catch (error: unknown) {
             this.onDiagnostic("Pre-key delivery verification failed before writing key", safeErrorName(error));
             throw new DeliveryKeyHoldError();
           }
-          if (state !== "ready") throw new DeliveryKeyHoldError();
+          if (state !== "ready" && state !== "rest") throw new DeliveryKeyHoldError();
+          keyParams.keys = state === "rest" ? ["enter"] : [...delivery.spec.keys];
         },
       });
     } catch (error: unknown) {
@@ -6249,7 +6272,7 @@ export class ActionExecutor {
 
   /** An unreadable or slow session never holds up a resume: the saved values apply. */
   private async sessionChange(entry: PendingAction, { kind, sessionId }: ResumeTarget, sinceMs: number | undefined): Promise<SessionSettings> {
-    if (this.sessionSettings === undefined || (kind !== "claude" && kind !== "codex")) return {};
+    if (this.sessionSettings === undefined || kind === "gemini") return {};
     const limit = new AbortController();
     const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs() / 2));
     const signal = AbortSignal.any([entry.abort.signal, limit.signal]);
@@ -6331,8 +6354,8 @@ export class ActionExecutor {
     return { cairnAgentId, kind: "role", agentRole };
   }
 
-  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string }>): AgentStartEnvironment {
-    return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
+  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string; kind?: string }>): AgentStartEnvironment {
+    return agentStartEnvironment({ name: payload.name, kind: payload.kind, agentRole: entry.startRole });
   }
 
   private startedRole(entry: PendingAction, payload: Readonly<{ name: string }>): Pick<SavedLaunchSettings, "startedRole"> {
@@ -7852,7 +7875,7 @@ export class ActionExecutor {
       // A paid key is brought back only for the agent's own terminal, so a paid start always records one.
       ...(attempt !== undefined ? { attemptTerminalId: attempt.terminalId }
         : entry.paidKey === undefined ? {} : { attemptTerminalId: await this.readPaneTerminalId(entry, request.payload.paneId) }),
-      ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
+      ...(kind !== "claude" && kind !== "codex" && kind !== "muse" && kind !== "gemini" ? {} : { settings: {
         permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
         ...this.startedRole(entry, request.payload),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }),
@@ -9871,6 +9894,20 @@ type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?:
 class DeliveryKeyHoldError extends Error {}
 
 type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay; initialAgent: unknown }>;
+
+function isAgentAtRest(agent: unknown): boolean {
+  const status = asOptionalRecord(agent)?.agent_status;
+  return status === "idle" || status === "done";
+}
+
+function shouldVerifyPlainDeliveryFallback(
+  verifyText: boolean,
+  hasImages: boolean,
+  verifySubmission: boolean | undefined,
+  deliveryTarget: PromptDeliveryTarget | undefined,
+): boolean {
+  return !verifyText && !hasImages && verifySubmission === true && deliveryTarget === undefined;
+}
 
 function deliveryKindOfAgent(agent: unknown): "claude" | "codex" | "gemini" | undefined {
   const kind = asOptionalRecord(agent)?.agent;

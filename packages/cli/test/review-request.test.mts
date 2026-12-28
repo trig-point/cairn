@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Readable } from "node:stream";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
 import { waitForHistory } from "../src/review-busy.ts";
-import { isUnenrolledMember, runReviewReport, runReviewRequest } from "../src/review-request.ts";
+import { isUnenrolledMember, runReviewReport, runReviewRequest, panelAnswer } from "../src/review-request.ts";
 
 void test("preserves the caller mutation ID and raw tool result", async () => {
   const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
@@ -629,4 +629,16 @@ void test("a busy record keeps one operation ID, and a record without one is nev
   assert.deepEqual([run.exitCode, run.sent.map(operation => operation.operationId)], [0, ["caller-record", "caller-record", "caller-record"]]);
   const unnamed = await requestAgainst({ name: "review_record", arguments: {} }, () => busy);
   assert.deepEqual([unnamed.exitCode, unnamed.sent], [2, []]);
+});
+
+void test("only the store's confirmation of that run counts, and only a named refusal stops further sends", () => {
+  const reply = (body: unknown, isError?: true) => ({ kind: "fleet" as const, result: { outcome: "tool-result" as const,
+    result: { ...isError && { isError }, content: [{ type: "text", text: JSON.stringify(body) }] } } });
+  const stored = { ok: true, status: "recorded", runId: "run-1" };
+  for (const [name, answer, expected] of [
+    ["stored", reply(stored), "stored"], ["stored before", reply({ ...stored, status: "already_recorded" }), "stored"],
+    ["another run", reply({ ...stored, runId: "run-2" }), "unreached"], ["other content", reply({ code: "RUN_CONFLICT", message: "other" }, true), "refused"],
+    ["invalid write", reply({ code: "BAD_INPUT", message: "no" }, true), "refused"], ["store error", reply({ code: "STORE_ERROR", message: "no" }, true), "unreached"],
+    ["no host", { kind: "fleet" as const, result: { outcome: "unavailable" as const, reason: "data-host-unavailable" as const } }, "unreached"],
+  ] as const) assert.equal(panelAnswer(answer, "run-1").kind, expected, name);
 });

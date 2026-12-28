@@ -1,52 +1,83 @@
+import { existsSync } from "node:fs";
+import { resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
 import { ReviewAdmission } from "@cairn/critic-harness";
+import { createReviewHistory } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { installHome } from "./install-receipt-writes.ts";
+import { readOptionalText } from "./optional-text.ts";
 import { activateReviewAdmission, activationInputs } from "./review-panel/activate.ts";
+import { hostReviewHistoryPath, reviewHistoryProblem } from "./review-history-setting.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 
-type ReviewContext = Pick<SetupContext<SetupAnswers>, "answers" | "environment" | "platform">;
+type Context = SetupContext<SetupAnswers>;
+type ReviewContext = Pick<Context, "answers" | "environment" | "platform">;
+type ReviewStep = Readonly<{ id: string; checking: string; making: string; made: string; refused: (reason: string) => string;
+  applies?: (context: Context) => boolean; ready: (context: Context) => Promise<boolean>; make: (context: Context) => Promise<unknown> }>;
 
 const inputs = ({ answers, environment, platform }: ReviewContext) =>
   activationInputs(installHome(environment, platform), environment, () => answers.nodeId);
 const isActive = (context: ReviewContext) => ReviewAdmission.isActive(context.answers.nodeId, inputs(context).directory);
 
 const ACTIVATE = "Run cairn review-panel activate.";
-
+const firstLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.replace(/[:.]$/u, "");
 /** The reason keeps its first line only, so the line names the command that prints all of it. */
-function refusalLine(error: unknown): string {
-  const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0]!.replace(/[:.]$/u, "");
-  return `Reviews are not active: ${reason}. ${ACTIVATE}`;
-}
+const notActive = (reason: string) => `Reviews are not active: ${reason}. ${ACTIVATE}`;
 
 /** What setup's end says about reviews: nothing when they are on. */
 export async function reviewsNotActiveLine(context: ReviewContext, progress = bindInstallProgress()): Promise<string | undefined> {
   try { return await installWait({ progress }, "checking reviews", admissionClock, () => isActive(context)) ? undefined : `Reviews are not active. ${ACTIVATE}`; }
-  catch (error) { return refusalLine(error); }
+  catch (error) { return notActive(firstLine(error)); }
 }
 
-/** Activates reviews as `cairn review-panel activate` does. A machine where they can't run still finishes setup, with one line that says why. */
-export function setupReviewStep(print: (line: string) => void, progress = bindInstallProgress()): SetupStep<SetupAnswers> {
-  let refused = false;
+/** A step that may refuse: setup still finishes, with one line that says why. */
+function reviewStep({ id, checking, making, made, refused, applies = () => true, ready, make }: ReviewStep,
+  print: (line: string) => void, progress: ReturnType<typeof bindInstallProgress>): SetupStep<SetupAnswers> {
+  let gaveUp = false;
   const attempt = async (label: string, work: () => Promise<unknown>): Promise<void> => {
     try { await installWait({ progress }, label, admissionClock, work); }
     catch (error) {
-      refused = true;
-      print(refusalLine(error));
+      gaveUp = true;
+      print(refused(firstLine(error)));
     }
   };
   return {
-    id: "review-activation",
-    applies: () => true,
+    id, applies,
     check: async context => {
-      let active = false;
-      if (!refused) await attempt("checking reviews", async () => { active = await isActive(context); });
-      return { state: active || refused ? "done-and-ours" : "absent" };
+      let done = false;
+      if (!gaveUp) await attempt(checking, async () => { done = await ready(context); });
+      return { state: done || gaveUp ? "done-and-ours" : "absent" };
     },
     action: async context => {
-      await attempt("turning on reviews", () => activateReviewAdmission([], () => undefined, inputs(context)));
-      if (!refused) print("Reviews are now on.");
+      await attempt(making, () => make(context));
+      if (!gaveUp) print(made);
     },
   };
+}
+
+/** Activates reviews as `cairn review-panel activate` does. */
+export function setupReviewStep(print: (line: string) => void, progress = bindInstallProgress()): SetupStep<SetupAnswers> {
+  return reviewStep({ id: "review-activation", checking: "checking reviews", making: "turning on reviews", made: "Reviews are now on.", refused: notActive,
+    ready: isActive, make: context => activateReviewAdmission([], () => undefined, inputs(context)) }, print, progress);
+}
+
+/** Creates the host's review database. The host config names it afterwards, so this step comes first. */
+export function setupReviewHistoryStep(print: (line: string) => void, progress = bindInstallProgress()): SetupStep<SetupAnswers> {
+  const path = ({ environment, platform }: Context) => hostReviewHistoryPath(installHome(environment, platform));
+  return reviewStep({ id: "review-history", checking: "checking the review database", making: "creating the review database", made: "This host now stores review results.",
+    refused: reason => `Review results are not stored: ${reason}`, applies: ({ answers }) => answers.role === "host",
+    ready: async context => {
+      const text = await readOptionalText(resolveConfigFilePath(context.environment));
+      const saved = text === undefined ? undefined : (JSON.parse(text) as CairnConfigInput).reviewHistory;
+      // This host's own setting is checked too: after a restore its file can be missing.
+      const own = saved?.dataHostNodeId === context.answers.nodeId ? saved.databasePath : undefined;
+      if (saved !== undefined && own === undefined) return true;
+      const database = own ?? path(context);
+      if (own === undefined && !existsSync(database)) return false;
+      const problem = reviewHistoryProblem(database);
+      if (problem !== undefined) throw new Error(problem);
+      return true;
+    },
+    make: context => Promise.resolve(createReviewHistory(path(context))) }, print, progress);
 }

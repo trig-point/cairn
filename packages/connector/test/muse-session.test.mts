@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
+import { createMuseServeClient } from "../src/agent-session-clients.ts";
+import { readAgentSignIn, readAgentVersion } from "../src/launch-models.ts";
+import { agentStartEnvironment, posixAgentStartEnvironment } from "../src/github-lane-environment.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { buildLaunchFlags } from "../src/actions/launch-flags.ts";
 import {
@@ -484,4 +490,46 @@ void test("findGeminiSession matches exact conversation IDs across Windows URI-s
   assert.equal(await runFind(SESSION_ID.slice(0, 8)), false);
   assert.equal(await runFind(CAIRN_ID), false);
   await assert.rejects(runFind(SESSION_ID, false), SessionListRefusal);
+});
+
+void test("no Muse process Cairn runs inherits the person's Muse keys", { skip: process.platform === "win32" }, async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-muse-env-"));
+  const names = ["META_API_KEY", "META_AI_KEY", "PATH"] as const;
+  const previous = names.map((name) => [name, process.env[name]] as const);
+  context.after(async () => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    await rm(folder, { recursive: true, force: true });
+  });
+  // The fake tells only which names it was given, never a value: as its version, in a file, or in its reply.
+  await writeFile(join(folder, "muse"), `#!${process.execPath}
+const given = ["META_API_KEY", "META_AI_KEY"].filter((name) => name in process.env);
+if (process.argv[2] === "--version") { console.log("muse 1.0." + given.length); process.exit(0); }
+if (process.argv[2] === "usage") { require("node:fs").writeFileSync(__dirname + "/usage.given", JSON.stringify(given)); process.exit(0); }
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  for (let at = buffer.indexOf("\\n"); at >= 0; at = buffer.indexOf("\\n")) {
+    const request = JSON.parse(buffer.slice(0, at));
+    buffer = buffer.slice(at + 1);
+    if (request.id !== undefined) process.stdout.write(JSON.stringify({ id: request.id, result: { given } }) + "\\n");
+  }
+});
+`, { mode: 0o755 });
+  Object.assign(process.env, { META_API_KEY: "placeholder", META_AI_KEY: "placeholder", PATH: folder });
+  const client = createMuseServeClient(folder, () => undefined);
+  const reply = await client.call({ method: "model/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS,
+    signal: new AbortController().signal });
+  assert.equal(await client.stopAndWaitForExit(), true);
+  assert.deepEqual(reply, { given: [] });
+  assert.deepEqual(await readAgentVersion("muse"), { status: "read", value: { version: "1.0.0" } });
+  await readAgentSignIn("muse");
+  assert.deepEqual(JSON.parse(await readFile(join(folder, "usage.given"), "utf8")), []);
+});
+
+void test("a Muse pane's start unsets the person's Muse keys, and no other kind's does", () => {
+  const typed = (kind: string) => posixAgentStartEnvironment(agentStartEnvironment({ name: "lane", kind }));
+  assert.match(typed("muse"), /unset META_API_KEY; unset META_AI_KEY/u);
+  assert.doesNotMatch(typed("codex"), /META_/u);
 });
