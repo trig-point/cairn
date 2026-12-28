@@ -41,8 +41,9 @@ const NO_CONVERSATION: ReadonlySet<unknown> = new Set(["system", "api-request-ro
   "data-flow-records", "data-flow-incomplete", "call-started", "derived-from", "tools-used", "agent-name"]);
 /** Attachments Claude Code writes about its hooks and its own prompt; a continuing Stop hook is one. */
 const QUIET_ATTACHMENTS: ReadonlySet<unknown> = new Set(["hook_blocking_error", "hook_success", "hook_non_blocking_error",
-  "async_hook_response", "hook_system_message", "hook_cancelled", "prompt_snapshot"]);
-const COMPACT_COMMAND = /^<command-name>\/compact<\/command-name>/u;
+  "async_hook_response", "prompt_snapshot"]);
+/** The whole record: a person's message can begin the same way and go on. */
+const COMPACT_COMMAND = /^<command-name>\/compact<\/command-name>\s*<command-message>compact<\/command-message>\s*<command-args>(?:(?!<\/command-args>)[\s\S])*<\/command-args>\s*$/u;
 const COMMAND_OUTPUT = /^<local-command-(?:stdout|stderr)>/u;
 
 /** Calls whose result the person writes: an answer, or a plan they may have edited. */
@@ -137,8 +138,7 @@ class Follower {
     if (blocks.some((block) => block.type === "tool_result")) return blocks.every((block) => isOwnResult(block, this.#calls));
     const content = entry.message?.content;
     if (typeof content !== "string") return false;
-    // A person's message has an origin, and it can begin with the command's own tags.
-    const compact = entry.origin === undefined && COMPACT_COMMAND.test(content);
+    const compact = COMPACT_COMMAND.test(content);
     this.#compactRan ||= compact;
     return compact || (this.#compactRan && COMMAND_OUTPUT.test(content));
   }

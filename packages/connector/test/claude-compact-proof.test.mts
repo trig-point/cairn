@@ -22,7 +22,7 @@ const enqueue = { type: "queue-operation", operation: "enqueue", content: "and t
 const boundary = { type: "system", subtype: "compact_boundary" };
 const commandRecords = [
   prompt("<local-command-caveat>not sent to you</local-command-caveat>", { isMeta: true }),
-  { type: "user", message: { content: "<command-name>/compact</command-name>\n<command-args></command-args>" } },
+  { type: "user", message: { content: "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>" } },
   { type: "user", message: { content: "<local-command-stdout>Compacted</local-command-stdout>" } },
 ];
 const stopHook = [prompt("Stop hook feedback:\ngo on", { isMeta: true }), { type: "attachment", attachment: { type: "hook_blocking_error" } }];
@@ -94,10 +94,9 @@ const CASES: readonly (readonly [name: string, records: readonly object[], state
   ["the line again after a record type of no known kind", [...CONFIRMED, { type: "something-new" }, AGAIN], "outdated"],
   ["the line again after a refused tool", [...CONFIRMED, toolCall, refusedResult, AGAIN], "outdated"],
   ["the line again after a /model command", [...CONFIRMED, modelCommand, AGAIN], "outdated"],
-  ["the line again after a prompt that begins with /compact's tags", [...CONFIRMED, prompt("<command-name>/compact</command-name> please"), AGAIN], "outdated"],
+  ["the line again after a prompt that begins with /compact's tags", [...CONFIRMED, prompt("<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>\nplease"), AGAIN], "outdated"],
   ["the line again after an approved plan", [...CONFIRMED, planCall, planResult, AGAIN], "outdated"],
   ["the line again after a tool result that brings text", [...CONFIRMED, toolCall, resultWithText, AGAIN], "outdated"],
-  ["a hook's message and cancellation", [...CONFIRMED, attached("hook_system_message"), attached("hook_cancelled")], "confirmed"],
   ["the line again after the agent's own tool call", [...CONFIRMED, toolCall, toolResult, AGAIN], "confirmed"],
   ["a message still queued", [...CONFIRMED, enqueue], "queued"],
   ["a compaction since the mark", [...CONFIRMED, boundary, ...commandRecords], "compacted"],
