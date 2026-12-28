@@ -2745,6 +2745,10 @@ export function sameAgentState(
     && previousMessage.nativeRows === currentMessage.nativeRows
     && previousMessage.nativeColumns === currentMessage.nativeColumns
     && previousMessage.launchSource === currentMessage.launchSource
+    && previousMessage.modelObservation?.value === currentMessage.modelObservation?.value
+    && previousMessage.modelObservation?.source === currentMessage.modelObservation?.source
+    && previousMessage.effortObservation?.value === currentMessage.effortObservation?.value
+    && previousMessage.effortObservation?.source === currentMessage.effortObservation?.source
     && previousMessage.questionId === currentMessage.questionId
     && previousMessage.questionAcceptsText === currentMessage.questionAcceptsText
     && previousMessage.unknownReason === currentMessage.unknownReason
