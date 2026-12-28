@@ -6,6 +6,7 @@ import type {
   KeysAcceptedMessage,
   PromptAcceptedMessage,
   PromptDeliveredMessage,
+  PromptDeliveryWay,
   PromptPendingMessage,
   ServerMessage,
   TranscriptPageMessage,
@@ -54,6 +55,8 @@ export interface SendRecord {
   readonly inputLine?: InputLineRows;
   readonly unknownReason?: string;
   readonly deliveryNote?: string;
+  readonly delivery?: PromptDeliveryWay;
+  readonly deliveryOutcome?: "held" | "unconfirmed";
   readonly startedBy?: PromptAcceptedMessage["startedBy"];
   readonly waitedMs?: number;
 }
@@ -67,6 +70,7 @@ export interface BeginSendInput {
   readonly targetOccurrenceId?: string;
   readonly text: string;
   readonly attachments?: readonly EncodedPromptAttachment[];
+  readonly delivery?: PromptDeliveryWay;
 }
 
 export interface SendStateStoreOptions {
@@ -265,11 +269,13 @@ export class SendStateStore {
     }
     // An image send may be typed before its files are confirmed written, which does not count as sent.
     const unconfirmedStatus = currentRecord.attachmentCount === undefined ? "not-seen" : "unconfirmed";
+    const heldInPane = message.message === "Prompt not submitted" || message.message === "Images are still in the input line.";
     const nextRecord: SendRecord = message.code === "delivery-unconfirmed"
       ? {
           ...currentRecord,
           status: unconfirmedStatus,
           deliveryNote: message.message,
+          ...(currentRecord.delivery === undefined ? {} : { deliveryOutcome: heldInPane ? "held" : "unconfirmed" }),
         }
       : {
           ...currentRecord,
@@ -349,10 +355,14 @@ export class SendStateStore {
     if (received.length === 0 && takenBack.length === 0) return;
     const pageImageIds = items.flatMap((item) => (item.kind === "you" ? item.images ?? [] : [])).map(({ id }) => id);
     for (const record of takenBack) {
-      this.records.set(record.requestId, { ...record, status: "canceled", pageImageIds });
+      const { deliveryOutcome: _, ...rest } = record;
+      void _;
+      this.records.set(record.requestId, { ...rest, status: "canceled", pageImageIds });
     }
     for (const record of received) {
-      this.records.set(record.requestId, { ...record, status: "seen", seenAt: this.now(), pageImageIds });
+      const { deliveryOutcome: _, ...rest } = record;
+      void _;
+      this.records.set(record.requestId, { ...rest, status: "seen", seenAt: this.now(), pageImageIds });
     }
     this.publish();
   }

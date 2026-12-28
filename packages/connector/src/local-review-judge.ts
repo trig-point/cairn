@@ -12,11 +12,11 @@ import {
 import type { OwnedSocket } from "./uplink/socket.ts";
 
 export const localJudgeBudgetMs = 2 * REVIEW_HISTORY_ATTEMPT_MS;
-/** The ceiling for one subscription round; `plan` pulls the end in to what the finding count needs. */
+/** The ceiling for one subscription round; its start may use time up to it, and the end is pulled in when the start is over. */
 export const subscriptionJudgeResponseMs = 540_000;
 /** The ceiling for one paid round, which scores each finding with one model call: room for 43 findings at the per-finding reserve. */
 export const paidJudgeResponseMs = 900_000;
-/** The earliest reply deadline of a subscription or paid round, before `plan` sets it from the finding count. */
+/** The earliest reply deadline of a subscription or paid round, until the finding count sets the end. */
 const judgeReplyFloorMs = 120_000;
 const replayCapacity = 1024;
 const cachedReplyBytes = 64 * 1024;

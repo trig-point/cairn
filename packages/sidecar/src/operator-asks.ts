@@ -15,6 +15,7 @@ import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-stor
 import { UPDATE_RUNS_SCHEMA } from "./machine-update-store.ts";
 import { addCrewByDirector, countingCrews, DIRECTED_CREWS_SCHEMA, directorAddedCrews, readCrewRepositories, removeCrewByDirector,
   setCrewByOperator, writeCrewRepositories, type CrewHolders, type DirectorCrewStore } from "./directed-crews.ts";
+import { repositoryNames, type RepositoryNames } from "./repository-names.ts";
 import { askTransaction } from "./ask-transaction.ts";
 import { ASK_IMAGE_SCHEMA, askImageStore, reconcileAskImages } from "./sent-images.ts";
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
@@ -68,6 +69,8 @@ export type DirectedPorts = Readonly<{
   holders?: CrewHolders | undefined;
   /** The repositories the host knows from the operator's tracked projects and the given ticked crews. */
   knownRepositories?: ((ticked: readonly string[]) => string[]) | undefined;
+  /** The names of renamed repositories, for approvals of a review round. */
+  repositoryNames?: (() => RepositoryNames) | undefined;
 }>;
 const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 export type DirectorDesignation = NonNullable<DirectorSnapshot["designation"]>;
@@ -614,7 +617,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     const database = store();
     if (operation.action === "list") return send(listAsks(database, operation.offset));
     const link = origin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, origin).href;
-    const access = { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine };
+    const access = { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine, repositoryNames: crews.repositoryNames };
     const pendingWrite = operation.action === "answer" && operation.attachments !== undefined
       ? saveImageAnswer(database, operation, operation.attachments, access, () => current() && isLiveOperator(context))
       : saveAskRequest(database, operation, access);
@@ -749,14 +752,15 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   } };
 }
 
-function claimReviewApproval(db: DatabaseSync, ask: StoredAsk): void {
+/** A round approved under another name of the repository is approved. The member's receipt keeps the name it gave. */
+function claimReviewApproval(db: DatabaseSync, ask: StoredAsk, names: RepositoryNames): void {
   const scope = ask.reviewRound!;
-  const existing = db.prepare("SELECT id FROM asks WHERE (" + reviewClaimColumns + ") = (?, ?, ?) AND " + activeReviewClaim)
-    .get(scope.repository.toLowerCase(), scope.pr, scope.round);
-  if (existing !== undefined) ask.reviewReceipt = "already-approved";
+  const claimed = db.prepare("SELECT id FROM asks WHERE (" + reviewClaimColumns + ") = (?, ?, ?) AND " + activeReviewClaim);
+  const known = names.linkOf(scope.repository)?.names ?? [scope.repository];
+  if (known.some(name => claimed.get(name.toLowerCase(), scope.pr, scope.round) !== undefined)) ask.reviewReceipt = "already-approved";
 }
 
-type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine };
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" } | AnswerOperation | DirectorOperation>;
@@ -889,7 +893,7 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
     } catch (error: unknown) {
       throw new AskImageStorageError(error);
     }
-    if (answering && outcome.ask.reviewReceipt === "pending") claimReviewApproval(db, outcome.ask);
+    if (answering && outcome.ask.reviewReceipt === "pending") claimReviewApproval(db, outcome.ask, access.repositoryNames?.() ?? repositoryNames());
     saveAsk(db, outcome.ask, row?.position, existing?.status);
     return outcome;
   });

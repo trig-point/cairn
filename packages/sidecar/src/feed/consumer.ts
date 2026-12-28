@@ -98,6 +98,7 @@ export type FeedConsumerOptions = Readonly<{
   launchEnvironmentFor?: (nodeId: string) => LaunchEnvironment | undefined;
   corpusHelperFor?: (nodeId: string) => CorpusHelperReading | undefined;
   machineNameFor?: (nodeId: string) => string | undefined;
+  osFor?: (nodeId: string) => ContractAgentFeedStatusMessage["os"];
   corpusHostFor?: (nodeId: string) => ContractAgentFeedStatusMessage["corpusHost"];
   fleetSettingsFor?: (nodeId: string) => FleetSettings | undefined;
   /** Absent leaves harness off the status. */
@@ -2477,7 +2478,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         };
     const corpusHost = machine.available ? this.options.corpusHostFor?.(machine.source.nodeId) : undefined;
     const machineName = this.options.machineNameFor?.(machine.source.nodeId);
-    const parsedMessage = parseServerMessage({ ...message, ...this.corpusHelperStatus(machine), ...(machineName === undefined ? {} : { machineName }), ...(corpusHost === undefined ? {} : { corpusHost }) });
+    const os = this.options.osFor?.(machine.source.nodeId);
+    const parsedMessage = parseServerMessage({ ...message, ...this.corpusHelperStatus(machine), ...(machineName === undefined ? {} : { machineName }), ...(os === undefined ? {} : { os }), ...(corpusHost === undefined ? {} : { corpusHost }) });
     if (parsedMessage.type !== "agent.feed.status") {
       throw new Error("Feed status mapping produced an unexpected server message");
     }

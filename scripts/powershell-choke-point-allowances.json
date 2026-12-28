@@ -660,7 +660,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runReviewPanelCommand: a parameter reaches runPanel"
+      "reason": "runReviewPanelCommand: a parameter reaches storeSavedRun"
     },
     "packages/cli/src/review-panel/risk-question.ts#askRiskQuestion": {
       "value": [
@@ -685,6 +685,30 @@
       "result": [],
       "arguments": "launch",
       "reason": "runShipReviewCommand: a parameter reaches runReview"
+    },
+    "packages/cli/src/review-panel/stored-run.ts#deliverPanelRuns": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "deliverPanelRuns: a parameter reaches sendSaved; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/review-panel/stored-run.ts#storeSavedRun": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "storeSavedRun: a parameter reaches sendSaved; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/review-request.ts#sendPanelRun": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "sendPanelRun: a parameter reaches a PowerShell launch"
     },
     "packages/cli/src/revoke-cleanup.ts#waitForRevokeCleanup": {
       "value": [
@@ -3328,8 +3352,8 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 8,
-      "reason": "askRiskQuestion in runReservedPanel; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
+      "count": 10,
+      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runReviewPanelCommand; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run; storeSavedRun in runReviewPanelCommand"
     },
     "packages/cli/src/review-panel/risk-question.ts": {
       "count": 3,
@@ -3343,9 +3367,13 @@
       "count": 4,
       "reason": "readRecords in runShipReviewCommand; requestLocalReviewHistory in readRecords; runReview in runShipReviewCommand; runReviewPanelCommand in runReview"
     },
+    "packages/cli/src/review-panel/stored-run.ts": {
+      "count": 7,
+      "reason": "sendPanelRun in deliverPanelRuns (2); sendPanelRun in sendSaved; sendPanelRun in storeSavedRun (2); sendSaved in deliverPanelRuns; sendSaved in storeSavedRun"
+    },
     "packages/cli/src/review-request.ts": {
-      "count": 2,
-      "reason": "requestLocalReviewHistory in dispatch; requestLocalReviewHistory in judge"
+      "count": 3,
+      "reason": "requestLocalReviewHistory in dispatch; requestLocalReviewHistory in judge; requestLocalReviewHistory in sendPanelRun"
     },
     "packages/cli/src/revoke-cleanup.ts": {
       "count": 3,
@@ -3804,8 +3832,8 @@
       "reason": "endTunnelProcesses in end; hasArguments in sweepTunnelStrays; knownProgram in sweepTunnelStrays; launcherRunsProgram in knownProgram; readCloudflaredProcesses in processes; readTaskJobProcesses in jobs; runScript in endTunnelProcesses; runScript in readCloudflaredProcesses; runsProgram in knownProgram; runToolProcess in endTunnelProcesses (2); runToolProcess in processes; runToolProcess in readCloudflaredProcesses (2)"
     },
     "packages/mcp/src/director-tools.ts": {
-      "count": 5,
-      "reason": "askReviewHistory in readReviewReport; askReviewHistory in readRiskAnswer; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; requestLocalReviewHistory in askReviewHistory"
+      "count": 7,
+      "reason": "askReviewHistory in readReviewReport; askReviewHistory in readRiskAnswer; askReviewHistory in readStoredRuns; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; readStoredRuns in registerDirectorTools; requestLocalReviewHistory in askReviewHistory"
     },
     "packages/mcp/src/server.ts": {
       "count": 2,

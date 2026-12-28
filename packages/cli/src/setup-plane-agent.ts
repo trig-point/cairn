@@ -206,6 +206,15 @@ async function killAndObserve(plane: PlaneConnection, target: Target, progress: 
   }
 }
 
+/** A check stopped between its spawn and the answer still owes that agent a kill. */
+async function lateSpawnedTarget(plane: PlaneConnection, requestId: string | undefined, input: PlaneAgentCheckInput, name: string,
+  owed: boolean, signal: () => AbortSignal): Promise<Target | undefined> {
+  // With no answer in time the target stays unknown, and the cleanup says so.
+  if (owed) await plane.waitFor(message => "requestId" in message && message.requestId === requestId && message.type !== "agent.spawn.delivered"
+    ? true : undefined, signal()).catch((error: unknown) => error);
+  return spawnedTarget(plane, requestId, input, name);
+}
+
 async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Target | undefined, spawned: boolean,
   refused: boolean, kill: KillProgress, signal: () => AbortSignal, evidence: ServerMessage[], note: (message: string) => void): Promise<PlaneAgentCheckResult["cleanup"]> {
   if (refused) {
@@ -517,7 +526,10 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
   finally {
     block?.stop();
     const blocked = reason !== undefined && block?.signal.aborted === true;
-    if (plane !== undefined) target ??= spawnedTarget(plane, spawnRequestId, input, name);
+    // One limit for the late answer and the kill: the caller ends this program soon after.
+    let limit: AbortSignal | undefined;
+    const cleanupSignal = (): AbortSignal => limit ??= (runtime.cleanupSignal ?? (() => AbortSignal.timeout(30_000)))();
+    if (plane !== undefined) target ??= await lateSpawnedTarget(plane, spawnRequestId, input, name, spawned && signal.aborted, cleanupSignal);
     if (plane !== undefined && target !== undefined && reason !== undefined) {
       ({ reason, screenReadReason } = await gatherFailure(plane, target, stage, input.kind, blocked, reason, evidence));
     }
@@ -526,7 +538,7 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     // The sidecar's line leads with what to do, so it replaces the wrapped one.
     reason = refusal ?? reason;
     if (reason !== undefined) cleanup = await cleanupFailedCheck(plane, target, spawned, refusal !== undefined, kill,
-      runtime.cleanupSignal ?? (() => AbortSignal.timeout(30_000)), evidence, noteCleanup);
+      cleanupSignal, evidence, noteCleanup);
     fault = checkFault(reason !== undefined, cleanup, thrown, atLimit, plane?.history() ?? [], spawnRequestId,
       fallbackCode(signal, plane?.closedError() !== undefined, `${stage}-failed`));
     plane?.close();

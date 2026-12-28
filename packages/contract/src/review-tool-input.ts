@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
 import { APPROACH_WORDS, normalizeTicketKey, REVIEW_TOUCHES } from "./tracked-work.ts";
-import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses } from "./review-panel.ts";
+import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict } from "./review-panel.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
 export const dispositionSeverities = ["concurrency", "authorization", "data-loss", "cross-module"] as const;
@@ -194,6 +194,45 @@ export const approachRecorded = z.strictObject({
   ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text, tickets: z.array(text).min(1),
 });
 export type ApproachRecorded = z.output<typeof approachRecorded>;
+
+const commitId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u);
+const storedRunId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u);
+const repositoryName = z.string().regex(/^[a-z0-9-]+\/[a-z0-9_.-]+$/u);
+/** Why a run is not complete; a complete run has none. */
+export const panelStopCodes = ["stopped", "time-limit", "checkout-unverified", "checkout-changed", "results-not-written", "failed"] as const;
+export type PanelStopCode = (typeof panelStopCodes)[number];
+
+/** Not strict, so a verdict sent along is dropped: the only verdict kept is the one read from the text. */
+const storedSeat = z.object({
+  seatId, askedModel: text, observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
+  status: text, text: z.string(), startedAt: dateTime, durationMs: count,
+}).transform((seat) => ({ ...seat, verdict: panelSeatVerdict(seat.status, seat.text) }));
+
+export const panelRunInput = z.strictObject({
+  version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
+  targetBranch: text, targetCommit: commitId, mergeBase: commitId,
+  changedFiles: z.array(z.string()), filesNotInPatch: z.array(z.string()),
+  cleanBefore: z.boolean(), cleanAfter: z.boolean(),
+  complete: z.boolean(), stopCode: z.enum(panelStopCodes).nullable(),
+  brief: z.strictObject({ text: z.string(), bytes: count, sha256: z.string().regex(/^[a-f0-9]{64}$/u) }),
+  seats: z.array(storedSeat).min(1).max(40)
+    .refine((seats) => new Set(seats.map((seat) => seat.seatId)).size === seats.length, { message: "Name each seat once" }),
+}).refine((run) => run.complete === (run.stopCode === null), { message: "Only an incomplete run has a stop code" });
+export type PanelRunRecord = z.output<typeof panelRunInput>;
+export type PanelRunWrite = z.input<typeof panelRunInput>;
+export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
+
+export const panelRunReadInput = z.union([
+  // Stored names and commits are lower case, so a caller's capitals are folded on the way in.
+  z.strictObject({ repository: z.string().toLowerCase().pipe(repositoryName), commit: z.string().toLowerCase().pipe(commitId), page: z.number().int().min(1).optional() }),
+  z.strictObject({ machine: text, runId: storedRunId }),
+]);
+/** The same two questions as one object, the shape an MCP tool can declare. */
+export const panelRunReadToolInput = z.strictObject({
+  repository: z.string().optional().describe("owner/name"), commit: z.string().optional().describe("Full commit ID."),
+  page: z.number().int().min(1).optional(), machine: z.string().optional(), runId: z.string().optional(),
+});
+export type PanelRunRead = z.output<typeof panelRunReadInput>;
 
 export const MAX_REVIEWS_PULL_REQUESTS = 1_000;
 export const MAX_REVIEWS_TICKETS = 1_000;

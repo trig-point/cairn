@@ -1516,3 +1516,22 @@ for (const [moved, to] of [["terminal", { terminal_id: "terminal-moved" }], ["pa
     assert.deepEqual([whileAway, occupancy()], [1, 1]);
   });
 }
+
+void test("agent.feed.status carries os from osFor when reported and omits it when unknown", () => {
+  const sourceKnown = new ScriptedFeedSource("machine-os-known");
+  const sourceUnknown = new ScriptedFeedSource("machine-os-unknown");
+  const osValues: ReadonlyMap<string, "win32" | "darwin" | "linux"> = new Map([["machine-os-known", "win32"]]);
+  const consumer = new FeedConsumer([sourceKnown, sourceUnknown], {
+    heartbeatSilenceMs: 200,
+    osFor: (nodeId) => osValues.get(nodeId),
+  });
+  try {
+    sourceKnown.open();
+    sourceUnknown.open();
+    const statuses = consumer.getFeedStatuses();
+    assert.equal(statuses.find((entry) => entry.nodeId === "machine-os-known")?.message.os, "win32");
+    assert.equal(statuses.find((entry) => entry.nodeId === "machine-os-unknown")?.message.os, undefined);
+  } finally {
+    consumer.close();
+  }
+});
