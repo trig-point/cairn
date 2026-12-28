@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { webConfig } from "../src/app/config.ts";
 import { bypassAvailability, spawnSubmitStep } from "../src/features/spawn/bypass.ts";
-import { agentSpawnMessage, emptySpawnDraft, readStoredSpawnDraft, SpawnStateStore, updateSpawnDraft, type SpawnDraft } from "../src/features/spawn/state.ts";
+import { agentSpawnMessage, draftFromTemplate, emptySpawnDraft, templateFromDraft, readStoredSpawnDraft, SpawnStateStore, updateSpawnDraft, type SpawnDraft } from "../src/features/spawn/state.ts";
 import type { FleetDashboardProps } from "../src/features/fleet/dashboard/FleetDashboard.tsx";
 import type { FleetOverviewProps } from "../src/features/fleet/overview/FleetOverview.tsx";
 import type { FleetRailProps } from "../src/features/fleet/types.ts";
@@ -125,6 +125,24 @@ void test("a start carries one-shot only when the box is checked, and a stored d
   const storage = { getItem: () => JSON.stringify({ ...draft, oneShot: true }), setItem: () => undefined, removeItem: () => undefined };
   assert.equal(readStoredSpawnDraft(storage).name, "lane-a", "the stored draft itself is read");
   assert.equal("oneShot" in readStoredSpawnDraft(storage), false);
+});
+
+void test("an orchestrator start sends no parent, keeps the one chosen for a lane, and is off where it cannot be", () => {
+  const lane: SpawnDraft = { ...emptySpawnDraft, machine: "mac", name: "boss", kind: "claude", workingDirectory: "code",
+    parentAgentId: "term-parent", parentNodeId: "mac" };
+  const sent = (draft: SpawnDraft) => {
+    const message = agentSpawnMessage(draft, "request");
+    return [message.orchestrator, message.parentAgentId, message.parentNodeId];
+  };
+  const chosen = { ...lane, orchestrator: true };
+  assert.deepEqual(sent(chosen), [true, null, undefined]);
+  assert.deepEqual(sent({ ...chosen, orchestrator: false }), [undefined, "term-parent", "mac"]);
+  for (const off of [{ kind: "muse" }, { oneShot: true }, { resumeSessionId: "0198c1de-0000-7000-8000-000000000000" }]) {
+    assert.equal(sent({ ...chosen, ...off })[0], undefined, JSON.stringify(off));
+  }
+  assert.equal(updateSpawnDraft(chosen, "machine", "other").orchestrator, true);
+  const template = templateFromDraft("boss", chosen)!;
+  assert.deepEqual([template.orchestrator, draftFromTemplate(template).orchestrator], [true, true]);
 });
 
 void test("the one-shot mark survives route confirmation and a retry", () => {

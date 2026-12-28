@@ -167,7 +167,7 @@ function isInlineSettings(value: string): boolean {
 }
 
 // `--settings` takes an inline object or a file path; the file is read with the agent's other settings files.
-function inlineSettings(argv: readonly string[]): unknown {
+export function inlineSettings(argv: readonly string[]): unknown {
   const raw = flagValues(argv, ["--settings"]).at(-1);
   if (raw === undefined || !isInlineSettings(raw)) {
     return undefined;
@@ -188,7 +188,7 @@ export function settingsFilePath(argv: readonly string[]): string | undefined {
 export async function claudeSettingsBypass(argv: readonly string[], cwd: string, options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
   const flagged = claudeArgvBypass(argv);
   // Claude takes this argument over the settings' default mode.
-  if (!flagged && flagValues(argv, ["--permission-mode"]).at(-1) === "default") return "none";
+  if (!flagged && flagValues(argv, ["--permission-mode"]).at(-1) !== undefined) return "none";
   return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), flagged, options);
 }
 

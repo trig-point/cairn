@@ -54,6 +54,7 @@ const agentSwitchField = {
     state: { kind: "enum", values: AGENT_SWITCH_STATES },
     reason: { kind: "enum", values: AGENT_SWITCH_REASONS, optional: true },
     detail: { kind: "string", pattern: "^.+$", optional: true },
+    forRole: { kind: "literal", value: true, optional: true },
   },
 } as const;
 
@@ -524,6 +525,8 @@ const spawnLaunchFields = {
   resumeSessionId: { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source, optional: true },
   // The host closes the lane once its completion report reached its parent; absent is an ordinary lane.
   oneShot: { kind: "boolean", optional: true },
+  // The operator starts this agent as an orchestrator; absent is a lane.
+  orchestrator: { kind: "literal", value: true, optional: true },
   // Set by a saved-setup start: the host numbers a name already in use instead of refusing it.
   numberTakenName: { kind: "boolean", optional: true },
 } as const;
@@ -2791,6 +2794,7 @@ export const wireMessageTable = {
       requestId: requestIdField,
       status: { kind: "enum", values: ["confirm", "reusable", "consumed", "replay"] },
       result: { kind: "object", optional: true, fields: spawnedFields, refinements: spawnedRefinements },
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
       offer: { ...managedOfferField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },
@@ -3040,6 +3044,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       epoch: epochField,
       permissionMode: permissionModeField,
+      // A restart for the role set now: the agent's machine reads the mode itself and ignores permissionMode.
+      forRole: { kind: "literal", value: true, optional: true },
     },
   },
   // Forget has no session lease, so terminal, pane, and occurrence identify the starting launch.
@@ -4074,6 +4080,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.spawned" },
       requestId: requestIdField,
       ...spawnedFields,
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
     },
     refinements: spawnedRefinements,
   },
@@ -4100,6 +4107,8 @@ export const wireMessageTable = {
       name: requiredIdentifier,
       paneId: requiredIdentifier,
       waitedMs: { kind: "integer", min: 0 },
+      // Said only when the asked-for Orchestrator role could not be saved.
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
     },
   },
   "agent.spawn.release.result": {

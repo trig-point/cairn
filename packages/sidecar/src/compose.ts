@@ -126,7 +126,7 @@ import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
-import { directorRoleDisposition, directorStarts } from "./director-role.ts";
+import { directorRoleDisposition, directorStarts, operatorStartRole } from "./director-role.ts";
 import { crewHolders, directorCrewDisposition } from "./director-crew.ts";
 import { repositoryLinkDisposition } from "./repository-link.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
@@ -1777,6 +1777,7 @@ async function composeStartedSidecar(
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
+    storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     ...composeRestartLaunches(reservations, launchTarget),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
     inAgentOrder: (nodeId, sessionId, occurrenceId, operation) =>
@@ -1944,6 +1945,7 @@ async function composeStartedSidecar(
     spawnHandler,
     readSpawnProfile,
     lacksTeam,
+    startRole: () => operatorStartRole(directorRoleOptions),
     killHandler,
     startRelease: reservations,
     listStuckStarts: reservations?.listStuckStarts.bind(reservations),

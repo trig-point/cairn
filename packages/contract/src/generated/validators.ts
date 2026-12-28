@@ -2238,6 +2238,7 @@ export const agentSpawnSchema = zod.object({
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
   "oneShot": zod.boolean().optional(),
+  "orchestrator": zod.literal(true).optional(),
   "numberTakenName": zod.boolean().optional(),
   "setupCheck": zod.boolean().optional(),
   "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
@@ -2256,6 +2257,7 @@ export const agentSpawnManagedSchema = zod.object({
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
   "oneShot": zod.boolean().optional(),
+  "orchestrator": zod.literal(true).optional(),
   "numberTakenName": zod.boolean().optional(),
   "ticket": zod.string().optional(),
   "placement": zod.discriminatedUnion("mode", [zod.object({
@@ -2369,6 +2371,7 @@ export const agentSpawnPlacementSchema = zod.object({
     });
   }
 }).optional(),
+  "orchestratorRole": zod.literal("not-set").optional(),
   "offer": zod.object({
     "nodeId": zod.string().min(1),
     "startId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
@@ -2561,6 +2564,7 @@ export const agentRestartSchema = zod.object({
   "occurrenceId": zod.string().min(1),
   "epoch": zod.number().int().min(1),
   "permissionMode": zod.enum(["default", "bypass"]),
+  "forRole": zod.literal(true).optional(),
 }).strip();
 export const agentForgetSchema = zod.object({
   "type": zod.literal("agent.forget"),
@@ -3183,6 +3187,7 @@ export const agentStateSchema = zod.object({
     "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
     "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
     "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+    "forRole": zod.literal(true).optional(),
   }).strip().optional(),
   "away": zod.boolean().optional(),
   "slashCommands": zod.array(zod.object({
@@ -3573,6 +3578,7 @@ export const agentRestartsResultSchema = zod.object({
         "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
         "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
         "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+        "forRole": zod.literal(true).optional(),
       }).strip().optional(),
     }).strip()).optional(),
   }).strip()),
@@ -3997,6 +4003,7 @@ export const agentSpawnedSchema = zod.object({
   "cairnAgentIdStatus": zod.enum(["recorded", "unrecorded", "store-unreadable"]).optional(),
   "cairnAgentIdReason": zod.enum(["session-already-listed", "no-store"]).optional(),
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
+  "orchestratorRole": zod.literal("not-set").optional(),
 }).strip().superRefine((message, context) => {
   if (message["cairnAgentIdStatus"] === "unrecorded" && (message["cairnAgentIdReason"] === null || message["cairnAgentIdReason"] === undefined)) {
     context.addIssue({
@@ -4028,6 +4035,7 @@ export const agentSpawnPendingSchema = zod.object({
   "name": zod.string().min(1),
   "paneId": zod.string().min(1),
   "waitedMs": zod.number().int().min(0),
+  "orchestratorRole": zod.literal("not-set").optional(),
 }).strip();
 export const agentSpawnReleaseResultSchema = zod.object({
   "type": zod.literal("agent.spawn.release.result"),
