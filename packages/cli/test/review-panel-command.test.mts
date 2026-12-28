@@ -2930,18 +2930,18 @@ void test("a round nobody works on starts no seat, and its request ID starts aft
   const answer = (state: "nobody" | "worker", agent?: string) => () => Promise.resolve({ kind: "answer" as const, repository: "owner/repo", number: 5,
     state, agents: agent === undefined ? [] : [{ name: agent, node: "m1" }] });
   const printed: string[] = [];
-  const ship = (askWhoWorks: ReturnType<typeof answer>) => runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "who-1",
+  const ship = (askWhoWorks: ReturnType<typeof answer>) => runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "who-works-1",
     "--prompt-file", fixture.prompt, "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"],
   line => printed.push(line), { ...fixture.execution, askWhoWorks });
   assert.equal(await ship(answer("nobody")), 2);
   assert.match(fixture.errors.join(""), /Review panel: no seat started\. Nobody works on owner\/repo#5\.\nName an agent: cairn lane pull-request 5 /u);
-  assert.equal(existsSync(join(resolveReviewRunsRoot(), "who-1")), false);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "who-works-1")), false);
   printed.length = 0;
   assert.equal(await ship(answer("worker", "builder")), 0);
   assert.equal(fixture.sent[0]?.arguments.pullRequestAgent?.agent, "builder");
   const replay = async () => {
     const output: string[] = [];
-    await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-1", "--repo", fixture.repo, "--base-remote", "fixture",
+    await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-works-1", "--repo", fixture.repo, "--base-remote", "fixture",
       "--include", "codex-gpt-6.2-sol", "--expected-head", fixture.head], line => output.push(line), { ...fixture.execution, askWhoWorks: answer("worker", "successor") });
     return (JSON.parse(output[0]!) as PanelEnvelope).pullRequestAgent?.agent;
   };
