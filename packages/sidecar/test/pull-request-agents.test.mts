@@ -355,11 +355,14 @@ void test("a read that outlasts the host does not open the file again", async (c
 
 void test("a renamed repository's pull request finds its lane under either name", async (context) => {
   const { world, ask, renamed, linked } = host(context);
-  linked(OLD);
   renamed();
   world.roster = [agent("builder", { ticket: "CAI-1" })];
-  for (const repository of [NEW, OLD]) {
-    assert.partialDeepStrictEqual(await ask(1, { action: "read" }, undefined, repository), { state: "worker", repository: NEW, agents: [{ name: "builder" }] });
+  // A link read before the rename was recorded may be stored under either name.
+  for (const stored of [OLD, NEW]) {
+    linked(stored);
+    for (const repository of [NEW, OLD]) {
+      assert.partialDeepStrictEqual(await ask(1, { action: "read" }, undefined, repository), { state: "worker", repository: NEW, agents: [{ name: "builder" }] });
+    }
   }
 });
 

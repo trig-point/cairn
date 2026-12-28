@@ -192,7 +192,7 @@ export class PullRequestAgents {
         for (const { issueRef, identifier } of members ?? []) {
           // A completed ticket keeps its pull requests under "links".
           const match = [...store.listObservations("open-links", issueRef), ...store.listObservations("links", issueRef)]
-            .flatMap(({ confirmed }) => confirmed?.snapshot?.links ?? []).find(({ prRef }) => oneCase(prRef.externalId) === wanted);
+            .flatMap(({ confirmed }) => confirmed?.snapshot?.links ?? []).find(({ prRef }) => oneCase(filedAddress(prRef.externalId, names)) === wanted);
           if (match === undefined) continue;
           keys.add(identifier.toUpperCase());
           shown = match.prRef.externalId.slice(0, match.prRef.externalId.lastIndexOf("#"));
