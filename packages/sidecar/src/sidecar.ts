@@ -2,6 +2,7 @@ import type { GitHubAccessRoutes } from "./github-access.ts";
 import type { GitHubAppRoutes } from "./github-app.ts";
 import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
+import { logPageConnectionEnd } from "./page-connection-log.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
 import { createProviderAccountsHandler, type ProviderAccountsDispatch } from "./provider-accounts.ts";
 import { createProviderEndpointsHandler, type ProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -61,6 +62,7 @@ import { SESSION_COMMAND_CAPABILITY } from "@cairn/contract/fleet";
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
 import type { HostMoveRoute } from "./host-move.ts";
+import type { WorkflowChangeRoute } from "./workflow-change-route.ts";
 import { directLoopbackRequest, FLEET_OCCUPANCY_PATH, LANE_COUNT_PATH, serveLoopbackReading } from "./lane-count-http.ts";
 import { createStaticWebHandler } from "./static-web.ts";
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
@@ -138,6 +140,7 @@ export type StartSidecarOptions = Readonly<{
   transportDropsHosted?: boolean;
   agentProfile?: AgentProfileRoutes;
   hostMove?: HostMoveRoute | undefined;
+  workflowChanges?: WorkflowChangeRoute | undefined;
   githubAccess?: GitHubAccessRoutes | undefined;
   githubApps?: GitHubAppRoutes | undefined;
   linearConnections?: LinearConnectionRoutes | undefined;
@@ -228,6 +231,11 @@ export async function startSidecar(
     const accessEmail = readAccessEmail(request);
     const { [SETUP_HOST_PROPERTY]: setupHostCurrent, [OPERATOR_ACCESS_PROPERTY]: operatorAccess,
       [AUTOMATION_EXPIRY_PROPERTY]: automationExpiresAt } = request as AccessTaggedRequest;
+    // Before the keepalive and the hello, so every close they make is seen.
+    if (setupHostCurrent === undefined) {
+      logPageConnectionEnd(webSocket, request.headers["user-agent"], automationExpiresAt !== undefined ? "automation"
+        : accessEmail !== undefined ? "access" : configuredToken !== undefined ? "token" : "local");
+    }
     // Pinged here, not in serveBrowserSocket, because lane sockets reuse that function and are not pinged.
     keepBrowserSocketAlive(webSocket);
     serveBrowserSocket(webSocket, {
@@ -277,7 +285,7 @@ export async function startSidecar(
     if (pullRequests?.(request, response) === true) return;
     if (commits?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
-    if (options.hostMove?.(request, response, accessVerifier) === true) return;
+    if ([options.hostMove, options.workflowChanges].some((route) => route?.(request, response, accessVerifier) === true)) return;
     if (laneTemplates?.(request, response) === true) return;
     void handleHttpRequest(request, response, startedAt, { accessEnabled: accessVerifier !== undefined, operatorEmailMissing }, staticWeb, {
       build: options.build ?? RELEASE_BUILD_UNKNOWN,
@@ -514,6 +522,7 @@ async function handleUpgrade(
   }
   if (!authDecision.accepted && "refusedAssertion" in authDecision) {
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      logPageConnectionEnd(webSocket, request.headers["user-agent"], "refused sign-in");
       refuseAssertion(webSocket);
     });
     return;

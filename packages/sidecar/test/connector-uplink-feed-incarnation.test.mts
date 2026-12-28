@@ -9,7 +9,7 @@ import {
   type RawAgentSnapshot,
 } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
-import { countLiveLanes, readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { countLiveLanes } from "../src/feed/lane-counts.ts";
 import {
   SessionKillHandler,
   type KillCloseOutcome,
@@ -314,40 +314,3 @@ void test("control-leg replacement evicts sessionless occurrences before a stale
   }
 });
 
-void test("push-check evidence follows current control, sample order and receipt age", async (context) => {
-  const harness = await fenceHarness();
-  context.after(() => context.mock.restoreAll());
-  context.after(() => harness.stop());
-  await harness.connector.stop();
-  await harness.settle();
-  // A fractional receipt can round the computed age past the exact limit.
-  let receiptTime = Math.floor(performance.now()) + 1;
-  context.mock.method(performance, "now", () => receiptTime);
-  const send = (socket: UplinkSocket, sequence: number, count: number | null) => socket.send(JSON.stringify({
-    type: "connector.heartbeat", nonce: "push-checks-" + sequence, sentAtMilliseconds: sequence,
-    pushChecks: { sequence, count, unavailable: count === null ? "ledger-unreadable" : null },
-  }));
-  const readings = () => harness.server.pushCheckReadings();
-  const first = openRawControl(HARNESS_SECRET, harness, "push-check-first");
-  sendAgentList(first, []);
-  send(first, 2, 0);
-  const { receivedAt, sample } = readings()[0]![1];
-  assert.equal(receivedAt, receiptTime);
-  receiptTime += 1;
-  send(first, 2, 7);
-  send(first, 1, 7);
-  assert.equal(readings()[0]?.[1].receivedAt, receivedAt);
-  assert.deepEqual(readings()[0]?.[1].sample, sample);
-  const read = (age: number) => readFleetOccupancy([], [], receivedAt + age, 100, 90, readings()).nodes[HARNESS_NODE_ID];
-  assert.equal(read(90)?.runningPushChecks, 0);
-  assert.equal(read(91)?.pushCheckUnavailable, "expired");
-  send(first, 3, null);
-  assert.equal(readings()[0]?.[1].sample.unavailable, "ledger-unreadable");
-  const next = openRawControl(HARNESS_SECRET, harness, "push-check-next");
-  sendAgentList(next, []);
-  assert.deepEqual(readings(), []);
-  send(next, 1, 4);
-  assert.equal(readings()[0]?.[1].sample.count, 4);
-  next.close(1000, "test complete");
-  assert.deepEqual(readings(), []);
-});

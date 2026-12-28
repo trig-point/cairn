@@ -38,6 +38,8 @@ type Lookup<Asked, Facts, Reply> = Readonly<{
   id: (repository: string, asked: Asked) => string;
   interpret: (entry: unknown, errors: readonly Fields[], repository: string, asked: Asked) => Read<Facts>;
   reply: (facts: Facts, readAt: string) => Reply;
+  /** For a lookup whose answers must not be as old as LOOKUP_ANSWER_KEPT_MS. */
+  keptMilliseconds?: number;
 }>;
 
 const refused = (reason: GitHubLookupRefusal): Refused => ({ outcome: "refused", reason });
@@ -48,7 +50,8 @@ export function createRepositoryLookUp<Asked extends Readonly<{ repository: stri
   lookup: Lookup<Asked, Facts, Reply>,
 ): (asked: Asked) => Promise<() => Reply | Refused> {
   const { reader, allows, stopping, diagnostics } = options;
-  const reads = new KeptReads<Read<Facts>>(LOOKUP_ANSWER_KEPT_MS, options.now);
+  const reads = new KeptReads<Read<Facts>>(lookup.keptMilliseconds ?? LOOKUP_ANSWER_KEPT_MS, options.now);
+  let ownReads = 0;
   /** What is decided when the reply is asked for: the host may have stopped, or dropped the repository, by then. */
   const settle = (repository: string, reply: () => Reply | Refused) => () => {
     if (stopping.aborted) return refused("unavailable");
@@ -62,7 +65,9 @@ export function createRepositoryLookUp<Asked extends Readonly<{ repository: stri
     const key = await reader.keyFor(owner);
     if (key.kind !== "ready") return settle(repository, () => refused(key.reason === GITHUB_NO_ACCESS ? "no-access" : "failed"));
     const id = lookup.id(repository, asked);
-    const answer = await reads.read({ holder: owner, context: key.generation }, id, async (signal) => {
+    // Keeping nothing also means joining nothing: a running read may predate the change being asked about.
+    const shared = lookup.keptMilliseconds === 0 ? `${id} ${String(ownReads += 1)}` : id;
+    const answer = await reads.read({ holder: owner, context: key.generation }, shared, async (signal) => {
       const variables = { owner, name, ...lookup.variables(asked) };
       const value = await readOne(reader, key, owner, { query: lookup.query, variables }, signal,
         (entry, errors) => lookup.interpret(entry, errors, repository, asked));
