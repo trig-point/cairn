@@ -21,6 +21,8 @@ type SiteRole =
   | "automatic answer, vetoed unless the feed shows a parsed question"
   | "automatic first-prompt Enter, sessionless only"
   | "operator input under the session lease"
+  | "a saved switch's end on Windows: /exit into the checked agy at an empty input box"
+  | "a saved switch's end on Windows: Enter only once the box is read holding exactly /exit"
   | "operator input under the occurrence lease"
   | "operator input into a plain terminal, under the operator's grant and no lease"
   | "sidecar to connector forwarder"
@@ -121,6 +123,11 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: clearClaudeImageDraft :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
+  // Test contract corrected because: CAI-7068 types agy's exit for a saved switch on Windows.
+  "packages/connector/src/actions/executor.ts :: askSwitchGeminiToLeave :: this.requestDaemon :: pane.send_text":
+    "a saved switch's end on Windows: /exit into the checked agy at an empty input box",
+  "packages/connector/src/actions/executor.ts :: askSwitchGeminiToLeave :: this.requestDaemon :: pane.send_keys":
+    "a saved switch's end on Windows: Enter only once the box is read holding exactly /exit",
   "packages/connector/src/actions/executor.ts :: pressCtrlCForExit :: this.requestDaemon :: pane.send_keys":
     "a saved switch's end on Windows: Ctrl+C into the checked idle Claude with an empty input line, so that it leaves",
   // Test contract corrected because: CAI-7062 answers Claude's question about background work, which holds its exit on Windows.
@@ -133,20 +140,6 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
   // Test contract corrected because: CAI-2354 adds the permission switch, which writes its wrap-up
   // prompt, its exit command and Enter only after a read proves the input box empty, and declines a
   // blocked agent's question with one Escape; all under the session lease the operator holds.
-  "packages/sidecar/src/restart/index.ts :: #nudge :: this.#options.port.submitPrompt :: ":
-    "operator's permission switch under the session lease, typed only at an empty input box",
-  "packages/sidecar/src/restart/index.ts :: #nudge :: this.#options.port.sendKeys :: ":
-    "operator's permission switch under the session lease, one Escape per question",
-  "packages/sidecar/src/restart/index.ts :: #stop :: this.#options.port.sendText :: ":
-    "operator's permission switch under the session lease, typed only at an empty input box",
-  "packages/sidecar/src/restart/index.ts :: #stop :: this.#options.port.sendKeys :: ":
-    "operator's permission switch under the session lease, typed only at an empty input box",
-  "packages/sidecar/src/restart/remote-port.ts :: submitPrompt :: this.#write :: agent.prompt":
-    "sidecar to connector forwarder",
-  "packages/sidecar/src/restart/remote-port.ts :: sendKeys :: this.#write :: pane.keys":
-    "sidecar to connector forwarder",
-  "packages/sidecar/src/restart/remote-port.ts :: sendText :: this.#write :: pane.input":
-    "sidecar to connector forwarder",
   // Test contract corrected because: CAI-7069 drops whatever a person left on the shell's input line, so
   // that Enter runs only the resume's own line: the end of a paste, then Ctrl+C, after a read shows no child.
   "packages/connector/src/actions/executor.ts :: clearPaneLine :: this.requestDaemon :: pane.send_text":

@@ -5279,21 +5279,22 @@ export class ActionExecutor {
   /** /exit, and Enter only once the box is read holding exactly that. */
   private async askSwitchGeminiToLeave(entry: PendingAction, { home, process: target }: SavedSwitch,
     latestWriteAtMs: number): Promise<void> {
-    const send = async (method: "pane.send_text" | "pane.send_keys", params: Record<string, unknown>) => {
-      // Past the time the switch allows for writing, the pane may already be someone else's.
+    // Past the time the switch allows for writing, the pane may already be someone else's.
+    const inTime = () => {
       if (this.wallClock().getTime() >= latestWriteAtMs) throw switchRefusal("endLate");
-      await this.requestDaemon(entry, method, { pane_id: home.paneId, ...params }, "ok", undefined, { readOnly: true });
     };
     const wait = () => Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
     try {
-      await send("pane.send_text", { text: "/exit" });
+      inTime();
+      await this.requestDaemon(entry, "pane.send_text", { pane_id: home.paneId, text: "/exit" }, "ok", undefined, { readOnly: true });
       const typed = wait();
       let entered = false;
       while (this.processAlive(target.pid) && !(entered = await this.holdsExitText(entry, home.paneId, typed)) && !typed.expired()) {
         await this.waitForLaunchPoll(typed);
       }
       if (!entered || !this.processAlive(target.pid)) return;
-      await send("pane.send_keys", { keys: ["enter"] });
+      inTime();
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["enter"] }, "ok", undefined, { readOnly: true });
     } catch (error: unknown) {
       this.onDiagnostic("Could not ask agy to leave", safeErrorName(error));
       return;
@@ -5308,7 +5309,7 @@ export class ActionExecutor {
     return read?.state === "draft" && read.rows.join("").replace(/^\s*>/u, "").trim() === "/exit";
   }
 
-  /** The conversation the checked agy holds. Windows names no lock, so its starting arguments stand for it. */
+  /** The conversation the checked agy holds. Windows names no lock, so Herdr's list stands for it. */
   private async geminiSwitchSessions({ process: target }: SavedSwitch,
     readPane: () => Promise<Record<string, unknown> | undefined>): Promise<ReadonlyMap<number, string> | undefined> {
     const held = await this.switchGeminiConversation?.(target.pid);
