@@ -712,7 +712,7 @@ const TASKS_STOP_SCRIPT = String.raw`Add-Type -TypeDefinition 'using System;usin
 $names=$env:CAIRN_RUNNER_STOP -split ','
 $all=@{}; Get-ScheduledTask -TaskPath '\' | ForEach-Object { $all[$_.TaskName]=$_.State.ToString() }
 $present=@($all.Keys)
-foreach($name in $names){ if($present -contains $name -and $all[$name] -notin 'Ready','Disabled'){ Stop-ScheduledTask -TaskPath '\' -TaskName $name } }
+foreach($name in $names){ if($present -contains $name -and ($all[$name] -ne 'Disabled' -or [CairnRunnerTaskJob]::Exists("Global\cairn-task-$name"))){ Stop-ScheduledTask -TaskPath '\' -TaskName $name } }
 $clock=[Diagnostics.Stopwatch]::StartNew()
 do { Start-Sleep -Milliseconds 500; $tasks=@{}; foreach($name in $names){ $state=$(if($present -contains $name){ (Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }else{'Gone'}); $tasks[$name]=$(if([CairnRunnerTaskJob]::Exists("Global\cairn-task-$name")){'Exiting'}else{$state}) } } while(@($tasks.Values | Where-Object { $_ -notin 'Ready','Disabled','Gone' }).Count -and $clock.ElapsedMilliseconds -lt 60000)
 [pscustomobject]@{tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
