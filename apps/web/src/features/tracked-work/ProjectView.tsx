@@ -45,6 +45,19 @@ function NoteList({ title, lines }: { readonly title: string; readonly lines: re
   );
 }
 
+/** What needs the operator, on one line; a narrow row shows the count alone. */
+function WarningsLine({ warnings }: { readonly warnings: readonly string[] }): React.JSX.Element | null {
+  const [first] = warnings;
+  if (first === undefined) return null;
+  const single = warnings.length === 1;
+  return (
+    <p className="tracked-work-project__warnings" title={warnings.join("\n")}>
+      <span className="tracked-work-project__warnings-count" data-single={single ? "" : undefined}>{single ? "1 warning" : `${warnings.length} warnings`}</span>
+      <span className="tracked-work-project__warnings-text">{single ? first : `: ${warnings.join("; ")}`}</span>
+    </p>
+  );
+}
+
 /** A project with no keel always shows Issues, so a Map choice cannot outlive its keel. */
 export const shownView = (chosen: View, mapUnavailable: string | null): View => (chosen === "map" && mapUnavailable !== null ? "issues" : chosen);
 
@@ -74,11 +87,7 @@ export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapU
           <div className="tracked-work-project__meta">
             {orchestrators === undefined ? orchestratorText(entry) : <OrchestratorPicker key={entry.itemId} entry={entry} choice={orchestrators} />} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}
           </div>
-          {warnings.length === 0 ? null : (
-            <p className="tracked-work-project__warnings" title={warnings.join("\n")}>
-              {warnings.length === 1 ? warnings[0] : `${warnings.length} warnings: ${warnings.join("; ")}`}
-            </p>
-          )}
+          <WarningsLine warnings={warnings} />
           {!hasDetails ? null : (
             <button type="button" className="tracked-work-project__details-toggle" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => { setDetailsOpen(!detailsOpen); }}>Details</button>
           )}

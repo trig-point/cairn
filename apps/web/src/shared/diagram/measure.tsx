@@ -1,17 +1,18 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { DiagramCardFace } from "./DiagramCardFace.tsx";
 import type { DiagramEdge, DiagramNode } from "./model.ts";
 
-type Measured = Readonly<{ view: string; nodes: readonly DiagramNode[]; edges: readonly DiagramEdge[] }>;
+type Measured = Readonly<{ nodes: readonly DiagramNode[]; edges: readonly DiagramEdge[] }>;
 
 /**
- * Gives each node the height its content takes at this width. `layer` must be rendered where the diagram's styles reach.
- * `measured` is null until this view was measured, and keeps the last answer while a refresh of it is measured.
+ * Gives each node the height its content takes at this width; with no width, hands the nodes back as they are.
+ * `layer` must be rendered where the diagram's styles reach. `measured` is null until the first measure.
  */
-export function useMeasuredCards(view: string, nodes: readonly DiagramNode[], edges: readonly DiagramEdge[], width: number | null): Readonly<{ measured: Measured | null; layer: React.JSX.Element }> {
+export function useMeasuredCards(nodes: readonly DiagramNode[], edges: readonly DiagramEdge[], width: number | null): Readonly<{ measured: Measured | null; layer: React.JSX.Element | null }> {
   const root = useRef<HTMLDivElement>(null);
   const [kept, setKept] = useState<Measured | null>(null);
+  const unmeasured = useMemo((): Measured => ({ nodes, edges }), [nodes, edges]);
   useLayoutEffect(() => {
     const cards = [...(root.current?.children ?? [])] as HTMLElement[];
     if (width === null || cards.length !== nodes.length) return undefined;
@@ -21,18 +22,19 @@ export function useMeasuredCards(view: string, nodes: readonly DiagramNode[], ed
       if (heights.includes(0)) return;
       const sized = nodes.map((node, index) => ({ ...node, height: heights[index]! }));
       // The same object while nothing changed, so the diagram does not lay out again.
-      setKept((last) => (last !== null && last.view === view && last.edges === edges && JSON.stringify(last.nodes) === JSON.stringify(sized) ? last : { view, nodes: sized, edges }));
+      setKept((last) => (last !== null && last.edges === edges && JSON.stringify(last.nodes) === JSON.stringify(sized) ? last : { nodes: sized, edges }));
     };
     read();
     // A font that loads late changes a card's height without any change here.
     const observer = new ResizeObserver(read);
     for (const card of cards) observer.observe(card);
     return () => { observer.disconnect(); };
-  }, [view, nodes, edges, width]);
+  }, [nodes, edges, width]);
+  if (width === null) return { measured: unmeasured, layer: null };
   const layer = (
     <div ref={root} className="diagram-measure" aria-hidden="true" inert>
-      {width === null ? null : nodes.map((node) => <DiagramCardFace key={node.id} node={node} width={width} />)}
+      {nodes.map((node) => <DiagramCardFace key={node.id} node={node} width={width} />)}
     </div>
   );
-  return { measured: kept?.view === view ? kept : null, layer };
+  return { measured: kept, layer };
 }

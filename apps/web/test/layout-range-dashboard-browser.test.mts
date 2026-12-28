@@ -101,3 +101,31 @@ void test("CAI-7813: the numbers row opens as it was left on this computer, and 
     await closeDashboardPage(page);
   });
 });
+
+void test("CAI-7813: at 1280 four warnings are only a count, and the project's name stands whole", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const detail = { ...unevenKeel(), noAccess: ["acme", "example-org", "third-org", "fourth-org"] };
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: detail });
+    await page.locator(".tracked-work-project__warnings").waitFor();
+    const reading = await page.evaluate(() => {
+      const name = document.querySelector<HTMLElement>(".tracked-work-project__name")!;
+      (name.querySelector("a") ?? name).textContent = "Web fleet pages, asks and alerts";
+      const row = document.querySelector<HTMLElement>(".tracked-work-project__row")!;
+      const warnings = row.querySelector<HTMLElement>(".tracked-work-project__warnings")!;
+      const edges = [...row.children].map((part) => part.getBoundingClientRect());
+      return {
+        warnings: warnings.innerText, warningsCut: warnings.scrollWidth > warnings.clientWidth,
+        rows: new Set(edges.map((box) => Math.round((box.top + box.bottom) / 2 / 20))).size,
+        out: edges.some((box) => box.right > row.getBoundingClientRect().right + 1),
+        // The link cuts its own text, so the heading alone would read as whole.
+        nameCut: [name, ...name.children].some((part) => part.scrollWidth > part.clientWidth + 1 || part.scrollHeight > part.clientHeight + 1),
+        headerHeight: row.offsetHeight,
+      };
+    });
+    console.log(`HEADER ${JSON.stringify(reading)}`);
+    assert.match(reading.warnings, /^\d+ warnings$/u);
+    assert.deepEqual([reading.warningsCut, reading.out, reading.nameCut], [false, false, false]);
+    if (process.env.HEADER_SHOT !== undefined) await page.screenshot({ path: process.env.HEADER_SHOT });
+    await closeDashboardPage(page);
+  });
+});

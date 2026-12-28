@@ -3,7 +3,6 @@ import { lazy, Suspense } from "react";
 import type { DiagramProps } from "./model.ts";
 import { DiagramStatus } from "./status.tsx";
 
-export { useMeasuredCards } from "./measure.tsx";
 export { columnsPreset, layeredPreset } from "./model.ts";
 export type { DiagramEdge, DiagramNode } from "./model.ts";
 

@@ -212,6 +212,7 @@
 }
 
 .tracked-work-project__header {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--spacing-2);
@@ -287,6 +288,41 @@
   color: var(--color-caution);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A single warning needs no count while its text shows. */
+.tracked-work-project__warnings-count[data-single] {
+  display: none;
+}
+
+/* A narrow row keeps only the warnings' count and gives the name two smaller lines; hover and Details keep the text. */
+@container (width < 75rem) {
+  [data-layout-range="desktop"] .tracked-work-project__warnings {
+    flex: none;
+    min-width: 0;
+  }
+
+  [data-layout-range="desktop"] .tracked-work-project__warnings-count[data-single] {
+    display: inline;
+  }
+
+  [data-layout-range="desktop"] .tracked-work-project__warnings-text {
+    display: none;
+  }
+
+  [data-layout-range="desktop"] .tracked-work-project__name {
+    display: -webkit-box;
+    font-size: var(--step-0);
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  [data-layout-range="desktop"] .tracked-work-project__name a {
+    display: inline;
+  }
 }
 
 .tracked-work-project__details-toggle {

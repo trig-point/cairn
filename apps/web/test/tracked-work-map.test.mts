@@ -150,7 +150,7 @@ void test("CAI-7813: the header keeps every warning in one counted line and fold
   const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
   const notes = { noAccess: ["No access to acme on GitHub"], failedReads: ["PR other/app#1 not read: rate-limited"], notes: ["A note"] };
   const markup = renderToStaticMarkup(createElement(ProjectView, { entry, notes, mapUnavailable: null, record: "Added by: operator" }));
-  assert.match(markup, /<p class="tracked-work-project__warnings" title="No access to acme on GitHub\nPR other\/app#1 not read: rate-limited">2 warnings: No access to acme on GitHub; PR other\/app#1 not read: rate-limited<\/p>/u);
+  assert.match(markup, /<p class="tracked-work-project__warnings" title="No access to acme on GitHub\nPR other\/app#1 not read: rate-limited"><span class="tracked-work-project__warnings-count">2 warnings<\/span><span class="tracked-work-project__warnings-text">: No access to acme on GitHub; PR other\/app#1 not read: rate-limited<\/span><\/p>/u);
   const [shown, folded] = markup.split(/<div id="[^"]*" class="tracked-work-project__details" hidden="">/u);
   assert.doesNotMatch(shown!, /Added by|A note/u);
   assert.match(folded ?? "", /Added by: operator[^]*A note/u);

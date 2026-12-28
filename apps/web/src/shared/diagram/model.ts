@@ -85,6 +85,8 @@ export type DiagramProps = {
   readonly onAction?: (id: string) => void;
   /** Centers this node on first layout instead of fitting the whole diagram. */
   readonly focusId?: string;
+  /** Lays each card out at the height its content takes at nodeWidth, instead of the preset's nodeHeight. */
+  readonly measureCards?: boolean;
   /**
    * Fits the diagram again when its pane changes size or a new layout arrives. Each finished fit sets data-fit on the
    * canvas to "<fit number> <width>x<height>"; the number never repeats for that canvas, and the attribute is

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { columnsPreset, Diagram, useMeasuredCards } from "../../../shared/diagram/index.tsx";
+import { columnsPreset, Diagram } from "../../../shared/diagram/index.tsx";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 
 import { chooseView, mapKeel, mapViews, reasonSaysWaiting, ticketState, unreadNotes, type KeelMapView, type MapInput, type MapTask } from "../../../shared/keel-map/keelMap.ts";
@@ -58,8 +58,6 @@ const CHOICE_GROUPS = [
   { kind: "wave", heading: MAP_STYLE.wavesHeading },
 ] as const;
 
-const allDoneOf = (input: MapInput, view: KeelMapView): boolean => view.kind === "folded" && input.tasks.length > 0 && input.tasks.every((task) => task.state === "done");
-
 /** Keeps the previous value while a refresh reads the same content, so the diagram does not lay out again. */
 function useStable<Value>(next: Value): Value {
   const [kept, setKept] = useState(next);
@@ -110,9 +108,6 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
   // A stacked box is sized from the map's width, so its diagram waits for the first measure.
   const stackedIn = stacked && width > 0 ? width : undefined;
   const preset = useMemo(() => mapPreset(percent, naming, stackedIn), [percent, naming, stackedIn]);
-  // Keyed on all done too, so a refresh that finishes the last open work fits what is left.
-  const diagramKey = `${viewKey(choices[chosen]!.view)} ${finishedOpen} ${stacked} ${allDoneOf(input, choices[chosen]!.view)}`;
-  const { measured, layer } = useMeasuredCards(diagramKey, nodes, edges, stacked && width === 0 ? null : preset.nodeWidth);
   // Opening or folding remounts the diagram, which would leave the keyboard on the page body.
   const moveFocus = useRef(false);
   const foldButton = useRef<HTMLButtonElement>(null);
@@ -122,7 +117,7 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
     moveFocus.current = false;
     (finishedOpen ? foldButton : chooser).current?.focus();
   }, [finishedOpen]);
-  const allDone = allDoneOf(input, choices[chosen]!.view);
+  const allDone = choices[chosen]!.view.kind === "folded" && input.tasks.length > 0 && input.tasks.every((task) => task.state === "done");
   if (trayOpen && map.tray.length === 0) setTrayOpen(false);
   const open = useCallback((id: string) => {
     const target = targets.get(id);
@@ -167,8 +162,8 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
         ? <p className="tracked-map__empty">Nothing linked to draw</p>
         : (
           <div ref={measure} className="tracked-map__canvas">
-            {layer}
-            {measured === null ? null : <Diagram key={diagramKey} nodes={measured.nodes} edges={measured.edges} preset={preset} label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />}
+            {/* Keyed on all done too, so a refresh that finishes the last open work fits what is left. */}
+            {stacked && width === 0 ? null : <Diagram key={`${viewKey(choices[chosen]!.view)} ${finishedOpen} ${stacked} ${allDone}`} nodes={nodes} edges={edges} preset={preset} measureCards label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />}
           </div>
         )}
     </div>
