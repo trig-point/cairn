@@ -26,3 +26,4 @@
 - 2026-12-28 | 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11 | added | operator | Agents that stand still: the operator asked for a fixed script that finds and cures the usual reasons.
 - 2026-12-28 | 7.7a, 7.7b | added | split | The work of 7.7 became three pull requests: the send on condition, the tries, and the one notice.
 - 2026-12-28 | 7.8, 7.9, 7.10, 7.11 | dependency | split | They need the one notice, which is 7.7b now.
+- 2026-12-28 | 11.1 | added | bug | A test agent that the operator had closed was missing from the list; the host keeps no record of such a start.

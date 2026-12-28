@@ -39,6 +39,10 @@ Moving agents between machines, and agents that report their own state, wait for
 - [ ] 10.1 CAI-5875 OPS (no PR): Claude and Codex lanes on the M1 can read Linear. Waits: The operator signs in to Linear once for Claude and once for Codex on the M1.
 - [ ] 10.2 CAI-5872 OPS (no PR): the M1 has an SSH config, so the machine check reaches the Windows host by name. Waits: The operator allows a key and an Access token entry for the M1.
 
+## 11. Every agent that has ended can be started again from the page
+
+- [ ] 11.1 CAI-7809 An agent started by command without a ticket, an orchestrator for example, shows in "Recently closed" and can be started again from there
+
 ## Keel
 
 ```json keel
@@ -62,7 +66,8 @@ Moving agents between machines, and agents that report their own state, wait for
     { "task": "7.11", "ticket": "CAI-7679", "noPr": null, "dependsOn": ["7.7b"], "complexity": "judgment", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-7068", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-5875", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator signs in to Linear once for Claude and once for Codex on the M1.", "complexity": "standard", "gate": "none" },
-    { "task": "10.2", "ticket": "CAI-5872", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator allows a key and an Access token entry for the M1.", "complexity": "standard", "gate": "none" }
+    { "task": "10.2", "ticket": "CAI-5872", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator allows a key and an Access token entry for the M1.", "complexity": "standard", "gate": "none" },
+    { "task": "11.1", "ticket": "CAI-7809", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
