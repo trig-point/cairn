@@ -45,6 +45,7 @@ import {
 } from "./mapping.ts";
 import type { LaunchRecordStore } from "./launch-records.ts";
 import type { TurnCheckpointStore } from "./turn-checkpoint.ts";
+import type { TicketStamps } from "../tracked-work-review-stamp.ts";
 import { agentKey, turnKey, TurnCompletions, type AuthoritativeListListener, type TurnRow } from "./turn-completions.ts";
 import { inventoryIsFresh, type InventoryActivity, type LaneCountInventory, type OccupancyInventory } from "./lane-counts.ts";
 import {
@@ -105,6 +106,8 @@ export type FeedConsumerOptions = Readonly<{
   harnessReadFor?: (nodeId: string) => HarnessStatusField | undefined;
   slashCommandsFor?: (nodeId: string) => MachineSlashCommands | undefined;
   updateFor?: (nodeId: string) => MachineUpdate | undefined;
+  buildFor?: (nodeId: string) => string | undefined;
+  corpusToolsFor?: (nodeId: string) => ContractAgentFeedStatusMessage["corpusTools"];
   updateBlockedFor?: (nodeId: string) => UpdateBlock | undefined;
   hostUpdateFor?: (nodeId: string) => ContractAgentFeedStatusMessage["hostUpdate"];
   /** Called after a machine's feed becomes available or unavailable, once its status is published. */
@@ -360,7 +363,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private started = false;
   private closed = false;
 
-  private reviewPullRequests: ReadonlyMap<string, number> = new Map();
+  private ticketStamps: TicketStamps = { reviewPullRequests: new Map(), finished: new Map() };
 
   public constructor(
     sources: readonly DaemonFeedSource[],
@@ -777,14 +780,17 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  /** Sets which open pull request each ticket has, and re-sends the rows whose answer changed. */
-  public setReviewPullRequests(next: ReadonlyMap<string, number>): void {
-    const previous = this.reviewPullRequests;
-    this.reviewPullRequests = next;
+  /** Sets what the host knows about each ticket, and re-sends the rows whose answer changed. */
+  public setTicketStamps(next: TicketStamps): void {
+    const previous = this.ticketStamps;
+    this.ticketStamps = next;
     for (const machine of this.machines.values()) {
       if (!machine.available) continue;
       for (const { message } of machine.agents.values()) {
-        if (message === undefined || reviewPullRequestOf(message, previous) === reviewPullRequestOf(message, next)) continue;
+        if (message === undefined) continue;
+        const before = stampsOf(message, previous);
+        const after = stampsOf(message, next);
+        if (before.reviewPullRequest === after.reviewPullRequest && before.ticketFinished === after.ticketFinished) continue;
         this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
       }
     }
@@ -792,10 +798,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
 
   /** Every delivered or listed row passes here, so none leaves without its label. */
   private attributed(nodeId: string, message: AgentStateMessage): AttributedAgentStateMessage {
-    const reviewPullRequest = reviewPullRequestOf(message, this.reviewPullRequests);
     const oneShot = message.role === "lane" && this.reservations?.isOneShot(nodeId, message) === true;
     return attributedState(nodeId, { ...message,
-      ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(oneShot ? { oneShot } : {}) });
+      ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}) });
   }
 
   public republishStatus(nodeId: string): void {
@@ -878,6 +883,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         this.managedOccupancy.observe(nodeId, position, machine.inventoryAgents, unsettledTerminals(machine), machine.inventoryPanes);
       }
     };
+  }
+
+  public switchHolds(nodeId: string, paneId: string): boolean {
+    return this.machines.get(nodeId)?.openSwitches?.some((open) => open.pane_id === paneId) === true;
   }
 
   public holdManagedRestart(nodeId: string, occurrenceId: string) {
@@ -2393,13 +2402,15 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private fleetStatusFields(machine: MachineState, harnessFor = this.options.harnessFor): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"> {
+  private fleetStatusFields(machine: MachineState, harnessFor = this.options.harnessFor): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate" | "build" | "corpusTools"> {
     const fleetSettings = this.options.fleetSettingsFor?.(machine.source.nodeId);
     const harness = harnessFor?.(machine.source.nodeId);
     const slashCommands = this.options.slashCommandsFor?.(machine.source.nodeId);
     const update = this.options.updateFor?.(machine.source.nodeId);
     const blocked = update === undefined ? undefined : this.options.updateBlockedFor?.(machine.source.nodeId);
     const hostUpdate = this.options.hostUpdateFor?.(machine.source.nodeId);
+    const build = this.options.buildFor?.(machine.source.nodeId);
+    const corpusTools = this.options.corpusToolsFor?.(machine.source.nodeId);
     const fleetDefaultsSource = this.options.fleetDefaultsSourceFor?.(machine.source.nodeId);
     return {
       ...(fleetSettings === undefined ? {} : { fleetSettings: {
@@ -2411,6 +2422,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ...(update === undefined ? {} : { updateCommand: update.command, updateBuild: update.build }),
       ...(blocked === undefined ? {} : { updateBlocked: blocked }),
       ...(hostUpdate === undefined ? {} : { hostUpdate }),
+      ...(build === undefined ? {} : { build }),
+      ...(corpusTools === undefined ? {} : { corpusTools }),
     };
   }
 
@@ -2738,6 +2751,7 @@ export function sameAgentState(
     && sameParentRef(previousMessage.parentRef, currentMessage.parentRef)
     && previousMessage.parentLabel === currentMessage.parentLabel
     && previousMessage.role === currentMessage.role
+    && previousMessage.startedRole === currentMessage.startedRole
     && previousMessage.agentKind === currentMessage.agentKind
     && previousMessage.harness === currentMessage.harness
     && previousMessage.model === currentMessage.model
@@ -2745,6 +2759,10 @@ export function sameAgentState(
     && previousMessage.nativeRows === currentMessage.nativeRows
     && previousMessage.nativeColumns === currentMessage.nativeColumns
     && previousMessage.launchSource === currentMessage.launchSource
+    && previousMessage.modelObservation?.value === currentMessage.modelObservation?.value
+    && previousMessage.modelObservation?.source === currentMessage.modelObservation?.source
+    && previousMessage.effortObservation?.value === currentMessage.effortObservation?.value
+    && previousMessage.effortObservation?.source === currentMessage.effortObservation?.source
     && previousMessage.questionId === currentMessage.questionId
     && previousMessage.questionAcceptsText === currentMessage.questionAcceptsText
     && previousMessage.unknownReason === currentMessage.unknownReason
@@ -2770,8 +2788,11 @@ export function sameAgentState(
     && previousMessage.state === currentMessage.state;
 }
 
-function reviewPullRequestOf(message: AgentStateMessage, byTicket: ReadonlyMap<string, number>): number | undefined {
-  return message.role === "lane" && message.ticket?.status === "known" ? byTicket.get(message.ticket.key) : undefined;
+function stampsOf(message: AgentStateMessage, stamps: TicketStamps): Pick<AgentStateMessage, "reviewPullRequest" | "ticketFinished"> {
+  if (message.role !== "lane" || message.ticket?.status !== "known") return {};
+  const reviewPullRequest = stamps.reviewPullRequests.get(message.ticket.key);
+  const ticketFinished = stamps.finished.get(message.ticket.key);
+  return { ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(ticketFinished === undefined ? {} : { ticketFinished }) };
 }
 
 function ticketReading(message: AgentStateMessage): string | undefined {

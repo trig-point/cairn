@@ -124,7 +124,7 @@ export type NextWhy = "listed" | number;
 export const nextStepText = (why: NextWhy): string =>
   why === "listed" ? "first in the plan's list" : why === 0 ? "next in the plan" : why === 1 ? "1 task waits behind it" : `${why} tasks wait behind it`;
 
-export const noNextStepText = (none: NonNullable<ProjectDetail["noNextStep"]>): string => none.state === "not-read" ? "not read"
+export const noNextStepText = (none: NonNullable<ProjectDetail["noNextStep"]>): string => none.state === "not-read" ? `${none.ticket === undefined ? "" : `${none.ticket} `}not read`
   : `Nothing ready: ${none.task} waits for${none.event === undefined ? ` ${none.after.join(", ")}` : `: ${none.event}`}`;
 
 export const readyTicketText = (ticket: ReadyTicket, formatTime: (timestamp: string) => string): string =>
@@ -140,6 +140,15 @@ export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: 
   if (waits.judged !== "yes" && waits.judged !== "no-plan") counts.push(`Cannot tell if ${counts.length === 0 ? "" : "other "}tickets wait: ${READY_DOUBT_TEXT[waits.judged]}`);
   return { counts, machines: waits.notConnected.length === 0 ? [] : [`${waits.notConnected.join(", ")} not connected`] };
 }
+
+const FAILED_READ_WORDS = { project: "Project", membership: "Issue list", links: "PR links for", merge: "PR", keel: "Keel", checks: "Checks for" } as const;
+
+/** The line for a read whose latest attempt failed: what was not read, then the reader's reason. */
+export const failedReadText = ({ read, subject, failure }: NonNullable<ProjectDetail["failedReads"]>[number]): string => {
+  const line = `${subject === null ? FAILED_READ_WORDS[read] : `${FAILED_READ_WORDS[read]} ${subject}`} not read`;
+  // Without a reason no try has failed yet.
+  return failure === null ? `${line} yet` : `${line}: ${failure}`;
+};
 
 const freeLanesSchema = zod.discriminatedUnion("kind", [
   zod.object({ kind: zod.literal("known"), count: zod.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
@@ -336,6 +345,7 @@ export type PageMember = zod.output<typeof memberSchema>;
 export const KEEL_NOT_READ_WORDS = {
   "never-read": "not read yet",
   "project-not-read": "project not read",
+  "named-twice": "two tasks name this ticket",
   "no-connection": "connection doesn't read this team",
   "hourly-limit": "Linear's hourly limit reached",
   failed: "read failed",
@@ -423,7 +433,8 @@ export const projectDetailSchema = zod.object({
   nextStep: zod.object({ issueRef: externalRefSchema, identifier: label(200), why: zod.union([zod.literal("listed"), count]).optional() }).strict().nullable(),
   /** Why a project with a plan names no next step. Absent when it names one, or has none to name. */
   noNextStep: zod.discriminatedUnion("state", [
-    zod.object({ state: zod.literal("not-read") }).strict(),
+    /** `ticket` is the first in order that could not be judged, `why` the reason; absent when the plan itself is unread. */
+    zod.object({ state: zod.literal("not-read"), ticket: label(200).optional(), why: label(200).optional() }).strict(),
     /** `after` is the open earlier tasks `task` waits for; `event` is its outside event when there are none. */
     zod.object({ state: zod.literal("nothing-ready"), task: taskNumber, after: zod.array(taskNumber), event: label(KEEL_WAITS_FOR_MAX).optional() }).strict(),
   ]).optional(),
@@ -451,8 +462,8 @@ export const projectDetailSchema = zod.object({
   notes: zod.array(zod.discriminatedUnion("code", [subjectNote("review-state-not-set"), subjectNote("linked-pr-missing"), ...keelNoteSchemas])),
   /** The project's reads whose latest attempt failed, without those refused for access, which `noAccess` names. */
   failedReads: zod.array(zod.object({
-    read: zod.enum(["project", "membership", "links", "merge", "keel"]),
-    /** The ticket identifier for links, the PR for merge, the change for keel; null for the project's own reads. */
+    read: zod.enum(["project", "membership", "links", "merge", "keel", "checks"]),
+    /** The ticket identifier for links, the PR for merge and checks, the change for keel; null for the project's own reads. */
     subject: label(200).nullable(),
     /** Null when the reader stored no reason. */
     failure: label(KEEL_NOTE_FAILURE_MAX).nullable(),
@@ -672,12 +683,15 @@ export const boardListRequestSchema = zod.object({ list: zod.literal("board"), p
 /** Names are plain text: an old entry may hold one that this version no longer has. `ticket` is null for a whole project. */
 const boardEntrySchema = zod.object({
   ticket: label(200).nullable(), kind: zod.enum(["step", "stop"]), name: label(200), action: label(200).nullable(), since: timestamp,
+  /** The step stands although commits after the last review round were not reviewed. */
+  laterCommits: zod.literal(true).optional(),
 }).strict();
 const boardProjectFields = { itemId: itemIdSchema, name: zod.string() };
 /** Each step beside what the host saw on its ticket while the step was in force, open steps first and then the newest. It says nothing about whether the two belong together. */
 export const boardAfterSchema = zod.object({
   /** `until` is null while the step is in force. */
   steps: zod.array(zod.object({ ticket: label(200), step: label(200), about: zod.string().max(1000), firstSeen: timestamp, until: timestamp.nullable(),
+    laterCommits: zod.literal(true).optional(),
     /** The step ended in a gap of the record, so `until` is the latest it can have ended. */
     untilAtLatest: zod.boolean(),
     seen: zod.array(zod.object({ at: timestamp, what: label(200), about: label(1000) }).strict()),
@@ -720,13 +734,15 @@ type BoardEntryRow = Extract<BoardList["projects"][number], { named: true }>["en
 type BoardStepRow = BoardAfter["steps"][number];
 type FormatTime = (timestamp: string) => string;
 
-export const boardEntryText = ({ kind, name }: BoardEntryRow): string =>
-  kind === "step" ? `Step: ${boardWords(BOARD_STEP_WORDS, name)}` : `Stop: ${boardWords(BOARD_STOP_WORDS, name)}`;
+const boardStepName = (name: string, laterCommits: true | undefined): string =>
+  `${boardWords(BOARD_STEP_WORDS, name)}${laterCommits ? ", later commits not reviewed" : ""}`;
+export const boardEntryText = ({ kind, name, laterCommits }: BoardEntryRow): string =>
+  kind === "step" ? `Step: ${boardStepName(name, laterCommits)}` : `Stop: ${boardWords(BOARD_STOP_WORDS, name)}`;
 export const boardClearText = ({ action }: BoardEntryRow): string | null => action === null ? null : `To clear: ${boardWords(BOARD_ACTION_WORDS, action)}`;
 export const boardRecordedText = ({ recordedMs, recordedPercent }: Readonly<{ recordedMs: number; recordedPercent: number }>): string =>
   `Recorded ${durationText(recordedMs, "down")} of the last ${BOARD_WINDOW_DAYS} days (${recordedPercent}%)`;
-export const boardStepText = ({ step, about, firstSeen, until, untilAtLatest }: BoardStepRow, formatTime: FormatTime): string =>
-  `${boardWords(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}${untilAtLatest ? " at the latest" : ""}`;
+export const boardStepText = ({ step, about, firstSeen, until, untilAtLatest, laterCommits }: BoardStepRow, formatTime: FormatTime): string =>
+  `${boardStepName(step, laterCommits)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}${untilAtLatest ? " at the latest" : ""}`;
 export const boardSeenText = ({ at, what, about }: BoardStepRow["seen"][number], formatTime: FormatTime): string => `${formatTime(at)}  ${boardWords(BOARD_SEEN_WORDS, what)}: ${about}`;
 export const boardNotReadText = ({ source, on, lastRead }: BoardStepRow["notRead"][number], formatTime: FormatTime): string =>
   `${boardWords(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read${lastRead === null ? "" : ` since ${formatTime(lastRead)}`}`;

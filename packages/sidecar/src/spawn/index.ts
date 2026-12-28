@@ -45,7 +45,7 @@ import type {
   SpawnStartupReason,
   TrustSeedOutcome,
 } from "@cairn/contract/fleet";
-import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 import { isNoAccountRefusal, NO_PAID_GATEWAY } from "../gateway-accounts.ts";
@@ -124,6 +124,8 @@ export type StartAgentOptions = Readonly<{
   resumeSessionId?: string;
   /** The stored role; null means none, absent means the lookup could not tell. */
   agentRole?: AgentRole | null;
+  /** A resume only: the machine's stored roles by Cairn agent ID. */
+  resumeRoles?: Readonly<Record<string, AgentRole>>;
   /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
   parentAgentId?: string | null;
   /**
@@ -490,6 +492,8 @@ export type SpawnHandlerOptions = Readonly<{
   /** The launch route that machine last reported for a CLI; undefined when it reported none. */
   launchRouteFor?: (nodeId: string, kind: string) => LaunchRoute | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  /** Why a start through the gateways is refused while they move. */
+  gatewayStartRefusal?: (nodeId: string, kind: string, paid: boolean) => string | undefined;
   /** Why a start on that paid key is refused; without it, every paid start is. */
   paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
   /** The machine's answer about a paid Codex key, with the route a start on it must take. */
@@ -500,6 +504,7 @@ export type SpawnHandlerOptions = Readonly<{
   resumeFor?: (nodeId: string) => boolean;
   /** The operator-set or Director role stored for a conversation, read when a spawn resumes it. */
   storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
+  resumeRolesFor?: (nodeId: string, kind: string, sessionId: string) => Readonly<Record<string, AgentRole>> | undefined;
   /** Whether that machine's hello said its connector re-checks occupancy before a requireEmpty close. */
   conditionalCloseFor?: (nodeId: string) => boolean;
   /** The agent the feed shows running that conversation, if any, so a second copy is never opened. */
@@ -686,6 +691,12 @@ function ownRouteRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefi
   return message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute) ? "Gemini requires its own key" : undefined;
 }
 
+function unusableRoute(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
+  // A recorded Gemini conversation keeps its own route, so what a new start does says nothing about it.
+  return route?.route === "unusable" && !(message.kind === "gemini" && message.resumeSessionId !== undefined)
+    ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${routeReasonText(message.kind, route.reason)}` : undefined;
+}
+
 function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expectedRoute"]): boolean {
   return expected !== undefined && (kind === "muse" || (kind === "gemini" && !isGeminiGatewayRoute(expected.route)));
 }
@@ -724,6 +735,7 @@ export class SpawnHandler {
   readonly #supportsQualifiedGrouping: ((nodeId: string) => boolean) | undefined;
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
+  readonly #gatewayStartRefusal: SpawnHandlerOptions["gatewayStartRefusal"];
   readonly #paidKeyRefusalFor: SpawnHandlerOptions["paidKeyRefusalFor"];
   readonly #readPaidModel: SpawnHandlerOptions["readPaidModel"];
   /** Refusals of a paid start, by whether they speak for that machine alone or for the start. */
@@ -731,6 +743,7 @@ export class SpawnHandler {
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
+  readonly #resumeRolesFor: SpawnHandlerOptions["resumeRolesFor"];
   readonly #conditionalCloseFor: SpawnHandlerOptions["conditionalCloseFor"];
   readonly #openSessionFor: SpawnHandlerOptions["openSessionFor"];
   readonly #mintCairnAgentId: () => string;
@@ -775,11 +788,13 @@ export class SpawnHandler {
     this.#supportsQualifiedGrouping = options.supportsQualifiedGrouping;
     this.#launchRouteFor = options.launchRouteFor;
     this.#accountRefusalFor = options.accountRefusalFor;
+    this.#gatewayStartRefusal = options.gatewayStartRefusal;
     this.#paidKeyRefusalFor = options.paidKeyRefusalFor;
     this.#readPaidModel = options.readPaidModel;
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
+    this.#resumeRolesFor = options.resumeRolesFor;
     this.#conditionalCloseFor = options.conditionalCloseFor;
     this.#openSessionFor = options.openSessionFor;
     this.#mintCairnAgentId = options.mintCairnAgentId ?? (() => randomUUID());
@@ -1610,11 +1625,14 @@ export class SpawnHandler {
     // The connector refuses it too, but only after workspace.create has opened a pane.
     const route = this.#launchRouteFor?.(message.nodeId, message.kind);
     // Only a paid start waits here: an await on every start would move the reservation's ordering.
-    const checked: LaunchCheck = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
+    const checked: LaunchCheck = ownRouteRefusal(message, route, requester)
+      ?? this.#gatewayStartRefusal?.(message.nodeId, message.kind, message.paidKey !== undefined) ?? (message.paidKey === undefined
       ? this.routeRefusal(message, route) : await this.paidLaunch(message, message.paidKey, requester, placed));
     if (typeof checked === "string") {
       const thisMachine = checked === NO_PAID_GATEWAY || checked === PAID_MODELS_UNREAD;
-      return { kind: "error", response: this.startRefusal(message, checked, thisMachine) };
+      const response = this.startRefusal(message, checked, thisMachine);
+      return { kind: "error", response: message.kind === "gemini" && checked === unusableRoute(message, route)
+        ? { ...response, daemonCode: GEMINI_ROUTE_UNUSABLE_FAILURE } : response };
     }
     const paidRoute = checked?.paidRoute;
     const parentResolution = this.resolveParent(message);
@@ -1656,10 +1674,7 @@ export class SpawnHandler {
   }
 
   private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
-    // A recorded Gemini conversation keeps its own route, so what a new start does says nothing about it.
-    return route?.route === "unusable" && !(message.kind === "gemini" && message.resumeSessionId !== undefined)
-      ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${routeReasonText(message.kind, route.reason)}`
-      : this.#accountRefusalFor(message.nodeId, message.kind);
+    return unusableRoute(message, route) ?? this.#accountRefusalFor(message.nodeId, message.kind);
   }
 
   private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
@@ -2267,12 +2282,14 @@ export class SpawnHandler {
     };
   }
 
-  /** A resume's Cairn ID is unknown here, so its role lookup can only check the session ref. */
+  /** A resume's Cairn ID is unknown here, so it reads the session ref and sends every Cairn-ID role along. */
   private startPlacement(message: AgentSpawnMessage, parent: Exclude<SpawnParentResolution, { kind: "refused" }>,
-    { orchestrator }: SpawnRequester): Pick<StartAgentOptions, "agentRole" | "parentAgentId"> {
+    { orchestrator }: SpawnRequester): Pick<StartAgentOptions, "agentRole" | "parentAgentId" | "resumeRoles"> {
     const resumed = message.resumeSessionId;
     const stored = resumed === undefined ? undefined : this.#storedRoleFor?.(message.nodeId, message.kind, resumed, {});
+    const resumeRoles = resumed === undefined ? undefined : this.#resumeRolesFor?.(message.nodeId, message.kind, resumed);
     return {
+      ...(resumeRoles === undefined ? {} : { resumeRoles }),
       ...(orchestrator === true ? { agentRole: "orchestrator" as const }
         : placementField("agentRole", rolePlacement({ newConversation: resumed === undefined, self: {}, stored }))),
       ...placementField("parentAgentId", parentPlacement({ source: "spawn", leader: parent.kind === "standalone" ? "standalone" : parent.parentIdentity ?? {} })),

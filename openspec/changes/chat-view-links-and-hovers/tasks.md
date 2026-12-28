@@ -22,7 +22,7 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   Landed in #212, merged as `37a32af95`.
   Three entries in the list from 1.2, using the repository from 1.3 and the team keys from 1.3b. The page keeps both in its own state and passes them to the renderer: both on Chat View, the team keys only on the Asks and Answers pages. Tests: each kind links to the right address in running text and in code text; a named repository wins; an unknown repository or team, a shared team key and an incomplete list stay plain text; `defaced` and `1234567` stay plain, `f373c26` and a full 40-character hash are links.
 
-## 2. The package
+## 2. The package that draws messages
 
 - [x] 2.1 Let a workspace package hold React components, and prove it with one
   Landed in #220, merged as `f7f6a6637`.
@@ -70,53 +70,30 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
 - [x] 4.6 Keep the repository an ask or an answer was posted from
   Landed in #246, merged as `64a0d5930`. An ask escalated from the director inbox keeps none, because its text is the sender's and the pane is the director's.
   The host saves the repository that the posting agent's current launch verified (1.3c), or none, and sends it along, so a bare pull request number and a commit hash link there as in Chat View. Stated or absent, never guessed; one stored before this has none. Tests: an ask and an answer from an agent with a checked repository link both; without one both stay plain text; an ask stored before the change opens; an agent that moves later does not change the ask's links; an agent relaunched without a verified repository posts none, not the earlier one.
+- [x] 4.7 Keep the keyboard focus on an agent's name when that agent is cleared (CAI-6674) (merged: #510)
+  Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
+- [x] 4.8 A hover card in the chat is only as tall as what it shows (CAI-6758) (merged: #507)
+  Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
 
-## 5. What the chat shows and sends
-
-Older tickets of the project, checked against the code on Dec 22 and placed in this order: first what loses a prompt or the reader's place, then what reads wrong, then what is new.
+## 5. Messages to an agent, and their pictures
 
 - [x] 5.1 Deliver a prompt that was sent while its machine was offline (CAI-3553) (merged: #350)
   The prompt names the lane's run from before the reconnect, and the lookup refuses the new one. The host follows the old run to the new one when both have the same terminal and same session. Tests: a prompt sent during the gap arrives once after the reconnect; a session in a new terminal, another session in the same terminal and a session in two panes still refuse it, and so does a lane restarted after the reconnect.
-- [x] 5.2 Keep the reader's place when an older page of messages loads (CAI-2215) (merged: #452)
-  The cause is proven in a real browser: a poll answered before the request for older messages goes out makes the panel forget the place. The fix is in the panel. That a second page loaded by itself, as first reported, was not reproduced. Tests: the message being read stays where it was; one scroll to the top loads one page.
-- [x] 5.3 Hide a typed /compact like the other slash command records (CAI-2216)
-  No change was needed: Claude Code 2.1.357 records the command with the tag that the chat hides.
-  Tests: the record gives no message; a message that only mentions the command stays.
 - [x] 5.4 Show who started a lane as the sender of its brief (CAI-5979) (merged: #697)
   It uses the check of the pane from tasks 6.34 and 6.36 of the tracked-work-items change, both merged. The approach review of Dec 23, 2026 approved it; the requirements are on the ticket. It comes after 5.22, which rewrites the records of who sent a message.
   Tests: the brief shows the starting orchestrator; an unproven sender stays "Unverified".
-- [x] 5.5 Draw block characters in code without gaps (CAI-3497) (merged: #344)
-  A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
-- [x] 5.6 Cut the chat footer's status details to one short clause (CAI-2504)
-  After the footer has moved into the package. Tests: each status in its short form.
-- [ ] 5.7 Send a code block's command to the pane's terminal with a button (CAI-6016)
-  Not now: an agent can post its command as an ask, and the operator runs it there with one click. The approach review's requirements are on the ticket.
-- [ ] 5.8 Run a code block's command on a named fleet machine after the operator confirms it (CAI-6017)
-  Not now: an ask with a command covers most of it. Still open: output going back to the agent with one click, and the button in the chat itself.
-- [x] 5.9 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
-  Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
 - [x] 5.10 Keep an image that was sent with a prompt viewable in the chat (CAI-3253) (merged: #499)
-  The page part: a small picture in its message that opens in full size, and "Image not available" when it is gone. It follows 5.16, which keeps the images, and 5.2, which changes the same file. Tests: the picture is there after a reload and after switching agents; loading one does not shift the scroll position.
+  The page part: a small picture in its message that opens in full size, and "Image not available" when it is gone. It follows 5.16, which keeps the images, and 6.1, which changes the same file. Tests: the picture is there after a reload and after switching agents; loading one does not shift the scroll position.
 - [x] 5.11 Settle the echo model comparison that failed on a resent prompt (CAI-3443) (closed without a change: it does not fail any more)
   Replay the recorded seeds first; if the store is wrong, the case joins the property.
-- [ ] 5.12 Open a Markdown file from an agent's machine in the reader (CAI-2444)
-  Part of it was built and taken out again on Oct 26 (docs/archive/markdown-file-read.md).
-- [x] 5.13 Keep the keyboard focus on an agent's name when that agent is cleared (CAI-6674) (merged: #510)
-  Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
-- [ ] 5.14 Let the reader go on when an older page holds only hidden tool calls (CAI-6722)
-  The log stays at the top then, so nothing asks for the next page. Tests: a second request at the top loads the next page.
 - [x] 5.15 A message is not typed behind text in a Claude agent's input line, and one button clears that text (CAI-6724) (merged: #1080)
   The line stays unless the operator presses Clear line. When the screen is unclear, the message is typed as before. Tests: text in the input line is not typed behind; the button clears that text; an empty input sends as before.
 - [x] 5.16 Keep each image the operator sends on the host, and serve it to his browser only (CAI-6733) (merged: #470)
   The agents' own histories hold only the image's path. The host keeps a copy, capped at 2 GB, dropping the oldest message's images first; a full store never blocks a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
-- [ ] 5.17 Keep the reader's place when a message grows while the chat is hidden, a tool row opens, or Tool calls is switched (CAI-6736)
-  Three small cases that 5.2 leaves; the next scroll already corrects them. Tests: one step for each case in the browser case of 5.2.
 - [x] 5.18 Remove the setting that leaves a machine out of the kept images (CAI-6746)
   Nobody uses `sentImages.notKeptOn`: the operator keeps the images of every machine. About 40 lines, most of them removed. Tests: the cases for the setting go; "not kept" stays for a full or failing store.
 - [x] 5.19 A message that was just sent shows its images until the record replaces it (CAI-6749) (merged: #543)
   5.10 shows an image once the host has recorded it. Until then the browser's own copy is shown, which the composer releases too early today. Tests: the image is there from the send to the record, and the copy is released after it.
-- [x] 5.20 A hover card in the chat is only as tall as what it shows (CAI-6758) (merged: #507)
-  Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
 - [x] 5.21 Read Cairn's sender line when blank lines stand before it (CAI-6811) (merged: #566)
   Claude Code puts two line breaks before a pasted prompt, so the message stayed "Unverified" and its sent copy never went away.
 - [x] 5.22 Tie a sent message to the agent's record by the id Cairn puts in it, and delete the comparison of texts (CAI-6812)
@@ -127,17 +104,11 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   A program that loses the line sends 5.22 back to its approach review.
 - [x] 5.25 On Windows, a lane brief left in Claude's input box is recognized also when Claude shows it as "[Pasted text]", and gets its one extra Enter (CAI-6849)
   Split from 5.4, whose sender line makes each brief longer. A capture of Dec 24, 2026 showed that the check never recognizes a brief of 4 or more lines. Tests: the placeholder with the right number of lines counts as held; another number, other text beside it or two placeholders do not.
-- [x] 5.26 A link to a corpus document opens that document, or says why it can't, instead of showing the Docs list (CAI-6892) (merged: #711)
-  A document that waits for approval is not in the Docs listing, so a link to it showed the list without a word. The page takes its text from the request that the page for waiting documents already uses. No change to who may read what. Tests: a waiting document, a live one that is not in the listing, a missing one, one that cannot be read.
-- [x] 5.27 After a host restart, an open document keeps its text and its place, instead of "host-unreachable" or "Couldn't open" (CAI-6991) (merged: #840)
-  Reproduced on Dec 24, 2026, after the operator reported a broken reader: while the host is back but its connector is not, the page shows one line in place of the document, live or waiting, and the text returns scrolled to the top. Only a real answer about the document replaces its text. Tests: the machine goes and comes back, a refused list, a failed list, a removed document, a changed text, a first opening with no machine.
-- [x] 5.28 On a phone, an open document uses the full width, instead of half the screen beside the document list (CAI-6995) (merged: #842)
-  Measured at 390 pixels while 5.27 was reproduced: the list beside the document takes 180 pixels on every screen and leaves the document 116. Uses the width rule the fleet pages already follow. Tests: the list is hidden at phone width and shown above it; the chosen list width is unchanged after a visit at phone width.
 - [x] 5.29 Take photo: after OK in the phone's camera, the photo doesn't reach the agent (CAI-7262) (merged: #1095)
   A photo taken on the phone always lands in the message box.
 - [x] 5.30 A message canceled with Escape in the terminal goes out later with the next message (CAI-7273) (merged: #1108)
   A message that Claude took back out of its queue is shown as canceled.
-- [ ] 5.31 A sent message that the agent hasn't received yet can be canceled in the chat, and comes back into the message box (CAI-7274)
+- [x] 5.31 A sent message that the agent hasn't received yet can be canceled in the chat, and comes back into the message box (CAI-7274) (merged: #1171)
   Follows 5.30.
 - [ ] 5.32 A waiting message can be canceled in the chat of a Gemini agent too (CAI-7396)
   Follows 5.31.
@@ -145,6 +116,29 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   A message that was refused is held and given back.
 - [x] 5.34 Cairn reads the text in a Claude agent's input line for certain, and can clear exactly that text on the operator's press (CAI-7160) (merged: #1067)
   What 5.15 reads the input line with.
+
+## 6. Reading a chat
+
+- [x] 6.1 Keep the reader's place when an older page of messages loads (CAI-2215) (merged: #452)
+  The cause is proven in a real browser: a poll answered before the request for older messages goes out makes the panel forget the place. The fix is in the panel. That a second page loaded by itself, as first reported, was not reproduced. Tests: the message being read stays where it was; one scroll to the top loads one page.
+- [x] 6.2 Hide a typed /compact like the other slash command records (CAI-2216)
+  No change was needed: Claude Code 2.1.357 records the command with the tag that the chat hides.
+  Tests: the record gives no message; a message that only mentions the command stays.
+- [x] 6.3 Draw block characters in code without gaps (CAI-3497) (merged: #344)
+  A QR code in a code block cannot be scanned today. Tests: rows of half blocks touch each other in a browser; ordinary code keeps its line height.
+- [x] 6.4 Cut the chat footer's status details to one short clause (CAI-2504)
+  After the footer has moved into the package. Tests: each status in its short form.
+- [x] 6.5 Show tool calls and step results of an agy lane (CAI-5687) (merged: #368)
+  Tests: a recorded transcript gives the same kinds of rows as a Claude lane.
+
+## 7. Documents opened from a chat
+
+- [x] 7.1 A link to a corpus document opens that document, or says why it can't, instead of showing the Docs list (CAI-6892) (merged: #711)
+  A document that waits for approval is not in the Docs listing, so a link to it showed the list without a word. The page takes its text from the request that the page for waiting documents already uses. No change to who may read what. Tests: a waiting document, a live one that is not in the listing, a missing one, one that cannot be read.
+- [x] 7.2 After a host restart, an open document keeps its text and its place, instead of "host-unreachable" or "Couldn't open" (CAI-6991) (merged: #840)
+  Reproduced on Dec 24, 2026, after the operator reported a broken reader: while the host is back but its connector is not, the page shows one line in place of the document, live or waiting, and the text returns scrolled to the top. Only a real answer about the document replaces its text. Tests: the machine goes and comes back, a refused list, a failed list, a removed document, a changed text, a first opening with no machine.
+- [x] 7.3 On a phone, an open document uses the full width, instead of half the screen beside the document list (CAI-6995) (merged: #842)
+  Measured at 390 pixels while 7.2 was reproduced: the list beside the document takes 180 pixels on every screen and leaves the document 116. Uses the width rule the fleet pages already follow. Tests: the list is hidden at phone width and shown above it; the chosen list width is unchanged after a visit at phone width.
 
 ## Keel
 
@@ -172,40 +166,35 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
     { "task": "4.5", "ticket": "CAI-6531", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
     { "task": "4.5b", "ticket": "CAI-6540", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
     { "task": "4.6", "ticket": "CAI-6532", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
+    { "task": "4.7", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
+    { "task": "4.8", "ticket": "CAI-6758", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-3553", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.2", "ticket": "CAI-2215", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.3", "ticket": "CAI-2216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": ["5.22", "5.25"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.5", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.6", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
-    { "task": "5.7", "ticket": "CAI-6016", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The operator asks for the button, or still copies commands from the chat.", "complexity": "judgment", "gate": "none" },
-    { "task": "5.8", "ticket": "CAI-6017", "noPr": null, "dependsOn": ["5.7"], "waitsFor": "The operator misses the output going back to the agent with one click, or the button in the chat itself.", "complexity": "judgment", "gate": "none" },
-    { "task": "5.9", "ticket": "CAI-5687", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": ["5.2", "5.16"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": ["6.1", "5.16"], "complexity": "judgment", "gate": "none" },
     { "task": "5.11", "ticket": "CAI-3443", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.12", "ticket": "CAI-2444", "noPr": null, "dependsOn": [], "waitsFor": "The operator says he wants to open Markdown files from the chat again.", "complexity": "judgment", "gate": "none" },
-    { "task": "5.13", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
-    { "task": "5.14", "ticket": "CAI-6722", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The operator meets a long chat that stops at hidden tool calls, or a check on a long chat shows it.", "complexity": "standard", "gate": "none" },
     { "task": "5.15", "ticket": "CAI-6724", "noPr": null, "dependsOn": ["5.34"], "complexity": "judgment", "gate": "none" },
     { "task": "5.16", "ticket": "CAI-6733", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "5.17", "ticket": "CAI-6736", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "The saved place in ChatPanel.tsx changes for another reason, or the operator reports a jump.", "complexity": "standard", "gate": "none" },
     { "task": "5.18", "ticket": "CAI-6746", "noPr": null, "dependsOn": ["5.16"], "complexity": "standard", "gate": "none" },
     { "task": "5.19", "ticket": "CAI-6749", "noPr": null, "dependsOn": ["5.10"], "complexity": "standard", "gate": "none" },
-    { "task": "5.20", "ticket": "CAI-6758", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.21", "ticket": "CAI-6811", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.22", "ticket": "CAI-6812", "noPr": null, "dependsOn": ["5.21", "5.23", "5.24"], "complexity": "judgment", "gate": "none" },
     { "task": "5.23", "ticket": "CAI-6820", "noPr": null, "dependsOn": ["5.21"], "complexity": "judgment", "gate": "none" },
     { "task": "5.24", "ticket": "CAI-6821", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.25", "ticket": "CAI-6849", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.26", "ticket": "CAI-6892", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.27", "ticket": "CAI-6991", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.28", "ticket": "CAI-6995", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.33", "ticket": "CAI-7093", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.34", "ticket": "CAI-7160", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.29", "ticket": "CAI-7262", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.30", "ticket": "CAI-7273", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.31", "ticket": "CAI-7274", "noPr": null, "dependsOn": ["5.30"], "complexity": "standard", "gate": "none" },
-    { "task": "5.32", "ticket": "CAI-7396", "noPr": null, "dependsOn": ["5.31"], "complexity": "standard", "gate": "none" }
+    { "task": "5.32", "ticket": "CAI-7396", "noPr": null, "dependsOn": ["5.31"], "complexity": "standard", "gate": "none" },
+    { "task": "6.1", "ticket": "CAI-2215", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.2", "ticket": "CAI-2216", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "6.3", "ticket": "CAI-3497", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.4", "ticket": "CAI-2504", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "none" },
+    { "task": "6.5", "ticket": "CAI-5687", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.1", "ticket": "CAI-6892", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.2", "ticket": "CAI-6991", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.3", "ticket": "CAI-6995", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {tmpdir} from "node:os";
 import {rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {test, type TestContext} from "node:test";
@@ -27,7 +28,9 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "review_risk_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
+/** Listed for every agent, ahead of the director tools. */
+const EVERY_AGENT_TOOL = "workflow_change";
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -374,7 +377,7 @@ void test("the ready tickets read counts every project in one read, and one that
 		{project: "Sample antigravity", waits: ["Cairn has no plan for this project"]},
 		{project: "Sample project muse", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
 	]});
-	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 1);
+	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 4, "each doubted project of the sample is read once more, for the cause");
 	const bare = await host(context, () => board(null, false));
 	const {projects} = JSON.parse((await (await machine(context, bare.port, {})).call(ready())).text) as {projects: {waits: string[]}[]};
 	assert.deepEqual([...new Set(projects.flatMap(({waits}) => waits))], ["Cannot tell: the host gives no lanes"]);
@@ -391,6 +394,35 @@ void test("a named project gives its ready tickets in the host's order, those th
 	assert.doesNotMatch(answer.text, /internal-|"tracker"/u);
 	const old = await call(ready("Sample project muse"));
 	assert.deepEqual((JSON.parse(old.text) as {projects: {waits: string[]}[]}).projects[0]?.waits, ["Cannot tell if tickets wait: plan or tickets not up to date"]);
+});
+
+void test("a failed read behind a doubt is one line under a named project, and once without a name", async context => {
+	const failedReads = [{read: "project", subject: "Sample installer", failure: "not-found"}, {read: "links", subject: "CAI-1", failure: "timeout"}];
+	const sidecar = await host(context, frame => {
+		const reply = hostBoard(frame);
+		const summary = JSON.parse(reply.summary) as {rail: {readyWaits: {judged: string}}[]; selection: {detail: object}};
+		summary.rail[1].readyWaits.judged = "readiness-not-confirmed";
+		return {...reply, summary: JSON.stringify({...summary, selection: {...summary.selection, detail: {...summary.selection.detail, failedReads}}})};
+	});
+	const {call} = await machine(context, sidecar.port, {});
+	const line = ["Project Sample installer not read: not-found"];
+	assert.deepEqual((JSON.parse((await call(ready("Sample project muse"))).text) as {projects: {failedReads?: string[]}[]}).projects[0]?.failedReads, line);
+	assert.deepEqual((JSON.parse((await call(ready())).text) as {failedReads?: string[]}).failedReads, line);
+});
+
+void test("each Linear workspace's doubted projects are read for their causes", async context => {
+	const asked: string[] = [];
+	const sidecar = await host(context, frame => {
+		asked.push((JSON.parse(String(frame.request)) as {project: string | null}).project ?? "");
+		const reply = board(null);
+		const summary = JSON.parse(reply.summary) as {rail: {itemId: string; project: {name: string; url: string}; readyWaits: object}[]};
+		const [first, second] = summary.rail;
+		const doubted = (entry: typeof first, itemId: string, workspace: string, judged = "readiness-not-confirmed") => ({...entry, itemId, project: {...entry.project, url: `https://localhost/${workspace}/project/x`}, readyWaits: {...second.readyWaits, judged}});
+		return {...reply, summary: JSON.stringify({...summary, rail: [doubted(first, "one", "cai"), doubted(second, "two", "cai"), doubted(first, "three", "cai"), doubted(second, "four", "web", "yes")]})};
+	});
+	const {call} = await machine(context, sidecar.port, {});
+	await call(ready());
+	assert.deepEqual(asked.filter(itemId => itemId !== ""), ["one", "two", "four"]);
 });
 
 void test("both answers of the board read carry the number for opening to merge", async context => {
@@ -550,7 +582,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.deepEqual(listed, kind === "lane" ? ["lane_probe"] : ["lane_probe", ...DIRECTOR_TOOLS], String(kind));
+		assert.deepEqual(listed, ["lane_probe", EVERY_AGENT_TOOL, ...kind === "lane" ? [] : DIRECTOR_TOOLS], String(kind));
 	}
 });
 
@@ -586,7 +618,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => /^\[director[\],]/u.test(tool.description ?? "")).map(tool => tool.name);
-		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? DIRECTOR_TOOLS : []);
+		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? [EVERY_AGENT_TOOL, ...DIRECTOR_TOOLS] : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
@@ -638,6 +670,16 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	const reached = asked.length;
 	await refused("2026-02-30", /date/u);
 	assert.equal(asked.length, reached);
+
+	// The risk answer takes the same route.
+	answer = stored({state: "calculating"});
+	const request = {name: "review_risk_read", arguments: {repo: "owner/repo", commit: "a".repeat(40)}};
+	assert.deepEqual(await call(request), {text: JSON.stringify({state: "calculating"}), isError: false});
+	assert.deepEqual(asked.slice(reached), [{name: "review_risk_read", arguments: request.arguments}]);
+	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
+	const unanswered = await call(request);
+	assert.equal(unanswered.isError, true);
+	assert.match(unanswered.text, /^\[data-host-unavailable\] /u);
 	await listener.close();
 	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
 	await writeFile(configPath, "{");
@@ -728,13 +770,36 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	const sidecar = await host(context, commandPlane({type: ["director", "role", "result"].join("."), outcome: "done"}, []));
 	const request = {name: "director_role_set", arguments: {agent: "lane-one", action: "set"}};
 	const {call} = await machine(context, sidecar.port);
-	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its MCP tools only after a new start.", isError: false});
+	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its hooks and MCP tools wait for a restart.", isError: false});
 	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1),
 		{type: "director.role.request", paneId: PANE, operation: {action: "set", nodeId: "member", occurrenceId: "occurrence-one"}});
 	const connected = sidecar.connections.length;
 	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
 	assert.deepEqual(await shared.call(request), {text: "[pane-proof-needed] Run `cairn director role set lane-one` instead.", isError: true});
 	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("workflow_change lists the caller's changes for its pane, and a Mac host's shared process names the CLI command", async context => {
+	const sidecar = await host(context, () => ({type: ["workflow-change", "result"].join("."), result: {kind: "list", changes: []}}));
+	const request = {name: "workflow_change", arguments: {action: "list"}};
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call(request), {text: "No workflow changes.", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "workflow-change.request", paneId: PANE, operation: {action: "list"}});
+	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	const connected = sidecar.connections.length;
+	// The checkout is not read first, or this folder's own refusal would come back.
+	const send = {name: "workflow_change", arguments: {action: "send", checkout: tmpdir(), branch: "agent/work", title: "Run on tags"}};
+	for (const [asked, action] of [[request, "list"], [send, "send"]] as const) {
+		assert.deepEqual(await shared.call(asked), {text: `[pane-proof-needed] Run \`cairn workflow-change ${action}\` instead.`, isError: true});
+	}
+	assert.equal(sidecar.connections.length, connected);
+	assert.deepEqual(await call({...send, arguments: {...send.arguments, checkout: "."}}), {text: "[invalid] checkout must be an absolute path", isError: true});
+	const id = "abcdef11-1111-4111-8111-111111111111";
+	const broken = await host(context, () => ({type: "error", code: "internal", message: "broke"}));
+	const lost = await machine(context, broken.port);
+	assert.match((await lost.call(request)).text, /^\[no-answer\]/u);
+	assert.match((await lost.call({name: "workflow_change", arguments: {action: "withdraw", id: id.toUpperCase()}})).text, /^\[unconfirmed\]/u);
+	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "workflow-change.request", operation: {action: "withdraw", id}});
 });
 
 void test("director_crew_set sends the caller's pane and the crew's name, and a Mac host's shared process names the CLI command", async context => {
@@ -759,4 +824,16 @@ void test("director_crew_set reports a refusal as an error with its reason, and 
 		const {call} = await machine(context, sidecar.port);
 		assert.deepEqual(await call({name: "director_crew_set", arguments: {crew: "crew-orch", action: "add"}}), {text, isError: outcome === "refused"});
 	}
+});
+
+void test("repository_renamed and repository_forget send the names to the host without a pane and give its words back", async context => {
+	const sent: unknown[] = [];
+	const sidecar = await host(context, frame => {
+		sent.push(frame.operation);
+		return {type: ["repository", "rename", "result"].join("."), outcome: sent.length === 1 ? "done" : "refused", reason: "host words"};
+	});
+	const {call} = await machine(context, sidecar.port, {});
+	assert.deepEqual(await call({name: "repository_renamed", arguments: {from: "owner/old", to: "owner/new"}}), {text: "host words", isError: false});
+	assert.deepEqual(await call({name: "repository_forget", arguments: {name: "owner/old"}}), {text: "host words", isError: true});
+	assert.deepEqual(sent, [{action: "renamed", from: "owner/old", to: "owner/new"}, {action: "forget", name: "owner/old"}]);
 });

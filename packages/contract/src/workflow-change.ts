@@ -1,20 +1,27 @@
+import { z } from "zod";
+
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
-const WORKFLOW_CHANGE_FOLDER = ".github/workflows/";
-const WORKFLOW_CHANGE_MAX_FILES = 20;
+export const WORKFLOW_CHANGE_FOLDER = ".github/workflows/";
+export const WORKFLOW_CHANGE_MAX_FILES = 20;
 export const WORKFLOW_CHANGE_MAX_TEXT_BYTES = 256 * 1024;
-const WORKFLOW_CHANGE_MAX_TITLE_CHARS = 200;
-const WORKFLOW_CHANGE_MAX_REASON_CHARS = 500;
+export const WORKFLOW_CHANGE_MAX_TITLE_CHARS = 200;
+export const WORKFLOW_CHANGE_MAX_REASON_CHARS = 500;
 const MAX_NAME_CHARS = 255;
 
-type WorkflowChangeFile = Readonly<{ path: string; change: "added" | "changed" | "deleted"; text?: string | undefined }>;
+export type WorkflowChangeFile = Readonly<{ path: string; change: "added" | "changed" | "deleted"; text?: string | undefined }>;
 export type WorkflowChange = Readonly<{
   repository: string; branch: string; head: string; title: string;
   ticket?: string | undefined; reason?: string | undefined; files: readonly WorkflowChangeFile[];
 }>;
 
-/** The refusal for one path, or undefined. */
-function workflowPathProblem(path: string): string | undefined {
+/** A change as the host keeps it. */
+export type StoredWorkflowChange = WorkflowChange & Readonly<{
+  id: string; version: number; state: "open" | "withdrawn"; updatedAt: string; ownerName?: string | undefined;
+}>;
+
+/** The refusal for one path, or undefined. The command and the host say the same words. */
+export function workflowPathProblem(path: string): string | undefined {
   if (path.includes("\\")) return `${path}: a path cannot hold a backslash`;
   const parts = path.split("/");
   if (parts.includes("..")) return `${path}: a path cannot hold ".."`;
@@ -23,13 +30,22 @@ function workflowPathProblem(path: string): string | undefined {
   return undefined;
 }
 
+/** Git takes a commit's headline apart from its body, so the host and the press refuse alike. */
+export const workflowTitleLineProblem = (title: string): string | undefined => /[\r\n]/u.test(title) ? "The title must be one line" : undefined;
+
+function titleProblem(title: string): string | undefined {
+  if (title === "" || title.length > WORKFLOW_CHANGE_MAX_TITLE_CHARS) return `Give a title of at most ${WORKFLOW_CHANGE_MAX_TITLE_CHARS} characters`;
+  return workflowTitleLineProblem(title);
+}
+
 /** Why a change cannot be taken, or undefined. */
 export function workflowChangeProblem(change: WorkflowChange): string | undefined {
   const { repository, branch, head, title, ticket, reason, files } = change;
   if (normalizeRepositoryKey(repository) !== repository) return "The repository must be a GitHub owner/name in lower case";
   if (branch === "" || branch.length > MAX_NAME_CHARS) return "Give the branch's full name";
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(head)) return "The head must be a full commit id";
-  if (title === "" || title.length > WORKFLOW_CHANGE_MAX_TITLE_CHARS) return `Give a title of at most ${WORKFLOW_CHANGE_MAX_TITLE_CHARS} characters`;
+  const titleRefusal = titleProblem(title);
+  if (titleRefusal !== undefined) return titleRefusal;
   if ((ticket?.length ?? 0) > MAX_NAME_CHARS) return "The ticket key is too long";
   if ((reason?.length ?? 0) > WORKFLOW_CHANGE_MAX_REASON_CHARS) return `The reason can have at most ${WORKFLOW_CHANGE_MAX_REASON_CHARS} characters`;
   if (files.length === 0) return "No workflow file differs";
@@ -49,3 +65,15 @@ export function workflowChangeProblem(change: WorkflowChange): string | undefine
   }
   return bytes > WORKFLOW_CHANGE_MAX_TEXT_BYTES ? `The files can hold at most ${WORKFLOW_CHANGE_MAX_TEXT_BYTES / 1024} KiB of text together` : undefined;
 }
+
+/** What the MCP tool takes: the same words as the command, with the checkout's folder in place of the current one. */
+export const workflowChangeToolInputSchema = z.object({
+  action: z.enum(["send", "list", "withdraw"]),
+  checkout: z.string().min(1).optional(),
+  branch: z.string().min(1).optional(),
+  title: z.string().min(1).optional(),
+  ticket: z.string().min(1).optional(),
+  reason: z.string().min(1).optional(),
+  id: z.uuid().optional(),
+});
+export type WorkflowChangeToolInput = z.infer<typeof workflowChangeToolInputSchema>;

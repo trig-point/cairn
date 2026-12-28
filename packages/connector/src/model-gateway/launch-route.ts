@@ -7,7 +7,7 @@ import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type Ag
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PAID_KEY_PREFIX, paidModel, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
-import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
+import { GEMINI_GATEWAY_SETTINGS, mergeClaudeExtraSettings, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
 import { PAID_KEY_SETTING, PAID_MARKER_SETTING, settingsPaid, type PaidPort } from "./paid-panes.ts";
@@ -16,7 +16,7 @@ import { hookCommand } from "../claude-profile-probe.ts";
 import { protectGeminiLaunchRoot } from "../gemini-windows-launcher.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
-import { readClientKey, type ClientKeyRead } from "./client-key.ts";
+import { clientKeyIdentity, readClientKey, type ClientKeyRead } from "./client-key.ts";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import type { RelayClock } from "@cairn/model-relay";
@@ -82,9 +82,8 @@ export async function openReviewGeminiRoute(
   const gateway = connector.modelGateway;
   if (gateway?.gemini === undefined) return { refusal: "This machine's config has no Gemini gateway route" };
   const platform = options.platform ?? process.platform;
-  // The only seat on this route refuses on Windows, so no key file is judged there.
-  if (platform === "win32") return { refusal: "The Neon seat is unavailable on Windows" };
   return await new GatewayLaunchRoute({
+    ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
     ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath,
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewGeminiRoute(options);
@@ -292,6 +291,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
 
   public async launchArgs(
     account: LaunchAccount, kind: SupportedAgentKind, paneId: string, workingDirectory?: string, profileSettings?: Readonly<Record<string, unknown>>, managed?: boolean,
+    extraSettings?: Readonly<Record<string, unknown>>,
   ): Promise<LaunchRouteOutcome> {
     const refuse = (reason: LaunchRouteUnusableReason): LaunchRouteOutcome => ({ accepted: false, reason: `the ${kind} launch route is unusable: ${reason}` });
     if (kind === "gemini") return this.geminiLaunchArgs();
@@ -308,13 +308,14 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       const flags = await this.codexLaneFlags(account);
       return flags === undefined ? refuse("route-target-unreadable") : { accepted: true, flags, ...routeField(key.key) };
     }
-    const outcome = await this.claudeLaneLaunch(port, account, paneId, profileSettings, refuse);
+    const outcome = await this.claudeLaneLaunch(port, account, paneId, profileSettings, refuse, extraSettings);
     return outcome.accepted ? { ...outcome, ...routeField(key.key) } : outcome;
   }
 
   private async claudeLaneLaunch(
     port: number, account: LaunchAccount, paneId: string, profileSettings: Readonly<Record<string, unknown>> | undefined,
     refuse: (reason: LaunchRouteUnusableReason) => LaunchRouteOutcome,
+    extraSettings?: Readonly<Record<string, unknown>>,
   ): Promise<LaunchRouteOutcome> {
     if (!await this.ensurePrivateDirectory()) return refuse("route-target-unreadable");
     const file = this.settingsName(paneId);
@@ -330,7 +331,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorReason(error)})`);
       return refuse("route-target-unreadable");
     }
-    const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
+    const settings = { ...mergeClaudeExtraSettings(profileSettings, extraSettings), ...this.claudeSettings(ingress.port), ...paidFields };
     let name: string | undefined;
     try {
       name = this.writeSettingsFile(paneId, settings, (gone) => {
@@ -588,10 +589,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return { refusal: unreachable ? "This machine's gateway listener is not reachable" : tunnelRefusal(reply) };
   }
 
-  /** The key is handed out only once a verdict is cached, so a review route judges the file before any use of it. */
+  /** A review route judges the file before it reads the key in it. */
   private async reviewKeyFileIsUnsafe(): Promise<boolean> {
-    const key = this.readKey(this.gatewayOptions.clientKeyPath);
-    return key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity);
+    const identity = clientKeyIdentity(this.gatewayOptions.clientKeyPath);
+    return identity !== undefined && !await this.windowsKeyIsPrivate(identity);
   }
 
   /** A saved number is reused, so a program that outlived a connector restart keeps its route. */

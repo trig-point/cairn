@@ -225,13 +225,13 @@ function sameRows(database: DatabaseSync, table: string, exclusions: Readonly<Re
   return changed === undefined;
 }
 
-function changedDefinition(database: DatabaseSync): string | undefined {
+function changedDefinitions(database: DatabaseSync): string[] {
   const [live, saved] = [tableDefinitions(database, "main"), tableDefinitions(database, "saved")];
-  return [...new Set([...live.keys(), ...saved.keys()])].sort().find((table) => live.get(table) !== saved.get(table));
+  return [...new Set([...live.keys(), ...saved.keys()])].sort().filter((table) => live.get(table) !== saved.get(table));
 }
 
-const changedTable = (database: DatabaseSync, exclusions: Readonly<Record<string, string>> = {}): string | undefined =>
-  [...tableDefinitions(database, "main").keys()].sort().find((table) => !Object.hasOwn(exclusions, table) && !sameRows(database, table, exclusions));
+const changedTables = (database: DatabaseSync, reformed: readonly string[], exclusions: Readonly<Record<string, string>> = {}): string[] =>
+  [...tableDefinitions(database, "main").keys()].sort().filter((table) => !reformed.includes(table) && !Object.hasOwn(exclusions, table) && !sameRows(database, table, exclusions));
 
 function migrateBackup(store: Store, savedPath: string, scratchState: string, backupVersion: number, liveVersion: number): void {
   switch (store.name) {
@@ -260,16 +260,23 @@ function oneLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replaceAll(/[\r\n]+/gu, " ");
 }
 
+/** The changed tables of a store. `rest`: why the others could not be compared, which only a store with a table in another form can say. */
+type Changed = Readonly<{ tables: readonly string[]; rest?: string }>;
+
 /** `leaveOut` changes both copies. */
-function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>, leaveOut?: (copies: DatabaseSync) => void): string | undefined {
+function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>, leaveOut?: (copies: DatabaseSync) => void): Changed {
   live.function("in_order", { deterministic: true }, (record) => record === null ? null : inOrder(JSON.parse(String(record))));
   live.prepare("ATTACH DATABASE ? AS saved").run(existingDatabaseUri(savedPath, leaveOut === undefined ? "ro" : "rw"));
   try {
     if (live.prepare("PRAGMA saved.user_version").get()?.user_version !== liveVersion) throw new Error("Store versions differ.");
-    const reformed = changedDefinition(live);
-    if (reformed !== undefined) return reformed;
-    leaveOut?.(live);
-    return changedTable(live, exclusions);
+    const reformed = changedDefinitions(live);
+    try {
+      leaveOut?.(live);
+      return { tables: [...reformed, ...changedTables(live, reformed, exclusions)] };
+    } catch (error) {
+      if (reformed.length === 0) throw error;
+      return { tables: reformed, rest: oneLine(error) };
+    }
   } finally { live.exec("DETACH DATABASE saved"); }
 }
 
@@ -284,11 +291,11 @@ function liveVersionOf(live: DatabaseSync, path: string): number {
   }
 }
 
-function compareStore(store: Store, folder: string, scratch: string, copies: Map<string, RestoreCopy>, backedUp: boolean): string | undefined {
+function compareStore(store: Store, folder: string, scratch: string, copies: Map<string, RestoreCopy>, backedUp: boolean): Changed {
   const source = join(folder, store.name);
   if (!liveStoreExists(store.livePath)) {
     if (backedUp) copies.set(store.name, { backup: seen(source) });
-    return undefined;
+    return { tables: [] };
   }
   const livePath = join(scratch, `${store.name}.live`);
   copyLiveDatabase(store.livePath, livePath);
@@ -296,7 +303,7 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
   const live = new DatabaseSync(livePath);
   try {
     const liveVersion = liveVersionOf(live, store.livePath);
-    if (!backedUp) return tableDefinitions(live, "main").keys().next().value;
+    if (!backedUp) return { tables: [...tableDefinitions(live, "main").keys()] };
     const scratchState = join(scratch, "saved");
     const savedPath = store.name === "operator-rulings" ? operatorRulingsPath(scratchState) : join(scratch, store.name);
     // Compare the standalone backup file that the restore will install.
@@ -304,14 +311,14 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     const original = seen(savedPath);
     copies.set(store.name, { backup: original, liveVersion });
     // The sidecar may have stopped before opening its unversioned operator stores.
-    if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion) === undefined) return undefined;
+    if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion).tables.length === 0) return { tables: [] };
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
     return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? trackedWorkExclusions(liveVersion) : EXCLUSIONS[store.name],
       store.name === "director-inbox" || store.name === "operator-rulings" || (store.name === "tracked-work" && liveVersion < GROUP_IS_REFRESHED_FROM) ? undefined : (copies) => { LEAVE_OUT[store.name as keyof typeof LEAVE_OUT](copies, folder); });
   } finally { live.close(); }
 }
 
-type StoreChange = Store & Readonly<{ table: string } | { problem: string; damaged: boolean }>;
+type StoreChange = Store & Readonly<Changed | { problem: string; damaged: boolean }>;
 
 /** Each store that is not as it was saved, or that gives no answer. Compares the next one only when it is asked for. */
 export function* storeChanges(stores: readonly Store[], folder: string, copies = new Map<string, RestoreCopy>()): Generator<StoreChange> {
@@ -321,8 +328,8 @@ export function* storeChanges(stores: readonly Store[], folder: string, copies =
       const backedUp = existsSync(join(folder, store.name));
       let change: StoreChange | undefined;
       try {
-        const table = compareStore(store, folder, scratch, copies, backedUp);
-        if (table !== undefined) change = { ...store, table: table.replaceAll(/[\r\n]/gu, " ") };
+        const changed = compareStore(store, folder, scratch, copies, backedUp);
+        if (changed.tables.length > 0) change = { ...store, ...changed, tables: changed.tables.map((table) => table.replaceAll(/[\r\n]/gu, " ")) };
       } catch (error) { change = { ...store, problem: oneLine(error), damaged: error instanceof DamagedStoreError }; }
       if (change !== undefined) yield change;
     }
@@ -334,8 +341,8 @@ export function* storeChanges(stores: readonly Store[], folder: string, copies =
 
 export function checkUnchanged(stores: readonly Store[], folder: string, output: Output, copies = new Map<string, RestoreCopy>()): number {
   for (const change of storeChanges(stores, folder, copies)) {
-    output.warn("table" in change ? `Restore blocked by changes in ${change.name}.${change.table}.` : `Cannot compare the ${change.name} store: ${change.problem}`);
-    return "table" in change ? RESTORE_CHANGED_EXIT_CODE : 1;
+    output.warn("tables" in change ? `Restore blocked by changes in ${change.name}.${change.tables[0]}.` : `Cannot compare the ${change.name} store: ${change.problem}`);
+    return "tables" in change ? RESTORE_CHANGED_EXIT_CODE : 1;
   }
   return 0;
 }

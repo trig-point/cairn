@@ -71,11 +71,11 @@ export const BOARD_STOPS = {
 } as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
 
 /** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
-export const BOARD_RULES_VERSION = 2;
+export const BOARD_RULES_VERSION = 4;
 
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
-type NotJudged = (typeof BOARD_STEPS)[StepKind][number] | "unconfirmed-start-or-message" | "question-without-ticket" | "may-need-no-pull-request" | "merges-main-only" | "silent-machines";
+type NotJudged = (typeof BOARD_STEPS)[StepKind][number] | "unconfirmed-start-or-message" | "question-without-ticket" | "may-need-no-pull-request" | "merges-main-only" | "commits-since-review" | "silent-machines";
 /** These come back in normal work, so a second one is no sign that the first was not cleared. */
 export const RETURNING_STOPS: ReadonlySet<string> = new Set(["lane-asks", "lane-blocked", "operator-question", "round-needs-operator", "step-needs-operator"]);
 type Lane = Readonly<{ node: string; name: string }>;
@@ -99,7 +99,7 @@ export type BoardInput = Readonly<{
   /** The issue's reference, which stays when the ticket gets a new key. */
   issue: string;
   key: string;
-  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; urgent: boolean; blockedBy: OpenBlockers; descriptionWait: DescriptionWait }>>;
+  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; blockedBy: OpenBlockers; descriptionWait: DescriptionWait }>>;
   /** Every plan task that names the ticket; null when no plan does and its project has none. */
   plan: Read<readonly PlanTask[] | null>;
   /** "sending" is a start on its way, "held" one that nobody confirmed. */
@@ -250,8 +250,12 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const about = { pullRequest: id, round: number, result, worst, touches };
     const gap = roundGap(round);
     if (gap !== null) return stop(gap, about, { commit });
-    // A result counts only for the commit it judged, so a SHIP never clears a later one.
-    if (commit !== head) return isSerious(round) ? startRound(pullRequest, number + 1) : stop("head-not-reviewed", about, { commit, head }, ["merges-main-only"]);
+    if (commit !== head) {
+      // Repairs after a passed round get no new round, whatever they touch; only a critical finding keeps it from passing.
+      // A short or named commit may be the head itself, so only a full ID is known to be an earlier one.
+      if (result === "SHIP" && worst !== "critical" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit)) return checked(pullRequest, lane, number, ["commits-since-review", "round-running"]);
+      return isSerious(round) ? startRound(pullRequest, number + 1) : stop("head-not-reviewed", about, { commit, head }, ["merges-main-only"]);
+    }
     if (needsFix(round)) return sendBack();
     return result === "HOLD" ? stop("hold-without-findings", about, { commit }) : checked(pullRequest, lane, number);
   }
@@ -264,19 +268,18 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     return lane === undefined ? stop(without, { pullRequest: id, ...what }, { head }) : step("send-findings-back", { pullRequest: id, commit: head, lane: laneRef(lane), ...what });
   }
 
-  function checked(pullRequest: PullRequest, lane: Lane | undefined, round: number): Judged {
+  function checked(pullRequest: PullRequest, lane: Lane | undefined, round: number, more: readonly NotJudged[] = []): Judged {
     const { id, head, checks } = pullRequest;
     switch (checks) {
       case "pending": return stop("checks-pending", { pullRequest: id }, { head });
       case "failed": return sendToLane("failed-checks-without-lane", pullRequest, lane, { checks });
       case "unknown": return stop("checks-not-read", { pullRequest: id }, { head });
       case "none": return stop("no-checks", { pullRequest: id, missing: "all" }, { head });
-      case "passed": return step("clear-to-merge", { pullRequest: id, commit: head, round });
+      case "passed": return step("clear-to-merge", { pullRequest: id, commit: head, round }, more);
     }
   }
 
-  function notStarted({ category, classLabels, urgent, blockedBy, descriptionWait }: Extract<BoardInput["ticket"], { value: unknown }>["value"], tasks: readonly PlanTask[] | null): Judged {
-    if (tasks?.length === 0 && !urgent) return stop("not-in-plan");
+  function notStarted({ category, classLabels, blockedBy, descriptionWait }: Extract<BoardInput["ticket"], { value: unknown }>["value"], tasks: readonly PlanTask[] | null): Judged {
     const holds = (tasks ?? []).flatMap(({ hold }) => hold === null ? [] : [hold]);
     const verdict = judgeReadiness({
       planTasks: holds.filter((hold): hold is Extract<NonNullable<PlanTask["hold"]>, { task: string }> => hold !== "not-read" && "task" in hold),
@@ -289,8 +292,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const byHand = tasks?.find(({ noPr }) => noPr);
     if (byHand !== undefined) return stop("no-pull-request-task", { task: byHand.task });
     if (category === "triage") return stop("not-covered", { category });
-    // Only a planned ticket has its pull requests read again before it is started, so without a task the last read of a closed one stands.
-    if (pullRequests.doubt !== null) return pullRequests.closed !== null && !tasks?.length ? pullRequestClosed(pullRequests.closed) : pullRequestsUnread();
+    if (pullRequests.doubt !== null) return pullRequestsUnread();
     if (classLabels === null) return stop("class-not-read");
     const planned = (tasks ?? []).flatMap(({ ticketClass }) => ticketClass ?? []);
     if (classLabels.length + planned.length === 0) return stop("no-class");
@@ -442,7 +444,7 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "round-needs-operator": { isGone: either((_, { round }, { operatorFromRound }) => round! < operatorFromRound, ofPullRequest((_, round, named) => round !== null && round.number >= named.round!)) },
   "step-needs-operator": { isGone: staysUntilTicketEnds },
   "draft": { isGone: ofPullRequest(({ draft }) => !draft) },
-  "not-in-plan": { isGone: (input) => (tasksOf(input)?.length ?? 0) > 0 },
+  "not-in-plan": { isGone: staysUntilTicketEnds },
   "no-pull-request-task": { isGone: (input) => (tasksOf(input)?.length ?? 0) > 0 && tasksOf(input)!.every(({ noPr }) => !noPr) },
   "no-class": { isGone: (input) => (labelsOf(input)?.length ?? 0) > 0 || tasksOf(input)?.some(({ ticketClass }) => ticketClass !== null) === true },
   "class-label-differs": { isGone: either((input) => labelsOf(input)?.includes("judgment") === true, needsNoApproach) },

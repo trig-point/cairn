@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { launcherDigests, launcherHashes, launcherKey, launcherSource, launcherSourceMatches, withLauncherLock } from "./launcher-source.ts";
+import { launcherDigests, launcherHashes, launcherKey, launcherManifestPath, launcherSource, launcherSourceMatches, withLauncherLock } from "./launcher-source.ts";
 import { HostLauncherUpdateFailed } from "./setup-types.ts";
 import { bootstrapPaths } from "./uninstall-layout.ts";
 
@@ -35,7 +35,7 @@ async function launcherUpdate(paths: NonNullable<ReturnType<typeof bootstrapPath
   const script = join(paths.bin, "cairn.mjs");
   const commandBytes = await regularFile(command);
   const scriptBytes = await regularFile(script);
-  const manifest = join(paths.tools, "launcher.json");
+  const manifest = launcherManifestPath(paths.tools);
   const bytes = await regularFile(manifest);
   if (commandBytes === undefined && scriptBytes === undefined && bytes === undefined) {
     if (required) throw new Error("The published Cairn launcher is missing.");

@@ -38,11 +38,12 @@ void test("browser protocol 25 carries the item read, the uplink item read's fie
     { ...itemRead, offset: 1.5 },
     { ...itemRead, itemId: "" },
     { ...itemRead, sessionId: "" },
-    { ...itemRead, vendor: "muse" },
+    { ...itemRead, vendor: "no-such-agent" },
   ]) {
     assert.equal(clientMessageSchema.safeParse(invalid).success, false, JSON.stringify(invalid));
   }
   assert.equal(clientMessageSchema.parse({ ...itemRead, vendor: "gemini" }).type, "transcript.item.read");
+  assert.equal(clientMessageSchema.parse({ ...itemRead, vendor: "muse" }).type, "transcript.item.read");
   assert.equal(clientMessageSchema.parse({ ...itemRead, offset: 0 }).type, "transcript.item.read");
 });
 

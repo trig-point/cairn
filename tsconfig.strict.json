@@ -6,6 +6,7 @@
     "paths": {
       "@cairn/agent-environment": ["packages/agent-environment/src/index.ts"],
       "@cairn/connector": ["packages/connector/src/index.ts"],
+      "@cairn/connector/mcp-registration": ["packages/connector/src/mcp-registration.ts"],
       "@cairn/connector/yo-adapter": ["packages/connector/src/yo-adapter/setup.ts"],
       "@cairn/contract": ["packages/contract/src/index.ts"],
       "@cairn/contract/config": ["packages/contract/src/config.ts"],
@@ -26,7 +27,8 @@
       "@cairn/host-service/native-file/testing": ["packages/host-service/src/native-file.testing.ts"],
       "@cairn/model-relay": ["packages/model-relay/src/index.ts"],
       "@cairn/sidecar": ["packages/sidecar/src/index.ts"],
-      "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"]
+      "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"],
+      "@cairn/sidecar/credential-vault": ["packages/sidecar/src/credential-vault.ts"]
     }
   },
   "include": [

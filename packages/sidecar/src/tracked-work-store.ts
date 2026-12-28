@@ -44,7 +44,7 @@ import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardCommits, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
 import type { ListedProject } from "./tracked-work-drivers.ts";
 import { linearUuid, requestKey, sameLinearProject } from "./tracked-work-keys.ts";
-import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
+import { decodeOutsideEntries, encodeOutsideEntries, oneAnswerPerIssue, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
 
 export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
@@ -276,6 +276,7 @@ export class TrackedWorkStore {
   #observationRead: Map<EvidenceRole, ObservationRows> | undefined;
   #membershipGeneration = 0;
   #outsideGeneration = 0;
+  readonly #keelGenerations = new Map<string, number>();
 
   private constructor(database: TrackedWorkDatabase, options: TrackedWorkStoreOptions) {
     this.#database = database;
@@ -490,7 +491,9 @@ export class TrackedWorkStore {
     if (item === undefined) return false;
     const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
     for (const role of [evidenceRoleSchema.enum.project, evidenceRoleSchema.enum.membership, evidenceRoleSchema.enum.keel]) {
-      if (drop.run(role, item.projectRef.connectionId, item.projectRef.externalId).changes > 0 && role !== evidenceRoleSchema.enum.keel) this.#membershipGeneration += 1;
+      if (drop.run(role, item.projectRef.connectionId, item.projectRef.externalId).changes === 0) continue;
+      if (role !== evidenceRoleSchema.enum.keel) this.#membershipGeneration += 1;
+      else this.#keelGenerations.set(refKey(item.projectRef), this.keelStamp(item.projectRef) + 1);
     }
     this.#database.prepare("DELETE FROM mirrors WHERE item_id = ?").run(itemId);
     this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ?").run(itemId);
@@ -508,6 +511,11 @@ export class TrackedWorkStore {
     return this.#membershipGeneration;
   }
 
+  /** Changes whenever one project's plan reads are written or dropped, so a plan is parsed once for each read. */
+  public keelStamp(project: ExternalRef): number {
+    return this.#keelGenerations.get(refKey(project)) ?? 0;
+  }
+
   /** Changes whenever outside tickets are written or dropped, so a cache built from them knows to rebuild. */
   public outsideStamp(): number {
     return this.#outsideGeneration;
@@ -515,6 +523,11 @@ export class TrackedWorkStore {
 
   /** What Linear answered about the connection's plan tickets that no tracked project holds. */
   public outsideTickets(connectionId: string): OutsideEntries {
+    return oneAnswerPerIssue(this.outsideTicketsAsStored(connectionId));
+  }
+
+  /** Only for asking Linear and storing its answers. Whoever judges or names a ticket takes `outsideTickets`. */
+  public outsideTicketsAsStored(connectionId: string): OutsideEntries {
     const row = this.#database.prepare("SELECT entries FROM outside_tickets WHERE connection_id = ?").get(connectionId);
     return row === undefined ? new Map() : decodeOutsideEntries(text(row.entries));
   }
@@ -832,6 +845,7 @@ export class TrackedWorkStore {
         if (snapshot !== null) Object.assign(row, timeColumns("good_", times), { good_snapshot: snapshot });
         if (ticket.role === "project" || ticket.role === "membership") this.#membershipGeneration += 1;
       }
+      if (ticket.role === "keel") this.#keelGenerations.set(refKey(ticket.subject), this.keelStamp(ticket.subject) + 1);
       this.#database.prepare(UPSERT_OBSERVATION).run(...OBSERVATION_COLUMNS.map((column) => row[column]));
       if (canonicalProjectId === undefined || ticket.itemId === undefined) return { kind: "accepted" };
       const filled = this.#database.prepare("UPDATE tracked_items SET canonical_project_id = ? WHERE item_id = ? AND canonical_project_id IS NULL")
@@ -914,10 +928,10 @@ export class TrackedWorkStore {
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
   }
 
-  /** Changes with every stored confirmed membership read, and tells that without parsing the snapshot. */
-  public confirmedMembershipSequence(project: ExternalRef): number | undefined {
-    const sequence = this.#database.prepare("SELECT confirmed_sequence FROM observations WHERE role = 'membership' AND connection_id = ? AND external_id = ?")
-      .get(project.connectionId, project.externalId)?.["confirmed_sequence"];
+  /** Changes with every stored attempt to read the membership, failed ones too, and tells that without parsing the snapshot. */
+  public membershipSequence(project: ExternalRef): number | undefined {
+    const sequence = this.#database.prepare("SELECT sequence FROM observations WHERE role = 'membership' AND connection_id = ? AND external_id = ?")
+      .get(project.connectionId, project.externalId)?.["sequence"];
     return typeof sequence === "number" ? sequence : undefined;
   }
 

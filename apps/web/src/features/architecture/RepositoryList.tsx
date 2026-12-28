@@ -2,16 +2,16 @@ import { Link } from "@tanstack/react-router";
 import { BookMarked, ChevronRight, Circle, CircleCheck, CircleDashed, Contrast, type LucideIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { releaseRepositoryOnboarding } from "@cairn/contract";
+import { releaseRepositoryOnboarding, type RepositoryRow } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "../../shared/ui/dialog.tsx";
 import { ConfirmButton } from "../spawn/index.tsx";
 import { OnboardDialog } from "./OnboardDialog.tsx";
-import { useRecheck, useRepositoryList, withCairn, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
+import { useRecheck, useRepositoryList, type HostAccess } from "./repositoryQueries.ts";
 
-type State = ListedRepository["onboarding"]["state"];
+type State = RepositoryRow["onboarding"]["state"];
 
 const STATUS: Record<State, { readonly word: string; readonly icon: LucideIcon; readonly tone: string }> = {
   onboarded: { word: "Onboarded", icon: CircleCheck, tone: "text-[var(--color-ok)]" },
@@ -80,7 +80,7 @@ function AllowNewStart({ repository, accessToken, readAgain, focusList }: Omit<R
   );
 }
 
-function Status({ row, onOnboard, ...actions }: RowActions & { readonly row: ListedRepository }): React.JSX.Element {
+function Status({ row, onOnboard, ...actions }: RowActions & { readonly row: RepositoryRow }): React.JSX.Element {
   const { onboarding } = row;
   const { word, icon: Icon, tone } = STATUS[onboarding.state];
   return (
@@ -104,7 +104,7 @@ function Status({ row, onOnboard, ...actions }: RowActions & { readonly row: Lis
   );
 }
 
-function Row({ row, ...actions }: RowActions & { readonly row: ListedRepository }): React.JSX.Element {
+function Row({ row, ...actions }: RowActions & { readonly row: RepositoryRow }): React.JSX.Element {
   const [owner, name] = row.repository.split("/");
   return (
     <tr data-repository={row.repository}>
@@ -114,7 +114,7 @@ function Row({ row, ...actions }: RowActions & { readonly row: ListedRepository 
           <div className="min-w-0 break-words">
             <div className="font-mono text-ink-2">{owner}</div>
             <div className="text-step-1 font-semibold">{name}</div>
-            {row.lastSeenAt === null ? null : <div className="text-ink-2">Last used {formatEastern(row.lastSeenAt)}</div>}
+            <div className="text-ink-2">Last used {formatEastern(row.lastSeenAt)}</div>
           </div>
         </div>
       </td>
@@ -138,7 +138,9 @@ function Row({ row, ...actions }: RowActions & { readonly row: ListedRepository 
 export function RepositoryList({ access }: { readonly access: HostAccess }): React.JSX.Element {
   // Its own reader of the list, so coming back from a map reads the list again.
   const { data, isPending, isError, refreshing, refetch } = useRepositoryList(access);
-  const rows = withCairn(data);
+  // A failed reread keeps the rows read before.
+  const rows = data ?? [];
+  const noAnswer = data === undefined || (isError && data.length === 0);
   useRecheck(refreshing || rows.some((row) => row.onboarding.state === "onboarding"), refetch);
   const readAgain = () => { void refetch(); };
   const heading = useRef<HTMLHeadingElement>(null);
@@ -150,29 +152,32 @@ export function RepositoryList({ access }: { readonly access: HostAccess }): Rea
   const matching = (wanted: (typeof FILTERS)[number]) => rows.filter((row) => wanted === "all" || row.onboarding.state === wanted);
   return (
     <div className="grid gap-3">
-      <h1 ref={heading} tabIndex={-1} className="m-0 text-step-2 font-semibold">Repository maps <span className="font-normal text-ink-2">{rows.length}</span></h1>
+      <h1 ref={heading} tabIndex={-1} className="m-0 text-step-2 font-semibold">Repository maps{noAnswer ? null : <> <span className="font-normal text-ink-2">{rows.length}</span></>}</h1>
       {isPending ? <p className="m-0">Loading repositories.</p> : null}
       {isError ? <p className="m-0" role="status">Repository list unavailable.</p> : null}
-      <div role="group" aria-label="Status" className="flex flex-wrap gap-2">
-        {FILTERS.map((wanted) => (
-          <button key={wanted} type="button" aria-pressed={filter === wanted} className={filter === wanted ? "border-accent!" : ""} onClick={() => { setFilter(wanted); }}>
-            {wanted === "all" ? "All" : STATUS[wanted].word} <span className="text-ink-2">{matching(wanted).length}</span>
-          </button>
-        ))}
-      </div>
-      <div className="overflow-x-auto rounded border border-border">
-        <table className="w-full border-collapse">
-          <thead>
-            <tr>
-              <th className={HEADING}>Repository</th>
-              <th className={HEADING}>Map status</th>
-              <th className={HEADING}>Map</th>
-            </tr>
-          </thead>
-          <tbody>{matching(filter).map((row) => <Row key={row.repository} row={row} {...actions} />)}</tbody>
-        </table>
-      </div>
-      <p className="m-0 text-ink-2">Not listed: older work outside Tracked Work, starts without a checked repository.</p>
+      {!isError && data?.length === 0 ? <p className="m-0">Start an agent in a repository to list it.</p> : null}
+      {rows.length === 0 ? null : <>
+        <div role="group" aria-label="Status" className="flex flex-wrap gap-2">
+          {FILTERS.map((wanted) => (
+            <button key={wanted} type="button" aria-pressed={filter === wanted} className={filter === wanted ? "border-accent!" : ""} onClick={() => { setFilter(wanted); }}>
+              {wanted === "all" ? "All" : STATUS[wanted].word} <span className="text-ink-2">{matching(wanted).length}</span>
+            </button>
+          ))}
+        </div>
+        <div className="overflow-x-auto rounded border border-border">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                <th className={HEADING}>Repository</th>
+                <th className={HEADING}>Map status</th>
+                <th className={HEADING}>Map</th>
+              </tr>
+            </thead>
+            <tbody>{matching(filter).map((row) => <Row key={row.repository} row={row} {...actions} />)}</tbody>
+          </table>
+        </div>
+        <p className="m-0 text-ink-2">Not listed: older work outside Tracked Work, starts without a checked repository.</p>
+      </>}
       {chosen === null ? null : <OnboardDialog {...chosen} focusList={focusList} accessToken={access.accessToken} onSettled={readAgain} onClose={() => { setChosen(null); }} />}
     </div>
   );
