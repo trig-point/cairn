@@ -245,15 +245,8 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
   const launch = wanted === undefined ? undefined
     : await modelAim(deps, wanted.to, { kind, paneId, status: agent.agent_status, sessionId, info, startedAtMs: process.startedAtMs });
-  // A model switch and a restart for the role both keep the running mode, which only this machine reads.
-  const running = payload.forRole === true || launch !== undefined
-    ? await runningMode(deps, kind, sessionId, info, process.startedAtMs, agentFolder ?? cwd) : undefined;
-  const permissionMode = running?.permissionMode ?? payload.permissionMode;
-  if (permissionMode === undefined) throw refuse("launch-precondition-failed", WORDS.modeUnread);
-  // Asked once the mode is known, which for those two is only here.
-  if (permissionMode === "bypass" && !deps.allowBypass) throw refuse("launch-precondition-failed", WORDS.bypass);
-  const mode = (launch === undefined ? undefined : permissionMode) ?? known?.launchSettings?.permissionMode
-    ?? await unrecordedMode(deps, kind, sessionId, info);
+  const { permissionMode, mode, keptMode } = await switchModes(deps, payload,
+    { kind, info, startedAtMs: process.startedAtMs, cwd: agentFolder ?? cwd, recorded: known?.launchSettings?.permissionMode });
   const route = kind === "claude" ? expectedRoute : geminiSavedRoute(deps, paneId, sessionId);
   return {
     cairnAgentId: deps.newAgentId(),
@@ -274,8 +267,24 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
       ...(paidKey === undefined ? {} : { paidKey }),
       ...(payload.agentRole === undefined ? {} : { agentRole: payload.agentRole }),
       ...(payload.forRole === true ? { forRole: true as const } : {}),
-      ...(running?.keptMode === undefined ? {} : { keptMode: running.keptMode }) },
+      ...(keptMode === undefined ? {} : { keptMode }) },
   };
+}
+
+/** The mode the switch starts in, and the one the record says the agent ran in before. */
+async function switchModes(deps: AgentSwitchDependencies, payload: Extract<AgentSwitchActionPayload, { step: "save" }>,
+  agent: Readonly<{ kind: "claude" | "gemini"; info: unknown; startedAtMs: number; cwd: string; recorded: "default" | "bypass" | undefined }>) {
+  const { kind, info, startedAtMs, cwd, recorded } = agent;
+  // A model switch and a restart for the role both keep the running mode, which only this machine reads.
+  const running = payload.forRole === true || payload.launch !== undefined
+    ? await runningMode(deps, kind, payload.sessionId, info, startedAtMs, cwd) : undefined;
+  const permissionMode = running?.permissionMode ?? payload.permissionMode;
+  if (permissionMode === undefined) throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
+  // Asked once the mode is known, which for those two is only here.
+  if (permissionMode === "bypass" && !deps.allowBypass) throw deps.refuse("launch-precondition-failed", WORDS.bypass);
+  const mode = (payload.launch === undefined ? undefined : permissionMode) ?? recorded
+    ?? await unrecordedMode(deps, kind, payload.sessionId, info);
+  return { permissionMode, mode, keptMode: running?.keptMode };
 }
 
 const MODEL_REFUSAL_WORDS = {
