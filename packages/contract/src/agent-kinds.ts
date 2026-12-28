@@ -2,6 +2,11 @@ export const SUPPORTED_AGENT_KINDS = ["claude", "codex", "muse", "gemini"] as co
 
 export type SupportedAgentKind = (typeof SUPPORTED_AGENT_KINDS)[number];
 
+/** The agents Cairn can be installed for; one of them is enough. Muse is left out because setup has no check for it. */
+export const SETUP_AGENT_KINDS = ["claude", "codex", "gemini"] as const satisfies readonly SupportedAgentKind[];
+
+export type SetupAgentKind = (typeof SETUP_AGENT_KINDS)[number];
+
 const AGENT_KIND_RUNTIME = {
   claude: { herdrKind: "claude", sessionSource: "herdr:claude", executable: "claude" },
   codex: { herdrKind: "codex", sessionSource: "herdr:codex", executable: "codex" },

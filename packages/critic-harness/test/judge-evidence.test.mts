@@ -41,10 +41,8 @@ void test("counts committed line bytes and retains ordered unique checks", async
   const padded = `${file} `;
   const reader = checkout((args, limit, input) => {
     if (args[0] === "ls-tree") {
-      if (args.at(-1) === padded) return Promise.resolve(Buffer.alloc(0));
-      if (args.at(-1) === "src") return Promise.resolve(Buffer.from(`040000 tree ${blobId} -\tsrc\0`));
-      assert.deepEqual(args.slice(-3), [revision, "--", file]);
-      return Promise.resolve(regularTree(file));
+      assert.deepEqual(args.slice(args.indexOf(revision)), [revision, "--", "src", file, padded]);
+      return Promise.resolve(Buffer.concat([Buffer.from(`040000 tree ${blobId} -\tsrc\0`), regularTree(file)]));
     }
     assert.deepEqual(args, ["cat-file", "--batch"]);
     assert.equal(input, blobId + "\n");
@@ -66,10 +64,8 @@ void test("counts committed line bytes and retains ordered unique checks", async
 void test("distinguishes missing symlink and oversized evidence", async () => {
   const reader = checkout(args => {
     assert.equal(args[0], "ls-tree");
-    const path = args.at(-1);
-    if (path === "too-large") return Promise.resolve(regularTree(path, 5 * 1024 * 1024 + 1));
-    if (path === "link") return Promise.resolve(Buffer.from(`120000 blob ${blobId} 6\tlink\0`));
-    return Promise.resolve(Buffer.alloc(0));
+    assert(args.includes("link"));
+    return Promise.resolve(Buffer.concat([regularTree("too-large", 5 * 1024 * 1024 + 1), Buffer.from(`120000 blob ${blobId} 6\tlink\0`)]));
   });
   const anchors = ["missing", "link/inside", "too-large"].map(file => ({ file, line: 1 }));
   const result = await collectEvidence([{ id: "finding", anchors }], revision, reader);
@@ -79,6 +75,88 @@ void test("distinguishes missing symlink and oversized evidence", async () => {
     ["file", "too-large", "present"], ["line", "too-large", "unverifiable"],
   ]);
 });
+
+/** A fake Git over committed files: `ls-tree` lists the asked paths, `cat-file` fails as a whole if one object is bad. */
+function committed(files: Record<string, { mode?: string; text?: string; size?: number; broken?: boolean; badRow?: boolean }>, starts: string[] = []) {
+  const entries = Object.entries(files).map(([path, value], index) => ({ path, mode: "100644", text: "one\n", ...value,
+    id: (index + 1).toString(16).padStart(40, "0") }));
+  return checkout((args, _limit, input) => {
+    starts.push(args[0]!);
+    if (args[0] === "ls-tree") {
+      const asked = args.slice(args.indexOf("--") + 1);
+      return Promise.resolve(Buffer.from(entries.filter(entry => asked.includes(entry.path)).map(({ path, mode, id, text, size, badRow }) => {
+        const type = mode === "040000" ? "tree" : mode === "160000" ? "commit" : "blob";
+        const bytes = type === "blob" ? size ?? Buffer.byteLength(text) : "-";
+        return `${mode} ${badRow ? "tree" : type} ${id} ${bytes}\t${path}\0`;
+      }).join("")));
+    }
+    return Promise.resolve(Buffer.concat(input!.trim().split("\n").map(id => {
+      const entry = entries.find(candidate => candidate.id === id)!;
+      return Buffer.from(entry.broken ? `${id} missing\n` : `${id} blob ${Buffer.byteLength(entry.text)}\n${entry.text}\n`);
+    })));
+  });
+}
+
+void test("17 findings in many files start Git no more often than 2 findings do", async () => {
+  const gitStarts = async (count: number) => {
+    const names = Array.from({ length: count }, (_value, index) => `dir${index}/file${index}.ts`);
+    const files = Object.fromEntries(names.flatMap((name, index) => [[`dir${index}`, { mode: "040000" }], [name, {}]]));
+    const starts: string[] = [];
+    const results = await collectEvidence(names.map(name => ({ id: name, anchors: [{ file: name, line: 1 }] })), revision, committed(files, starts));
+    assert(results.every(result => result.status === "recorded" && result.record.checks.every(check => check.status === "present")));
+    return starts;
+  };
+  assert.deepEqual(await gitStarts(2), ["ls-tree", "cat-file"]);
+  assert.deepEqual(await gitStarts(17), ["ls-tree", "cat-file"]);
+});
+
+void test("one bad cited path keeps its own answer and leaves every other path's answer alone", async () => {
+  const reader = committed({
+    good: {}, empty: { text: "" }, link: { mode: "120000" }, module: { mode: "160000" }, folder: { mode: "040000" },
+    large: { size: 5 * 1024 * 1024 + 1 }, unreadable: { broken: true }, garbled: { badRow: true },
+  });
+  const expected = [
+    ["good", "present", "present"], ["empty", "present", "absent"], ["missing", "absent", "unverifiable"],
+    ["link", "unverifiable", "unverifiable"], ["module", "unverifiable", "unverifiable"], ["link/below", "unverifiable", "unverifiable"],
+    ["module/below", "unverifiable", "unverifiable"], ["folder", "absent", "unverifiable"], ["large", "present", "unverifiable"],
+    ["unreadable", "present", "unverifiable"], ["garbled", "unverifiable", "unverifiable"],
+  ];
+  const result = await collectEvidence([{ id: "finding", anchors: expected.map(([file]) => ({ file: file!, line: 1 })) }], revision, reader);
+  const answers = checks(result);
+  assert.deepEqual(expected.map(([file]) => [file, ...answers.filter(check => check.file === file).map(check => check.status)]), expected);
+});
+
+void test("real Git: a folder cited with a file inside it keeps both answers, and a failed batch is named and read singly",
+  { skip: process.platform !== "darwin" && process.platform !== "linux", timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "batched-evidence-")));
+    context.after(() => rmSync(repo, { recursive: true, force: true }));
+    const deadline = Date.now() + readTestTimeout();
+    const git = (args: string[]) => checkoutGit(repo, deadline, args);
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src/a.ts"), "one\n");
+    writeFileSync(join(repo, "src/b.ts"), "two\n");
+    await git(["init", "-q", "--template="]);
+    await git(["add", "-A"]);
+    await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Evidence"]);
+    const head = await git(["rev-parse", "HEAD"]);
+    const written = context.mock.method(process.stderr, "write", () => true);
+    let batches = 0;
+    const reader = checkout((args, limit, input) => {
+      if (args[0] === "cat-file" && ++batches === 1) return Promise.reject(new Error("batch refused"));
+      return runReviewPreparation({ command: "git", args, cwd: repo, limit, ...(input === undefined ? {} : { input }) },
+        context.signal, start => Promise.resolve(start(() => {})));
+    });
+    const result = await collectEvidence([{ id: "finding", anchors: ["src", "src/a.ts", "src/b.ts"].map(file => ({ file, line: 1 })) }], head, reader);
+    const said = written.mock.calls.map(call => String(call.arguments[0])).join("");
+    written.mock.restore();
+    assert.deepEqual(checks(result).map(check => [check.file, check.kind, check.status]), [
+      ["src", "file", "absent"], ["src", "line", "unverifiable"], ["src/a.ts", "file", "present"], ["src/a.ts", "line", "present"],
+      ["src/b.ts", "file", "present"], ["src/b.ts", "line", "present"],
+    ]);
+    assert.equal(checks(result)[0]?.reason, "cited path is not a file");
+    assert.equal(batches, 3);
+    assert.match(said, /read one at a time: batch refused/u);
+  });
 
 void test("refuses malformed anchors and empty findings without reading Git objects", async () => {
   const invalid: EvidenceFinding[] = [{ id: "empty" }, { id: "invalid-line", anchors: [{ file, line: 0 }] },
