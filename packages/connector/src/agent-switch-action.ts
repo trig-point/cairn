@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -10,8 +11,8 @@ import {
 } from "./agent-identities.ts";
 import { listedTuple, markFolders } from "./agent-identity-binder.ts";
 import { CLAUDE_PERMISSION_MODES, isKeptClaudeMode, type KeptClaudeMode } from "./claude-mode.ts";
-import type { SettingsBypass } from "./claude-settings-launch.ts";
-import { agentProcessId, claudeArgvBypass, flagValues, geminiArgvBypass, harnessArgv, harnessCwd } from "./launch-readback.ts";
+import { readSettingsSource, type SettingsBypass } from "./claude-settings-launch.ts";
+import { agentProcessId, claudeArgvBypass, flagValues, geminiArgvBypass, harnessArgv, harnessCwd, inlineSettings, settingsFilePath } from "./launch-readback.ts";
 
 /** The part of the executor's identity port a switch needs, named here so neither file imports the other. */
 type SwitchStore = Readonly<{
@@ -281,23 +282,55 @@ function geminiRunningMode(argv: readonly string[] | undefined): RunningMode | u
 /** What Claude recorded, else what its arguments name, else what its settings give those arguments. */
 async function claudeRunningMode(deps: AgentSwitchDependencies, sessionId: string, argv: readonly string[] | undefined,
   cwd: string, startedAtMs: number): Promise<RunningMode | undefined> {
-  const named = await liveMode(deps, sessionId, startedAtMs) ?? (argv === undefined ? undefined : argvMode(argv));
-  if (named === "bypass") return { permissionMode: "bypass" };
-  if (isKeptClaudeMode(named)) return { permissionMode: "default", keptMode: named };
-  const settings = argv === undefined ? "unread" : await deps.settingsBypass(argv, cwd);
+  // A read that fails is not a session with nothing recorded.
+  const recorded = await deps.readMode(sessionId, startedAtMs).catch((error: unknown) => {
+    deps.onError?.("Could not read the session's mode", error);
+    throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
+  });
+  if (recorded !== undefined) return namedMode(recorded);
+  if (argv === undefined || await namesOwnMode(argv, cwd)) return undefined;
+  const flag = argvMode(argv);
+  if (flag !== undefined) return namedMode(flag);
+  const settings = await deps.settingsBypass(argv, cwd);
   if (settings === "named") return { permissionMode: "bypass" };
   // Nothing is named then, so the same start gives the same mode again.
   return settings === "none" ? { permissionMode: "default" } : undefined;
 }
 
+/** Undefined for a name Cairn has no start argument for. */
+function namedMode(named: string): RunningMode | undefined {
+  if (named === "bypass") return { permissionMode: "bypass" };
+  return isKeptClaudeMode(named) ? { permissionMode: "default", keptMode: named } : undefined;
+}
+
 function argvMode(argv: readonly string[]): string | undefined {
   if (claudeArgvBypass(argv)) return "bypass";
   const flag = flagValues(argv, ["--permission-mode"]).at(-1);
-  return Object.entries(CLAUDE_PERMISSION_MODES).find(([name]) => name === flag)?.[1];
+  // Claude's help offers "manual" as its name for the default mode.
+  if (flag === undefined || flag === "manual") return flag && "default";
+  return Object.entries(CLAUDE_PERMISSION_MODES).find(([name]) => name === flag)?.[1] ?? flag;
 }
 
-async function liveMode(deps: AgentSwitchDependencies, sessionId: string, startedAtMs?: number): Promise<string | undefined> {
-  return await deps.readMode(sessionId, startedAtMs).catch((error: unknown) => {
+/** The restart does not pass the agent's own `--settings` on, so a mode named there would be lost. */
+async function namesOwnMode(argv: readonly string[], cwd: string): Promise<boolean> {
+  const path = settingsFilePath(argv);
+  const file = path === undefined ? undefined : await readSettingsSource(resolve(cwd, path));
+  const settings = file?.kind === "text" ? parsedJson(file.text) : inlineSettings(argv);
+  const mode = (settings as { permissions?: { defaultMode?: unknown } } | undefined)?.permissions?.defaultMode;
+  return mode !== undefined && mode !== "bypassPermissions";
+}
+
+/** A file that is not JSON names nothing; the settings reading that follows says it is unread. */
+function parsedJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (error: unknown) {
+    return error instanceof SyntaxError ? undefined : Promise.reject(error);
+  }
+}
+
+async function liveMode(deps: AgentSwitchDependencies, sessionId: string): Promise<string | undefined> {
+  return await deps.readMode(sessionId).catch((error: unknown) => {
     deps.onError?.("Could not read the session's mode", error);
     return undefined;
   });

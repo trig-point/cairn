@@ -167,7 +167,7 @@ function isInlineSettings(value: string): boolean {
 }
 
 // `--settings` takes an inline object or a file path; the file is read with the agent's other settings files.
-function inlineSettings(argv: readonly string[]): unknown {
+export function inlineSettings(argv: readonly string[]): unknown {
   const raw = flagValues(argv, ["--settings"]).at(-1);
   if (raw === undefined || !isInlineSettings(raw)) {
     return undefined;

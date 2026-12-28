@@ -178,6 +178,11 @@ function tookEffect({ forRole, permissionMode }: RestartRecord, { bypass, starte
   return forRole === undefined ? bypass === (permissionMode === "bypass") : startedRole === forRole;
 }
 
+/** A restart for the role whose switch no row has shown may be long over, so it keeps no click off. */
+export function holdsForSwitch(record: RestartRecord | undefined): boolean {
+  return record?.status === "switching" && (record.forRole === undefined || record.shown === true);
+}
+
 function recordKey(target: Pick<RestartTarget, "nodeId" | "agentId">): string {
   return `${target.nodeId}\u0000${target.agentId}`;
 }
@@ -216,7 +221,7 @@ export class RestartStateStore {
   ): boolean {
     const held = this.get(target);
     // A saved switch keeps the input the page gives back when it is done.
-    if (restartInFlight(held) || held?.status === "switching") {
+    if (restartInFlight(held) || holdsForSwitch(held)) {
       return false;
     }
     this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming",

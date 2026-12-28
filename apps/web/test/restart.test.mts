@@ -252,3 +252,19 @@ void test("a restart for the role waits until the row shows it, and without the 
   assert.equal(store.settleSwitch(target, row({ startedRole: "lane" })), undefined);
   assert.equal(restartNotice(store.get(target)), "Not restarted");
 });
+
+void test("a restart for the role whose switch no row has shown takes a new click, and one that was shown does not", () => {
+  const store = new RestartStateStore();
+  const begin = () => store.begin(target, "default", "claude", "scratch-lane", { nodeId: target.nodeId, sessionId: SESSION_ID }, "orchestrator");
+  const answerSwitching = () => {
+    store.markSending(target, "restart-1");
+    store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "default",
+      outcome: "switching", sessionId: SESSION_ID, switchId: "switch-1" });
+  };
+  begin();
+  answerSwitching();
+  assert.equal(begin(), true);
+  answerSwitching();
+  store.settleSwitch(target, row({ agentSwitch: saved("waiting") }));
+  assert.equal(begin(), false);
+});
