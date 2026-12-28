@@ -184,6 +184,7 @@ An ask can carry one command. Its page shows a card with the **Machine**, the **
 characters is boxed with its code, such as `U+18AA`. Read the card, then select **Run**.
 
 - The command runs in a plain terminal of its own, which closes by itself when the command ends.
+  It runs in zsh, or in Windows PowerShell on Windows, whatever your own shell is.
   While it runs, the ask's page shows that terminal in the card, so you can read it and type a password
   there. **Open terminal** shows it on its own page, and **Close** stops it. **Run** is greyed out
   until the run ends.

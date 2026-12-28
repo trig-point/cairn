@@ -64,6 +64,9 @@ export {
 export {
   CORPUS_MCP_TOOL_NAMES, CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, INSTALLED_CORPUS_MCP_SERVER_NAMES,
   typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusReadToolName, type TypedCorpusDocument,
+  SETUP_CHECK_CORPUS_TOOL,
+  corpusToolsReportSchema,
+  type CorpusToolsReport,
 } from "./corpus-mcp-tools.ts";
 export type { CorpusHelperReading } from "./corpus-helper.ts";
 export {
@@ -182,7 +185,7 @@ export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { CANCEL_OUTCOMES, MAX_WAITING_SENDS, type CancelOutcome } from "./message-table.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
-export { isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
+export { CANNOT_RUN_COMMANDS, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
 export { CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
@@ -250,7 +253,8 @@ export {
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
 export { isSafeLaneSkillName } from "./lane-skills.ts";
-export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS } from "./agent-switch.ts";
+export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
+
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
 export {
   codexPasteMarker,

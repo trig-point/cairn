@@ -10,6 +10,7 @@ import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-cei
 import { SteppedClock } from "./support/setup-clock.mts";
 import { INPUT_READING_WAIT_MILLISECONDS } from "../src/setup-plane-input.ts";
 import { parseSetupPlaneReport } from "../src/setup-final-types.ts";
+import { startRefusalFault } from "../src/setup-check-fault.ts";
 
 const INPUT = { machine: REMOTE_NODE, kind: "codex", workingDirectory: "C:/cairn" } as const;
 const NONCE = "test-unique";
@@ -490,6 +491,8 @@ async function endsBlocked(options: Partial<FakePlaneOptions>, state: AgentState
     clock.advance(BLOCK_WAIT);
     const result = await pending;
     assert.equal(result.reason, `${INPUT.machine} claude ${stage}: ${expected}`);
+    // Only a usage limit is clearly outside; a screen nobody can read is nobody's known fault.
+    assert.equal(result.fault, expected === LIMITED ? "outside" : "uncertain");
     assert.equal(result.cleanup, "gone", result.cleanupReason); assert.equal(kills(plane).length, 1);
     assert.equal(plane.received.filter(message => message.type === "session.prompt").length, stage === "prompt" ? 2 : 1);
   });
@@ -578,3 +581,102 @@ void test("an agent that is only slow keeps its full time", SOCKET_TEST, async (
     const result = await pending;
     assert.equal(result.ok, true, result.reason);
   }));
+
+const TOOL_ANSWER = "engine: bm25\ndocs: 12\nembedder: none (0d): DISABLED";
+function toolItem(text: string): Item {
+  return { itemId: "tool", revision: 1, recordedAt: null, kind: "tool", toolName: "mcp__cairn-corpus__index_status",
+    inputSummary: "", text, clip: { clipped: false }, abandoned: false };
+}
+
+const asked = (): Item => reply({ kind: "you", itemId: "asked", text: `Then reply with exactly ${MARKER}.` });
+
+for (const toolName of ["mcp__cairn-corpus__index_status", "cairn-corpus.index_status"]) {
+  void test(`the check passes on the answer of ${toolName}`, SOCKET_TEST, async () => withPlane({ transcript: { items: [asked(), { ...toolItem(TOOL_ANSWER), toolName } as Item, reply()] } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
+    assert.equal(result.ok, true, result.reason);
+    const [sent] = markers(plane);
+    assert.ok(sent?.type === "session.prompt" && sent.prompt.includes("index_status"), JSON.stringify(sent));
+  }));
+}
+
+for (const [name, items, fault, code] of [
+  ["no call", [], "uncertain", "tool-not-called"],
+  ["an unreachable host", [toolItem("[host-unreachable] The corpus host cannot be reached.")], "uncertain", "tool-no-answer"],
+  ["a tool the agent does not have", [toolItem("Error: No such tool available: mcp__cairn-corpus__index_status")], "uncertain", "tool-missing"],
+  ["a call with no result yet", [toolItem("")], "uncertain", "tool-no-answer"],
+] as const) {
+  void test(`a tool check with ${name} fails as ${fault}`, SOCKET_TEST, async () => withPlane({ transcript: { items: [asked(), ...items, reply()] } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
+    assert.deepEqual([result.ok, result.fault, result.code, result.cleanup], [false, fault, code, "gone"], result.reason);
+    assert.equal(kills(plane).length, 1);
+  }));
+}
+
+const filler = (count: number): Item[] => Array.from({ length: count }, (_, at) => reply({ itemId: `filler-${String(at)}`, text: "Working." }));
+for (const [name, rows] of [
+  ["more than one page of rows follows the prompt", [asked(), toolItem(TOOL_ANSWER), ...filler(45)]],
+  ["the prompt stands twice with the call between", [asked(), toolItem(TOOL_ANSWER), asked()]],
+] as const) {
+  void test(`the tool call is found when ${name}`, SOCKET_TEST, async () => withPlane({ transcript: { items: [...rows, reply()] } }, async ({ runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
+    assert.equal(result.ok, true, result.reason);
+  }));
+}
+
+void test("a transcript without the check's own prompt fails as prompt-not-found", SOCKET_TEST, async () => withPlane({ transcript: { items: [toolItem(TOOL_ANSWER), reply()] } }, async ({ runtime }) => {
+  const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
+  assert.deepEqual([result.fault, result.code], ["uncertain", "prompt-not-found"], result.reason);
+}));
+
+for (const [code, stop] of [
+  ["time-limit", (limit: AbortController) => limit.abort(new DOMException("Too long.", "TimeoutError"))],
+  ["interrupted", (limit: AbortController) => limit.abort()],
+  ["connection-lost", (_limit: AbortController, closePeers: () => void) => closePeers()],
+] as const) {
+  void test(`a check that ends by ${code} names that code and its agent`, SOCKET_TEST, async () => {
+    const limit = new AbortController();
+    let close = (): void => undefined;
+    const onRequest = (message: ClientMessage): void => { if (message.type === "transcript.read") stop(limit, close); };
+    await withPlane({ briefTranscript: "absent", onRequest }, async ({ plane, runtime }) => {
+      close = plane.closePeers;
+      const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: AbortSignal.any([limit.signal, runtime.signal!]) });
+      assert.deepEqual([result.ok, result.fault, result.code, result.name], [false, "uncertain", code, planeAgentCheckName(NONCE)], result.reason);
+    });
+  });
+}
+
+void test("a tool answer from before the check's prompt does not pass the check", SOCKET_TEST, async () => withPlane({ transcript: { items: [toolItem(TOOL_ANSWER), asked(), reply()] } }, async ({ runtime }) => {
+  const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
+  assert.deepEqual([result.ok, result.fault, result.code], [false, "uncertain", "tool-not-called"], result.reason);
+}));
+
+void test("a usage limit whose agent may still be running is uncertain", SOCKET_TEST, async () => {
+  await withOpenBrief({ output: LIMIT_SCREEN, kill: "refused" }, async ({ pending, clock, armed, polling, say }) => {
+    await reached(polling, pending);
+    say("blocked");
+    await armed;
+    clock.advance(BLOCK_WAIT);
+    const result = await pending;
+    assert.deepEqual([result.cleanup, result.fault, result.code], ["unconfirmed", "uncertain", "usage-limit"], result.reason);
+  });
+});
+
+void test("the plane's own catch-all code is not read as the daemon's", () => {
+  assert.deepEqual(startRefusalFault([{ type: "error", requestId: "spawn", code: "internal", message: "refused" }], "spawn"), { code: "internal", fault: "uncertain" });
+});
+
+for (const [daemonCode, fault] of [
+  ["claude-signed-out", "outside"], ["gateway_unreachable", "outside"], ["mcp-list-unavailable", "uncertain"],
+] as const) {
+  void test(`a start refused with ${daemonCode} is ${fault}`, SOCKET_TEST, async () => withPlane({ spawnError: { code: "spawn-failed", daemonCode, message: "refused" } }, async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.deepEqual([result.ok, result.fault, result.code], [false, fault, daemonCode], result.reason);
+  }));
+}
+
+void test("a machine that disconnects while its reply is read keeps the plane's code", SOCKET_TEST, async () => {
+  await withPlane({ transcript: "offline" }, async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.deepEqual([result.ok, result.stage, result.fault, result.code], [false, "reply", "uncertain", "machine-not-connected"], result.reason);
+  });
+});

@@ -716,6 +716,7 @@ void test("the action capability list is exactly the connector actions the sidec
   "balancer.gatewayEndpoints",
   "balancer.providerKeys",
     "terminal.run",
+    "terminal.run.read",
   ];
   const actionCapabilitiesField =
     wireMessageTable["agent.feed.status"].fields.actionCapabilities;
@@ -1117,6 +1118,7 @@ void test("every refused switch step has its fixed words", () => {
     unnamed: "Give it a name first",
     folder: "Folder unread",
     process: "Process unread",
+    paneUnread: "Pane unread",
     processChanged: "Process changed",
     folderUnavailable: "Folder unavailable",
     nameTaken: "Agent name is taken",

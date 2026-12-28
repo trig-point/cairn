@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 
-import { RailRowMenu, restartCosts, SwitchNote, type RailRowMenuItem } from "../../features/fleet/index.ts";
+import { isOpenSwitch, RailRowMenu, restartCosts, SwitchNote, type RailRowMenuItem } from "../../features/fleet/index.ts";
 import { RESTART_MENU_LABELS, restartSubjectOf, useAgentRestart, type AgentRestartControl } from "../../features/restart/index.ts";
 import { machineOffersRename } from "../../features/rename/index.ts";
 import { AgentNameHeading } from "../../features/rename/index.tsx";
@@ -38,7 +38,7 @@ function restartItem(
   }
   const blockedBy = !rowCanRestart(row)
     ? "Not available for this agent"
-    : restart.busy
+    : restart.busy || isOpenSwitch(row.agentSwitch)
       ? "Restarting"
       : toBypass && machineFeed?.bypass !== "allowed"
         ? "Bypass not allowed on this machine"

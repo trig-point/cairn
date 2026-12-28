@@ -247,7 +247,7 @@ export function createCommandRuns<Run extends CommandRun>(options: CommandRunOpt
     /** For a send this sidecar refused itself. */
     const refusedHere = (reason: unknown, fallback: string) => OPERATOR_REFUSALS.has(reason) && !live(context) ? SIGNED_OUT : fallback;
     const opened = await terminal.open({ id: run.terminalId, nodeId: run.nodeId, workingDirectory: command.folder, requestId,
-      label: kind.terminalLabel }, context);
+      label: kind.terminalLabel, forCommand: true }, context);
     if ("code" in opened) return notStarted(run, opened.message);
     const { paneId, terminalId } = opened;
     if (paneId === undefined || terminalId === undefined) return notStarted(run, "Terminal open not confirmed");
