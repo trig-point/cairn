@@ -305,9 +305,10 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
 /** The round of a head commit as its stored reviews count it. Findings are the last round's where it is about that commit. */
 function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, rounds: number,
   required: readonly ReviewCompany[]): ReviewRound | null {
-  const { count, at, unjudged } = countHead(database, asked, required);
+  const { count, at, unjudged, stored } = countHead(database, asked, required);
   if (count.result === "not-read") throw new Error(count.missing.join("; "));
-  if (count.result === "not-recorded" && last === null) return null;
+  // A head no run was stored for answers as without a head; runs of another branch than the asked one are not read as that.
+  if (count.result === "not-recorded" && (!stored || last === null)) return last;
   const findings = last?.commit === asked.head ? { worst: last.worst, touches: last.touches }
     : { worst: "not-recorded" as const, touches: ["not-recorded" as const] };
   const lacking = count.result === "no-result" || count.result === "findings-not-recorded"

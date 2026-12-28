@@ -155,7 +155,8 @@ function countCommit(database: DatabaseSync, rows: readonly Row[], commit: strin
 /** The count of one head commit, for the board's read. */
 export function countHead(database: DatabaseSync, { repository, head, ...group }: Group & Readonly<{ repository: string; head: string }>,
   required: readonly ReviewCompany[]) {
-  return countCommit(database, commitRows(database, repository, head), head, group, required);
+  const rows = commitRows(database, repository, head);
+  return { ...countCommit(database, rows, head, group, required), stored: rows.length > 0 };
 }
 
 /** A page of the runs of one commit without their texts and the count of the commit, or one run with its texts and brief. */

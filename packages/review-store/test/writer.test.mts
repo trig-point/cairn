@@ -2274,7 +2274,7 @@ void test("the board's read answers a head commit from the count of its stored r
   assert.deepEqual([passed.number, passed.result, passed.missing], [1, "SHIP", undefined]);
   assert.equal(round(7)!.result, "HOLD", "without a head the typed result, as before");
   assert.equal(round(7, { head, targetBranch: "release" })!.result, "not-recorded");
-  assert.equal(round(7, { head: unreviewed })!.result, "not-recorded");
+  assert.deepEqual(round(7, { head: unreviewed }), round(7), "a head without a stored run answers as without a head");
   // What another commit's round found says nothing about this one.
   assert.equal(round(7)!.worst, "none");
   call("review_run_record", panelRun({ runId: "other-commit", commit: unreviewed, seats: two }));
