@@ -940,7 +940,7 @@ async function storedRunsCase(context: TestContext, {call, asked}: Awaited<Retur
 		assert.match((await call({name: "review_findings_record", arguments: decided})).text, /^\[delivery-unconfirmed\]/u);
 		const [first, second, ...rest] = asked.slice(before + 1) as {name: string; arguments: object; operationId: string}[];
 		assert.deepEqual([first, rest], [second, []]);
-		assert.deepEqual([first!.name, first!.arguments, first!.operationId.length], ["review_findings_record", decided, 36]);
+		assert.deepEqual([first.name, first.arguments, first.operationId.length], ["review_findings_record", decided, 36]);
 		const refusal = {code: "RUN_NOT_STORED", message: "If it waits on member, run there: cairn review-panel record panel-run-1 --file <path>"};
 		answerWith(stored(refusal, true));
 		assert.deepEqual(await call({name: "review_findings_record", arguments: decided}), {text: JSON.stringify(refusal), isError: true});

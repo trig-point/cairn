@@ -370,7 +370,9 @@ export async function isRunStored(runId: string, signal: AbortSignal, ask: Histo
   if ("kind" in local) throw new Error(local.kind);
   const reply = await ask({ name: "review_run_read", arguments: { machine: local.nodeId, runId } }, signal);
   if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result" || reply.result.result.isError === true) throw new Error(JSON.stringify(reply));
-  return (JSON.parse(String(reply.result.result.content[0]?.text)) as { run: unknown }).run !== null;
+  const body = reply.result.result.content[0]?.text;
+  if (typeof body !== "string") throw new Error("The host's answer could not be read");
+  return (JSON.parse(body) as { run: unknown }).run !== null;
 }
 
 /** Sends one pull request panel's run through this machine's connector. */

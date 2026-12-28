@@ -39,7 +39,8 @@ export async function recordFindings(args: readonly string[], output: (text: str
     throw new Error(`Nothing was recorded: ${JSON.stringify(reply.kind === "fleet" ? reply.result : reply)}`);
   }
   const { isError, content } = reply.result.result;
-  const body = String(content[0]?.text);
+  const body = content[0]?.text;
+  if (typeof body !== "string") throw new Error("The host's answer could not be read. Run the same command again");
   if (isError !== true) {
     output(body);
     return 0;
