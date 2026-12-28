@@ -27,9 +27,6 @@ import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from
 import { runSavedSwitch, type SavedSwitchDependencies, type SavedSwitchOutcome, type SavedSwitchPort } from "./saved-switch.ts";
 import { type RestartAdmission, type RestartProcess } from "./holds.ts";
 
-/** The prompt a working agent gets before it is stopped. */
-export const WRAP_UP_PROMPT = "Cairn is restarting you to change your permission mode. Finish your current step, then stop and wait.";
-
 export type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer };
 
 export type RestartableKind = "claude" | "gemini";
