@@ -295,6 +295,7 @@ export {
   type UplinkGeometry,
   type UplinkRefusalCode,
   type UplinkRefusalReason,
+  MUSE_UNCHECKED_REFUSALS,
   type StartAttemptActionResult,
   type StartResultReceipt,
   type ManagedStartForeground,
