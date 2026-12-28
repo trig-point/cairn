@@ -8,7 +8,7 @@ import { childEnvironment, MUSE_INHERITED_KEYS } from "./child-environment.ts";
 import type { GeminiGatewayLaunchRoute } from "./actions/launch-flags.ts";
 import { GEMINI_ACP_FOLDER_ARGUMENT, GEMINI_ACP_FOLDER_OPTION, prepareGeminiAcpFolder, readAgyAcpHelp, type AcpFolderPrivacy } from "./gemini-acp-folder.ts";
 import { windowsAgyExecutable, type WindowsAgyResolver } from "./gemini-windows-agy.ts";
-import { GeminiGatewayAcpRefusal } from "./gemini-launch-env.ts";
+import { GeminiGatewayAcpRefusal, geminiChildEnvironment } from "./gemini-launch-env.ts";
 import { nativeLaunchTarget } from "./managed-pane-launch.ts";
 import { codexAppServerFromConfig, type CodexAppServer } from "./transcript/codex/app-server.ts";
 import { MuseServeClient, type MuseServeChild } from "./transcript/muse/serve-client.ts";
@@ -76,10 +76,10 @@ async function gatewayAgyExecutable(platform: NodeJS.Platform, configured: strin
 
 /** Signed out, a gateway call works only from Cairn's own settings folder, so it is refused by name without one. */
 async function requireGatewayFolder(executable: string, env: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
-  readHelp: typeof readAgyAcpHelp, windowsPrivacy: AcpFolderPrivacy | undefined): Promise<void> {
+  readHelp: typeof readAgyAcpHelp, windowsPrivacy: AcpFolderPrivacy | undefined, signal: AbortSignal | undefined): Promise<void> {
   let help: string;
   try {
-    help = await readHelp(executable, env);
+    help = await readHelp(executable, env, signal);
   } catch (error: unknown) {
     onDiagnostic("Gemini gateway: agy's options could not be read", error);
     throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["start-refused"]);
@@ -88,13 +88,18 @@ async function requireGatewayFolder(executable: string, env: NodeJS.ProcessEnv, 
   if (!await prepareGeminiAcpFolder(env, onDiagnostic, windowsPrivacy)) throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["agy-settings-unwritten"]);
 }
 
-/** One short-lived `agy acp` client for a conversation create or find, in that session's directory. */
+// Nothing listens here, so an agy that did try a request could not reach Google.
+const UNANSWERED_GEMINI_ADDRESS = "http://127.0.0.1:9";
+
+/** One short-lived `agy acp` client for a conversation create, find or list, in that session's directory. */
 export async function createGeminiAcpClient(
   cwd: string,
   onDiagnostic: (message: string, error?: unknown) => void,
   environment: NodeJS.ProcessEnv,
   route: GeminiGatewayLaunchRoute | undefined,
   seams: Readonly<{ platform?: NodeJS.Platform; readHelp?: typeof readAgyAcpHelp; resolveAgy?: WindowsAgyResolver | undefined; windowsPrivacy?: AcpFolderPrivacy;
+    listing?: boolean;
+    signal?: AbortSignal;
     startChild?: (args: readonly string[], env: NodeJS.ProcessEnv, executable: string) => MuseServeChild }> = {},
 ): Promise<MuseServeClient> {
   const platform = seams.platform ?? process.platform;
@@ -106,11 +111,17 @@ export async function createGeminiAcpClient(
     const refusal = platform === "win32" ? undefined : await route.verify();
     if (refusal !== undefined) throw new GeminiGatewayAcpRefusal(refusal);
     executablePath = gatewayAgy;
+  } else if (seams.listing === true && platform === "win32") {
+    // The installed agy a gateway call runs, which a connector's PATH can lack.
+    executablePath = await gatewayAgyExecutable(platform, configured, seams.resolveAgy);
   }
-  const env = route === undefined ? environment : childEnvironment(environment, route.childEnv.set, route.childEnv.unset);
-  if (route !== undefined) await requireGatewayFolder(executablePath, env, onDiagnostic, seams.readHelp ?? readAgyAcpHelp, seams.windowsPrivacy);
+  // agy lists nothing without a key or a sign-in, so a list gets a route's variables and reaches no route.
+  const childEnv = route?.childEnv ?? (seams.listing === true ? geminiChildEnvironment(UNANSWERED_GEMINI_ADDRESS) : undefined);
+  const env = childEnv === undefined ? environment : childEnvironment(environment, childEnv.set, childEnv.unset);
+  const ownFolder = route !== undefined || seams.listing === true;
+  if (ownFolder) await requireGatewayFolder(executablePath, env, onDiagnostic, seams.readHelp ?? readAgyAcpHelp, seams.windowsPrivacy, seams.signal);
   // agy takes the route's flags only ahead of the subcommand, and the folder only after it.
-  const commandArgs = route === undefined ? ["acp"] : [...route.flags, "acp", GEMINI_ACP_FOLDER_ARGUMENT];
+  const commandArgs = ownFolder ? [...(route?.flags ?? []), "acp", GEMINI_ACP_FOLDER_ARGUMENT] : ["acp"];
   const clientVersion = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic);
   return new MuseServeClient({
     executablePath,

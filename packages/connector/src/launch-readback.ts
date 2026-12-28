@@ -43,7 +43,7 @@ import { withoutTrailingSeparator } from "./sessions/aliases.ts";
 export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: number): "bypass" | "default" | undefined {
   const argv = processInfo.foreground.find(process => process.pid === pid)?.argv;
   if (!argv?.[0]) return undefined;
-  return bypassLaunchFlags("gemini")?.some(flag => argv.slice(1).includes(flag)) ? "bypass" : "default";
+  return geminiArgvBypass(argv.slice(1)) ? "bypass" : "default";
 }
 
 function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
@@ -67,6 +67,10 @@ const PROFILE_PLUGIN_PATH = /\/claude-agent-profiles\/[a-f0-9]{64}\/[a-f0-9]{64}
 
 /** Which Claude session file to read: the session's id and the harness's working directory. */
 export type ClaudeSessionLaunchTarget = Readonly<{ sessionId: string; cwd: string }>;
+
+export function geminiArgvBypass(argv: readonly string[]): boolean {
+  return (bypassLaunchFlags("gemini") ?? []).some((flag) => argv.includes(flag));
+}
 
 /**
  * The harness is the foreground group leader. A name match cannot find it: the Mac Claude binary

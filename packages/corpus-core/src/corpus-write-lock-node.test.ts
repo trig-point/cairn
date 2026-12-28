@@ -107,6 +107,18 @@ function waitForExit(child: ChildProcessWithoutNullStreams): Promise<number | nu
 	});
 }
 
+/** "exit 0", or the exit code with the child's error text, so a refused writer never reads like a lost edit. */
+function endOf(child: ChildProcessWithoutNullStreams): Promise<string> {
+	return new Promise((resolve) => {
+		let errorText = "";
+		child.stderr.on("data", (chunk: Buffer) => {
+			errorText += chunk.toString();
+		});
+		child.once("error", (error) => resolve(String(error)));
+		child.once("close", (code) => resolve(code === 0 ? "exit 0" : `exit ${String(code)}: ${errorText}`));
+	});
+}
+
 it("initialization creates a valid empty store and leaves it available to another process after rerun", async () => {
 	const lock = new NodeCorpusWriteLock({databasePath});
 	await lock.initialize();
@@ -353,12 +365,13 @@ describe("the lost update the lock exists to prevent", () => {
 		const target = join(dir, "target.txt");
 		writeFileSync(target, "A");
 		const firstWriter = startChild(["read-modify-write", RESOURCE, target, "B", mode]);
+		const firstEnd = endOf(firstWriter);
 		await waitForLine(firstWriter, "READ");
 		const secondWriter = startChild(["append", RESOURCE, target, "C", mode]);
+		const secondEnd = endOf(secondWriter);
 		await waitForLine(secondWriter, mode === "locked" ? "WAITING" : "WROTE");
 		firstWriter.stdin.write("CONTINUE\n");
-		await waitForExit(firstWriter);
-		await waitForExit(secondWriter);
+		expect(await Promise.all([firstEnd, secondEnd])).toEqual(["exit 0", "exit 0"]);
 		return readFileSync(target, "utf8");
 	}
 

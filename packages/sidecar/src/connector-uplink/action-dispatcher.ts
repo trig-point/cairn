@@ -301,7 +301,6 @@ export class UplinkActionDispatcher {
       fence: number;
       daemonGeneration: number;
       mutation: boolean;
-      effectRequestId?: string;
       leaseAuthority?: MutationLeaseAuthority;
       beforeSend?: ActionSendCheck;
       onLateOk?: (settlement: UplinkActionSettlement<TAction>) => void;
@@ -311,7 +310,7 @@ export class UplinkActionDispatcher {
       correlationId?: string;
     }>,
   ): Promise<UplinkActionSettlement<TAction>> {
-    const requestId = options.effectRequestId ?? this.nextRequestId();
+    const requestId = this.nextRequestId();
     const correlationId = options.correlationId;
     const startedAt = this.now();
     const leg = this.resolveControlLeg(nodeId);

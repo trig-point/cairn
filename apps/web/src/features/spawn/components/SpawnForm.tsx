@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
+import { isLaneTicketKey } from "@cairn/contract/fleet";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
 import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
@@ -39,7 +40,7 @@ import { ConfirmButton } from "./ConfirmButton.tsx";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
 import { PaidKeyField } from "./PaidKeyField.tsx";
 import { usePastConversations } from "../directory.ts";
-import { machineListsSessions, savedChoiceReading } from "../pastConversations.ts";
+import { isSessionListKind, machineListsSessions, savedChoiceReading } from "../pastConversations.ts";
 import { PastConversationsSelect } from "./PastConversationsSelect.tsx";
 import { RecentlyClosedLanes } from "./RecentlyClosedLanes.tsx";
 import { SavedLaneTemplates, type SavedLaneTemplatesProps } from "./SavedLaneTemplates.tsx";
@@ -85,6 +86,8 @@ export interface SpawnFormProps {
   readonly paidKeysSwitchedOn?: readonly string[] | undefined;
   /** Called with a chosen kind that has paid keys, so that its list is read. */
   readonly onPaidKindChosen?: ((kind: PaidKeyKind) => void) | undefined;
+  /** Opens the started agent, where the page stayed to show why it has no copy. */
+  readonly onOpenAgent?: (() => void) | undefined;
 }
 
 function fieldError(record: SpawnRecord | undefined, fieldName: SpawnDraftField): string | null {
@@ -135,6 +138,7 @@ function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
     ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
+    ...(ticketKey(draft.ticket) === "" ? {} : { ticket: ticketKey(draft.ticket) }),
   };
 }
 
@@ -469,6 +473,21 @@ function PlacementActions({ record, snapshot, onSubmit, onDiscard }: {
   );
 }
 
+/** The one thing to press next; none while the page stays, where "Open agent" above is it. */
+function FormAction({ record, snapshot, onSubmit, onDiscard, bypassToConfirm, onConfirm, onCancel, label, disabled }: Readonly<{
+  record: SpawnRecord | undefined; snapshot: FleetSnapshot; onSubmit: SpawnFormProps["onSubmit"]; onDiscard: SpawnFormProps["onDiscard"];
+  bypassToConfirm: SpawnDraft | null; onConfirm: () => void; onCancel: () => void; label: string; disabled: boolean;
+}>): React.JSX.Element | null {
+  if (ownCopyLineOf(record) !== undefined) return null;
+  if (hasPlacementAction(record)) return <PlacementActions record={record} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />;
+  if (bypassToConfirm !== null) return <BypassConfirmation draft={bypassToConfirm} onConfirm={onConfirm} onCancel={onCancel} />;
+  return (
+    <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={disabled}>
+      {label}
+    </button>
+  );
+}
+
 function hasPlacementAction(record: SpawnRecord | undefined): record is SpawnRecord & { startId: string } {
   return record?.startId !== undefined && (
     record.status === "confirm" || record.status === "reusable" || record.status === "unknown" || record.status === "start-unconfirmed"
@@ -487,6 +506,30 @@ function withModelEffort(draft: SpawnDraft, feed: Pick<MachineFeed, "launchModel
   return usesGeminiModelEffort(draft.kind, draft.model.trim(), feed) ? { ...draft, effort: "" } : draft;
 }
 
+/** A key may be typed in small letters; the host takes capitals only. */
+const ticketKey = (typed: string | undefined): string => typed?.trim().toUpperCase() ?? "";
+
+const TICKET_REFUSAL = "Not a ticket key, such as ABC-123.";
+
+function TicketField({ value = "", localError, record, onChange }: Readonly<{
+  value: string | undefined; localError: string | null; record: SpawnRecord | undefined; onChange: (value: string) => void;
+}>): React.JSX.Element {
+  const [left, setLeft] = useState(false);
+  const typed = ticketKey(value);
+  const refusal = localError === TICKET_REFUSAL ? TICKET_REFUSAL : fieldError(record, "ticket");
+  // A half-typed key is not an error yet.
+  const shown = refusal ?? (left && typed !== "" && !isLaneTicketKey(typed) ? TICKET_REFUSAL : null);
+  return (
+    <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-ticket">
+      ticket (optional)
+      <input data-walk="spawn-ticket" id="spawn-ticket" className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+        value={value} autoComplete="off" spellCheck={false} aria-invalid={shown !== null}
+        onBlur={() => setLeft(true)} onChange={(changeEvent) => { setLeft(false); onChange(changeEvent.currentTarget.value); }} />
+      {shown === null ? null : <span className="text-step--1 text-caution" role="alert">{shown}</span>}
+    </label>
+  );
+}
+
 function prepareSpawnDraft(
   draft: SpawnDraft,
   snapshot: FleetSnapshot,
@@ -501,6 +544,7 @@ function prepareSpawnDraft(
   const machineRefusal = normalized.machine === "" ? null : machineSelectionError(machine);
   if (machineRefusal !== null) return machineRefusal;
   if (!kindAvailable) return "Choose an installed agent type.";
+  if (normalized.ticket !== undefined && !isLaneTicketKey(normalized.ticket)) return TICKET_REFUSAL;
   const refusal = bypassSubmitRefusal(normalized, bypass) ?? oneShotSubmitRefusal(normalized)
     ?? launchRouteView(normalized.kind, machine?.feed, normalized.resumeSessionId)?.refusal ?? null;
   if (refusal !== null) return refusal;
@@ -509,6 +553,14 @@ function prepareSpawnDraft(
     return `Parent agent ${resolvedParent.parentAgentId} is live on multiple machines (${resolvedParent.machines.join(", ")}). Choose one from the list.`;
   }
   return withModelEffort(resolvedParent.draft, machine?.feed);
+}
+
+/** A saved setup or recent lane holds no ticket, so the typed one goes with it. */
+const withTicket = (next: SpawnDraft, ticket: string | undefined): SpawnDraft => ticket === undefined ? next : { ...next, ticket };
+
+/** The ticket's field can be out of sight of the saved setup that was pressed. */
+function showTicketRefusal(refusal: string | null): void {
+  if (refusal === TICKET_REFUSAL && typeof document !== "undefined") document.getElementById("spawn-ticket")?.focus();
 }
 
 /** Runs the same checks as the spawn button; a refusal leaves the template in the form with its reason. */
@@ -540,10 +592,11 @@ export function templateHandlers({ formLocked, draft, snapshot, machineOptions, 
 }>): Readonly<{ start: (template: SavedLaneTemplate) => void; save: ((id: string) => void) | undefined }> {
   const start = (template: SavedLaneTemplate): void => {
     if (formLocked) return;
-    const templateDraft = draftFromTemplate(template);
+    const templateDraft = withTicket(draftFromTemplate(template), draft.ticket);
     const prepared = prepareTemplateStart(templateDraft, snapshot, machineOptions);
     showDraft(templateDraft);
     setLocalError(typeof prepared === "string" ? prepared : null);
+    showTicketRefusal(typeof prepared === "string" ? prepared : null);
     if (typeof prepared === "string") return;
     if (spawnSubmitStep(prepared, false) === "confirm") confirmBypass(prepared);
     else onSubmit?.(prepared);
@@ -613,6 +666,25 @@ function SpawnStatusNotices({
   );
 }
 
+const ownCopyLineOf = (record: SpawnRecord | undefined): string | undefined =>
+  record?.status === "acknowledged" ? record.spawnedAgent?.ownCopyLine : undefined;
+
+/** A start under way, one waiting for an answer, and one whose page stays with "Open agent" take no edits. */
+function isFormLocked(record: SpawnRecord | undefined): boolean {
+  return record?.status === "pending" || hasPlacementAction(record) || ownCopyLineOf(record) !== undefined;
+}
+
+function OwnCopyNotice({ record, onOpenAgent }: Readonly<{ record: SpawnRecord | undefined; onOpenAgent: (() => void) | undefined }>): React.JSX.Element | null {
+  const line = ownCopyLineOf(record);
+  if (line === undefined) return null;
+  return (
+    <div className="grid justify-items-start gap-2 border border-border bg-bg-sunk px-3 py-2">
+      <p className="m-0 text-step--1 text-caution" role="status">{line}</p>
+      {onOpenAgent === undefined ? null : <button className="button-quiet" type="button" onClick={onOpenAgent}>Open agent</button>}
+    </div>
+  );
+}
+
 function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, localError: string | null) {
   const spawnedAgent = record?.spawnedAgent;
   const liveSpawnedAgent = spawnedAgent === undefined
@@ -631,7 +703,8 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
   const recordError = record?.status === "failed" || record?.status === "unknown" || record?.status === "reusable"
     ? spawnErrorNotice(record) : null;
   return {
-    displayedError: localError ?? recordError,
+    // The ticket's refusal is said at its field, not a second time above the form.
+    displayedError: localError === TICKET_REFUSAL ? null : localError ?? recordError,
     pendingNotice: record?.status === "pending" ? spawnDeliveredNotice(record) ?? spawnPendingNotice(record.status) : null,
     acknowledgedNotice: record?.status === "acknowledged" && startingNotice === null
       ? spawnAcknowledgedNotice(record.status, startedState) : null,
@@ -665,7 +738,7 @@ function draftOfRecord(record: SpawnRecord): SpawnDraft {
 
 /** The resumed conversation's row in the list that the picker reads. */
 function useResumedSession({ machine, kind, workingDirectory, resumeSessionId }: SpawnDraft) {
-  const state = usePastConversations(machine, kind === "codex" ? "codex" : "claude", workingDirectory.trim());
+  const state = usePastConversations(machine, isSessionListKind(kind) ? kind : "claude", workingDirectory.trim());
   return { state, saved: state?.kind === "listed" ? state.listing.entries.find((entry) => entry.sessionId === resumeSessionId) : undefined };
 }
 
@@ -683,6 +756,7 @@ export function SpawnForm({
   paidKeysKind,
   paidKeysSwitchedOn,
   onPaidKindChosen,
+  onOpenAgent,
 }: SpawnFormProps): React.JSX.Element {
   const [draft, setDraft] = useState<SpawnDraft>(() => ({
     ...emptySpawnDraft,
@@ -715,8 +789,7 @@ export function SpawnForm({
     });
   const isPending = pendingRecord?.status === "pending";
   const { label: submitLabel, retryArgs } = spawnSubmitDetails(pendingRecord);
-  const hasAction = hasPlacementAction(pendingRecord);
-  const formLocked = isPending || hasAction;
+  const formLocked = isFormLocked(pendingRecord);
   const recentFolders = recentFolderChoices(draft.machine, recentLanes?.folders, snapshot.agents);
   const automatic = draft.machine === "";
   const isParentSelectionUnavailable = parentOptions.length === 0;
@@ -777,7 +850,7 @@ export function SpawnForm({
   const handleSelectRecentLane = (lane: RecentClosedLane): void => {
     if (formLocked || lane.kind === "muse") return;
     skipStoredDraftWriteRef.current = false;
-    setDraft(draftFromRecentLane(lane));
+    setDraft((currentDraft) => withTicket(draftFromRecentLane(lane), currentDraft.ticket));
     setLocalError(null);
     setBypassToConfirm(null);
   };
@@ -840,6 +913,7 @@ export function SpawnForm({
       </header>
 
       <SpawnStatusNotices {...spawnNotices(pendingRecord, snapshot, localError)} />
+      <OwnCopyNotice record={pendingRecord} onOpenAgent={onOpenAgent} />
 
       <form className="grid grid-cols-[minmax(0,1fr)] gap-4" onSubmit={handleSubmit} aria-busy={isPending}>
         <fieldset className="contents" disabled={formLocked}>
@@ -997,17 +1071,19 @@ export function SpawnForm({
           }}
         />
 
+        <TicketField
+          value={draft.ticket}
+          localError={localError}
+          record={pendingRecord}
+          onChange={(ticket) => updateDraft("ticket", ticket)}
+        />
+
         <MachineFeedSubmissionCaveat selectedMachineOption={selectedMachineOption} />
         </fieldset>
-        {hasAction ? (
-          <PlacementActions record={pendingRecord} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />
-        ) : bypassToConfirm === null ? (
-          <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={isPending || readingSavedChoice || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0}>
-            {submitLabel}
-          </button>
-        ) : (
-          <BypassConfirmation draft={bypassToConfirm} onConfirm={confirmBypass} onCancel={() => setBypassToConfirm(null)} />
-        )}
+        <FormAction record={pendingRecord} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard}
+          bypassToConfirm={bypassToConfirm} onConfirm={confirmBypass} onCancel={() => setBypassToConfirm(null)}
+          label={submitLabel}
+          disabled={isPending || readingSavedChoice || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0} />
       </form>
       {pendingRecord?.status === "acknowledged" || formLocked ? null : (
         <div className="grid justify-items-start gap-1 self-start">
