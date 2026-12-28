@@ -14,7 +14,7 @@ import { queryLastApproachChecks } from "./approach-checks.ts";
 import { queryPanelRuns } from "./panel-runs.ts";
 import { readRepair, startRepair } from "./repair-checks.ts";
 import type { PanelRunRead, RepairAnswer, RepairReady, RepairStart } from "@cairn/contract/review-history-tools";
-import { earliestRoundTime, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
+import { earliestRoundTime, readRiskAnswers, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
 import { queryLastRounds, queryReviewTokens } from "./report-rounds.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { queryReviewReport } from "./review-report-markdown.ts";
@@ -249,6 +249,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
   readLegacyPreviewBaseline(): ReturnType<typeof readLegacyPreviewBaseline>;
   readRiskAnswer(key: RiskAnswerKey): StoredRiskAnswer | undefined;
   earliestRoundTime(commit: string): string | undefined;
+  readRiskAnswers(): StoredRiskAnswer[];
 } {
   let database: DatabaseSync | undefined;
   try {
@@ -282,6 +283,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
       readTransaction,
       readRiskAnswer: (key) => readWithin(opened, () => readRiskAnswerWithin(opened, key)),
+      readRiskAnswers: () => readWithin(opened, () => readRiskAnswers(opened)),
       earliestRoundTime: (commit) => readWithin(opened, () => earliestRoundTime(opened, commit)),
       close: () => {
         if (!opened.isOpen) return;

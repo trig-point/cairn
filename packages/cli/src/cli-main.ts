@@ -47,6 +47,7 @@ import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
 import { DECISION_USAGE, runDecisionCommand } from "./decision-command.ts";
+import { RECEIPT_USAGE, runReceiptCommand } from "./receipt-command.ts";
 import { REPOSITORY_USAGE, runRepositoryCommand } from "./repository-command.ts";
 import { runWorkflowChangeCommand, WORKFLOW_CHANGE_USAGE } from "./workflow-change-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
@@ -91,6 +92,7 @@ const USAGE = [
   REPOSITORY_USAGE,
   WORKFLOW_CHANGE_USAGE,
   DECISION_USAGE,
+  RECEIPT_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
@@ -385,6 +387,11 @@ async function runCli(): Promise<number> {
       warn: line => { process.stderr.write(`${line}\n`); },
     });
     case "decision": return runDecisionCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
+    case "receipt": return runReceiptCommand(argumentList.slice(1), {
       environment: process.env, directory: process.cwd(),
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },

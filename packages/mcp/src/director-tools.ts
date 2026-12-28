@@ -41,6 +41,10 @@ import {
 	askMayStart,
 	designDecisionResultLines,
 	designDecisionToolInputSchema,
+	receiptCheckToolInputSchema,
+	receiptCheckWords,
+	receiptSourceLines,
+	type ReceiptCheckToolInput,
 	directorCrewToolInputSchema,
 	directorPaneSizeToolInputSchema,
 	directorRoleToolInputSchema,
@@ -58,7 +62,7 @@ import {
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
-import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, storedReport, type RiskReadInput} from "@cairn/contract/review-history-tools";
+import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, riskWrongInput, storedReport, type RiskReadInput, type RiskWrongInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {
 	BOARD_RECORD_LIMITS_TEXT,
@@ -752,16 +756,21 @@ async function readReviewReport(options: DirectorToolOptions, date: string, data
 	return "reply" in asked ? reportAnswer(asked.reply, data) : asked;
 }
 
-async function readRiskAnswer(options: DirectorToolOptions, question: RiskReadInput) {
-	const asked = await askReviewHistory(options, {name: "review_risk_read", arguments: question});
+function readRiskAnswer(options: DirectorToolOptions, question: RiskReadInput) {
+	return askRiskStore(options, {name: "review_risk_read", arguments: question});
+}
+
+function writeRiskWrong(options: DirectorToolOptions, call: RiskWrongInput) {
+	return askRiskStore(options, {name: "review_risk_wrong", arguments: call, operationId: randomUUID()});
+}
+
+async function askRiskStore(options: DirectorToolOptions, operation: ReviewHistoryOperation) {
+	const asked = await askReviewHistory(options, operation);
 	if (!("reply" in asked)) return asked;
 	const {reply} = asked;
-	if (reply.kind === "local-unavailable") return reportFailure(reply.reason);
-	if (reply.kind === "delivery-unconfirmed") return reportFailure(reply.kind);
-	const {result} = reply;
-	if (result.outcome === "denied" || result.outcome === "unavailable") return reportFailure(result.reason);
-	const parsed = result.outcome === "tool-result" ? reportReplyText.safeParse(result.result) : undefined;
-	if (!parsed?.success) return reportFailure("invalid-reply");
+	if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") return readFailure(reply);
+	const parsed = reportReplyText.safeParse(reply.result.result);
+	if (!parsed.success) return reportFailure("invalid-reply");
 	return {...line(parsed.data.content[0].text), ...(parsed.data.isError === true ? {isError: true as const} : {})};
 }
 
@@ -816,6 +825,20 @@ function designDecisionAnswer(reply: ServerMessage, lost: "no-answer" | "unconfi
 /** A read names no pane, so a Mac host's shared server may send it. */
 const listDesignDecisions = (options: DirectorToolOptions, fields: Omit<DesignDecisionRequestMessage, "type" | "requestId">) => readHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS,
 	{type: "design-decision.request", requestId: randomUUID(), ...fields}, reply => designDecisionAnswer(reply, "no-answer"));
+
+function receiptAnswer(reply: ServerMessage) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "no-answer" : "refused");
+	}
+	if (reply.type !== "receipt-check.result") return failure("invalid-reply");
+	const {result} = reply;
+	if (result.kind === "error") return {...line(`[${result.code}] ${result.detail}`), isError: true as const};
+	return line([receiptCheckWords(result.check), ...receiptSourceLines(result.check)].join("\n"));
+}
+
+const receiptCheck = (options: DirectorToolOptions, fields: ReceiptCheckToolInput) => readHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS,
+	{type: "receipt-check.request", requestId: randomUUID(), ...fields}, receiptAnswer);
 
 function designDecision(options: SessionToolOptions, {action, offset, ...fields}: DesignDecisionToolInput) {
 	if (action === "list") return listDesignDecisions(options, {...fields, action, offset: offset ?? 0});
@@ -890,6 +913,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"Set different only when the same words are another decision. build takes id and tickets. list reads them, in pages by offset. Same as cairn decision.",
 		inputSchema: designDecisionToolInputSchema,
 	}, input => designDecision(options, input));
+	registrar.registerTool("receipt_check", {
+		roles: EVERY_AGENT,
+		title: "Check the operator's words",
+		annotations: {readOnlyHint: true},
+		description: "Whether the operator really wrote these words: give words with message (the id of a [cairn-sender: operator id=...] line) or ask (an answered ask's ID). " +
+			"It reads the host's own stores and changes nothing. Same as cairn receipt check.",
+		inputSchema: receiptCheckToolInputSchema,
+	}, input => receiptCheck(options, input));
 	registrar.registerTool("workflow_change", {
 		roles: EVERY_AGENT,
 		title: "Hand in a workflow change",
@@ -1092,6 +1123,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: riskReadInput,
 		annotations: {readOnlyHint: true},
 	}, question => readRiskAnswer(options, question));
+	registrar.registerTool("review_risk_wrong", {
+		roles: LANE_STARTERS,
+		title: "Store that a risk decision was wrong",
+		description: "Stores the operator's word that the decision for one change in the daily report was wrong: its number, " +
+			"the level it should have been and the words. A second call replaces the first; takeBack removes it. It changes no rule.",
+		inputSchema: riskWrongInput,
+	}, call => writeRiskWrong(options, call));
 	registrar.registerTool("agent_command", {
 		roles: LANE_STARTERS,
 		title: "Run an approved command in another agent's session",
