@@ -1,4 +1,4 @@
-import type { AgentPermissionMode } from "@cairn/contract";
+import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
 import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import type { AuthoritativeList, FeedConsumer } from "../feed/index.ts";
@@ -41,6 +41,9 @@ export type SavedSwitchRequest = Readonly<{
   occurrenceId: string;
   permissionMode: AgentPermissionMode;
   expectedRoute?: ManagedRoute;
+  /** The role set at the click; null is none, absent is not known. */
+  agentRole?: AgentRole | null;
+  forRole?: true;
   caller: RestartCaller;
 }>;
 
@@ -66,8 +69,8 @@ export type SavedSwitchOutcome =
   | Readonly<{ kind: "end-requested"; switch: AgentSwitch }>
   | Readonly<{ kind: "stopped"; reason: SavedSwitchStop; detail?: string }>;
 
-function wrapUpPrompt(switchId: string): string {
-  return `Cairn is about to restart you with different permissions (switch ${switchId}). `
+function wrapUpPrompt(switchId: string, forRole: boolean): string {
+  return `Cairn is about to restart you with ${forRole ? "your new role" : "different permissions"} (switch ${switchId}). `
     + "Wait for a command that is running now, then wrap up your current step and stop. Background commands will be stopped.";
 }
 
@@ -119,11 +122,13 @@ type Progress = {
 /** Saved twice before anything is typed: the second answer proves the machine kept the first. */
 async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, target: Target, link: object,
   progress: Progress): Promise<Stopped | undefined> {
-  const { switchId, nodeId, permissionMode, expectedRoute, caller } = request;
+  const { switchId, nodeId, permissionMode, expectedRoute, agentRole, forRole, caller } = request;
   const payload: AgentSwitchActionPayload = {
     step: "save", switchId, paneId: target.paneId, terminalId: target.terminalId, sessionId: target.sessionId, permissionMode,
     ...(expectedRoute === undefined ? {} : { expectedRoute }),
     ...(target.paidKey === undefined ? {} : { paidKey: target.paidKey }),
+    ...(agentRole === undefined ? {} : { agentRole }),
+    ...(forRole === undefined ? {} : { forRole }),
   };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     // Possibly saved from the moment it is sent, so a throw cancels too.
@@ -263,7 +268,7 @@ async function sendWrapUp(run: Run): Promise<Stopped | undefined> {
   let working = false;
   const sent = await write(run, (status) => status === "working" || restingStatus(status), async (status) => {
     working = status === "working";
-    return await deps.port.promptWrapUp(request.nodeId, request.caller, target, wrapUpPrompt(request.switchId), run.link);
+    return await deps.port.promptWrapUp(request.nodeId, request.caller, target, wrapUpPrompt(request.switchId, request.forRole === true), run.link);
   });
   if (sent === "changed") return undefined;
   if (sent.kind === "stopped") return sent;

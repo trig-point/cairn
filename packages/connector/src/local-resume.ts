@@ -1,6 +1,7 @@
-import type { AgentPermissionMode } from "@cairn/contract";
+import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
 import { isResumeSessionId, isValidAgentName } from "@cairn/contract";
 import type { ManagedRoute, UplinkRefusalCode } from "@cairn/contract/fleet";
+import type { KeptClaudeMode } from "./claude-mode.ts";
 import { parseProcessIdentity, parseSavedLaunchSettings, type ProcessIdentity, type SavedLaunchSettings } from "./agent-identities.ts";
 import { isAbsolute } from "node:path";
 import { readLocalLine } from "./local-socket.ts";
@@ -40,6 +41,10 @@ export type LocalResume = Readonly<{
   ownLogin?: true;
   /** A saved switch to default names its mode, which settings naming bypass would otherwise override. */
   sayDefaultMode?: true;
+  /** The other Claude mode a restart for the role names, so that it comes back in it. Set in process only. */
+  keptMode?: KeptClaudeMode;
+  /** The role a saved switch carries; null is none. Set in process only. */
+  agentRole?: AgentRole | null;
   /** The paid key a saved switch names, null for none; absent, the last launch's own is used. Set in process only. */
   paidKey?: string | null;
 }>;
