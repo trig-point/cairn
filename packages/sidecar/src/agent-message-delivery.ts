@@ -14,7 +14,7 @@ import type { QueuedReport, ReportAttemptListener, ReportOutcome } from "./route
 export const MESSAGE_LIFE_MS = 24 * 60 * 60_000;
 export const MESSAGE_ABSENT_MS = 10 * 60_000;
 /** A message older than this says when it was sent. */
-export const MESSAGE_DATED_MS = 10 * 60_000;
+const MESSAGE_DATED_MS = 10 * 60_000;
 /** Longer than anybody repeats an ID. */
 export const MESSAGE_KEPT_MS = 30 * 24 * 60 * 60_000;
 const NOT_CONFIRMED = "it may or may not have been typed";
