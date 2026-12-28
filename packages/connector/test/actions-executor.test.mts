@@ -1011,7 +1011,7 @@ function sampledClock(): Readonly<{ clock: FakeClock; timer: ActionTimer }> {
 
 function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   read?: NonNullable<ActionExecutorOptions["processTable"]>["read"], cwd?: string, budgetMs = MAX_BUDGET_MILLISECONDS, refusalCause = false,
-  diagnostics: string[] = []) {
+  diagnostics: string[] = [], kind = "claude") {
   const client = new FakeDaemonClient();
   const process = { shell_pid: shellPid, foreground_processes: [{ pid: shellPid, name: shell }] };
   for (const reading of [process, process]) client.enqueue("pane.process_info", { result: processInfoResult(reading) });
@@ -1031,7 +1031,8 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
     herdrSession: "default", read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }),
     record: () => assert.fail("Unexpected record"), relaunch: () => assert.fail("Unexpected relaunch"), forget: () => assert.fail("Unexpected forget"),
     newClaudeSessionId: () => assert.fail("Unexpected session ID"), openCodexThread: () => assert.fail("Unexpected Codex thread"),
-    openMuseSession: () => assert.fail("Unexpected Muse session"), archiveCodexThread: () => Promise.resolve(),
+    openMuseSession: () => kind === "muse" ? Promise.resolve({ sessionId: "11111111-1111-4111-8111-111111111111", reap: () => Promise.resolve() })
+      : assert.fail("Unexpected Muse session"), archiveCodexThread: () => Promise.resolve(),
   }, githubLane: { githubLaneCommands: directory, supportsStartRefusalCause: () => refusalCause,
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4 * 1024 * 1024,
       read: read ?? (() => Promise.resolve({ kind: "ok", durationMs: 0, rows: [
@@ -1039,11 +1040,22 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
       ] })),
     },
   } });
-  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "claude", args: [],
+  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind, args: [],
     ...(cwd === undefined ? {} : { workingDirectory: cwd, resumeSessionId: "11111111-1111-4111-8111-111111111111" }),
   }, "github-fallback", budgetMs), world.link);
   return world;
 }
+
+void test("a Windows muse start types the removal of Muse's keys into the pane", async context => {
+  const world = windowsGitHubStart("C:\\private bin", "powershell.exe", 4242, undefined, undefined, MAX_BUDGET_MILLISECONDS, false, [], "muse");
+  let typed = "";
+  await until(() => {
+    const call = world.client.calls.find(sent => sent.method === "pane.send_input");
+    typed = String(call?.params.text ?? "");
+    return typed !== "";
+  }, context.signal);
+  assert.match(typed, /\$env:META_API_KEY = \$null; \$env:META_AI_KEY = \$null/u);
+});
 
 async function proveWindowsGitHubStart(shell: string, context: TestContext, folder = true) {
   const root = mkdtempSync(join(tmpdir(), "cairn-gh-pane-"));
@@ -1246,7 +1258,7 @@ void test("reserved busy retries only with proof and seals known exhaustion befo
     store.bind(attempt.id, DAEMON_GENERATION, bound);
     const client = new FakeDaemonClient();
     const world = actionWorld(client, { platform: "darwin", startAttempts: store,
-      isAdmittedLink: () => true, agentCliPresence: () => ({ gemini: "present" }) });
+      isAdmittedLink: () => true });
     const acknowledgements: number[] = [];
     const fence = new ConnectorFence({ outstanding: world.executor.fenceOutstandingSet, currentLink: () => world.link,
       legId: () => "busy-retry-leg", sendAck: frame => { acknowledgements.push(frame.fence); return true; } });
@@ -1267,7 +1279,7 @@ void test("reserved busy retries only with proof and seals known exhaustion befo
     const writes = scenario === "busy exhausted" ? 4 : 2;
     const scripts = ambiguous === undefined ? writes : writes + 1;
     enqueueBusyRetry(client, fence, attempt.terminalId, scenario, scripts, busy, ambiguous);
-    const request = actionRequest("agent.start", { paneId: bound.paneId, name: "lane", kind: "gemini", args: [], attempt }, "busy-retry");
+    const request = actionRequest("agent.start", { paneId: bound.paneId, name: "lane", kind: "muse", args: [], attempt }, "busy-retry");
     world.executor.receive(request, world.link);
     await flushActionWork();
     if (scenario === "stale before backoff" || scenario === "queued fence raise") {
@@ -1298,14 +1310,14 @@ void test("a fallback refusal write failure logs its redacted cause and keeps th
   const client = new FakeDaemonClient();
   const diagnosticCalls: [message: string, error?: unknown][] = [];
   const world = actionWorld(client, { startAttempts: store, isAdmittedLink: () => true, diagnosticCalls,
-    agentCliPresence: () => ({ gemini: "present" }), fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} } });
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} } });
   const busy = new HerdrDaemonResponseError("agent_pane_busy", "pane busy");
   for (let index = 0; index < 4; index++) {
     client.enqueue("pane.get", { result: { pane: { terminal_id: attempt.terminalId } } });
     client.enqueue("agent.start", { error: busy });
   }
 
-  world.executor.receive(actionRequest("agent.start", { paneId: pane.paneId, name: "lane", kind: "gemini", args: [], attempt }, "seal-failure"), world.link);
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.paneId, name: "lane", kind: "muse", args: [], attempt }, "seal-failure"), world.link);
   await flushActionWork();
   for (let index = 1; index < 4; index++) {
     world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
@@ -1711,19 +1723,13 @@ void test("agent.start re-probes a CLI omitted from a partial presence report", 
   assert.equal(replies(world.link)[0]?.outcome, "ok");
 });
 
-/** A connector with no lane-bin types Muse's key unset into the pane before a Muse start. */
-function museWithoutLaneBin(client: FakeDaemonClient, options: Parameters<typeof actionWorld>[1]) {
-  for (let read = 0; read < 8; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
-  client.enqueue("pane.send_input", { result: { type: "ok" } });
+void test("agent.start re-probes unreported Muse in a defined presence report", async () => {
+  const client = new FakeDaemonClient();
   client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } } });
-  return actionWorld(client, { platform: "darwin", ...sampledClock(), ...options });
-}
-
-void test("agent.start re-probes unreported Muse in a defined presence report", async context => {
   const probed: string[] = [];
-  const world = museWithoutLaneBin(new FakeDaemonClient(), { agentCliPresence: () => ({ claude: "present", codex: "missing" }), probeAgentCliPresence: (kind) => { probed.push(kind); return Promise.resolve("present"); } });
+  const world = actionWorld(client, { agentCliPresence: () => ({ claude: "present", codex: "missing" }), probeAgentCliPresence: (kind) => { probed.push(kind); return Promise.resolve("present"); } });
   world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "unreported-muse"), world.link);
-  await until(() => replies(world.link).length > 0, context.signal);
+  await flushActionWork();
   assert.deepEqual(probed, ["muse"]);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
 });
@@ -1854,18 +1860,18 @@ void test("a web-spawned codex agent on a machine with cairn-aidb gets its corpu
   });
 });
 
-void test("a muse agent.start with no Cairn agent ID launches plain through the daemon", async context => {
+void test("a muse agent.start with no Cairn agent ID launches plain through the daemon", async () => {
   const client = new FakeDaemonClient();
-  const world = museWithoutLaneBin(client, { agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "present" }) });
+  client.enqueue("agent.start", {
+    result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } },
+  });
+  const world = actionWorld(client, { agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "present" }) });
   world.executor.receive(
     actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "muse-start"),
     world.link,
   );
-  await until(() => replies(world.link).length > 0, context.signal);
-  const written = client.calls.filter(call => ["pane.send_input", "agent.start"].includes(call.method));
-  assert.deepEqual(written.map(call => call.method), ["pane.send_input", "agent.start"]);
-  assert.equal(written[0]?.params.text, "unset META_API_KEY; unset META_AI_KEY");
-  assert.deepEqual(written[1]?.params, { name: "agent-a", kind: "muse", pane_id: "pane-a", args: [] });
+  await flushActionWork();
+  assert.deepEqual(client.calls[0]?.params, { name: "agent-a", kind: "muse", pane_id: "pane-a", args: [] });
 });
 
 void test("a muse agent.start with no repository takes Muse's key out of its terminal before the launch", async context => {

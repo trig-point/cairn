@@ -171,8 +171,6 @@ class ResumeDaemon {
       await options?.beforeWrite?.();
       this.shellSetups++;
       this.shellInputs.push(String(params.text));
-      // With no lane-bin a Muse start types only the key unset, which asks for no receipt.
-      if (/^(?:unset |\$env:)META_API_KEY/u.test(String(params.text))) return { type: "ok" };
       const ready = /'([^']+[\\/]ready)'/u.exec(String(params.text))?.[1] ?? assert.fail("Missing shell setup receipt");
       if (this.runShellSetup === undefined) await writeFile(ready, "");
       else await this.runShellSetup(String(params.text));
@@ -296,7 +294,7 @@ async function world(t: test.TestContext, options: Readonly<{
   switchRoute?: ConstructorParameters<typeof ActionExecutor>[0]["switchRoute"];
   budgetMs?: number;
   consumedBeforeStartMs?: number;
-  windowsLane?: (laneBin: string) => Partial<ReturnType<typeof windowsLaneOptions>>;
+  windowsLane?: typeof windowsLaneOptions;
   recordRoster?: boolean;
   museOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
   geminiOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
@@ -497,15 +495,6 @@ async function world(t: test.TestContext, options: Readonly<{
     .map((name) => (JSON.parse(readFileSync(join(directory, name), "utf8")) as { cairnPaidKey?: unknown }).cairnPaidKey);
   return { clock, directory, gateway, launchedKeys, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
     claudeHome, attempts, unrouted, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
-}
-
-/** A Muse start types into the pane, so a Windows one stands at PowerShell with a process table to read it. */
-async function museWorld(context: test.TestContext, options: NonNullable<Parameters<typeof world>[1]> = {}) {
-  const windows = (options.platform ?? process.platform) === "win32";
-  const noLaneBin = (laneBin: string) => ({ ...windowsLaneOptions(laneBin), githubLaneCommands: undefined as unknown as string });
-  const harness = await world(context, { ...options, ...(windows ? { windowsLane: noLaneBin } : {}) });
-  if (windows) harness.daemon.shellName = "powershell.exe";
-  return harness;
 }
 
 function shellProcessTable(daemon: ResumeDaemon) {
@@ -1958,7 +1947,7 @@ void test("the hello offers resume exactly when this connector can look sessions
 });
 
 void test("muse resumes with resume <id> first and records the minted ID under the herdr:muse tuple", async (t) => {
-  const harness = await museWorld(t);
+  const harness = await world(t);
   harness.receive(resumePayload("muse"));
   await harness.replied();
   assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
@@ -1975,7 +1964,7 @@ void test("muse resumes with resume <id> first and records the minted ID under t
 void test("a muse resume is refused on macOS while its conversation is held or cannot be checked", async (t) => {
   for (const [held, platform, refused] of [[true, "darwin", true], [undefined, "darwin", true], [false, "darwin", false],
     [true, "linux", false], [true, "win32", false]] as const) {
-    const harness = await museWorld(t, { platform, museProof: { held: () => Promise.resolve(held), paneRuns: () => Promise.resolve(false) } });
+    const harness = await world(t, { platform, museProof: { held: () => Promise.resolve(held), paneRuns: () => Promise.resolve(false) } });
     await recordAgentIdentity(harness.path, keptIdentity("muse", { launchPaneId: "w1:p1", launchTerminalId: "term-old",
       launchId: KEPT_ID, launchedAtMs: 1 }), []);
     const saved = await harness.records();
@@ -1995,8 +1984,18 @@ void test("a muse resume is refused on macOS while its conversation is held or c
   }
 });
 
+void test("a muse resume types the removal of Muse's keys into the pane before the agent starts", async (t) => {
+  const harness = await world(t, { githubLane: true, ownLogins: true });
+  harness.daemon.cwd = harness.directory;
+  harness.receive(resumePayload("muse", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify([harness.reply(), harness.diagnostics]));
+  assert.match(harness.daemon.shellInputs.join("\n"), /unset META_API_KEY; unset META_AI_KEY/u);
+  assert.ok(harness.log.indexOf("pane.send_input") < harness.log.indexOf("agent.start"));
+});
+
 void test("a fresh muse launch at the executor resumes the created session and records no pane terminal", async (t) => {
-  const harness = await museWorld(t, {
+  const harness = await world(t, {
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
   });
   harness.receive(startPayload("muse", { name: "fresh-muse" }));
@@ -2011,7 +2010,7 @@ void test("a fresh muse launch at the executor resumes the created session and r
 });
 
 void test("muse fresh and resumed launches pass --trust-workspace only when trustSeeded is seeded", async (context) => {
-  const freshTrusted = await museWorld(context, {
+  const freshTrusted = await world(context, {
     trustWorkspace: "seeded",
     museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
   });
@@ -2021,7 +2020,7 @@ void test("muse fresh and resumed launches pass --trust-workspace only when trus
   assert.equal(freshTrusted.reply().result?.trustSeeded, "seeded");
   assert.deepEqual(freshTrusted.daemon.starts[0]?.args, ["resume", SESSION, "--model", "muse-wonder-full-1.0", "--trust-workspace"]);
 
-  const resumedTrusted = await museWorld(context, { trustWorkspace: "seeded" });
+  const resumedTrusted = await world(context, { trustWorkspace: "seeded" });
   resumedTrusted.receive(resumePayload("muse"));
   await resumedTrusted.replied();
   assert.equal(resumedTrusted.reply().outcome, "ok", JSON.stringify(resumedTrusted.reply()));
@@ -2029,7 +2028,7 @@ void test("muse fresh and resumed launches pass --trust-workspace only when trus
   assert.deepEqual(resumedTrusted.daemon.starts[0]?.args, ["resume", SESSION, "--trust-workspace"]);
 
   for (const untrustedOutcome of ["outside-spawn-root", "not-applicable", "failed"] as const) {
-    const untrusted = await museWorld(context, {
+    const untrusted = await world(context, {
       trustWorkspace: untrustedOutcome,
       museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
     });

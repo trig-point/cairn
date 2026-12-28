@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { Deadline, HerdrDaemonGenerationError, HerdrDaemonResponseError } from "@cairn/herdr-client";
-import { providedWindowsHarnessPaths } from "../src/bin.ts";
+import { providedWindowsHarnessPaths, serviceWindowsHarness } from "../src/bin.ts";
 import { claudeResumeShellArguments } from "../src/claude-resume-pane.ts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, readyRow } from "../src/managed-pane-launch.ts";
@@ -865,4 +865,15 @@ void test("an unrelated cairn-env-probe workspace and another instance's nonce s
   await settle(target.time, target.probe.runOnce(1));
   assert.deepEqual(target.herdr.workspaces, survivors);
   rmSync(directory, { recursive: true, force: true });
+});
+
+void test("the Windows version read of a copy gets an environment without Muse's keys", async () => {
+  const seen: string[][] = [];
+  const port = serviceWindowsHarness({ Path: "C:\\tools", Meta_Api_Key: "made-up", META_AI_KEY: "made-up" }, "win32",
+    (_path, _options, environment) => {
+      seen.push(Object.keys(environment));
+      return Promise.resolve({ status: "unknown", reason: "not-installed" });
+    });
+  await port?.readVersion("C:\\tools\\muse.exe", { path: "C:\\tools", signal: new AbortController().signal, budgetMs: 1 });
+  assert.deepEqual(seen, [["Path"]]);
 });

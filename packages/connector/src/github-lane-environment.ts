@@ -511,13 +511,6 @@ function cmdStartEnvironment(environment: AgentStartEnvironment | undefined): st
   return environment === undefined ? [] : startEnvironmentEntries(environment).map(([name, value]) => `@set "${name}=${value ?? ""}"`);
 }
 
-/** The line that takes only Muse's keys out of a terminal, for the shell standing in it; undefined is a POSIX one. */
-export function typedMuseKeyUnset(shell: "ps" | "cmd" | undefined): string {
-  const environment = museKeysRemoved as AgentStartEnvironment;
-  if (shell === undefined) return posixAgentStartEnvironment(environment);
-  return shell === "ps" ? powerShellStartEnvironment(environment).join("; ") : cmdStartEnvironment(environment).join(" & ");
-}
-
 export function githubLaneLaunchSetup(directory: string, repo: string, claude: boolean, announce: boolean): string {
   const hook = claude ? `; export CLAUDE_ENV_FILE=${quoteForPosixShell(join(directory, "claude-env"))}` : "";
   // A lane without a repository has an empty one and no name to announce.

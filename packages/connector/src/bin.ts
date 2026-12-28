@@ -380,13 +380,14 @@ function windowsAgyResolver(environment: NodeJS.ProcessEnv): WindowsAgyResolver 
   };
 }
 
-function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPort | undefined {
-  if (process.platform !== "win32") return undefined;
+export function serviceWindowsHarness(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform,
+  read: typeof readWindowsCliVersion = readWindowsCliVersion): WindowsHarnessPort | undefined {
+  if (platform !== "win32") return undefined;
   const resolveCli = createWindowsAgentCliResolver(undefined, environment, "provided-path", environment);
   const providedPaths = providedWindowsHarnessPaths(environment);
   return {
     createPrivateDirectory: (directory, signal) => withWindowsScriptSignal(signal, () => securePrivateDirectory(directory)),
-    readVersion: (path, options) => readWindowsCliVersion(path, options, withoutMuseKey(environment), harnessVersionIn),
+    readVersion: (path, options) => read(path, options, withoutMuseKey(environment, platform), harnessVersionIn),
     providedPathCopies: (cli, signal) => withWindowsScriptSignal(signal, async () => {
       const found = await resolveCli(cli);
       return providedPaths(found);
