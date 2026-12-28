@@ -15,7 +15,7 @@ import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isStartRefusalCause, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isStartRefusalCause, mayBeOpenCause, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { commandShell, readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -182,6 +182,7 @@ import {
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
 import type { SessionTokensReader } from "../sessions/tokens.ts";
+import { samePath } from "../sessions/aliases.ts";
 import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, SessionSavedTwice, type SessionLister } from "../sessions/index.ts";
 import type { SessionFindRequest } from "../sessions/types.ts";
 import type {
@@ -1280,6 +1281,8 @@ export class ActionExecutor {
   private readonly startingClaudeSessions = new Set<string>();
   /** Panes made for a resume and not yet started in; lost on restart, when such a start is not refused. */
   private readonly resumePanes = new Set<string>();
+  /** Panes this connector made and has started nothing in: a start there is a new one, not an agent coming back. */
+  private readonly unstartedPanes = new Set<string>();
   private readonly allowBypass: boolean;
   private accepting = true;
 
@@ -2010,8 +2013,8 @@ export class ActionExecutor {
     if (kind === "claude" && sessionId !== undefined) {
       return await this.answerResume(entry, sessionId, workingDirectory);
     }
-    if (kind === "muse" || kind === "gemini") {
-      throw new ActionRefusalError("unsupported-action", `This connector lists no past ${kind} conversations`);
+    if (kind === "muse") {
+      throw new ActionRefusalError("unsupported-action", "This connector lists no past muse conversations");
     }
     const resolved = await this.resolveDirectory(entry, workingDirectory);
     this.assertRunnable(entry);
@@ -2044,6 +2047,7 @@ export class ActionExecutor {
       return { ...result, entries };
     } catch (error: unknown) {
       if (error instanceof SessionListRefusal) {
+        this.onDiagnostic(error.message, error.cause ?? error);
         throw new ActionRefusalError(error.code, error.message);
       }
       throw error;
@@ -2438,6 +2442,7 @@ export class ActionExecutor {
       this.checkedTerminals.delete(paneId);
       this.panesWithImageDrafts.delete(paneId);
       this.resumePanes.delete(paneId);
+      this.unstartedPanes.delete(paneId);
     }
     try { this.profileBindings(entry)?.forgetProfiles([...paneIds]); }
     catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
@@ -5563,6 +5568,7 @@ export class ActionExecutor {
       ...binding, ...claudeResume, identity, expiresAt: this.clock() + 180_000,
     });
     if (request.payload.resumeSessionId !== undefined) this.resumePanes.add(pane.paneId);
+    this.unstartedPanes.add(pane.paneId);
     if (profile === undefined) return pane;
     const profileReceipt = bindings?.bindProfile(pane, label, cwd, profile.source, this.wallClock().getTime() + 300_000);
     this.codexLaunches.set(pane.paneId, { ...binding, launch: profile.launch, used: false });
@@ -5769,6 +5775,7 @@ export class ActionExecutor {
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);
+    const unstartedPane = this.unstartedPanes.delete(paneId);
     const local = this.localResumes.get(request.requestId)?.target;
     if (local !== undefined) await this.checkLocalResumePane(entry, local);
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
@@ -5800,7 +5807,7 @@ export class ActionExecutor {
     requireSavedOwnLogin(local, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
-    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, early)
+    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, early, unstartedPane)
       : { kind: "claude" as const, sessionId: held.sessionId };
     // After the Claude workspace check above, which compares what was sent with what was verified.
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
@@ -8113,7 +8120,7 @@ export class ActionExecutor {
   }
 
   private async resumeTarget(entry: PendingAction, verifiedCodex: boolean,
-    route?: Extract<LaunchRouteOutcome, { accepted: true }>): Promise<ResumeTarget | undefined> {
+    route?: Extract<LaunchRouteOutcome, { accepted: true }>, unstartedPane = false): Promise<ResumeTarget | undefined> {
     const request = entry.request;
     if (request.action !== "agent.start" || request.payload.resumeSessionId === undefined) {
       return undefined;
@@ -8125,6 +8132,8 @@ export class ActionExecutor {
     if ((kind !== "claude" && kind !== "codex" && kind !== "muse" && kind !== "gemini") || workingDirectory === undefined) {
       throw new ActionRefusalError("invalid-payload", "a resume needs a Claude Code, Codex, muse or gemini kind and a working directory");
     }
+    // In a pane nothing was started in, and not one of this connector's own resumes: a person picked it.
+    if (kind === "gemini" && unstartedPane && !this.localResumes.has(request.requestId)) await this.refuseMaybeOpenGemini(entry, workingDirectory);
     let found: boolean;
     try {
       const gatewayRoute = route?.childEnv === undefined ? undefined : route;
@@ -8138,6 +8147,24 @@ export class ActionExecutor {
     }
     this.assertRunnable(entry);
     return { kind, sessionId };
+  }
+
+  /**
+   * On Windows nothing tells which conversation a running agy holds after `/resume` or `/clear`, so none
+   * of the folder's is free while one runs there.
+   */
+  private async refuseMaybeOpenGemini(entry: PendingAction, workingDirectory: string): Promise<void> {
+    if (this.platform !== "win32") return;
+    const listing = await this.requestDaemon(entry, "agent.list", {}, "agent_list", undefined, { readOnly: true });
+    if (!Array.isArray(listing.agents)) {
+      throw new HerdrDaemonClientError("malformed-response", "agent.list agents was not an array");
+    }
+    const here = (path: unknown) => typeof path === "string" && samePath(path, workingDirectory, this.platform);
+    const running = listing.agents.map(asOptionalRecord)
+      .find((agent) => agent?.agent === "agy" && (here(agent.foreground_cwd) || here(agent.cwd)));
+    if (running === undefined) return;
+    const name = typeof running.name === "string" && running.name !== "" ? running.name : String(running.pane_id);
+    throw geminiLaunchRefused(mayBeOpenCause(name.replace(/[^A-Za-z0-9._:-]/gu, "-").slice(0, 64)));
   }
 
   /** Shared by a start and the question a switch asks before it closes the agent. */
