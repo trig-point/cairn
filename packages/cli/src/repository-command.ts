@@ -36,12 +36,14 @@ export async function runRepositoryCommand(args: readonly string[], runtime: Rep
     ...runtime.signal === undefined ? [] : [runtime.signal]]);
   const progress = { progress: runtime.progress, elapsed: true };
   const connect = runtime.connect ?? ((aborted, report) => connectLanePlane(runtime.environment, aborted, report));
+  let sent = false;
   try {
     const { plane } = await installWait(progress, "connecting to the host", installProgressClock, () => connect(signal, runtime.warn));
     try {
       const requestId = `repository-${randomUUID()}`;
       const from = plane.history().length;
       plane.send({ type: "repository.rename.request", requestId, operation });
+      sent = true;
       const reply = await installWait(progress, "waiting for the host", installProgressClock, () => plane.waitFor(
         (message) => (message.type === "error" || message.type === "repository.rename.result") && message.requestId === requestId ? message : undefined,
         signal, from));
@@ -58,7 +60,7 @@ export async function runRepositoryCommand(args: readonly string[], runtime: Rep
       return EXIT.done;
     } finally { plane.close(); }
   } catch (error) {
-    runtime.warn(`cairn repository: no answer from the host: ${messageOf(error)}`);
+    runtime.warn(`cairn repository: no answer from the host${sent ? ", so the change is not confirmed; run it again" : ""}: ${messageOf(error)}`);
     return EXIT.unreachable;
   }
 }

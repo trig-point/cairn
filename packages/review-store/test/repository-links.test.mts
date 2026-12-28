@@ -66,7 +66,7 @@ void test("a database with reviews reads the same under both names after a link,
   assert.deepEqual(stored(), before);
 });
 
-for (const [first, second] of [[old, renamed], [renamed, old]] as const) {
+for (const [first, second] of [[old, renamed], [renamed, old], ["old", "new"]] as const) {
   void test(`a round filed as ${first} and sent again as ${second} is already recorded`, (context) => {
     const { writer, record, found } = world(context);
     assert.equal(record(roundAt(first)).ok, true);
@@ -132,5 +132,8 @@ void test("a name that belongs to another number and a present name are refused 
   assert.equal(!taken.ok && taken.code, "NAME_TAKEN");
   const present = writer.changeRepositoryLink({ action: "forget", name: renamed });
   assert.equal(!present.ok && present.code, "PRESENT_NAME");
+  assert.match(taken.ok ? "" : taken.problems.join(), /Owner\/NEW is the present name.*record that repository's rename first/u);
+  const former = writer.changeRepositoryLink(link("owner/third", old, 8));
+  assert.match(former.ok ? "" : former.problems.join(), /forget owner\/old first/u);
   assert.deepEqual(rows(), before);
 });

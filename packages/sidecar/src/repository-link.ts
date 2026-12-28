@@ -29,7 +29,10 @@ async function confirm(options: RepositoryLinkOptions, from: string, to: string)
   const [oldOwner, oldName] = from.split("/") as [string, string];
   const [owner, name] = to.split("/") as [string, string];
   const key = await options.github.keyFor(owner);
-  if (key.kind !== "ready") return refused(`The host has no GitHub access for ${owner}`);
+  if (key.kind !== "ready") {
+    return refused(key.kind === "deferred" ? `The host could not check its GitHub access for ${owner} yet; run it again`
+      : `The host has no GitHub access for ${owner}`);
+  }
   const reply = await options.github.sendCall(owner, { query, variables: { oldOwner, oldName, owner, name } }, options.stopping, "lookup", key);
   if ("failure" in reply) {
     return refused(reply.failure === GITHUB_NO_ACCESS || reply.failure === "http-403"

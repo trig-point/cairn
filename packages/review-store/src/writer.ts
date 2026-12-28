@@ -133,7 +133,7 @@ function keptNeonVotes(database: DatabaseSync, round: ReviewRoundInput): ReviewR
 function linkedRoundKeys(database: DatabaseSync, repo: string, label: string, target: string,
   stored: readonly string[], links: RepoLinks): { round_key: string; repo: string }[] {
   const resolution = resolveRepoSpellings(repo, stored, links);
-  if (!resolution.ok || ![repo, ...resolution.spellings].some((name) => repoLinkOf(name, links) !== undefined)) return [];
+  if (!resolution.ok || repoLinkOf(repo, stored, links) === undefined) return [];
   return database.prepare(`SELECT round_key, repo FROM review_round WHERE correlation_id = ? AND target_ref = ?
     AND repo IN (SELECT value FROM json_each(?)) ORDER BY recorded_at, round_key`)
     .all(label, target, JSON.stringify(resolution.spellings)) as { round_key: string; repo: string }[];

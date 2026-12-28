@@ -36,3 +36,14 @@ void test("cairn repository fails on the host's refusal, and its help says when 
   assert.equal(await help.run("renamed", "owner/old"), 2);
   assert.deepEqual(help.sent, []);
 });
+
+void test("cairn repository says a rename that got no answer is not confirmed, and to run it again", async () => {
+  const lines: string[] = [];
+  const connect = (() => Promise.resolve({ nodeId: "member", plane: {
+    history: () => [], send: () => undefined, close: () => undefined,
+    waitFor: () => Promise.reject(new Error("timed out")),
+  } })) as unknown as NonNullable<RepositoryCommandRuntime["connect"]>;
+  const code = await runRepositoryCommand(["forget", "owner/old"], { environment: {}, connect, print: (line) => { lines.push(line); }, warn: (line) => { lines.push(line); } });
+  assert.equal(code, 4);
+  assert.match(lines.join(), /not confirmed; run it again/u);
+});

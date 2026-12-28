@@ -48,8 +48,12 @@ function linkOfKey(key: string, links: RepoLinks): RepoLink | undefined {
   return links.find((link) => link.names.some((name) => repoMatchKey(name) === key));
 }
 
-export function repoLinkOf(name: string, links: RepoLinks): RepoLink | undefined {
-  return linkOfKey(repoMatchKey(name), links);
+/** The link of the repository a name means; a short name means one only when no other repository has it. */
+export function repoLinkOf(name: string, stored: readonly string[], links: RepoLinks): RepoLink | undefined {
+  const key = repoMatchKey(name);
+  if (repoShape(key).kind !== "bare") return linkOfKey(key, links);
+  const repositories = [...repositoriesOfBasename(key, stored.map(repoMatchKey), links).keys()];
+  return repositories.length === 1 ? linkOfKey(repositories[0]!, links) : undefined;
 }
 
 /** The owner-qualified key every linked name of a repository stands for. */

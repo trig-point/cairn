@@ -32,6 +32,7 @@ const ROLES = ["director"] as const;
 const LANE_STARTERS = ["director", "orchestrator"] as const;
 const EVERY_AGENT = ["director", "orchestrator", "lane"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
+const LINK_FOR_WHOM = "Only the director is given this tool; the command does the same for anybody on a connected computer.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
 const MAX_REPLY_BYTES = 256 * 1024;
@@ -727,7 +728,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("repository_renamed", {
 		roles: ROLES,
 		title: "Record that a repository was renamed on GitHub",
-		description: `Keeps one review history under both names, the same as cairn repository renamed. ${FOR_WHOM} ` +
+		description: `Keeps one review history under both names, the same as cairn repository renamed. ${LINK_FOR_WHOM} ` +
 			"from and to are owner/name. Run it right after the rename, before a configured name changes and before the old name is used again. " +
 			"Whoever takes the old name later shares the history of reviews that are written by name.",
 		inputSchema: noArguments.extend({from: githubRepositoryNameSchema, to: githubRepositoryNameSchema}),
@@ -735,7 +736,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("repository_forget", {
 		roles: ROLES,
 		title: "Take a former name out of a repository's history",
-		description: `Removes one recorded former name, the same as cairn repository forget. ${FOR_WHOM} ` +
+		description: `Removes one recorded former name, the same as cairn repository forget. ${LINK_FOR_WHOM} ` +
 			"name is owner/name. The repository's other names stay one history. Reviews keep the name they were written under, and a saved correction stays.",
 		inputSchema: noArguments.extend({name: githubRepositoryNameSchema}),
 		annotations: {destructiveHint: true},

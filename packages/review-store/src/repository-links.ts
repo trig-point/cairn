@@ -47,9 +47,10 @@ function link(database: DatabaseSync, githubId: number, from: string, to: string
   const all = entries(database);
   const taken = all.find((entry) => entry.githubId !== githubId && entry.names.some((name) => sameName(name, from) || sameName(name, to)));
   if (taken !== undefined) {
-    return { ok: false, code: "NAME_TAKEN", problems: [
-      `${from} or ${to} already belongs to another repository (${taken.names.join(", ")}); forget that name first`,
-    ] };
+    const name = taken.names.some((known) => sameName(known, from)) ? from : to;
+    return { ok: false, code: "NAME_TAKEN", problems: [sameName(name, taken.present)
+      ? `${name} is the present name of another repository (${taken.names.join(", ")}); record that repository's rename first`
+      : `${name} already belongs to another repository (${taken.names.join(", ")}); forget ${name} first`] };
   }
   const existing = all.find((entry) => entry.githubId === githubId);
   const names = [...existing?.names ?? []];
