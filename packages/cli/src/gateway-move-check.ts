@@ -6,7 +6,7 @@ import { win32 } from "node:path";
 import { promisify } from "node:util";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { gatewayName } from "./model-gateway-record.ts";
-import { answersOnLoopback, PROBE_PORT, probeArguments } from "./gateway-port-probe.ts";
+import { answersOnLoopback, isSshDocker, PROBE_PORT, probeArguments } from "./gateway-port-probe.ts";
 import { gatewayMoveOwns } from "./gateway-move-plan.ts";
 import { failedStep, noteStop, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command.ts";
@@ -104,7 +104,7 @@ async function checkNames({ adapter, signal }: CheckNewMachineInputs, container:
 
 async function readDrive({ adapter, platform = process.platform, driveFreeBytes }: CheckNewMachineInputs): Promise<number | string | undefined> {
   // A Linux engine reads its own drive, and an ssh engine's drive is not on this machine.
-  if (driveFreeBytes === undefined && (platform === "linux" || adapter.commandPrefix?.startsWith("docker --host ssh://"))) return undefined;
+  if (driveFreeBytes === undefined && (platform === "linux" || isSshDocker(adapter))) return undefined;
   try { return await (driveFreeBytes ?? (() => dockerDriveFreeBytes(platform)))(); }
   catch (error) { return error instanceof Error ? error.message : String(error); }
 }

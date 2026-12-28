@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
-import { answersOnLoopback, PROBE_PORT, probeArguments } from "./gateway-port-probe.ts";
+import { answersOnLoopback, isSshDocker, PROBE_PORT, probeArguments } from "./gateway-port-probe.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { AdmissionClock } from "./admission-probe.ts";
 
@@ -11,10 +11,12 @@ const PROVIDER = "api.anthropic.com";
 const SERVE_SCRIPT = `require("node:net").createServer((socket) => socket.on("error", () => {}).end(process.argv[1])).listen(${PROBE_PORT});
 setTimeout(() => process.exit(0), ${2 * NETWORK_CHECK_MILLISECONDS});`;
 // Any HTTP answer will do: the request carries no key.
-const REACH_SCRIPT = `fetch("https://${PROVIDER}", { redirect: "manual", signal: AbortSignal.timeout(${NETWORK_CHECK_MILLISECONDS}) }).then(() => process.exit(0), () => process.exit(2));`;
+const REACH_SCRIPT = `fetch("https://${PROVIDER}", { redirect: "manual", signal: AbortSignal.timeout(${NETWORK_CHECK_MILLISECONDS}) }).then(() => process.exit(0), (error) => { process.stderr.write(String(error.cause?.code ?? error.message)); process.exit(2); });`;
 
 type NetworkCheck = Readonly<{
   adapter: ModelGatewayDockerAdapter;
+  /** Removes the probe; unlike `adapter`, it goes on after the operator stopped the run. */
+  cleanup: ModelGatewayDockerAdapter;
   /** Must hold node. */
   image: string;
   clock: AdmissionClock;
@@ -22,28 +24,47 @@ type NetworkCheck = Readonly<{
   stopped: () => void;
 }>;
 
+const refused = (what: string, detail: string | undefined, next: string) =>
+  `${what}${detail ? ` (${detail})` : ""}; nothing changed.\n${next}, then run: cairn model-gateway update`;
+
 /** Starts one more container on the gateways' network and answers why it has none, or nothing. */
-export async function newContainerNetworkProblem({ adapter, image, clock, stopped }: NetworkCheck, leftovers: GatewayMoveRefusal[]): Promise<string | undefined> {
-  const noNetwork = "Docker can't give a new container a network; nothing changed.";
+export async function newContainerNetworkProblem({ adapter, cleanup, image, clock, stopped }: NetworkCheck, leftovers: GatewayMoveRefusal[]): Promise<string | undefined> {
   const name = `cairn-network-probe-${randomUUID()}`;
   const nonce = randomUUID();
   const limit = new AbortController();
   const end = clock.now() + NETWORK_CHECK_MILLISECONDS;
   const cancel = clock.schedule(() => limit.abort(), NETWORK_CHECK_MILLISECONDS);
+  const late = `no answer in ${NETWORK_CHECK_MILLISECONDS / 1000} seconds`;
+  let detail: string | undefined;
   const run = async (argumentsList: readonly string[]) => {
-    const result = await adapter.run(argumentsList, "capture", limit.signal).catch(() => undefined);
-    stopped();
-    return result?.exitCode === 0 ? result.stdout : undefined;
+    let failure: string;
+    try {
+      const result = await adapter.run(argumentsList, "capture", limit.signal);
+      stopped();
+      if (result.exitCode === 0) return result.stdout;
+      failure = result.stderr ?? "";
+    } catch (error) {
+      stopped();
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    detail = limit.signal.aborted ? late : failure.split("\n").map((line) => line.trim()).find((line) => line !== "");
+    return undefined;
   };
+  const silentPort = () => refused("A new container's port gave nothing", detail ?? (limit.signal.aborted ? late : undefined), "Restart Docker");
   try {
-    if (await run(probeArguments(name, `127.0.0.1::${PROBE_PORT}`, "node", image, ["-e", SERVE_SCRIPT, nonce], ["--network", "bridge"])) === undefined) return noNetwork;
-    const port = Number(/^127\.0\.0\.1:(\d+)$/mu.exec(await run(["port", name, `${PROBE_PORT}/tcp`]) ?? "")?.[1]);
-    const polling = { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, limit.signal) };
-    if (!port || !await answersOnLoopback(port, nonce, polling, end, stopped)) return noNetwork;
-    if (await run(["exec", name, "node", "-e", REACH_SCRIPT]) === undefined) return `A new container can't reach ${PROVIDER}; nothing changed.`;
+    if (await run(["info", "--format", "{{.ID}}"]) === undefined) return refused("Docker doesn't answer", detail, "Start Docker");
+    if (await run(probeArguments(name, `127.0.0.1::${PROBE_PORT}`, "node", image, ["-e", SERVE_SCRIPT, nonce], ["--network", "bridge"])) === undefined) {
+      return refused("Docker couldn't start a new container", detail, "Restart Docker");
+    }
+    if (!isSshDocker(adapter)) {
+      const port = Number(/^127\.0\.0\.1:(\d+)$/mu.exec(await run(["port", name, `${PROBE_PORT}/tcp`]) ?? "")?.[1]);
+      const polling = { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, limit.signal) };
+      if (!port || !await answersOnLoopback(port, nonce, polling, end, stopped)) return silentPort();
+    }
+    if (await run(["exec", name, "node", "-e", REACH_SCRIPT]) === undefined) return refused(`A new container can't reach ${PROVIDER}`, detail, "Check this machine's internet connection");
     return undefined;
   } finally {
     cancel();
-    await removeThrowaway(adapter, ["rm", "--force", "--volumes", name], `container ${name}`, leftovers);
+    await removeThrowaway(cleanup, ["rm", "--force", "--volumes", name], `container ${name}`, leftovers, clock, NETWORK_CHECK_MILLISECONDS);
   }
 }

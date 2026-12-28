@@ -210,7 +210,7 @@ async function checkNetwork(run: MoveRun, image: string): Promise<void> {
   try {
     // A Ctrl+C here must still remove the probe.
     await whileInterruptible(run, () => installWait(run, "checking a new container's network", run.clock, async () => {
-      problem = await newContainerNetworkProblem({ adapter: survivingSignals(run), image, clock: run.clock, stopped: () => stopIfInterrupted(run) }, leftovers);
+      problem = await newContainerNetworkProblem({ adapter: run.context.adapter, cleanup: survivingSignals(run), image, clock: run.clock, stopped: () => stopIfInterrupted(run) }, leftovers);
       return 0;
     }, () => problem === undefined));
     stopIfInterrupted(run);

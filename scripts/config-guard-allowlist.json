@@ -1308,7 +1308,8 @@
         ],
         "reason": "The Windows fixture names its launcher and the public CA file\u002e"
       },
-      { "className": "hostname", "values": ["claude\u002eai"], "reason": "Controlled TeamClaude OAuth fixtures use the fixed vendor authorization endpoint." }
+      { "className": "hostname", "values": ["claude\u002eai"], "reason": "Controlled TeamClaude OAuth fixtures use the fixed vendor authorization endpoint." },
+      { "className": "hostname", "values": ["api\u002eanthropic\u002ecom", "gateway\u002eexample"], "reason": "The update cases write the provider's address in the refusal by hand, and name a made-up SSH gateway." }
     ]
   ],
   [

@@ -4767,24 +4767,36 @@ void test("a TeamClaude its owner stops while the sign-in question waits stays s
 
 /** Docker's side of the network check, with a real loopback port standing in for the published one. */
 function fakeNewContainerNetwork(t: TestContext, adapter: FakeDockerAdapter) {
-  const network = { publishes: true, reaches: true, removable: true, onReach: () => undefined as void,
+  const network = { answers: true, starts_: true, publishes: true, reaches: true, removable: true, hangsRemoval: 0, failsRemoval: 0,
+    onReach: () => undefined as void, removals: 0, reaches_: 0,
     probes: new Map<string, Server>(), starts: [] as (readonly string[])[] };
   const close = (server: Server) => new Promise<void>((resolve) => { server.close(() => resolve()); });
   t.after(() => Promise.all([...network.probes.values()].map(close)));
   const run = adapter.run.bind(adapter);
-  adapter.run = async (argumentsList, outputMode) => {
+  adapter.run = async (argumentsList, outputMode, signal?: AbortSignal) => {
     const name = argumentsList.find((argument) => argument.startsWith("cairn-network-probe-"));
+    if (argumentsList[0] === "info" && !network.answers) return { exitCode: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" };
     if (name === undefined) return run(argumentsList, outputMode);
     if (argumentsList[0] === "run") {
+      if (!network.starts_) return { exitCode: 125, stdout: "", stderr: "docker: network bridge not found\nRun 'docker run --help'" };
       network.starts.push(argumentsList);
       const server = createServer((socket) => socket.on("error", () => undefined).end(network.publishes ? argumentsList.at(-1)! : ""));
       await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
       network.probes.set(name, server);
     }
     if (argumentsList[0] === "port") return { exitCode: 0, stdout: `127.0.0.1:${(network.probes.get(name)!.address() as AddressInfo).port}\n` };
-    if (argumentsList[0] === "exec") { network.onReach(); return { exitCode: network.reaches ? 0 : 2, stdout: "" }; }
+    if (argumentsList[0] === "exec") {
+      network.reaches_ += 1;
+      network.onReach();
+      return { exitCode: network.reaches && !signal?.aborted ? 0 : 2, stdout: "" };
+    }
     if (argumentsList[0] === "rm") {
-      if (!network.removable) return { exitCode: 1, stdout: "" };
+      network.removals += 1;
+      if (network.removals <= network.hangsRemoval) {
+        await new Promise<void>((resolve) => { if (signal!.aborted) resolve(); else signal!.addEventListener("abort", () => resolve()); });
+        throw new Error("The removal was stopped.");
+      }
+      if (!network.removable || network.removals <= network.failsRemoval) return { exitCode: 1, stdout: "" };
       await close(network.probes.get(name)!);
       network.probes.delete(name);
     }
@@ -4974,10 +4986,17 @@ for (const [label, arrange, args, message] of untouched) {
   });
 }
 
-const noNetwork: readonly [string, (network: Movable["network"]) => void, RegExp][] = [
-  ["a new container's port gives nothing", (network) => { network.publishes = false; }, /^Docker can't give a new container a network; nothing changed\.$/mu],
-  ["a new container can't reach the provider", (network) => { network.reaches = false; }, /^A new container can't reach api\.anthropic\.com; nothing changed\.$/mu],
-  ["Ctrl+C arrives during the network check", (network) => { network.onReach = () => { process.emit("SIGINT"); }; }, /^The update was interrupted\.$/mu],
+const after = (step: string) => `\n${step}, then run: cairn model-gateway update`;
+const noNetwork: readonly [string, (network: Movable["network"]) => void, string][] = [
+  ["Docker does not answer", (network) => { network.answers = false; },
+    `Docker doesn't answer (Cannot connect to the Docker daemon); nothing changed.${after("Start Docker")}`],
+  ["a new container does not start", (network) => { network.starts_ = false; },
+    `Docker couldn't start a new container (docker: network bridge not found); nothing changed.${after("Restart Docker")}`],
+  ["a new container's port gives nothing", (network) => { network.publishes = false; },
+    `A new container's port gave nothing; nothing changed.${after("Restart Docker")}`],
+  ["a new container can't reach the provider", (network) => { network.reaches = false; },
+    `A new container can't reach api.anthropic.com; nothing changed.${after("Check this machine's internet connection")}`],
+  ["Ctrl+C arrives during the network check", (network) => { network.onReach = () => { process.emit("SIGINT"); }; }, "The update was interrupted."],
 ];
 
 for (const [label, arrange, message] of noNetwork) {
@@ -4985,14 +5004,64 @@ for (const [label, arrange, message] of noNetwork) {
     const gateway = await movable(t);
     arrange(gateway.network);
     assert.equal(await gateway.update(), 1);
-    assert.match(gateway.output.join("\n"), message);
+    assert.equal(gateway.output.at(-1), message);
     assert.deepEqual(serving(gateway), oldBack(gateway));
     assert.equal(gateway.adapter.draining.size, 0);
     assert.equal(gateway.adapter.calls.some((call) => call.argumentsList[1] === "stop"), false);
     assert.equal((await gateway.saved()).move, undefined);
     assert.equal(gateway.network.probes.size, 0);
+    assert.equal(gateway.network.reaches_ <= 1, true);
   });
 }
+
+/** Fires the limit of `milliseconds` at once when `when` says so; every other limit stays open. */
+function firing(gateway: Movable, milliseconds: number, when: () => boolean): Partial<GatewayUpdateContext> {
+  return { clock: { ...gateway.context.clock!, schedule: (callback, delay) => {
+    if (delay === milliseconds && when()) queueMicrotask(callback);
+    return () => undefined;
+  } } };
+}
+
+void test("update names the step that was running when the network check's time runs out", async (t) => {
+  const gateway = await movable(t);
+  let expire = () => undefined as void;
+  gateway.network.onReach = () => { expire(); };
+  const clock = { ...gateway.context.clock!, schedule: (callback: () => void, delay: number) => {
+    if (delay === 20_000) expire = callback;
+    return () => undefined;
+  } };
+  assert.equal(await gateway.update({ clock }), 1);
+  assert.equal(gateway.output.at(-1),
+    `A new container can't reach api.anthropic.com (no answer in 20 seconds); nothing changed.${after("Check this machine's internet connection")}`);
+});
+
+void test("update tries a failed probe removal once more", async (t) => {
+  const gateway = await movable(t);
+  gateway.network.failsRemoval = 1;
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.equal(gateway.network.probes.size, 0);
+  assert.doesNotMatch(gateway.output.join("\n"), /Could not remove/u);
+});
+
+void test("update prints its refusal when Docker never answers the probe's removal", async (t) => {
+  const gateway = await movable(t);
+  gateway.network.reaches = false;
+  gateway.network.hangsRemoval = 2;
+  // The check's own limit has the same length, so only the removal's limits fire.
+  assert.equal(await gateway.update(firing(gateway, 20_000, () => gateway.network.reaches_ > 0)), 1);
+  assert.equal(gateway.network.removals, 2);
+  assert.match(gateway.output.join("\n"), /Could not remove container cairn-network-probe-\S+: The removal was stopped\./u);
+  assert.match(gateway.output.at(-1)!, /^A new container can't reach api\.anthropic\.com; nothing changed\./u);
+});
+
+void test("update through Docker over SSH leaves out only the read on this machine's loopback", async (t) => {
+  const gateway = await movable(t);
+  Object.assign(gateway.adapter, { commandPrefix: "docker --host ssh://user@gateway.example" });
+  gateway.network.publishes = false;
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.equal(gateway.network.starts[0]!.includes("--publish"), true);
+  assert.equal(gateway.network.reaches_, 1);
+});
 
 void test("update checks the network with one volumeless container of the new image and removes it", async (t) => {
   const gateway = await movable(t);

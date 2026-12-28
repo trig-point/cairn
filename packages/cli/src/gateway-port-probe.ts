@@ -3,6 +3,9 @@ import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
 
 export const PROBE_PORT = 8080;
 
+/** Such a Docker publishes its ports on the other computer's loopback, so they cannot be read from here. */
+export const isSshDocker = (adapter: Readonly<{ commandPrefix?: string }>) => adapter.commandPrefix?.startsWith("docker --host ssh://") === true;
+
 /** A throwaway that ends by itself and leaves no container. `command` must end it, for a run that is killed. */
 export const probeArguments = (name: string, publish: string, entrypoint: string, image: string, command: readonly string[], options: readonly string[] = []) =>
   ["run", "--detach", "--rm", "--init", "--name", name, "--label", CAIRN_CREATED_LABEL, ...options, "--publish", publish, "--entrypoint", entrypoint, image, ...command];
