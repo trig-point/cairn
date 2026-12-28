@@ -28,17 +28,32 @@ for (const [fixture, expected] of [["available", "ready"], ["connector-absent", 
   }
 });
 
-for (const missing of ["claude", "codex"] as const) void test(`host readiness names recorded ${missing} when another CLI is present`, () => {
+function hostReporting(agentCliPresence: Readonly<Record<string, string>>) {
   const status = parseServerMessage({
     type: "agent.feed.status", nodeId: "smoke-host", status: "feed-available",
     actionCapabilities: SPAWN_ACTION_CAPABILITIES,
-    agentCliPresence: { claude: "present", codex: "present", [missing]: "missing" },
+    agentCliPresence,
   });
   assert.ok(status.type === "agent.feed.status");
+  return status;
+}
+
+for (const missing of ["claude", "codex"] as const) void test(`host readiness names recorded ${missing} when another CLI is present`, () => {
+  const status = hostReporting({ claude: "present", codex: "present", [missing]: "missing" });
   assert.deepEqual(evaluateHostFeed(status, "smoke-host", true, ["claude", "codex"]), {
     ready: false, reason: `connector did not report recorded agent CLI present: ${missing}`,
   });
   assert.deepEqual(evaluateHostFeed(status, "smoke-host", false, []), { ready: false, reason: `connector agent CLI reported missing: ${missing}` });
+});
+
+for (const { reported, recorded, answer } of [
+  { reported: { gemini: "present" }, recorded: ["gemini"], answer: { ready: true } },
+  { reported: {}, recorded: ["gemini"], answer: { ready: false, reason: "connector did not report recorded agent CLI present: gemini" } },
+  { reported: { claude: "present" }, recorded: ["claude", "gemini"], answer: { ready: true } },
+  { reported: { gemini: "present" }, recorded: ["claude", "gemini"], answer: { ready: false, reason: "connector did not report recorded agent CLI present: claude" } },
+  { reported: { gemini: "present" }, recorded: [], answer: { ready: true } },
+] as const) void test(`readiness with ${recorded.join(" and ") || "nothing"} recorded and ${Object.keys(reported).join(", ") || "nothing"} reported is ${answer.ready ? "ready" : "not ready"}`, () => {
+  assert.deepEqual(evaluateHostFeed(hostReporting(reported), "smoke-host", true, recorded), answer);
 });
 
 const DOMAIN = ["example", "test"].join(".");

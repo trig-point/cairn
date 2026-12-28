@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { createMuseServeClient } from "../src/agent-session-clients.ts";
-import { readAgentSignIn, readAgentVersion } from "../src/launch-models.ts";
+import { readAgentVersion } from "../src/launch-models.ts";
 import { agentStartEnvironment, posixAgentStartEnvironment } from "../src/github-lane-environment.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { buildLaunchFlags } from "../src/actions/launch-flags.ts";
+import { museLaunch } from "../src/muse-launch-env.ts";
 import {
   prepareLaunchIdentity,
   prepareResumeIdentity,
@@ -183,11 +184,25 @@ void test("session create initializes, starts with the minted id, and the child 
   const startParams = child.requests[2]?.params ?? {};
   assert.equal(startParams.sessionId, SESSION_ID);
   assert.equal(startParams.workspaceRoot, "/spawn/project");
+  assert.equal(startParams.providerId, "meta");
   assert.match(String(startParams.commandId), /^[0-9a-f-]{36}$/u);
   child.exit();
   const opened = await opening;
   assert.equal(opened.sessionId, SESSION_ID);
   assert.deepEqual(events, ["child-exited", "create-returned"]);
+});
+
+void test("the muse serve that opens a conversation takes the gateway's port and the placeholder", async () => {
+  const child = new FakeServeChild("ok");
+  const started: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+  const muse = museLaunch("http://127.0.0.1:18317");
+  await openMuseSession(openOptions(createMuseServeClient("/spawn/project", () => undefined, muse, {
+    startChild: (args, env) => { started.push({ args, env }); return child as unknown as MuseServeChild; },
+  })));
+  assert.equal(started[0]?.args[0], "serve");
+  assert.ok(started[0].args.includes(`endpoint_transport={"base_url":"http://127.0.0.1:18317/v1","auth":"bearer"}`));
+  assert.ok(started[0].args.includes("telemetry.enabled=false"));
+  assert.equal(started[0].env.META_API_KEY, "cairn-gateway-placeholder");
 });
 
 void test("a missing muse binary refuses the create as executable-missing", async () => {
@@ -502,30 +517,27 @@ void test("no Muse process Cairn runs inherits the person's Muse keys", { skip: 
     }
     await rm(folder, { recursive: true, force: true });
   });
-  // The fake tells only which names it was given, never a value: as its version, in a file, or in its reply.
+  // The fake tells only which names it was given, never a value: as its version or in its reply.
   await writeFile(join(folder, "muse"), `#!${process.execPath}
 const given = ["META_API_KEY", "META_AI_KEY"].filter((name) => name in process.env);
 if (process.argv[2] === "--version") { console.log("muse 1.0." + given.length); process.exit(0); }
-if (process.argv[2] === "usage") { require("node:fs").writeFileSync(__dirname + "/usage.given", JSON.stringify(given)); process.exit(0); }
 let buffer = "";
 process.stdin.on("data", (chunk) => {
   buffer += chunk;
   for (let at = buffer.indexOf("\\n"); at >= 0; at = buffer.indexOf("\\n")) {
     const request = JSON.parse(buffer.slice(0, at));
     buffer = buffer.slice(at + 1);
-    if (request.id !== undefined) process.stdout.write(JSON.stringify({ id: request.id, result: { given } }) + "\\n");
+    if (request.id !== undefined) process.stdout.write(JSON.stringify({ id: request.id, result: { given, placeholder: process.env.META_API_KEY === "cairn-gateway-placeholder" } }) + "\\n");
   }
 });
 `, { mode: 0o755 });
-  Object.assign(process.env, { META_API_KEY: "placeholder", META_AI_KEY: "placeholder", PATH: folder });
-  const client = createMuseServeClient(folder, () => undefined);
+  Object.assign(process.env, { META_API_KEY: "persons-own", META_AI_KEY: "persons-own", PATH: folder });
+  const client = createMuseServeClient(folder, () => undefined, museLaunch("http://127.0.0.1:1"));
   const reply = await client.call({ method: "model/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS,
     signal: new AbortController().signal });
   assert.equal(await client.stopAndWaitForExit(), true);
-  assert.deepEqual(reply, { given: [] });
+  assert.deepEqual(reply, { given: ["META_API_KEY"], placeholder: true });
   assert.deepEqual(await readAgentVersion("muse"), { status: "read", value: { version: "1.0.0" } });
-  await readAgentSignIn("muse");
-  assert.deepEqual(JSON.parse(await readFile(join(folder, "usage.given"), "utf8")), []);
 });
 
 void test("a Muse pane's start unsets the person's Muse keys, and no other kind's does", () => {
