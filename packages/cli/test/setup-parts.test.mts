@@ -40,7 +40,7 @@ async function machine(context: TestContext, answers = host, record?: string, sa
   const path = setupPartsPath(environment);
   const writePrivate = async (file: string, text: string) => {
     if (process.platform === "win32") await writeWindowsPrivateFixture(file, text);
-    else { await mkdir(dirname(file), { recursive: true }); await writeFile(file, text, { mode: 0o600 }); }
+    else { await mkdir(dirname(file), { recursive: true, mode: 0o700 }); await writeFile(file, text, { mode: 0o600 }); }
   };
   const answersPath = join(root, "private", "answers.json");
   await Promise.all([writeFile(join(root, ".nvmrc"), "22.23.4\n"), writeFile(join(root, "SOURCE_SHA.txt"), `${BUILD}\n`),
