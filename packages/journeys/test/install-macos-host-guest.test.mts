@@ -1894,6 +1894,18 @@ void test("product receipts distinguish each browser and fail on missing evidenc
   }
 });
 
+async function everyLoginProblemIsNamed(teardownPrints: (stages: Record<string, number>, lines: string[]) => Promise<string[]>): Promise<void> {
+  const start = "GitHub login at the start:", end = "GitHub login at the end:";
+  for (const [stages, lines, told] of [
+    [{ inventory: 0, verify: 0 }, [`${start} no`, `${end} no`], []], [{ inventory: 0, verify: 0 }, [`${start} no`], [`${end} not reported`]],
+    // A guest that says yes ends that stage with 1; a stage can also fail before it asks.
+    [{ inventory: 1 }, [`${start} yes`], [`${start} yes`]], [{ inventory: 0, verify: 1 }, [`${start} no`, `${end} yes`], [`${end} yes`]], [{ inventory: 1 }, [], []],
+  ] as const) {
+    const errors = (await teardownPrints(stages, [...lines])).filter(line => line.startsWith("::error::") && line.includes("GitHub login"));
+    assert.deepEqual(errors, told.map(line => `::error::${line}`));
+  }
+}
+
 void test("Mac teardown isolates fixture evidence and records failed host pair stages", async context => {
   const printed = context.mock.method(console, "log", () => undefined);
   const root = await mkdtemp(join(tmpdir(), "cairn-pair-teardown-")), exitCode = process.exitCode;
@@ -1967,21 +1979,15 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   assert.equal(printed.mock.calls.filter(call => call.arguments[0] === "::warning::BROWSER_PANE_READ_FAILED panes-browser-codex.log").length, 1, "only the run with both agents misses Codex's screen");
   assert.ok(printed.mock.calls.some(call => call.arguments[0] === "::error::Mac teardown has CAIRN_RUN_WITHOUT_CODEX=false, but this run started with true"));
   assert.equal(process.exitCode, 1);
-  const start = "GitHub login at the start:", end = "GitHub login at the end:";
-  for (const [stages, lines, told] of [
-    [{ inventory: 0, verify: 0 }, [`${start} no`, `${end} no`], []], [{ inventory: 0, verify: 0 }, [`${start} no`], [`${end} not reported`]],
-    // A guest that says yes ends that stage with 1; a stage can also fail before it asks.
-    [{ inventory: 1 }, [`${start} yes`], [`${start} yes`]], [{ inventory: 0, verify: 1 }, [`${start} no`, `${end} yes`], [`${end} yes`]], [{ inventory: 1 }, [], []],
-  ] as const) {
+  await everyLoginProblemIsNamed(async (stages, lines) => {
     report.stages = stages;
-    loginLines = [...lines];
+    loginLines = lines;
     printed.mock.resetCalls();
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, "carried"), "");
     await finish();
-    const errors = printed.mock.calls.map(call => String(call.arguments[0])).filter(line => line.startsWith("::error::") && line.includes("GitHub login"));
-    assert.deepEqual(errors, told.map(line => `::error::${line}`));
-  }
+    return printed.mock.calls.map(call => String(call.arguments[0]));
+  });
 });
 
 void test("member result keeps the first failure and requires current receipts", async context => {
