@@ -115,6 +115,17 @@ void test("two agents each keep their own open change for one branch", { timeout
   assert.deepEqual(store().listOpen().map(({ title }) => title), ["Run on tags", "Mine too"]);
 });
 
+void test("the operator discards only the shown version, and its text goes", { timeout }, async context => {
+  const { request, store, stored } = await fixture(context);
+  await request(send(), "saved");
+  const { change } = await request(send({ title: "Again" }), "saved");
+  assert.equal(store().discard(change.id, 1), false);
+  assert.equal(store().listOpen().length, 1);
+  assert.equal(store().discard(change.id, 2), true);
+  assert.deepEqual(store().listOpen(), []);
+  assert.doesNotMatch(stored(), /on: push/u);
+});
+
 void test("the same content sent again keeps the version, and changed content raises it", { timeout }, async context => {
   const { request } = await fixture(context);
   const first = (await request(send({ ticket: "ABC-1" }), "saved")).change;
