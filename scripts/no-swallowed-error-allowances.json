@@ -1063,10 +1063,6 @@
     "count": 2,
     "reason": "runProcessTableCommand: caught error not rethrown, returned or recorded; readLinuxProcessClockMs: catch without a binding."
   },
-  "packages/connector/src/push-checks.ts": {
-    "count": 4,
-    "reason": "toolingPresent: silent rejection handler; readLocalPushChecks: caught error not rethrown, returned or recorded; readLocalPushChecks: catch without a binding; readLocalPushChecks: silent rejection handler."
-  },
   "packages/connector/src/restart.ts": {
     "count": 1,
     "reason": "runsThisConnector: catch without a binding."

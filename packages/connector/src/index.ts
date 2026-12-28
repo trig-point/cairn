@@ -265,7 +265,6 @@ export {
   laneEvidenceBody, laneEvidenceDigest, managedLaneWorkload, observeLaneCalibration, verifyLaneEvidence,
   type LaneCalibrationMismatch, type LaneCalibrationLaunch, type LaneCalibrationRecord,
 } from "./lane-benchmark/calibration.ts";
-export { pushCheckSampler, readLocalPushChecks, type ReadPushChecks } from "./push-checks.ts";
 export { machineLoadSampler } from "./machine-load.ts";
 
 export { canonicalDocumentReader, configureReviewHistoryHost, createReviewHistoryHost } from "./review-history-host.ts";
