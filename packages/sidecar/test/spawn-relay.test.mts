@@ -399,6 +399,14 @@ void test("a ticketed Claude or Codex start on a named machine passes with a pub
   }
 });
 
+void test("a command line start names itself, the machine it came from and the verified agent in the named pane", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, requesters } = harness();
+  options.senders = { deliveryIdLength: 12, agentInPane: () => "unread", bindStart: () => undefined,
+    agentNameInPane: (node, pane) => `${node}/${pane}` };
+  await new SpawnRelay(options).relay("source", { ...frame, ticket: "CAI-1", senderPane: "pane" }, new AbortController().signal);
+  assert.deepEqual([requesters[0]!.source, requesters[0]!.ticket], [{ via: "command", machine: "source", agent: "source/pane" }, "CAI-1"]);
+});
+
 void test("a sessionless start receives one prompt and releases its transferred lease", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const { relay, leases, calls } = harness(undefined, null);
   assert.equal((await relay.relay("source", frame, new AbortController().signal)).outcome, "started");
@@ -430,7 +438,7 @@ void test("the relay prefers the source parent, falls back to the target and nam
     startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
     directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
     placement: { nodes: () => [nodeId], read: (_nodeId, kind) => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0",
-      route: kind === "muse" ? { ...route, native: "muse" } : route }) } });
+      route: kind === "muse" ? { ...route, label: "Muse gateway" } : route }) } });
   const managed = new SpawnRelay({ ...options, spawn });
   const placement = { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } as const;
   assert.partialDeepStrictEqual(await managed.relay("source", { ...launch, placement, parentName: "parent" }, new AbortController().signal),
@@ -742,7 +750,7 @@ void test("a fenced launch closes its empty pane and reports a safe retry", { ti
   } finally { reservations.close(); }
 });
 
-const nativeMuseRoute = { label: "Own login", revision: "a".repeat(64), native: "muse" } as const;
+const museRoute = { label: "Muse gateway", revision: "a".repeat(64) } as const;
 
 type QueuedOutcome = Readonly<Parameters<ReturnType<typeof spawnHarness>["dispatcher"]["queue"]>>;
 
@@ -750,7 +758,7 @@ async function refusedStart(closeFails: boolean | readonly QueuedOutcome[], reas
   expectedRoute?: SpawnRequester["expectedRoute"], conditionalClose = false) {
   const readSpawnProfile = () => Promise.resolve(request.kind === "muse" ? approvedProfile : null);
   const world = spawnHarness("target", { readSpawnProfile, protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
-    managedRouteFor: (_nodeId, kind) => kind === "muse" ? nativeMuseRoute : undefined });
+    managedRouteFor: (_nodeId, kind) => kind === "muse" ? museRoute : undefined });
   world.dispatcher.queue("agent.start", { outcome: "refused", reason });
   if (closeFails === true) world.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "daemon-unavailable" } });
   if (typeof closeFails !== "boolean") for (const [action, outcome] of closeFails) world.dispatcher.queue(action, outcome);
@@ -899,9 +907,9 @@ void test("a new managed start for a team no workspace has is refused by name be
   assert.deepEqual(asked, []);
 });
 
-void test("a Muse relay start carrying an expected route refuses before creating a workspace", async () => {
+void test("a Muse relay start carrying a route other than its gateway's refuses before creating a workspace", async () => {
   const muse = { ...frame, kind: "muse", profile: null } as const;
-  const { reply, actions } = await refusedStart(false, { code: "muse-cli-missing" }, muse, { kind: "muse", route: nativeMuseRoute });
+  const { reply, actions } = await refusedStart(false, { code: "muse-cli-missing" }, muse, { kind: "muse", route: { label: "Own login", revision: "a".repeat(64), native: "muse" } });
   assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "spawn-failed", message: "muse-unqualified (not dispatched)" });
   assert.deepEqual(actions, []);
 });
@@ -910,7 +918,6 @@ void test("a member refusal whose pane was closed is a refusal with the member's
   const muse = { ...frame, kind: "muse", profile: null } as const;
   const gemini = { ...frame, kind: "gemini", profile: null } as const;
   for (const [request, refusal, reason] of [[frame, "gateway-unreachable", "Model gateway unreachable"],
-    [muse, "muse-signed-out", "Muse sign-in required on target"],
     [muse, "muse-cli-missing", "Muse is not installed on this machine"],
     [gemini, "gemini-cli-missing", "Antigravity CLI (agy) is not installed on this machine"]] as const) {
     const { reply, actions, payloads } = await refusedStart(false, { code: refusal }, request);

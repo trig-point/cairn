@@ -1777,6 +1777,24 @@ void test("a browser start asks for a one-shot lane only when marked, and one th
   assert.deepEqual(asked, [true, undefined]);
 });
 
+void test("a browser start says it is from the web and names its ticket beside the message, never in it", async () => {
+  const seen: unknown[] = [];
+  const spawnHandler = { handleClientMessage: (message: AgentSpawnMessage, requester: SpawnRequester) => {
+    seen.push(["ticket" in message, requester.ticket, requester.source]);
+    return Promise.resolve({ type: "error", requestId: message.requestId, code: "spawn-failed", message: "stub" } as const);
+  } } as unknown as SpawnHandler;
+  const fixture = await startRouterFixture(undefined, () => undefined, { spawnHandler });
+  fixture.source.open();
+  const socket = await connectClient(fixture.sidecar, "web-ticket", PROTOCOL_VERSION_MIN);
+  const reader = new JsonFrameQueue(socket);
+  for (const ticket of ["CAI-1", "not a ticket"]) {
+    send(socket, { type: "agent.spawn", requestId: "web-start", nodeId: "node-router", kind: "claude", name: "agent",
+      parentAgentId: null, workingDirectory: "repo", ticket });
+    assert.equal(parseServerMessage(await reader.next()).type, "error");
+  }
+  assert.deepEqual(seen, [[false, undefined, { via: "web", ticket: "CAI-1" }], [false, undefined, { via: "web", ticket: undefined }]]);
+});
+
 void test("director roles and parents cross the browser socket", async () => {
   const spawnResult = Object.freeze({
     nodeId: "node-router", agentId: "agent", name: "agent", sessionId: "session-router", paneId: "pane-router",

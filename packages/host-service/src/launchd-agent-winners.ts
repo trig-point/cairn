@@ -5,6 +5,7 @@ import { readLaunchdPlist } from "./launchd-plist.ts";
 import { AGY_LAUNCHER_PATH_KEY, AGY_PATH_KEY } from "./antigravity-service.ts";
 import type { AgentWinner, ConnectorAgentKind, ServiceSpec } from "./service.ts";
 
+// agy is left out: antigravity-service.ts records and checks its exact path.
 const AGENT_KINDS: readonly string[] = ["claude", "codex"];
 
 /** The PATH and agent kinds a launchd definition rendered by this package gave its job. */

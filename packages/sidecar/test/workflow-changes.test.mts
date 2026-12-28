@@ -23,6 +23,7 @@ import { MessageRouter } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { serveBrowserSocket } from "../src/sidecar.ts";
 import { workflowChangeDisposition } from "../src/workflow-changes.ts";
+import { savePress } from "../src/workflow-press-store.ts";
 import { agentList, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS as timeout } from "./helpers.mts";
 
@@ -191,4 +192,15 @@ void test("the host refuses paths, texts and sizes on its own", { timeout }, asy
   assert.deepEqual(store().listOpen(), []);
   const renamed: Send["files"] = [{ path, change: "deleted" }, file(".github/workflows/CI.yml")];
   await request(send({ files: renamed }), "saved");
+});
+
+void test("a change that is being sent can't be replaced, withdrawn or discarded", async (context) => {
+  const { request, store } = await fixture(context);
+  const { change } = await request(send(), "saved");
+  savePress(store().database()!, { id: "press-1", kind: "send", changeId: change.id, version: change.version, digest: "d", repository: change.repository,
+    branch: change.branch, by: "operator@cairn.invalid", accountId: 1, login: "operator", startedAt: change.updatedAt, state: "running", noticed: false });
+  assert.equal((await request(send({ title: "Another" }), "error")).code, "unavailable");
+  assert.equal((await request({ action: "withdraw", id: change.id }, "error")).code, "unavailable");
+  assert.equal(store().discard(change.id, change.version), false);
+  assert.equal(store().read(change.id, change.version)?.title, "Run on tags");
 });

@@ -19,6 +19,7 @@ import { join, resolve } from "node:path";
 
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably, type DurableWriteOperations } from "../durable-write.ts";
 import type { GeminiChildEnvironment } from "../gemini-launch-env.ts";
+import type { MuseLaunch } from "../muse-launch-env.ts";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import { CODEX_CATALOG_TIMEOUT_REASON, codexCommandRunner, type CodexCatalogRunnerOptions } from "../launch-models.ts";
 
@@ -41,13 +42,15 @@ export type CorpusMcpFlagOutcome = Extract<LaunchFlagOutcome, { accepted: true }
  * A refusal carries `code` only when the spawn form must say why; otherwise it is invalid-payload.
  */
 export type StandardLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv?: never;
+  /** A Muse route: what its pane and its `muse serve` carry. */
+  muse?: MuseLaunch; verify?: () => Promise<StartRefusalCause | undefined>;
   managedRoute?: ManagedRoute; gateway?: true; release?: () => void; resumesRecorded?: () => void;
   /** Puts a new Codex session on the paid list; runs before its pane starts. */
   recordSession?: (sessionId: string) => void;
       settle?: () => void; verifySettings?: () => void }>;
 
 export type GeminiGatewayLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv: GeminiChildEnvironment;
-  managedRoute: ManagedRoute; gateway?: true; release?: never; recordSession?: never; settle?: never; verifySettings?: never; resumesRecorded?: () => void;
+  managedRoute: ManagedRoute; muse?: never; gateway?: true; release?: never; recordSession?: never; settle?: never; verifySettings?: never; resumesRecorded?: () => void;
   verify: () => Promise<StartRefusalCause | undefined>;
   /** Windows: the launch folder this start protected, so that its launcher does not protect it again. */
   launchRoot?: string }>;
