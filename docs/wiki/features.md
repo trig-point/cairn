@@ -531,8 +531,8 @@ shows the model and effort Muse itself recorded.
   of your own before you resume a conversation of that folder.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
-The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
-reloads every 30 seconds and opens when a start needs attention. Each row shows the reason when one
+**Settings** has a **Stuck starts** section, at `/settings#stuck-starts`, for starts that never
+finished. It loads by itself and reloads every 30 seconds. Each row shows the reason when one
 is known, such as `Start unconfirmed after 3 minutes`, with **Check pane**, **Release** and
 **Cancel**. A row without buttons either reads `Launch slot is still held`, until the slot can be
 freed, or is a start that has ended because its terminal closed. An ended start stays listed for a
@@ -624,6 +624,8 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
   **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are
   on. **Set up** needs a Linear admin's key. Removing a workspace deletes its webhook in Linear.
 - **Fleet settings**: model defaults for the fleet, or for one machine under **Scope**.
+- **Stuck starts**: [starts that never finished](#spawning-and-reopening-lanes), on each machine, at
+  `/settings#stuck-starts`.
 
 The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commit.
 

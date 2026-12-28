@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import type { AgentSpawnReleaseResultMessage, AgentSpawnStuckListedMessage } from "@cairn/contract";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { STUCK_STARTS_SECTION_ID, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage } from "@cairn/contract";
 import type { StuckStartsClient } from "../../../shared/fleet/stuck-starts.ts";
 import { ageLabel } from "../health/model.ts";
 import { ROW_BUTTON_CLASS } from "./rowButtonClass.ts";
@@ -11,32 +11,35 @@ type Starts = AgentSpawnStuckListedMessage["starts"];
 const RELOAD_MS = 30_000;
 type Preview = Pick<AgentSpawnReleaseResultMessage, "startAttemptId" | "message"> & { token: string };
 
-export function StuckStarts({ machines }: { machines: readonly { machine: string }[] }): React.JSX.Element | null {
+export function StuckStarts({ machines, atAddress = false }: {
+  machines: readonly { machine: string }[];
+  /** The page's address names this section. */
+  atAddress?: boolean;
+}): React.JSX.Element | null {
   const request = useContext(StuckStartsContext);
   const [connectedOnce, setConnectedOnce] = useState(false);
-  const [open, setOpen] = useState(false);
-  const show = useCallback(() => setOpen(true), []);
+  const section = useRef<HTMLElement>(null);
   if (request !== undefined && !connectedOnce) setConnectedOnce(true);
   // Stays mounted through a disconnect, so an open Release question is not lost.
-  if ((request === undefined && !connectedOnce) || machines.length === 0) return null;
+  const shown = (request !== undefined || connectedOnce) && machines.length > 0;
+  // The router looks for the address before the fleet has loaded, so the section scrolls itself.
+  useEffect(() => { if (shown && atAddress) section.current?.scrollIntoView(); }, [shown, atAddress]);
+  if (!shown) return null;
   return (
-    <details className="px-4" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer content-center py-1">Stuck starts</summary>
-      {machines.map(({ machine }) => <MachineStarts key={machine} nodeId={machine} request={request} onEntries={show} />)}
-    </details>
+    <section ref={section} id={STUCK_STARTS_SECTION_ID} aria-labelledby="stuck-starts-heading" className="grid gap-3 border border-border-strong p-5 sm:p-7">
+      <h2 id="stuck-starts-heading" className="m-0 text-step-1 font-semibold">Stuck starts</h2>
+      {machines.map(({ machine }) => <MachineStarts key={machine} nodeId={machine} request={request} />)}
+    </section>
   );
 }
 
-function MachineStarts({ nodeId, request, onEntries }: { nodeId: string; request: StuckStartsClient | undefined; onEntries: () => void }): React.JSX.Element {
+function MachineStarts({ nodeId, request }: { nodeId: string; request: StuckStartsClient | undefined }): React.JSX.Element {
   const [starts, setStarts] = useState<Starts>();
   const [preview, setPreview] = useState<Preview>();
   // A reload clears only its own error, never that of a Release or a Check pane.
   const [errors, setError] = useState<{ load?: string | undefined; run?: string | undefined }>({});
   const error = errors.run ?? errors.load;
   const [busy, setBusy] = useState(false);
-
-  const hasEntries = starts?.some(start => start.settled !== true) === true;
-  useEffect(() => { if (hasEntries) onEntries(); }, [hasEntries, onEntries]);
 
   // A reload changes only the list: it leaves an open Release question and its buttons alone.
   useEffect(() => {
