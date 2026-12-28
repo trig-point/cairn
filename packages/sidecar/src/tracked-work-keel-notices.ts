@@ -9,7 +9,7 @@ import { planResolver, ticketNaming, type ResolvePlan } from "./tracked-work-pla
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import type { ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
-import { storedRepositoryNames } from "./repository-names.ts";
+import { storedRepositoryNames, type RepositoryNames } from "./repository-names.ts";
 import { keelSourceOf, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { KeelNoticeRow, TrackedWorkStore } from "./tracked-work-store.ts";
 
@@ -72,7 +72,7 @@ export type KeelNoticeInput = Readonly<{
 }>;
 
 /** One evaluation round's fleet (read at most once) and claims (rebuilt only after a read lands), both only when an item has a ticket to announce, kept for the round. */
-export type KeelNoticePass = { fleet?: FleetReading | null; asks?: readonly TicketAskState[] | null; claims?: Readonly<{ stamp: number; claims: readonly AssignmentClaim[] }>;
+export type KeelNoticePass = { names?: RepositoryNames; fleet?: FleetReading | null; asks?: readonly TicketAskState[] | null; claims?: Readonly<{ stamp: number; claims: readonly AssignmentClaim[] }>;
   keelTickets?: Map<string, Readonly<{ stamp: number; resolve: ReturnType<typeof buildKeelTicketResolver> }>>;
   items?: Map<string, Readonly<{ stamp: number; items: Parameters<typeof buildKeelTicketResolver>[0] }>> };
 
@@ -306,9 +306,9 @@ export class KeelNotices {
   /** False also while the project's crew cannot be told, so the message waits. */
   #directedPlan(input: KeelNoticeInput, pass: KeelNoticePass): boolean {
     const { item, evidence } = input;
-    if (item.orchestratorName !== undefined) return this.#directed(item, evidence, null);
+    if (item.orchestratorName !== undefined) return this.#directed(item, evidence, null, pass);
     const reading = this.#crewOf(input, pass);
-    return reading !== undefined && this.#directed(item, evidence, reading.crew);
+    return reading !== undefined && this.#directed(item, evidence, reading.crew, pass);
   }
 
   /** False when a named project's plan or its crew is no longer what the waiting message says. */
@@ -513,7 +513,7 @@ export class KeelNotices {
 
   /** The crew that can be reached and the director's copy, or the director alone; `why` ends the director's notice. Undefined means it cannot be determined yet. */
   #recipients({ item, evidence }: KeelNoticeInput, pass: KeelNoticePass, reading: CrewReading): readonly Recipient[] | undefined {
-    const directed = this.#directed(item, evidence, reading.crew);
+    const directed = this.#directed(item, evidence, reading.crew, pass);
     if (reading.crew !== null && reading.target !== undefined) {
       const { crew, target } = reading;
       const director = directed ? this.#directorPane() : undefined;
@@ -533,13 +533,13 @@ export class KeelNotices {
   }
 
   /** The stored orchestrator decides, else the one its lanes have; with neither, a plan repository shared with a directed orchestrator's project does. */
-  #directed(item: TrackedItem, evidence: ItemEvidence, crew: Crew | null): boolean {
+  #directed(item: TrackedItem, evidence: ItemEvidence, crew: Crew | null, pass: KeelNoticePass): boolean {
     const { store } = this.#options;
     const crews = this.#directedCrews();
     const named = ({ orchestratorName }: TrackedItem) => orchestratorName !== undefined && crews.includes(orchestratorName);
     if (item.orchestratorName !== undefined) return named(item);
     if (crew !== null) return crews.includes(crew.name);
-    const names = storedRepositoryNames(store);
+    const names = pass.names ??= storedRepositoryNames(store);
     const filed = (repository: string | undefined) => repository === undefined ? undefined : names.first(repository);
     const repository = filed(planRepository(item, evidence.project));
     return repository !== undefined && store.listItems().some((other) => other.abandonment === null && named(other)
@@ -592,7 +592,7 @@ export class KeelNotices {
     const reading = this.#crewOf(now, pass);
     // Neither needs a lane list: the director's sentence names the queued orchestrator, and it only receives notices for directed projects.
     if (queued.audience.to === "director" && (item.orchestratorName !== input.item.orchestratorName
-      || !this.#directed(item, now.evidence, reading?.crew ?? queued.audience.of))) return false;
+      || !this.#directed(item, now.evidence, reading?.crew ?? queued.audience.of, pass))) return false;
     const current = reading === undefined ? undefined : this.#recipients(now, pass, reading);
     return current === undefined || current.some(({ target, why }) => targetKey(target) === targetKey(queued.target) && why === queued.why);
   }
