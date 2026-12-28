@@ -1,4 +1,4 @@
-import type { CorpusToolsReport } from "@cairn/contract";
+import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { LaneCopies } from "./lane-copies/lane-copies.ts";
@@ -294,6 +294,8 @@ export type FleetConnectorOptions = Readonly<{
   keepaliveTimer?: UplinkTimer;
   /** Read once at start: the update that changes the answer also restarts the connector. */
   updateNeedsPassword?: boolean;
+  /** The latest reading of this machine's disks; undefined while there is none. */
+  readDisks?: () => MachineDisks | undefined;
   /**
    * Only the canonical connector has one (CAI-2069): it runs while the connector runs, and every
    * heartbeat carries its latest sample.
@@ -1676,7 +1678,7 @@ export class FleetConnector {
     if (this.stopped) {
       return undefined;
     }
-    const sampleLoad = machineLoadSampler();
+    const sampleLoad = machineLoadSampler(undefined, this.options.readDisks);
     const readGatewayHealth = this.gatewayHealthOnLeg();
     const factory = this.socketFactory ?? keepaliveSocketFactory({
       keepaliveIntervalMilliseconds:

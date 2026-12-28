@@ -43,6 +43,25 @@ When a host update fails or the host stops working, the deploy watchdog SHALL al
 - **WHEN** the host does not answer over ssh
 - **THEN** the watchdog alerts that it cannot reach the host, and does not say that Cairn is broken
 
+### Requirement: A low disk on a fleet machine is alerted once
+
+The deploy watchdog SHALL send one alert when the host reports a fleet machine's disk below the limit, naming the machine and its free space. The host SHALL own the limit and judge every reading; the watchdog SHALL NOT compute it. The next alert for the same disk SHALL come only after a reading at least 10 percent above the limit. A disk that was not read, a machine that is offline and a host that cannot be read SHALL neither send an alert nor end one. An alert that names only low disks SHALL NOT name the page about going back.
+
+#### Scenario: A disk falls below the limit
+
+- **WHEN** the host reports a machine's disk below the limit in one cycle and again in the next
+- **THEN** the watchdog alerts once, with the machine's name and its free space
+
+#### Scenario: Free space swings around the limit
+
+- **WHEN** a disk with an open alert rises above the limit by less than 10 percent and falls below it again
+- **THEN** the watchdog sends no second alert
+
+#### Scenario: A machine with an open alert goes offline
+
+- **WHEN** the machine's disk is not read for some cycles and is then low again
+- **THEN** the watchdog sends no second alert
+
 ### Requirement: Old copies are deleted after a good update
 
 After a successful update, a machine SHALL keep the live release and the previous one, and SHALL delete older release folders and staging folders that Cairn made.

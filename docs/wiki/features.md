@@ -619,3 +619,11 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for
   review runs, with a **Sign in yourself** section that gives the login steps. Old readings carry a
   `Stale` tag.
+- Each machine also shows the free space of the disk that holds Cairn's data. **Lanes disk** is a
+  second line, shown when lanes work on another disk. **Low** means that less than 20 GB or 5 percent
+  of the disk is free, whichever is larger. To change that, set `freeGigabytes` and `freePercent` under
+  `sidecar.lowDisk` in the host's config and restart the host. **Not read** means that the machine is
+  offline, sends no reading, or could not read the disk. It never counts as enough space. A virtual
+  machine shows its own disk, not the one of the computer it runs on. The director reads the same
+  values with the MCP tool `machines_read`. Cairn itself sends no phone alert for a low disk: only a
+  [deploy watchdog](../ARCHITECTURE.md) on another machine does.

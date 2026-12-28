@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Watches the Windows host after a host update and only alerts. It runs from a machine that is not the host,
+ * Watches the Windows host after a host update, and each fleet machine's disk as the host reads it, and only alerts. It runs from a machine that is not the host,
  * reads the state file host-deploy-go.mts writes, and never changes that file or the host.
  *
  * node scripts/deploy-watchdog.mts --config <machine file>
@@ -9,6 +9,8 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
+import type { FleetHealthSnapshotMessage } from "../packages/contract/src/generated/types.ts";
+import { DISK_NAMES, diskSpaceText } from "../packages/contract/src/machine-disk.ts";
 import { REPOSITORY } from "./archive-names.mts";
 import { alertsPath, BLIND, lastCyclePath, readMachine, record, type Machine } from "./deploy-watchdog-machine.mts";
 import { heldPath, hostJson, isStopped, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD } from "./host-deploy-go.mts";
@@ -22,8 +24,9 @@ const REPORTED_KEPT = 50;
 const WAY_BACK = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/blob/main/docs/wiki/install/go-back.md`;
 type Deploy = { release: string; previous: string; mode: string; goDigest?: string; startedAt?: string };
 type State = { expected: string; deploy: Deploy | null };
+type DiskRow = NonNullable<FleetHealthSnapshotMessage["disks"]>[number];
 /** What one look at the host shows. `served` and `health` come from Cairn's own port on the host. */
-export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null };
+export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | null };
 export type AddressReading = { status: number; open: boolean };
 export type Deps = {
   now: () => number;
@@ -32,8 +35,8 @@ export type Deps = {
   send: (text: string) => Promise<void>;
   sendAgents?: (text: string) => Promise<void>;
 };
-/** One thing that is wrong. `key` names the incident, so the same one alerts once. */
-type Incident = { key: string; what: string; release?: string | undefined };
+/** One thing that is wrong. `key` names the incident, so the same one alerts once. Going back repairs no disk. */
+type Incident = { key: string; what: string; release?: string | undefined; disk?: true };
 type Update = { digest: string; release: string };
 /**
  * `open` holds the conditions that stand and were alerted, `reported` the update events already alerted,
@@ -147,6 +150,19 @@ async function judgeCairn(machine: Machine, host: HostReading, accepted: string[
   return [...found, ...await judgeAddress(machine, up, release, deps)];
 }
 
+const DISK_KEY = "disk:";
+
+/** Only a reading above the closing limit ends an open alert: a machine that is away or not read has not recovered. */
+function judgeDisks(rows: readonly DiskRow[]): { low: Incident[]; recovered: Set<string> } {
+  const low: Incident[] = [], recovered = new Set<string>();
+  for (const { nodeId, use, space } of rows) {
+    const key = `${DISK_KEY}${use}:${nodeId}`;
+    if (space?.recovered === true) recovered.add(key);
+    if (space?.low === true) low.push({ key, what: `${nodeId}: ${DISK_NAMES[use]} low, ${diskSpaceText(space)}`, disk: true });
+  }
+  return { low, recovered };
+}
+
 /** Changes nothing: the caller saves what it settles only if the state file held still. */
 async function look(machine: Machine, state: State, deps: Deps, remembered: Update | undefined): Promise<Look> {
   const { deploy, expected } = state;
@@ -160,18 +176,20 @@ async function look(machine: Machine, state: State, deps: Deps, remembered: Upda
     console.error(`host unreadable: ${message(error)}`);
     return nothing(held ? [held] : [], [{ key: "unreachable", what: "Cannot reach the host", release }]);
   }
+  if (!Array.isArray(host.disks)) console.error("disks unread");
   const outcome = host.receipt ? receiptOutcome(host.receipt) : undefined;
   const judged = judgeUpdate(installing, updated, host, deps.now());
   // The host was read, so an earlier outage is over even though nothing else is judged yet.
   if (judged === "running") return { events: [], conditions: [], unjudged: (key) => key !== "unreachable" && key !== BLIND };
   const event = judged ?? held;
   const up = host.health === "ok";
-  const conditions = await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), release, deps);
+  const disks = judgeDisks(host.disks ?? []);
+  const conditions = [...await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), release, deps), ...disks.low];
   const addressUnread = conditions.some((incident) => incident.key === "address-unchecked");
   return {
     events: event ? [event] : [],
     conditions,
-    unjudged: (key) => (addressUnread && (key === "address" || key === "open"))
+    unjudged: (key) => (key.startsWith(DISK_KEY) && !disks.recovered.has(key)) || (addressUnread && (key === "address" || key === "open"))
       || (!up && (key === "address" || key === "sign-in-off" || (key === "build" && !isSha(host.served)))),
     // A result, or an update that never reached the runner, ends the wait.
     settled: outcome !== undefined || (!installing && host.claimed === false),
@@ -184,8 +202,8 @@ function alertText(incidents: Incident[], now: number): string {
   const since = new Date(now).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const named = incidents.find((incident) => incident.release !== undefined)?.release;
   const release = named === undefined ? "" : `, release ${named.slice(0, 8)}`;
-  return [...incidents.map((incident) => `${incident.what}.`), `Since ${since} ET${release}.`,
-    `What to do (going back loses data written since the backup): ${WAY_BACK}`].join("\n");
+  const wayBack = incidents.every((incident) => incident.disk) ? [] : [`What to do (going back loses data written since the backup): ${WAY_BACK}`];
+  return [...incidents.map((incident) => `${incident.what}.`), `Since ${since} ET${release}.`, ...wayBack].join("\n");
 }
 
 export async function runCycle(machine: Machine, deps: Deps, saveJson = writeJson) {
@@ -266,14 +284,16 @@ async function sendPending(persist: () => Promise<void>, phoneQueue: string[], p
 }
 
 function readHost(sshHost: string, digest: string | undefined): HostReading {
-  const script = String.raw`$served=$null; $health='unanswered'; $signIn=$null
+  const script = String.raw`$served=$null; $health='unanswered'; $signIn=$null; $disks=$null
 try {
 ${SERVED_BUILD}
 $body=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz')
 $health=if($body.status -eq 'ok'){'ok'}else{'unhealthy'}
 $signIn=$body.accessVerification
 } catch { $health=if($_.Exception.Response){'unhealthy'}else{'unanswered'} }
-Emit ([pscustomobject]@{served=$served;health=$health;signIn=$signIn})`;
+if($health -ne 'unanswered'){ try { $read=(Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/fleet-occupancy')).disks
+if($null -ne $read){ $disks=@($read | ForEach-Object { $_ }) } } catch {} }
+Emit ([pscustomobject]@{served=$served;health=$health;signIn=$signIn;disks=$disks})`;
   // The receipt is read first: an update that ends between the two calls must not look like an outage.
   const update = digest === undefined ? {} : hostJson(sshHost, "deploy-watchdog-update", pollScript(digest), HOST_TIMEOUT_MS);
   return { ...update, ...hostJson(sshHost, "deploy-watchdog-health", script, HOST_TIMEOUT_MS) } as HostReading;

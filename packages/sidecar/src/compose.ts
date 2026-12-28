@@ -55,6 +55,7 @@ import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
+import { fleetDisks } from "./fleet-disks.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { MachineReports } from "./machine-reports.ts";
@@ -82,7 +83,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
+import { DEFAULT_LOW_DISK_LIMIT, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -1046,6 +1047,10 @@ async function composeStartedSidecar(
     if (admissionGate.availability() !== "available") return undefined;
     return machineRegistry.snapshot.admitted.find((member) => member.nodeId === nodeId)?.credentialGeneration;
   };
+  const readDisks = () => fleetDisks(new Set([hostNodeId, ...machineRegistry.admittedGenerations().keys()]), nodeId => {
+    const generation = admittedGeneration(nodeId);
+    return generation === undefined ? undefined : uplink?.machineLoadFor(nodeId, generation);
+  }, { limit: config.sidecar.lowDisk ?? DEFAULT_LOW_DISK_LIMIT, ttlMs: loadFreshness });
   const providerUsage = new ProviderUsageReadings({
     admittedGeneration,
     sourceFor: (provider) => getProviderUsageSource(config, provider),
@@ -2126,7 +2131,7 @@ async function composeStartedSidecar(
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
             : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: paidRecord! } : { paidKey }) }]),
-        machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build),
+        machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build, readDisks()),
         diagnostics, fleet: readLanes,
         board: { sessions: sessionTickets, fleet: readLanes },
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
@@ -2175,6 +2180,7 @@ async function composeStartedSidecar(
       hasNoAccount,
     }),
     readGatewayKeyFailures: () => gatewayKeys?.failures(),
+    readDisks,
     readReviewCredentials: () => fleetReviewCredentials(
       new Set([hostNodeId, ...machineRegistry.admittedGenerations().keys()]),
       nodeId => uplink?.reviewCredentialsFor(nodeId, admittedGeneration(nodeId)),
@@ -2237,6 +2243,7 @@ async function composeStartedSidecar(
     const actions = actionsActivity.read(Object.keys(occupancy.nodes));
     return {
       ...occupancy,
+      disks: readDisks(),
       nodes: Object.fromEntries(Object.entries(occupancy.nodes).map(([nodeId, reading]) => [
         nodeId, {
           ...reading,

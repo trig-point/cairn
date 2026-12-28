@@ -1,3 +1,4 @@
+import type { MachineDisks } from "@cairn/contract";
 import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -1449,6 +1450,8 @@ void test("the connector finishes an unfinished move at start, follows the host'
   };
   assert.deepEqual(await heard({ gatewaysMoving: true as const }), [true, true]);
   assert.deepEqual(await heard({}), [false, undefined]);
+  const { disks } = heartbeats.at(-1)!.machineLoad as { disks?: MachineDisks };
+  assert.ok(disks?.state !== undefined && disks.state !== null && disks.state.freeBytes <= disks.state.totalBytes, "the program reads the disk that holds its state");
   // A machine connected before the move hears it on a heartbeat's echo, and starts again after it.
   for (const moving of [true, false]) {
     echo(moving);

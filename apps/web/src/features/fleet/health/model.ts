@@ -3,6 +3,7 @@ import type { FleetHealthSnapshotMessage } from "@cairn/contract";
 export type ServiceReading = FleetHealthSnapshotMessage["readings"][number];
 export type LaneReading = NonNullable<FleetHealthSnapshotMessage["laneCredentials"]>[number];
 export type ReviewReading = NonNullable<FleetHealthSnapshotMessage["reviewCredentials"]>[number];
+export type DiskReading = NonNullable<FleetHealthSnapshotMessage["disks"]>[number];
 export type Evidence = { ageMs: number; expiresInMs: number };
 export type HealthClock = { elapsedMs: number; hostCurrent: boolean };
 
@@ -14,6 +15,17 @@ export function healthClock(readings: readonly ServiceReading[], requestedAt: nu
 
 export function evidenceCurrent(reading: Evidence, clock: HealthClock): boolean {
   return clock.hostCurrent && clock.elapsedMs < reading.expiresInMs;
+}
+
+/** A machine the host has no disk row for counts as not read. */
+export function memberDisks(snapshot: FleetHealthSnapshotMessage, nodeId: string): DiskReading[] {
+  const own = (snapshot.disks ?? []).filter(row => row.nodeId === nodeId);
+  return own.length > 0 ? own : [{ nodeId, use: "state", ageMs: 0, expiresInMs: 0 }];
+}
+
+/** Undefined for a disk that was not read, or not recently. */
+export function diskSpace(reading: DiskReading, clock: HealthClock): DiskReading["space"] {
+  return evidenceCurrent(reading, clock) ? reading.space : undefined;
 }
 
 export function evidenceAge(reading: Evidence, clock: HealthClock): string {

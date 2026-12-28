@@ -185,6 +185,7 @@ void test("the composed lane count serves unknown to direct loopback GETs only",
   assert.equal(report.githubActions.jobs.reason, "not-configured");
   assert.ok(reading?.load?.memory);
   assert.equal(reading.slotOccupancy, null);
+  assert.deepEqual(report.disks, [{ nodeId: "node-compose", use: "state", ageMs: 0, expiresInMs: 0 }], "a host without a connector reads no disk");
   assert.deepEqual(reading.reviewCapacity.activePanelCount, { kind: "unknown", reason: "disconnected" });
   assert.ok(reading.load.memory.totalBytes >= reading.load.memory.freeBytes);
   assert.equal((await fetch(occupancyUrl, { headers: { "x-forwarded-for": "127.0.0.1" } })).status, 403);

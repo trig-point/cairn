@@ -1242,12 +1242,14 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
       const calibration = () => sidecar.connectorUplink?.laneCalibrationFor(LOCAL_NODE_ID).kind;
       const heartbeatFields = { sentAtMilliseconds: 0, agentCliPresence: { claude: "present", codex: "present" } } as const;
       heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "1", reviewCapacityProbe: true }));
-      heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "2", laneCalibration: { kind: "evidence", digest, body, observation },
+      heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "2", machineLoad: { sequence: 1, cpuBusy: null, cpuCount: null, loadAverage: null, loadAverageUnsupported: false,
+        memory: null, disks: { state: { freeBytes: 12e9, totalBytes: 1000e9 } } }, laneCalibration: { kind: "evidence", digest, body, observation },
         reviewCapacity: { activity: { revision: 0, observation: { activePanelCount: 2, observedAt: Date.now() } } } }));
       await waitForCondition(() => calibration() === "current", "verified calibration");
       await waitForCondition(() => sidecar.connectorUplink?.reviewCapacityFor(LOCAL_NODE_ID).activity.kind === "current", "review activity accepted");
       const occupancyResponse = await fetch(`http://127.0.0.1:${sidecar.address.port}/fleet-occupancy`);
-      assert.partialDeepStrictEqual(await occupancyResponse.json(), { nodes: { [LOCAL_NODE_ID]: { reviewCapacity: { activePanelCount: { kind: "current", value: 2 } } } } });
+      assert.partialDeepStrictEqual(await occupancyResponse.json(), { nodes: { [LOCAL_NODE_ID]: { reviewCapacity: { activePanelCount: { kind: "current", value: 2 } } } },
+        disks: [{ nodeId: LOCAL_NODE_ID, use: "state", space: { freeBytes: 12e9, totalBytes: 1000e9, limitBytes: 50e9, low: true, recovered: false } }] });
       const measured: CairnConfig = { ...configured, sidecar: { ...configured.sidecar,
         fleet: { ...configured.sidecar.fleet!, laneCapacityMode: "measured", laneCeilings: { [LOCAL_NODE_ID]: 2 } } } };
       assert.equal((await sidecar.reloadFleet(measured)).kind, "applied");

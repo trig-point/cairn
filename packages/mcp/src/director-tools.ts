@@ -746,7 +746,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("machines_read", {
 		roles: ROLES,
 		title: "Read the fleet's machines",
-		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, and update, how the machine's last update from the web app and its offer stand. ${FOR_WHOM} ` +
+		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, update, how the machine's last update from the web app and its offer stand, and disk, its free space, marked low below the host's limit. ${FOR_WHOM} ` +
 			"Updated doesn't say that the machine has the host's build. No update field means there is nothing to tell. " +
 			"nodeId is given where two machines share a name.",
 		annotations: {readOnlyHint: true},
