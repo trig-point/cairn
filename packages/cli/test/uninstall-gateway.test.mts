@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { keptGatewaysRefusal } from "../src/kept-gateways.ts";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { quoted } from "../src/uninstall-state.ts";
 import { receiptPath, recordReceipt } from "@cairn/contract/install-receipt";
 import { absentCorpusSyncServiceManager } from "./support/corpus-sync-service-manager.mts";
@@ -672,9 +673,10 @@ void test("a container Cairn only uses is left out of the removal commands, and 
   assert.match(notes, /^docker container rm --force 'teamclaude' 'teamclaude-login'$/mu);
   assert.match(notes, /^docker volume rm 'teamclaude-data'$/mu);
   assert.ok(notes.split("\n").some((line) => line.startsWith("docker image rm ") && line.includes(`'${earlier}'`)), notes);
-  assert.match(notes, /^Not made by Cairn, so not listed: codex-lb, codex-lb-data, /mu);
+  assert.match(notes, /^# Not made by Cairn, so not listed: codex-lb, codex-lb-data, /mu);
   assert.ok(fixture.output.includes("  codex-lb will not start again by itself after a restart."), fixture.output.join("\n"));
-  assert.ok(notes.split("\n").includes(`rm -rf '${keptFolder(fixture)}'`), notes);
+  assert.equal(notes.trimEnd().split("\n").at(-1), `rm -rf '${keptFolder(fixture)}'`, notes);
+  assert.ok(notes.includes("\n# Only after the commands above worked:\n"), notes);
   assert.match(keptFolder(fixture), / /u);
   assert.equal(quoted("/srv/a b/o'k", "darwin"), `'/srv/a b/o'\\''k'`);
   assert.equal(quoted("D:\\a b\\o'k", "win32"), `'D:\\a b\\o''k'`);
@@ -737,7 +739,7 @@ void test("a Docker that is gone for good stops the uninstall until its record e
   }
   assert.equal(await uninstall(fixture, { docker: ABSENT_DOCKER }), 1);
   const receipt = receiptPath(fixture.context.environment, "darwin")!;
-  assert.ok(fixture.output.includes(`If Docker is gone for good, remove "modelGateway" and "movedGateways" from ${fixture.paths.recordPath} and the "docker" lines from ${receipt}, and run the uninstall again.`), fixture.output.join("\n"));
+  assert.ok(fixture.output.includes(`If Docker is gone for good, remove "modelGateway" from ${fixture.paths.recordPath} and the "docker" lines from ${receipt}, and run the uninstall again.`), fixture.output.join("\n"));
   await changeRecord(fixture, (record) => { delete record.modelGateway; });
   await writeFile(receipt, (await readFile(receipt, "utf8")).split("\n").filter((line) => !line.includes('"docker"')).join("\n"));
   fixture.output.length = 0;
@@ -748,7 +750,102 @@ void test("a Docker that is gone for good stops the uninstall until its record e
 void test("an install and a second machine setup refuse while gateways are kept", async () => scratchHome(async ({ home, environment }) => {
   assert.equal(await keptGatewaysRefusal(environment), undefined);
   await mkdir(join(home, ".kept-model-gateways"));
-  assert.match((await keptGatewaysRefusal(environment))!, /^Nothing changed\. .* holds kept model gateways\./u);
+  assert.match((await keptGatewaysRefusal(environment))!, /^Nothing changed\. .* holds kept model gateways\. The copy is incomplete\. Run: cairn uninstall --keep-gateways$/u);
+  await put(join(home, ".kept-model-gateways", "kept.json"), "{}");
+  assert.match((await keptGatewaysRefusal(environment))!, /Update Cairn, or delete them: see .*remove\.txt\.$/u);
+}));
+
+void test("with no record, removing the state paths the message names gets the uninstall past the stop", async () => sandbox(async (fixture) => {
+  const paths = [join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem"), join(fixture.paths.cairnState, "connector", "gateway-keys")];
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  await put(paths[0]!, "public CA\n");
+  await put(join(paths[1]!, "keys.json"), "synthetic\n");
+  fixture.output.length = 0;
+  assert.equal(await uninstall(fixture, { docker: ABSENT_DOCKER }), 1);
+  assert.ok(fixture.output.includes(`If Docker is gone for good, remove ${paths.join(" and ")}, and run the uninstall again.`), fixture.output.join("\n"));
+  for (const path of paths) await rm(path, { recursive: true });
+  fixture.output.length = 0;
+  await uninstall(fixture, { docker: ABSENT_DOCKER });
+  assert.deepEqual(fixture.output.filter((line) => line.startsWith("Nothing removed.")), [], fixture.output.join("\n"));
+}));
+
+void test("a silent Docker at another address is the only entry named, and no receipt line", async () => sandbox(async (fixture) => {
+  const gateway = await gatewayHost(fixture);
+  await changeRecord(fixture, (record) => { record.movedGateways = [{ resources: record.modelGateway!.resources, dockerHost: MOVED_HOST }]; delete record.modelGateway; });
+  await recordReceipt(fixture.context.environment, "darwin", "model-gateway", { kind: "docker", object: "volume", name: "codex-lb-data" }, "created");
+  const silent = { ...fakeDocker(new Map(), new Set(), new Set(), false), commandPrefix: `docker --host ${MOVED_HOST}` };
+  const context = { ...uninstallContext(fixture), docker: keepingDocker(gateway), gatewayDocker: () => silent };
+  assert.equal(await runUninstallCommand(["--yes"], context), 1);
+  assert.ok(fixture.output.includes(`If Docker at ${MOVED_HOST} is gone for good, remove the "movedGateways" entry for ${MOVED_HOST} from ${fixture.paths.recordPath}, and run the uninstall again.`), fixture.output.join("\n"));
+}));
+
+void test("a keys file written while the question is open is in the kept folder", async () => sandbox(async (fixture) => {
+  const gateway = await keptHost(fixture);
+  await rm(gateway.keys);
+  const context = { ...uninstallContext(fixture), docker: gateway.docker, ask: async () => { await put(gateway.keys, "written late\n"); return true; } };
+  assert.equal(await runUninstallCommand(["--keep-gateways"], context), 0, fixture.output.join("\n"));
+  assert.equal(await readFile(join(keptFolder(fixture), "keys.json"), "utf8"), "written late\n");
+}));
+
+void test("a CLIProxyAPI image Cairn only found is not in the removal commands", async () => sandbox(async (fixture) => {
+  const gateway = await keptHost(fixture), image = MODEL_GATEWAY_IMAGES.gemini.repoDigest;
+  await changeRecord(fixture, (record) => { record.modelGateway = { ...record.modelGateway!, resources: [...record.modelGateway!.resources,
+    { kind: "container", name: "cliproxyapi", image, volume: "cliproxyapi-data", ports: [8317], created: true }] }; });
+  gateway.containers.set("cliproxyapi", image);
+  assert.equal(await runUninstallCommand(["--yes", "--keep-gateways"], { ...uninstallContext(fixture), docker: keepingDocker(gateway) }), 0, fixture.output.join("\n"));
+  const lines = (await readFile(join(keptFolder(fixture), "remove.txt"), "utf8")).split("\n");
+  assert.deepEqual(lines.filter((line) => line.includes(image)).map((line) => line.startsWith("# Not made by Cairn")), [true], lines.join("\n"));
+}));
+
+void test("a sign-in helper that is already gone takes no kept image with it", async () => sandbox(async (fixture) => {
+  const gateway = await keptHost(fixture);
+  gateway.containers.delete("teamclaude-login");
+  assert.equal(await runUninstallCommand(["--yes", "--keep-gateways"], { ...uninstallContext(fixture), docker: keepingDocker(gateway) }), 0, fixture.output.join("\n"));
+  assert.ok(gateway.images.has(TEAMCLAUDE_IMAGE));
+  assert.deepEqual(fixture.output.filter((line) => /(?:remove|Removed) Docker image/u.test(line)), [], fixture.output.join("\n"));
+}));
+
+void test("a moved gateway beside a present one is named with its Docker, and alone gets no keep hint", async () => sandbox(async (fixture) => {
+  const gateway = await keptHost(fixture);
+  await changeRecord(fixture, (record) => { record.movedGateways = [{ resources: record.modelGateway!.resources, dockerHost: MOVED_HOST }]; });
+  const remote = () => ({ ...fakeDocker(new Map(gateway.containers), new Set(gateway.volumes), new Set(gateway.images)), commandPrefix: `docker --host ${MOVED_HOST}` });
+  const context = { ...uninstallContext(fixture), docker: keepingDocker(gateway), gatewayDocker: remote };
+  assert.equal(await runUninstallCommand(["--keep-gateways"], context), 1);
+  for (const line of ["  Gateway sign-ins, accounts and keys on this machine's Docker", `  Model gateway sign-ins on ${MOVED_HOST}.`]) {
+    assert.ok(fixture.output.includes(line), fixture.output.join("\n"));
+  }
+  await changeRecord(fixture, (record) => { delete record.modelGateway; });
+  fixture.output.length = 0;
+  assert.equal(await runUninstallCommand([], context), 1);
+  assert.ok(fixture.output.includes(`  Model gateway sign-ins on ${MOVED_HOST}.`), fixture.output.join("\n"));
+  assert.ok(!fixture.output.includes("  To keep them, add --keep-gateways."), fixture.output.join("\n"));
+}));
+
+void test("a missing kept container is named with the way on", async () => sandbox(async (fixture) => {
+  const gateway = await keptHost(fixture);
+  gateway.containers.delete("codex-lb");
+  assert.equal(await runUninstallCommand(["--yes", "--keep-gateways"], { ...uninstallContext(fixture), docker: keepingDocker(gateway) }), 1);
+  assert.ok(fixture.output.includes("Nothing removed. Docker container codex-lb is missing. Run cairn install, then run: cairn uninstall --keep-gateways"), fixture.output.join("\n"));
+}));
+
+void test("on Windows, the kept folder is written and read back with the real calls, and a plain uninstall honours it", { skip: process.platform !== "win32" && "Windows only: real Windows file protection" }, async () => scratchHome(async ({ home, environment: base, root }) => {
+  const environment = { ...base, LOCALAPPDATA: join(root, "local") };
+  const { recordPath, cairnState } = resolveHostInstallPaths(environment, "");
+  const publicCaPath = join(cairnState, "model-gateway", "teamclaude-ca.pem");
+  await put(publicCaPath, "public CA\n");
+  await put(recordPath, JSON.stringify({ version: 1, services: {}, pendingRestarts: [], tunnelDigest: null, modelGateway: { publicCaPath, resources: [
+    { kind: "container", name: "teamclaude", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [3456], created: true },
+    { kind: "volume", name: "teamclaude-data", created: true }] } }));
+  const host = { publicCaPath, containers: new Map([["teamclaude", TEAMCLAUDE_IMAGE]]), volumes: new Set(["teamclaude-data"]), images: new Set([TEAMCLAUDE_IMAGE]) };
+  const output: string[] = [];
+  const run = (argumentsList: readonly string[]) => runUninstallCommand(argumentsList, { environment, platform: "win32", manager: absentCorpusSyncServiceManager, discoverLaunchdLabels: NO_LAUNCHD_JOBS,
+    discoverWindowsTasks: (namePrefix) => Promise.resolve({ outcome: "no-matching-tasks", namePrefix, message: "none" }), docker: keepingDocker(host), print: (line) => output.push(line) });
+  assert.equal(await run(["--yes", "--keep-gateways"]), 0, output.join("\n"));
+  assert.ok(await entryAt(join(home, ".kept-model-gateways", "kept.json")), output.join("\n"));
+  output.length = 0;
+  assert.equal(await run(["--yes"]), 0, output.join("\n"));
+  assert.ok(output.some((line) => line.startsWith("  Model gateways kept by an earlier uninstall.")), output.join("\n"));
+  assert.deepEqual([host.containers.size, host.volumes.size], [1, 1]);
 }));
 
 await finishTests();

@@ -166,7 +166,7 @@ export async function writeNote(personal: PersonalData | undefined, state: State
 
 const uncheckedLine = (what: string, { path, reason }: Place) => `Could not check ${what} at ${path}: ${reason ?? "unknown"}.`;
 
-type Gateways = readonly Readonly<{ gateway: ModelGatewayInstallRecord | undefined; docker: ModelGatewayDockerAdapter }>[];
+type Gateways = readonly Readonly<{ gateway: ModelGatewayInstallRecord | undefined; docker: ModelGatewayDockerAdapter; named: (line: string) => string }>[];
 type Lists = Readonly<{ kept: string[]; files: string[]; unchecked: string[]; lost: string[] }>;
 
 /** Names what stays. Only what lies at the place itself gets into the delete command, never what a link leads to. */
@@ -207,13 +207,20 @@ export type KeepChoice = Readonly<{ stays: readonly string[]; option: boolean }>
 
 /** `replayed`: a volume that only the install receipt still names. */
 async function listGateways(gateways: Gateways, replayed: ReplayPlan["docker"], { unchecked, lost }: Lists, option: boolean): Promise<void> {
-  const answers = new Set<boolean>(replayed.some(({ object }) => object === "volume") ? [true] : []);
-  for (const { gateway, docker } of gateways) if ((await previewGateway(gateway, docker)).includes(BALANCER_SIGN_OUT)) answers.add(await dockerAvailable(docker));
-  if (answers.has(true)) lost.push("  Model gateway sign-ins");
+  const signIns = "  Model gateway sign-ins";
+  const going = new Set<string>();
+  let unanswered = false;
+  for (const { gateway, docker, named } of gateways) {
+    if (!(await previewGateway(gateway, docker)).includes(BALANCER_SIGN_OUT)) continue;
+    if (await dockerAvailable(docker)) going.add(named(signIns));
+    else unanswered = true;
+  }
+  if (going.size === 0 && replayed.some(({ object }) => object === "volume")) going.add(signIns);
+  lost.push(...going);
   const wsl = gateways.some(({ docker }) => docker.commandPrefix?.startsWith("wsl.exe") === true);
-  if (answers.has(true) && option && !wsl) lost.push("  To keep them, add --keep-gateways.");
+  if (going.size > 0 && option && !wsl) lost.push("  To keep them, add --keep-gateways.");
   // Uninstall leaves the volumes of a Docker that does not answer.
-  if (answers.has(false)) unchecked.push("Could not check the model gateway sign-ins: Docker did not answer.");
+  if (unanswered) unchecked.push("Could not check the model gateway sign-ins: Docker did not answer.");
 }
 
 /** What stays of the person's, what could not be checked, then what is deleted for good: that list goes last, next to the question. */

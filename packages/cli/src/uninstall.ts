@@ -177,7 +177,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
 /** Printed past the preview's de-duplication, so no line of the two lists drops out. */
 async function printKeptAndLost(plan: UninstallPlan, context: UninstallContext, replay: ReplayPlan): Promise<void> {
   if (plan.personal === undefined) return;
-  const keep = { stays: context.keeping?.stays ?? [], option: context.keeping === undefined && plan.record.member === undefined };
+  const keep = { stays: context.keeping?.stays ?? [], option: context.keeping === undefined && plan.record.member === undefined && plan.record.modelGateway !== undefined };
   (await keptAndLostLines(plan.personal, plan.state, replay, gatewaysOf(plan, context), plan.paths.cairnState, context.platform, keep)).forEach(context.print);
 }
 
@@ -811,7 +811,7 @@ async function discoverUninstall(argumentsList: readonly string[], context: Unin
   const receiptPaths = (loaded.receipt?.entries ?? []).flatMap((entry) =>
     (entry.kind === "file" || entry.kind === "folder") && entry.ownership === "created" ? [entry.path] : []);
   const decided = await decideKeeping({ requested: argumentsList.includes(KEEP_OPTION), home: paths.home, cairnState: paths.cairnState, configPath: paths.configPath,
-    platform: context.platform, record, receipt: loaded.receipt?.entries ?? [], docker: context.docker });
+    platform: context.platform, record, receipt: loaded.receipt?.entries ?? [], docker: context.docker, address: ownAddress(context.docker) });
   if ("refusal" in decided) return decided;
   context = { ...context, keeping: decided.keeping };
   const initial = receiptOnly ? planReceiptOnlyUninstall(context) : await planUninstall(context, manager, receiptPaths);
@@ -820,11 +820,20 @@ async function discoverUninstall(argumentsList: readonly string[], context: Unin
 
 /** The Docker engines that hold a gateway of this machine, by its record, or by its state when there is no record. */
 async function gatewayEvidence(record: Awaited<ReturnType<typeof readInstallRecord>>, cairnState: string, plan: UninstallPlan, context: UninstallContext) {
-  const moved = (plan.keptGateways ?? []).map(({ gateway, docker }) => ({ resources: gateway.resources, docker, address: ownAddress(docker) }));
-  const recordless = record.modelGateway === undefined && record.movedGateways === undefined && !plan.recordValid
-    && (await entryAt(teamClaudeCaPath(cairnState)) !== undefined || await entryAt(join(cairnState, "connector", "gateway-keys")) !== undefined);
-  const present = record.modelGateway?.resources ?? (recordless ? [] : undefined);
-  return [{ resources: present, docker: context.docker, address: ownAddress(context.docker) }, ...moved];
+  const moved = (plan.keptGateways ?? []).map(({ gateway, docker }) => {
+    const address = ownAddress(docker);
+    return { resources: gateway.resources, docker, address, entries: [`the "movedGateways" entry ${address === undefined ? "without an address" : `for ${address}`}`] };
+  });
+  const recordless = record.modelGateway === undefined && record.movedGateways === undefined && !plan.recordValid;
+  const state: string[] = [];
+  if (recordless) for (const path of [teamClaudeCaPath(cairnState), join(cairnState, "connector", "gateway-keys")]) if (await entryAt(path) !== undefined) state.push(path);
+  const address = ownAddress(context.docker);
+  // A moved entry at the present Docker's address is read as part of the present gateway.
+  const here = record.movedGateways?.some((entry) => entry.dockerHost === address) === true;
+  const entries = [...record.modelGateway === undefined ? [] : ['"modelGateway"'],
+    ...record.modelGateway !== undefined && here ? [`the "movedGateways" entry ${address === undefined ? "without an address" : `for ${address}`}`] : []];
+  const present = record.modelGateway?.resources ?? (state.length > 0 ? [] : undefined);
+  return { state, engines: [{ resources: present, docker: context.docker, address, entries }, ...moved] };
 }
 
 type Discovered = Exclude<Awaited<ReturnType<typeof discoverUninstall>>, { refusal: string }>;
@@ -883,8 +892,11 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
       initial.cloudflare.forEach(context.print);
       await installWait(context, "Checking what stays", context.clock ?? admissionClock, () => printKeptAndLost(initial, context, preview));
     }
-    const unreadable = await unreadableGateways(await gatewayEvidence(record, paths.cairnState, initial, context), paths.recordPath, loaded.path,
-      argumentsList.includes(KEEP_OPTION) ? `cairn uninstall ${KEEP_OPTION}` : "cairn uninstall");
+    const unreadable = await installWait(context, "Checking Docker", context.clock ?? admissionClock, async () => {
+      const { engines, state } = await gatewayEvidence(record, paths.cairnState, initial, context);
+      return unreadableGateways(engines, { record: paths.recordPath, receipt: loaded.receipt?.entries.some((entry) => entry.kind === "docker") === true ? loaded.path : undefined, state },
+        argumentsList.includes(KEEP_OPTION) ? `cairn uninstall ${KEEP_OPTION}` : "cairn uninstall");
+    });
     if (unreadable.length > 0) { unreadable.forEach(context.print); return 1; }
     await writeNote(initial.personal, initial.state);
     await removeMemberCodexDefault(paths.recordPath, context.print);
