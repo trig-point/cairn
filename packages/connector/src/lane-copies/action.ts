@@ -1,0 +1,42 @@
+import type { LaneCopyActionPayload, LaneCopyActionResult } from "@cairn/contract/fleet";
+import { LaneCopyRefusal, type LaneCopies } from "./lane-copies.ts";
+
+type Machine = Readonly<{
+  signal: AbortSignal;
+  /** Why the folder cannot be removed: an agent may have started, or a terminal is open in it. */
+  inUse: (root: string) => Promise<string | undefined>;
+  trustCodex: (folder: string) => Promise<boolean>;
+  onRefusal: (line: string, cause: unknown) => void;
+}>;
+
+export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyActionPayload, machine: Machine): Promise<LaneCopyActionResult> {
+  // Once the last look has passed a folder may be gone, so no later answer may read as "nothing happened".
+  let cleared = false;
+  const inUse = async (root: string) => {
+    const reason = await machine.inUse(root);
+    cleared ||= reason === undefined;
+    return reason;
+  };
+  try {
+    if (payload.op === "remove") {
+      const removed = await copies.remove(payload.attemptId, inUse, machine.signal);
+      return removed.removed ? { kind: "removed" } : { kind: "kept", line: removed.kept };
+    }
+    const made = await copies.make({ ...payload, folder: payload.workingDirectory }, machine.signal, inUse);
+    if (made.kind === "as-today") return made;
+    const { root, startFolder, mainCheckout, branch } = made.copy;
+    // Written before the profile check that workspace.create runs on this folder.
+    if (payload.kind === "codex" && !await machine.trustCodex(startFolder)) {
+      const line = "Codex trust for the copy could not be written.";
+      if (cleared) throw new LaneCopyRefusal(line);
+      return { kind: "refused", line };
+    }
+    return { kind: "copy", root, startFolder, mainCheckout, branch };
+  } catch (error) {
+    const failed = payload.op === "remove" ? "Could not take the copy away." : "Could not make the lane's own copy.";
+    const line = error instanceof LaneCopyRefusal ? error.message : failed;
+    machine.onRefusal(line, error);
+    if (cleared) throw error;
+    return { kind: "refused", line };
+  }
+}
