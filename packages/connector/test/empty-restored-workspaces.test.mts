@@ -7,6 +7,7 @@ import test from "node:test";
 import { parseConnectorFrame, serializeFrame } from "@cairn/contract/fleet";
 import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 
+import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LocalResumeRefusal } from "../src/local-resume.ts";
 import type { AgentIdentityRecord, SavedSwitch } from "../src/agent-identities.ts";
 import type { ProcessTableRead, ProcessTableRow } from "../src/process-table.ts";
@@ -25,7 +26,7 @@ const savedSwitch = {
   process: { pid: 99999, startedAtMs: 1000 }, deadlineAtMs: 4_000_000_000_000,
 } satisfies SavedSwitch;
 
-async function world(context: test.TestContext, dead = false, two = false) {
+async function world(context: test.TestContext, dead = false, two = false, gatewayMove?: FleetGatewayFollower) {
   const root = await mkdtemp(join(tmpdir(), "restored-workspaces-"));
   const path = join(root, "identities.json");
   const changes = { text: "hello$ ", children: false, tableUnread: false, processMissing: dead, finalPane: wirePane, lastPane: undefined as typeof wirePane | undefined,
@@ -65,6 +66,7 @@ async function world(context: test.TestContext, dead = false, two = false) {
     return {};
   }
   const work = connectorLists(path, {
+    ...(gatewayMove === undefined ? {} : { gatewayMove }),
     startAttemptStateRoot: root,
     githubLaneReady: () => true,
     agentCliPresence: () => ({ claude: "present" }),
@@ -460,4 +462,25 @@ void test("one early reading alone cannot make a live pane due", { timeout: CONN
   assert.equal(run.finalChecks, 0);
   assert.equal(run.tables, tables);
   assert.deepEqual(run.close, []);
+});
+
+void test("a running start or resume holds \"heard\" back until it settles", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  // No record file and no route: only the count of running starts is under test.
+  const follower = new FleetGatewayFollower({ route: undefined, recordPath: join(tmpdir(), "cairn-no-fleet-mode"), onDiagnostic: () => undefined });
+  type World = Awaited<ReturnType<typeof world>>;
+  for (const begin of [
+    (run: World) => ({ gate: run.pauseStart(), started: run.action("agent.start", { kind: "claude", name: "worker", paneId: pane.paneId, args: [] }) }),
+    (run: World) => ({ gate: run.pausePaneRead(false), started: assert.rejects(run.resume(false), LocalResumeRefusal) }),
+  ]) {
+    const run = await world(context, false, false, follower);
+    await run.baseline();
+    const { gate, started } = begin(run);
+    await gate.entered;
+    follower.hostMove(true);
+    assert.equal(follower.moveHeard(), false);
+    gate.release();
+    await started;
+    assert.equal(follower.moveHeard(), true);
+    follower.hostMove(false);
+  }
 });
