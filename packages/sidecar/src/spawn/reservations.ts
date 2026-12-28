@@ -848,6 +848,8 @@ export class LaneReservations {
       if (!answeredOrSeen(row) || at >= beforeMs
         || ![row.start?.resumeSessionId, row.live?.sessionId, row.reply?.sessionId].includes(sessionId)) continue;
       const ticket = row.namedTicket ?? row.ticket;
+      // Only a fresh start without a ticket proves there is none; a resume without one says nothing.
+      if (typeof ticket !== "string" && row.start?.resumeSessionId !== undefined) continue;
       if (typeof ticket !== "string") {
         if (row.namedTicket === null) none = true;
         else silent = true;

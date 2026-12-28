@@ -1618,21 +1618,24 @@ void test("only an attempt that got an answer or was seen knows a conversation, 
   const open = () => LaneReservations.open(path, { ceilings: { [nodeId]: 10 }, loadAllowsStart: () => true }, () => reading(undefined, 0));
   let pool = open();
   context.after(async () => { pool.close(); await rm(directory, { recursive: true, force: true }); });
-  const attempt = (session: string, ticket: string | undefined, answered: boolean) => {
-    const claimed = pool.claim({ ...request, requestId: session }, { ...caller, ...(ticket === undefined ? {} : { ticket }) });
+  const attempt = (session: string, ticket: string | undefined, answered: boolean, resume = true, requestId = session) => {
+    const claimed = pool.claim({ ...request, requestId }, { ...caller, ...(ticket === undefined ? {} : { ticket }) });
     assert.ok(claimed !== undefined && "reserve" in claimed);
     const hold = claimed.reserve();
     hold.beforeCreate();
     hold.bind(binding);
-    hold.beforeStart({ resumeSessionId: session });
-    if (answered) hold.finish({ type: "agent.spawned", requestId: session, nodeId, name: "lane", agentId: binding.terminalId,
+    hold.beforeStart(resume ? { resumeSessionId: session } : {});
+    if (answered) hold.finish({ type: "agent.spawned", requestId, nodeId, name: "lane", agentId: binding.terminalId,
       paneId: binding.paneId, sessionId: session, occurrenceId: session, parentAgentId: null });
     else hold.finish(undefined, "Resume refused");
   };
   attempt("ticket", "CAI-9", true);
   attempt("none", undefined, true);
   attempt("asked", "CAI-8", false);
-  attempt("silent", undefined, true);
+  attempt("twice", undefined, true);
+  attempt("twice", undefined, true, true, "twice-again");
+  attempt("fresh", undefined, true, false);
+  attempt("silent", undefined, true, false);
   attempt("old-with-ticket", "CAI-7", true);
   pool.close();
   // Rows as a build before this one saved them: no word on a named ticket.
@@ -1646,9 +1649,11 @@ void test("only an attempt that got an answer or was seen knows a conversation, 
     return found.kind === "ticket" ? found.key : found.kind === "none" ? "No ticket" : found.cause;
   };
   // With the history saying "none", then with no history.
-  assert.deepEqual(["ticket", "none", "silent", "asked", "old-with-ticket", "never"].map(session => [session, answer(session, "none"), answer(session, "empty")]), [
+  assert.deepEqual(["ticket", "none", "twice", "fresh", "silent", "asked", "old-with-ticket", "never"].map(session => [session, answer(session, "none"), answer(session, "empty")]), [
     ["ticket", "CAI-9", "CAI-9"],
-    ["none", "No ticket", "No ticket"],
+    ["none", "No ticket", "conversation-unseen"],
+    ["twice", "No ticket", "conversation-unseen"],
+    ["fresh", "No ticket", "No ticket"],
     ["silent", "conversation-unseen", "conversation-unseen"],
     ["asked", "No ticket", "conversation-unseen"],
     ["old-with-ticket", "CAI-7", "CAI-7"],
