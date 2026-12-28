@@ -371,7 +371,7 @@ void test("a loading program that fails is removed, and named when it stays", as
   to.state.tarFails = "load";
   to.state.helperStays = true;
   await assert.rejects(unpack(await pack()), /Volume claude-volume did not arrive.*Could not remove container cairn-move-load-/u);
-  assert.equal(to.asked.filter((line) => line.startsWith("rm --force cairn-move-load-")).length, 1);
+  assert.equal(to.asked.filter((line) => line.startsWith("rm --force cairn-move-load-")).length, 2);
 });
 
 void test("a stop removes the volumes although ordinary Docker calls are stopped", async (t) => {

@@ -371,6 +371,75 @@ void test("a read the connector refused is sent again once it accepts, and a rea
 	assert.deepEqual([dropping.attempts(), waits], [1, []]);
 });
 
+// The listener's reply to a connection over its limit, sent before it reads the request.
+const OVERLOADED = {relay: 1, sent: false, result: {outcome: "error", code: "input-overloaded",
+	message: "Too many corpus requests are waiting on this machine. Nothing was sent."}};
+
+/** A connector that refuses its first `refusals` connections, and a clock that only waiting moves. */
+function busyConnector(refusals: number, answer?: unknown) {
+	let attempts = 0;
+	const waits: number[] = [];
+	const elapsed = () => waits.reduce((total, wait) => total + wait, 0);
+	return {
+		waits,
+		elapsed,
+		attempts: () => attempts,
+		clock: {now: elapsed, wait: (milliseconds: number) => { waits.push(milliseconds); return Promise.resolve(); }},
+		connectTo: () => {
+			const socket = new Socket();
+			socket.write = () => true;
+			const reply = ++attempts <= refusals ? OVERLOADED : answer;
+			setImmediate(() => { socket.emit("connect"); socket.emit("data", Buffer.from(`${JSON.stringify(reply)}\n`)); socket.emit("end"); });
+			return socket;
+		},
+	};
+}
+
+const BUSY_TARGET = {socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 30_000};
+const BUSY_READ: CorpusReadLocalRequest = {relay: 1,
+	type: "connector.corpus.read", requestId: "read-busy", canonicalNodeId: "canonical-node", tool: "aidb_get", arguments: {relative_path: "x.md"}};
+
+void test("a read refused because every connection is taken waits and then answers", async () => {
+	const answer = {relay: 1,
+		type: "connector.corpus.read.reply", requestId: BUSY_READ.requestId, result: {outcome: "answered", isError: false, text: "x"}};
+	const busy = busyConnector(2, answer);
+	assert.deepEqual(await exchangeCorpusReadRelay(BUSY_TARGET, BUSY_READ, () => () => undefined, busy.connectTo, busy.clock), {ok: true, reply: answer.result});
+	assert.deepEqual([busy.attempts(), busy.waits], [3, [250, 500]]);
+});
+
+void test("a read still refused when its time ends fails with the refusal's message", async () => {
+	const busy = busyConnector(Number.POSITIVE_INFINITY);
+	assert.deepEqual(await exchangeCorpusReadRelay(BUSY_TARGET, BUSY_READ, () => () => undefined, busy.connectTo, busy.clock),
+		{ok: false, sent: false, code: "input-overloaded", message: "This machine's connector stayed full while the read waited. Nothing was sent."});
+	assert.equal(busy.elapsed(), 15_000);
+	assert.equal(busy.attempts(), busy.waits.length + 1);
+});
+
+void test("a write refused because every connection is taken is not sent again", async () => {
+	const busy = busyConnector(Number.POSITIVE_INFINITY);
+	const request: CorpusRelayLocalRequest = {relay: 1, operationId: "caller:operation-busy", canonicalNodeId: "canonical-node",
+		payload: {kind: "write", relativePath: "x.md", content: "x"}};
+	assert.deepEqual(await exchangeCorpusRelay(BUSY_TARGET, request, () => () => undefined, busy.connectTo),
+		{ok: true, reply: {type: "error", code: "input-overloaded", message: OVERLOADED.result.message}});
+	assert.equal(busy.attempts(), 1);
+});
+
+void test("a refusal that was read is not sent although the connection then fails, and a cut-off one stays sent", async () => {
+	const request: CorpusRelayLocalRequest = {relay: 1, operationId: "caller:operation-eof", canonicalNodeId: "canonical-node",
+		payload: {kind: "write", relativePath: "x.md", content: "x"}};
+	const line = `${JSON.stringify(OVERLOADED)}\n`;
+	for (const {received, expected} of [
+		{received: line, expected: {ok: true, reply: {type: "error", code: "input-overloaded", message: OVERLOADED.result.message}}},
+		{received: line.slice(0, 20), expected: {ok: false, sent: true, message: "write EOF"}},
+	]) {
+		const socket = new Socket();
+		socket.write = () => true;
+		const pending = exchangeCorpusRelay(BUSY_TARGET, request, () => () => undefined, () => socket);
+		socket.emit("connect"); socket.emit("data", Buffer.from(received)); socket.emit("error", new Error("write EOF"));
+		assert.deepEqual(await pending, expected);
+	}
+});
+
 void test("local read failures retain refusal codes, enforce the final byte cap and redact socket paths", async () => {
 	const target = {socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 30_000};
 	const request: CorpusReadLocalRequest = {relay: 1,
