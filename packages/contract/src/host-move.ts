@@ -22,6 +22,8 @@ const hostMoveSchema = z.strictObject({
   version: z.literal(1), plan: movePlanSchema, seenAt: z.iso.datetime(),
   /** The program's own last check failed after a yes. It comes with a new plan, whose new `madeAt` keeps the old yes from matching. */
   lastRefusal: z.string().min(1).optional(),
+  /** The program is at work but can't check the plan, so it takes no yes. Gone once a check works. */
+  checkFailed: z.strictObject({ reason: z.string().min(1), at: z.iso.datetime() }).optional(),
 });
 /** `digest` names the plan that was on the screen; `by` and `how` go into the record's entry. */
 const moveYesSchema = z.strictObject({ version: z.literal(1), digest: digestSchema, by: z.string().min(1), how: z.enum(["button", "terminal"]), at: z.iso.datetime() });
