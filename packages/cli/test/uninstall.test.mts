@@ -389,15 +389,6 @@ void test("CAI-7539: with CAIRN_REVIEW_DB set, its history and the usual one bot
   for (const path of [usual, named]) assert.ok(fixture.output.includes(`  Review history: ${path}`), path);
 }));
 
-void test("CAI-7539: a history path that is a loop of links stays", { skip: process.platform === "win32" ? "Making a file link needs a right there" : false }, async () => sandbox(async (fixture) => {
-  const cache = join(fixture.paths.home, ".cache", "cairn"), loop = join(cache, "loop.db"), rebuilt = join(cache, "aidb-vec.db");
-  await put(rebuilt, "planted\n");
-  await symlink(loop, loop);
-  assert.equal(await uninstall(fixture, { environment: { ...fixture.context.environment, CAIRN_REVIEW_DB: loop } }), 0, fixture.output.join("\n"));
-  assert.ok((await lstat(loop)).isSymbolicLink());
-  await assert.rejects(lstat(rebuilt), { code: "ENOENT" });
-}));
-
 void test("CAI-7539: asks, rulings and tracked work stay when the config puts them in the cache folder, and only the images beside them go", async () => sandbox(async (fixture) => {
   const cache = join(fixture.paths.home, ".cache", "cairn"), fleet = join(cache, "fleet.json"), image = `${fleet}.sent-images/one.png`;
   await configure(fixture, join(cache, "reviews.db"), fleet);
@@ -422,7 +413,7 @@ void test("CAI-7539: behind a linked cache folder the history stays reachable, a
 }));
 
 /** One place in the cache folder, all but the usual history named only by the config; behind a link it lies in `theirs`, beside a file of the person's own. */
-const PLACES = ["usual history", "history", "fleet store", "images"] as const, WAYS = ["direct", "linked", "unreadable", "gone"] as const;
+const PLACES = ["usual history", "history", "fleet store", "images"] as const, WAYS = ["direct", "linked", "unreadable", "gone", "loop"] as const;
 async function plantPlace(fixture: Fixture, kind: typeof PLACES[number], way: typeof WAYS[number]) {
   const cache = join(fixture.paths.home, ".cache", "cairn"), theirs = join(fixture.root, "theirs", "data"), fleet = join(cache, "fleet.json");
   const usual = join(cache, "reviews.db"), history = kind === "history" ? join(cache, "mine.db") : usual;
@@ -434,7 +425,8 @@ async function plantPlace(fixture: Fixture, kind: typeof PLACES[number], way: ty
   await put(join(fixture.paths.home, ".claude", "settings.json"), "{}");
   await put(inside(way === "direct" ? place : target), "planted\n");
   await mkdir(cache, { recursive: true });
-  if (way !== "direct") await (kind === "images" ? linkDirectory(target, place) : symlink(target, place));
+  const leadsTo = way === "loop" ? place : target;
+  if (way !== "direct") await (kind === "images" ? linkDirectory(leadsTo, place) : symlink(leadsTo, place));
   if (way === "gone") await rm(inside(target));
   if (way === "gone" && kind === "images") await rename(theirs, `${theirs}-away`);
   return { cache, theirs, place, own: way === "gone" && kind === "images" ? join(`${theirs}-away`, "own.txt") : own, data: inside(place) };
@@ -442,8 +434,8 @@ async function plantPlace(fixture: Fixture, kind: typeof PLACES[number], way: ty
 
 void test("CAI-7539: history, fleet store and images stay with the links that lead to them, on the first and the second run", async () => {
   for (const kind of PLACES) for (const way of WAYS) {
-    // Windows: a file link needs a right, and a folder's mode stops no read.
-    if (process.platform === "win32" && (way === "unreadable" || way !== "direct" && kind !== "images" && fileSymlinkSkip !== false)) continue;
+    // Windows: a file link needs a right, a folder's mode stops no read, and a junction can't lead to itself.
+    if (process.platform === "win32" && (way === "unreadable" || way === "loop" || way !== "direct" && kind !== "images" && fileSymlinkSkip !== false)) continue;
     await sandbox(async (fixture) => {
       const { cache, theirs, place, own, data } = await plantPlace(fixture, kind, way);
       const rebuilt = join(cache, "aidb-vec.db"), goes = kind === "images" && way === "direct";
@@ -456,7 +448,7 @@ void test("CAI-7539: history, fleet store and images stay with the links that le
         const said = `${kind} ${way} ${run}\n${fixture.output.join("\n")}`;
         await assert.rejects(lstat(rebuilt), { code: "ENOENT" }, said);
         if (goes) await assert.rejects(lstat(place), { code: "ENOENT" }, said);
-        else if (way !== "gone") await intact([data], fixture.output);
+        else if (way !== "gone" && way !== "loop") await intact([data], fixture.output);
         await intact([own], fixture.output);
         if (way !== "direct") assert.ok((await lstat(place)).isSymbolicLink(), said);
         assert.equal(fixture.output.some((line) => line.includes(", behind a link: ")), way === "linked", said);
