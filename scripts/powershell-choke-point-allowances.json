@@ -2799,7 +2799,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "resumeRestore: a parameter reaches startRestored; stores a PowerShell value callers can reach"
+      "reason": "resumeRestore: a parameter reaches a PowerShell launch; stores a PowerShell value callers can reach"
     },
     "scripts/host-deploy-runner.mts#rollBack": {
       "value": [
@@ -3591,8 +3591,8 @@
       "reason": "runUninstallTool in runLaunchdListing"
     },
     "packages/cli/src/uninstall.ts": {
-      "count": 28,
-      "reason": "applyPlan in underInstallLock; clearTunnelStrays in applyPlan; confirmUninstall in uninstallWithCommands; createCorpusSyncWindowsServiceManager in uninstallWithCommands; createSetupCommandRunner in replayContext; createSetupCommandRunner in uninstallWithCommands (4); createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in uninstallWithCommands; createWslHolderManager in windowsHolder; decideKeeping in uninstallWithCommands; idleWithoutReplay in confirmUninstall; idleWithoutReplay in uninstallWithCommands; installedMember in revokeBeforeUninstall; prepare in uninstallWithCommands; prepareUninstall in apply; prepareUninstall in prepare; removeRecordedWindowsHolder in prepareUninstall; replayContext in idleWithoutReplay; replayContext in prepareUninstall (2); replayContext in uninstallWithCommands; revokeBeforeUninstall in applyPlan; underInstallLock in apply; uninstallWithCommands in runUninstallCommand; withLoggedServiceCommands in runUninstallCommand"
+      "count": 29,
+      "reason": "applyPlan in underInstallLock; clearTunnelStrays in applyPlan; confirmUninstall in uninstallWithCommands; createCorpusSyncWindowsServiceManager in discoverUninstall; createSetupCommandRunner in discoverUninstall (4); createSetupCommandRunner in replayContext; createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in discoverUninstall; createWslHolderManager in windowsHolder; decideKeeping in discoverUninstall; discoverUninstall in uninstallWithCommands; idleWithoutReplay in confirmUninstall; idleWithoutReplay in uninstallWithCommands; installedMember in revokeBeforeUninstall; prepare in uninstallWithCommands; prepareUninstall in apply; prepareUninstall in prepare; removeRecordedWindowsHolder in prepareUninstall; replayContext in idleWithoutReplay; replayContext in prepareUninstall (2); replayContext in uninstallWithCommands; revokeBeforeUninstall in applyPlan; underInstallLock in apply; uninstallWithCommands in runUninstallCommand; withLoggedServiceCommands in runUninstallCommand"
     },
     "packages/cli/src/windows-codex-config.ts": {
       "count": 1,
