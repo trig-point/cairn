@@ -126,7 +126,7 @@ import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
-import { directorRoleDisposition, directorStarts } from "./director-role.ts";
+import { directorRoleDisposition, directorStarts, operatorStartRole } from "./director-role.ts";
 import { crewHolders, directorCrewDisposition } from "./director-crew.ts";
 import { repositoryLinkDisposition } from "./repository-link.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
@@ -136,6 +136,7 @@ import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
 import { OnboardingStarts, type OnboardingStartsOptions } from "./architecture-onboarding.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
+import { balancerMachines } from "./balancer-machines.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
   AppliedPaneGeometry,
@@ -1943,6 +1944,7 @@ async function composeStartedSidecar(
     spawnHandler,
     readSpawnProfile,
     lacksTeam,
+    startRole: () => operatorStartRole(directorRoleOptions),
     killHandler,
     startRelease: reservations,
     listStuckStarts: reservations?.listStuckStarts.bind(reservations),
@@ -2205,6 +2207,7 @@ async function composeStartedSidecar(
     },
     acceptingUsage: () => acceptingUsage,
     readUsageSnapshot: () => providerUsage.read(),
+    readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
     readGeminiUsage: createGeminiUsage({
       onDiagnostic: diagnostics,
       gateway: () => {

@@ -920,6 +920,52 @@ void test("a switch settles on a record that has no version to watch", async () 
   while (row().live_launch?.switching === true) await settle();
 });
 
+void test("an answer landing between the two reads of a switch is the one the settled row shows", async () => {
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readSessionLaunch: (_target, since) => Promise.resolve(since === undefined
+      ? { model: "claude-opus-5-5" } : { model: "claude-haiku-5-5", answeredSince: true as const }) });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().live_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  let shown = row();
+  while (shown.live_launch?.switching === true) {
+    await settle();
+    shown = row();
+  }
+  assert.equal(shown.live_launch?.model, "claude-haiku-5-5");
+});
+
+void test("a switch on a session with no answer yet holds until the new model is stored", async () => {
+  let answered = false;
+  const held = deferred();
+  let homeReads = 0;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo(["--model", "claude-opus-5-5"])),
+    readSessionLaunch: () => Promise.resolve(answered ? { model: "claude-haiku-5-5", answeredSince: true as const } : {}),
+    // The last thing a first read waits for, held once the answer is in.
+    readHomeFolder: async () => {
+      homeReads += 1;
+      if (answered) await held.promise;
+      return false;
+    } });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().observed_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  answered = true;
+  const before = homeReads;
+  while (homeReads === before) {
+    row();
+    await settle();
+  }
+  assert.equal(row().live_launch?.switching, true);
+  held.resolve(false);
+  let shown = row();
+  while (shown.live_launch?.switching === true) {
+    await settle();
+    shown = row();
+  }
+  assert.equal(shown.live_launch?.model, "claude-haiku-5-5");
+});
+
 void test("a Codex switch holds until an answer to a turn asked after it", () => {
   let asked: number | undefined = 1_000;
   const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),

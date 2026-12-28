@@ -20,7 +20,7 @@ import { TERMINAL_ID_PATTERN } from "./fleet/terminal-id.ts";
 // reason the epoch began, plus the frame-too-large resync reason.
 import { AGENT_EFFORT_LEVELS, UNRECORDED_LAUNCH_VALUE } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS, type SupportedAgentKind } from "./agent-kinds.ts";
-import { MODEL_BALANCER_IDS } from "./model-balancer-ids.ts";
+import { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
 import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
@@ -117,7 +117,16 @@ const maxUsageRequestIdLength = 64;
 const usageRequestIdPattern = `^[A-Za-z0-9._-]{1,${maxUsageRequestIdLength}}$`;
 const usageRequestIdField = { kind: "string", pattern: usageRequestIdPattern } as const;
 const usageRequestIdRegex = new RegExp(usageRequestIdPattern, "u");
-const emptyUsageReply = JSON.stringify({ type: "usage.snapshot", requestId: "", snapshot: "" });
+const balancerMachineField = { kind: "object", optional: true, fields: { machine: { kind: "string", minLength: 1, optional: true } } } as const;
+const balancerMachinesField = {
+  kind: "object",
+  optional: true,
+  fields: { claude: balancerMachineField, codex: balancerMachineField, gemini: balancerMachineField } satisfies Readonly<Record<ModelBalancerId, FieldDefinition>>,
+} as const;
+/** Room for every balancer with the longest machine name. */
+const longestEntry = { machine: "x".repeat(64) };
+const emptyUsageReply = JSON.stringify({ type: "usage.snapshot", requestId: "", snapshot: "",
+  balancers: { claude: longestEntry, codex: longestEntry, gemini: longestEntry } });
 
 export const USAGE_REQUEST_DEADLINE_MS = 5_000;
 export const MAX_USAGE_REPLY_BYTES = 2 * MAX_USAGE_SNAPSHOT_BYTES + emptyUsageReply.length + maxUsageRequestIdLength;
@@ -510,6 +519,8 @@ const spawnLaunchFields = {
   resumeSessionId: { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source, optional: true },
   // The host closes the lane once its completion report reached its parent; absent is an ordinary lane.
   oneShot: { kind: "boolean", optional: true },
+  // The operator starts this agent as an orchestrator; absent is a lane.
+  orchestrator: { kind: "literal", value: true, optional: true },
   // Set by a saved-setup start: the host numbers a name already in use instead of refusing it.
   numberTakenName: { kind: "boolean", optional: true },
 } as const;
@@ -1924,6 +1935,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "usage.snapshot" },
       requestId: usageRequestIdField,
       snapshot: nonEmptyStringField,
+      balancers: balancerMachinesField,
     },
   },
   "tracked-work.page.get": {
@@ -2756,6 +2768,7 @@ export const wireMessageTable = {
       requestId: requestIdField,
       status: { kind: "enum", values: ["confirm", "reusable", "consumed", "replay"] },
       result: { kind: "object", optional: true, fields: spawnedFields, refinements: spawnedRefinements },
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
       offer: { ...managedOfferField, optional: true },
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },
@@ -4039,6 +4052,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.spawned" },
       requestId: requestIdField,
       ...spawnedFields,
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
     },
     refinements: spawnedRefinements,
   },
@@ -4065,6 +4079,8 @@ export const wireMessageTable = {
       name: requiredIdentifier,
       paneId: requiredIdentifier,
       waitedMs: { kind: "integer", min: 0 },
+      // Said only when the asked-for Orchestrator role could not be saved.
+      orchestratorRole: { kind: "literal", value: "not-set", optional: true },
     },
   },
   "agent.spawn.release.result": {

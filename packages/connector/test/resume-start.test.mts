@@ -3979,6 +3979,17 @@ void test("a switch's resume knows its folder in a Windows pane that names it wi
   }
 });
 
+void test("a muse resume is refused while the terminal of its record lists a Muse with no conversation yet", async (t) => {
+  const harness = await world(t, { platform: "darwin", museProof: { held: () => Promise.resolve(false), paneRuns: () => Promise.resolve(false) } });
+  await recordAgentIdentity(harness.path, keptIdentity("muse", { launchPaneId: "w9:p1", launchTerminalId: "term-old",
+    launchId: KEPT_ID, launchedAtMs: 1 }), []);
+  harness.daemon.listed = [{ terminal_id: "term-old", pane_id: "w9:p1", agent: "muse" }];
+  harness.receive(resumePayload("muse"));
+  await harness.replied();
+  assert.equal(harness.reply().reason?.code, "session-live");
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
 const otherAgy = (cwd: string) => ({ terminal_id: "term-other", pane_id: "w9:p1", agent: "agy", name: "gem-one", cwd }) as ListedAgent;
 
 for (const [platform, folder, expected] of [

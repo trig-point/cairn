@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readHeldConversations, readLockHeld } from "./gemini-lock.ts";
-import { readMuseConversationHeld, readPaneRunsMuse } from "./muse-proof.ts";
+import { readPaneRunsMuse } from "./muse-proof.ts";
 import { readGeminiGatewayMark } from "./gemini-launch-env.ts";
 import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
@@ -117,6 +117,7 @@ import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
+import { createMuseSessionSync, museConversations, type MuseSessions } from "./muse-sessions.ts";
 import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
@@ -456,6 +457,8 @@ export type FleetConnectorOptions = Readonly<{
   /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
   roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
+  /** Present where Muse conversations are read; the daemon client and feed answer from the same map. */
+  museSessions?: MuseSessions;
   /** Windows only: the access list reads a Gemini launch is proven with, and where agy is. */
   windowsPrivacy?: StarterRecordPrivacy;
   resolveWindowsAgy?: WindowsAgyResolver | undefined;
@@ -693,6 +696,7 @@ export class FleetConnector {
   private freshLists = 0;
   private readonly unroutedGemini: UnroutedGemini | undefined;
   private readonly geminiSessions: GeminiSessionSync | undefined;
+  private readonly museSync: GeminiSessionSync | undefined;
   private slashCommandsUnsubscribe: FeedUnsubscribe | undefined;
   private reconnectTimer: unknown;
   /** The plane version last logged as refusing this connector, so a redial on backoff logs once. */
@@ -829,6 +833,7 @@ export class FleetConnector {
     this.startAttempts = starts.startAttempts;
     this.unroutedGemini = this.createGeminiDetector(starts.startAttempts, daemonClient);
     this.geminiSessions = this.createGeminiSessionSync(daemonClient);
+    this.museSync = this.createMuseSync(daemonClient);
     this.restoredWorkspaces = this.createRestoredWorkspaces(daemonClient);
     const actionExecutor = daemonClient === undefined
       ? undefined
@@ -1982,13 +1987,27 @@ export class FleetConnector {
 
   private museProofOptions(): Pick<ActionExecutorOptions, "museProof"> {
     if (process.platform !== "darwin") return {};
-    const options = { onDiagnostic: this.onDiagnostic };
+    const held = { conversations: museConversations(), onDiagnostic: this.onDiagnostic };
+    const running = { onDiagnostic: this.onDiagnostic };
     return { museProof: {
-      held: async (conversation) => await readMuseConversationHeld(conversation, options),
+      held: async (conversation) => await readLockHeld(conversation, held),
       paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, async () => this.options.processTable === undefined
         ? { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 }
-        : await this.readPosixPaneTable(this.options.processTable), options),
+        : await this.readPosixPaneTable(this.options.processTable), running),
     } };
+  }
+
+  private createMuseSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
+    const muse = this.options.museSessions;
+    if (muse === undefined || daemon === undefined) return undefined;
+    return createMuseSessionSync(muse, {
+      read: async (method, params, expected) => await daemon.request(this.options.credential.nodeId, method, params, expected, {
+        ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
+        deadline: Deadline.after(5_000, this.options.actionClock ?? monotonicNowMs) }),
+      startedAt: async (pid) => (await this.agyBirth(pid, { timeoutMs: 2_000 }))?.startedAtMs,
+      refresh: () => this.options.feedSource.refresh?.(),
+      onDiagnostic: this.onDiagnostic,
+    });
   }
 
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
@@ -2037,10 +2056,20 @@ export class FleetConnector {
   }
 
   private checkGeminiSessions(event: RawFeedEvent): void {
+    this.checkMuseSessions(event);
     if (event.event === "pane.agent_status_changed") this.geminiSessions?.statusChanged(event.data.pane_id);
     if (event.event !== "agent.list") return;
     void this.geminiSessions?.observe(event.agents.filter((agent) => agent.agent === "agy").map((agent) => ({
       paneId: agent.pane_id, terminalId: agent.terminal_id, session: geminiSessionOf(agent.agent_session) })));
+  }
+
+  private checkMuseSessions(event: RawFeedEvent): void {
+    if (event.event === "pane.agent_status_changed") this.museSync?.statusChanged(event.data.pane_id);
+    if (event.event !== "agent.list") return;
+    const muses = event.agents.filter((agent) => agent.agent === "muse");
+    this.options.museSessions?.listed(new Set(muses.map((agent) => agent.terminal_id)));
+    void this.museSync?.observe(muses.map((agent) => ({
+      paneId: agent.pane_id, terminalId: agent.terminal_id, session: agent.agent_session?.value })));
   }
 
   private createGeminiDetector(attempts: StartAttempts | undefined, daemon: FleetConnectorOptions["daemonClient"]): UnroutedGemini | undefined {
@@ -2089,7 +2118,10 @@ export class FleetConnector {
       this.restartSweep?.reset();
       this.unroutedGemini?.generationChanged();
       this.geminiSessions?.reset();
+      this.museSync?.reset();
     }
+    // A gap in the connection changes the generation too; only another socket is another Herdr.
+    if (generation !== undefined) this.options.museSessions?.herdr(this.options.daemonClient?.readSocketIdentity?.());
     this.options.laneCredentials?.bind(this.receiptAdmittedLink, generation);
     this.fence.daemonGenerationChanged(generation);
     this.options.environmentProbe?.generationChanged(generation);
@@ -2458,7 +2490,8 @@ export class FleetConnector {
     await parentLinks.set(target, parent, check);
     // Publish the committed parent before returning success, preserving any roster observed during the write.
     if (this.controlLink !== undefined) {
-      const decorated = this.decorateFeedEvent(this.latestAgentList ?? event);
+      // Before the first list of the feed, this one of the client's becomes the host's, so by the feed's rule.
+      const decorated = this.decorateFeedEvent(this.latestAgentList ?? this.options.museSessions?.shown(event) ?? event);
       this.sendFeedFrame(this.controlLink, { type: "connector.feed", event: decorated.event === "agent.list" ? { ...decorated, fresh: false } : decorated });
     }
     this.options.feedSource.refresh();
@@ -2520,7 +2553,7 @@ export class FleetConnector {
     }
     const store = identities.cache.current();
     const processes = identities.processes;
-    processes?.reader.observe(event, store, identities.port.herdrSession);
+    processes?.reader.observe(event, store, identities.port.herdrSession, this.options.museSessions !== undefined);
     const generation = this.daemonGeneration;
     const run = this.restartSweep === undefined ? undefined : this.herdrRun;
     if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
@@ -2535,6 +2568,7 @@ export class FleetConnector {
       panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)(),
         ...(this.geminiSessions === undefined ? {} : { geminiHeld: this.geminiSessions.heldNow() }) },
       (terminalId, session) => this.geminiSessions?.proven(terminalId, session) ?? true,
+      this.options.museSessions !== undefined,
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
     // A write before the run is decided would move the records its missing agents are read from.
