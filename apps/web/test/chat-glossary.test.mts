@@ -285,7 +285,7 @@ void test("beside a mention of Cairn a term carries no context, so a made-up cre
   const lines = [
     `cairn admit --review-research-host h \`\n -- m ${secret}`,
     `cairn.cmd admit -- m ${secret}`,
-    `node C:\\Users\\me\\Cairn\\bin.js admit -- m ${secret}`,
+    `node D:\\apps\\Cairn\\bin.js admit -- m ${secret}`,
     `cairn admit m ${secret}`,
   ];
   assert.deepEqual(lines.map((line) => {
