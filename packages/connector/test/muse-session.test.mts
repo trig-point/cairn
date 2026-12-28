@@ -491,10 +491,11 @@ void test("findGeminiSession matches exact conversation IDs across Windows URI-s
   await assert.rejects(runFind(SESSION_ID, false), SessionListRefusal);
 });
 
-/** A launcher that starts the worker as a second process, as the `muse` script starts muse-bin. */
-const LAUNCHER = `import { spawn } from "node:child_process";
-import { join } from "node:path";
-spawn(process.execPath, [join(import.meta.dirname, "worker.mjs")], { stdio: "inherit" });`;
+/** A shell that starts the worker as a second process, as the `muse` script starts muse-bin. */
+const LAUNCHER = process.platform === "win32"
+  ? { executablePath: "cmd.exe", commandArgs: ["/d", "/c", "node", "worker.mjs"] }
+  // The trailing no-op keeps the shell from replacing itself with the worker.
+  : { executablePath: "/bin/sh", commandArgs: ["-c", '"$0" worker.mjs; :', process.execPath] };
 /** Answers with its own pid, then ignores both the end of its input and SIGTERM. */
 const WORKER = `process.on("SIGTERM", () => undefined);
 setInterval(() => undefined, 1000);
@@ -510,22 +511,21 @@ process.stdin.on("data", (chunk) => {
 
 void test("stopping a serve child ends the worker behind its launcher", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const folder = await mkdtemp(join(tmpdir(), "cairn-muse-tree-"));
-  let worker: number | undefined;
+  const worker: { pid?: number } = {};
   context.after(async () => {
-    if (worker !== undefined && alive(worker)) process.kill(worker, "SIGKILL");
+    if (worker.pid !== undefined && alive(worker.pid)) process.kill(worker.pid, "SIGKILL");
     await rm(folder, { recursive: true, force: true });
   });
-  await writeFile(join(folder, "launcher.mjs"), LAUNCHER);
   await writeFile(join(folder, "worker.mjs"), WORKER);
-  const client = new MuseServeClient({ executablePath: process.execPath, commandArgs: [join(folder, "launcher.mjs")],
+  const client = new MuseServeClient({ ...LAUNCHER,
     cwd: folder, clientVersion: "test", onDiagnostic: () => undefined });
   const reply = await client.call({ method: "model/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS,
     signal: new AbortController().signal }) as { pid: number };
-  worker = reply.pid;
+  worker.pid = reply.pid;
   assert.equal(await client.stopAndWaitForExit(), true);
   // Windows can list a terminated process for a moment after taskkill returns.
-  while (process.platform === "win32" && alive(worker)) await settle();
-  assert.equal(alive(worker), false);
+  while (process.platform === "win32" && alive(reply.pid)) await settle();
+  assert.equal(alive(reply.pid), false);
 });
 
 function alive(pid: number): boolean {
