@@ -8,6 +8,7 @@ import {
   promptComposerState,
   sendSubmissionSucceeded,
   latestSendOutcomeLine,
+  heldSendOutcome,
   type KillEvidence,
   type RecentSend,
 } from "../src/features/agent/surfaceState.ts";
@@ -317,4 +318,22 @@ void test("New conversation names every end and never claims the new session", a
   for (const [reply, notice] of ends) assert.deepEqual((await run(reply)).notices.at(-1), [notice, false]);
   const held = await run({ outcome: "delivered" }, false);
   assert.deepEqual([held.sent, held.notices], [[], [["New conversation not sent", false]]]);
+});
+
+void test("heldSendOutcome surfaces delivery refusal lines with text restored, and leaves held out of the box", () => {
+  const notProven = send("refused-proven", "2026-09-03T16:42:00Z", "failed", {
+    errorMessage: "Prompt not typed: this delivery way is not proven for this agent on this machine",
+  });
+  assert.deepEqual(
+    latestSendOutcomeLine([send("queued-1", "2026-09-03T16:42:00Z", "delivered", { delivery: "queue" })]),
+    { text: "Queued", detail: null },
+  );
+  assert.deepEqual(
+    latestSendOutcomeLine([send("held-1", "2026-09-03T16:42:00Z", "not-seen", { delivery: "now", deliveryOutcome: "held", deliveryNote: "Prompt not submitted" })]),
+    { text: "Send held", detail: "Prompt not submitted" },
+  );
+  assert.deepEqual(
+    heldSendOutcome(notProven),
+    { kind: "refused", notice: "this delivery way is not proven for this agent on this machine" },
+  );
 });

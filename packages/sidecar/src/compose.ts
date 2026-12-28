@@ -53,6 +53,7 @@ import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
+import { composeMachineCheck } from "./machine-check.ts";
 import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
 import { createTerminalView } from "./terminal-view.ts";
@@ -118,6 +119,7 @@ import { directorGatewayDisposition } from "./director-gateway.ts";
 import { directorRoleDisposition, directorStarts } from "./director-role.ts";
 import { crewHolders, directorCrewDisposition } from "./director-crew.ts";
 import { repositoryLinkDisposition } from "./repository-link.ts";
+import { storedRepositoryNames } from "./repository-names.ts";
 import { knownCrewRepositories } from "./crew-repositories.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
@@ -154,6 +156,7 @@ import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
+import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
 import { createRemoteAnswerPort } from "./answer/remote-port.ts";
@@ -448,6 +451,8 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     spawnRoot: connector.paths.spawnRoot,
     agentRoutes: connector.agentRoutes,
     claudeReader: claudePermissionModeReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    // The host holds no mask of its own: known key shapes are masked.
+    openMask: undefined,
     claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex session files are found by ID.
     codexServer: undefined,
@@ -1202,6 +1207,7 @@ async function composeStartedSidecar(
           const changed = machineReports.record(nodeId, generation, report);
           const said = () => JSON.stringify([reportedBuilds.get(nodeId), reportedCorpusTools.get(nodeId)]);
           const before = said();
+          if (changed && nodeId !== config.daemon.nodeId) composedConsumer.current?.restateStatuses([nodeId]);
           reportedBuilds.set(nodeId, report.build);
           // A refused connector's report names no tools, so the last full hello's stay.
           if (report.corpusTools !== undefined) reportedCorpusTools.set(nodeId, report.corpusTools);
@@ -1360,6 +1366,7 @@ async function composeStartedSidecar(
     },
     heartbeatSilenceMs: config.feed.heartbeatSilenceMilliseconds,
     machineNameFor,
+    osFor: (nodeId: string) => machineReports.read(nodeId)?.os,
     launchRecords,
     turnCheckpoint,
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -1941,7 +1948,7 @@ async function composeStartedSidecar(
     return member === undefined ? null : { owner: askOwner(member)!, generation: member.credentialGeneration };
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
-  const trackedStore: { current?: () => Parameters<typeof knownCrewRepositories>[2] } = {};
+  const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
   const asks = operatorAskDisposition(asksPath, askOrigin, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, () => asks.readDirectedCrews()),
@@ -1949,7 +1956,8 @@ async function composeStartedSidecar(
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
     { configured: config.sidecar.directorCopyCrews, holders: crewHolders(consumer),
-      knownRepositories: ticked => knownCrewRepositories(ticked, consumer, trackedStore.current?.(), error => diagnostics(error)) },
+      knownRepositories: ticked => knownCrewRepositories(ticked, consumer, trackedStore.current?.(), error => diagnostics(error)),
+      repositoryNames: () => storedRepositoryNames(trackedStore.current?.()) },
     terminalOperator.checkFolder,
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
@@ -1963,12 +1971,13 @@ async function composeStartedSidecar(
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
-  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
+  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds, hostBuild: options.releaseBuild,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
-    runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true });
+    runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true,
+    ...composeMachineCheck(hostNodeId, options.stateEnvironment ?? process.env, () => consumer.readFeedStatuses(), diagnostics) });
   paneProtection.useRunHolds({
     holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
     mayClose: terminalId => askRuns.mayClose(terminalId) || updates.mayClose(terminalId),
@@ -2067,8 +2076,9 @@ async function composeStartedSidecar(
       "director.pane-size.request": directorPaneSizeDisposition({ ...directorRoleOptions, pinned: pinnedSizes,
         sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
-        crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew, onError: error => diagnostics(error) }),
-      "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory,
+        crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew, onError: error => diagnostics(error),
+        repositoryNames: () => storedRepositoryNames(trackedWork.access?.store()) }),
+      "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory, changed: () => trackedWork.access?.readRepositoryNames?.(),
         stopping: lookupsStopping.signal, onError: error => diagnostics(error) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
@@ -2369,6 +2379,9 @@ async function composeStartedSidecar(
         trackedWork.stopLookups();
         lookupsStopping.abort();
         laneAutoClose?.close();
+        // While the router still answers: a check's helper needs its connection to end the agent it started.
+        const checksStopped = updates.stopChecks();
+        if (checksStopped !== undefined) await checksStopped;
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.
@@ -2984,7 +2997,7 @@ function composedSpawnHandler(options: Readonly<{
   const managedRoute = (nodeId: string, kind: string) => {
     if (!isManagedKind(kind)) return undefined;
     const status = uplink?.launchRoutesFor(nodeId)?.[kind]?.route;
-    if (status === "unusable" || (kind === "muse" && status === "configured")) return undefined;
+    if (status === "unusable") return undefined;
     return uplink?.managedRoutesFor(nodeId)?.[kind];
   };
   const remotePort = new RemoteSpawnPort({

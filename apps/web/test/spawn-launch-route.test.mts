@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { parseClientMessage, parseServerMessage } from "@cairn/contract";
 
-import { launchRouteView, type LaunchRouteView } from "../src/features/spawn/launchRoute.ts";
+import { launchRouteView, offeredLaunchRoute, type LaunchRouteView } from "../src/features/spawn/launchRoute.ts";
 import { agentSpawnMessage, emptySpawnDraft, listSpawnMachineOptions, readStoredSpawnDraft, updateSpawnDraft, writeSpawnDraft, type SpawnDraft } from "../src/features/spawn/state.ts";
 import type { SpawnFormProps } from "../src/features/spawn/components/SpawnForm.tsx";
 import { reduceFleetMessage, type FleetFeedMessage } from "../src/shared/fleet/liveMapper.ts";
@@ -344,3 +344,19 @@ void test("a start without a copy keeps the page with its reason, and Open agent
   assert.match(markup, /<fieldset[^>]*disabled=""/u);
   assert.equal(markup.includes("Reset form"), false);
 });
+
+void test("a Muse route reads as the gateway, and its refusal in Muse's words", () => {
+  const view = (muse: { route: "configured"; label: string } | { route: "unusable"; reason: string }): LaunchRouteView | null =>
+    launchRouteView("muse", macFeed(snapshotWith({ launchRoutes: { muse } })));
+
+  assert.equal(view({ route: "configured", label: "Muse gateway" })?.route.value, "Gateway");
+  assert.equal(view({ route: "unusable", reason: "model-not-served" })?.refusal, "Muse is not served by the gateway.");
+});
+
+for (const [kind, label] of [["muse", "Muse gateway"], ["gemini", "Gemini gateway"]] as const) {
+  void test(`an offered ${kind} gateway route keeps the billing the machine reported`, () => {
+    const feed = macFeed(snapshotWith({ launchRoutes: { [kind]: { route: "configured", label } } }));
+    const offer = { nodeId: "mac", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", kind, route: { label, revision: "a".repeat(64) } };
+    assert.deepEqual(offeredLaunchRoute(offer, feed), launchRouteView(kind, feed));
+  });
+}

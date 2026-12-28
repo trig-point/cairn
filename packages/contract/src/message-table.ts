@@ -240,6 +240,12 @@ const machineUpdateRunFields = {
   ...askRunFields, nodeId: requiredIdentifier, wantedBuild: nonEmptyStringField,
   // What the machine said about itself after the click.
   reportedBuild: { ...nonEmptyStringField, optional: true },
+  // The host's check of the machine once it is on the wanted build.
+  check: { kind: "object", optional: true, fields: {
+    state: { kind: "enum", values: ["checking", "passed", "failed"] },
+    fault: { kind: "enum", values: ["build", "outside", "uncertain"], optional: true },
+    code: { ...nonEmptyStringField, optional: true }, reason: { ...nonEmptyStringField, optional: true },
+  } },
 } as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
@@ -1643,6 +1649,11 @@ export const wireMessageTable = {
       // As for an ask: only a click that names the latest run can start another.
       endedRunId: { ...askIdField, optional: true },
     },
+  },
+  // The check alone again: no installer runs.
+  "machine.update.check": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "machine.update.check" }, requestId: requestIdField, nodeId: nodeIdField, runId: askIdField },
   },
   "machine.update.output": {
     direction: "client-to-server",
@@ -3076,6 +3087,7 @@ export const wireMessageTable = {
       slashCommands: machineSlashCommandsField,
       machineName: { kind: "string", pattern: machineNamePattern, optional: true },
       nodeId: { ...nodeIdField, optional: true },
+      os: { kind: "enum", values: ["darwin", "linux", "win32"], optional: true },
       status: { kind: "enum", values: ["feed-available", "feed-unavailable"] },
       // False while the agent list of an open feed has not arrived. Absent means the sidecar does not say.
       rosterComplete: { kind: "boolean", optional: true },
@@ -3252,6 +3264,20 @@ export const wireMessageTable = {
       // The mode the agent's launch record asked for; the feed sends it only for bypass (CAI-2458).
       permissionMode: { ...permissionModeField, optional: true },
       livePermissionMode: { kind: "enum", values: LIVE_PERMISSION_MODES, optional: true },
+      // How the newest turn ended; absent means not known, as while a turn runs.
+      lastTurn: {
+        kind: "object",
+        optional: true,
+        fields: {
+          id: nonEmptyStringField,
+          at: nonEmptyStringField,
+          error: {
+            kind: "object",
+            optional: true,
+            fields: { curable: { kind: "boolean" }, code: nonEmptyStringField, message: { kind: "string" } },
+          },
+        },
+      },
       // Sent only for a Gemini lane on the gateway, which cannot switch permissions.
       geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
       // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.

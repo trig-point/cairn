@@ -392,6 +392,7 @@ export class FeedLeaseRouterController {
       "operator.ask.run": { kind: "unsupported" },
       "operator.ask.output": { kind: "unsupported" },
       "machine.update.run": { kind: "unsupported" },
+      "machine.update.check": { kind: "unsupported" },
       "machine.update.output": { kind: "unsupported" },
       "machine.update.subscribe": { kind: "unsupported" },
       "operator.ruling.request": { kind: "unsupported" },

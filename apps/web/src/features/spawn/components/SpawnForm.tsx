@@ -555,7 +555,6 @@ function prepareSpawnDraft(
   return withModelEffort(resolvedParent.draft, machine?.feed);
 }
 
-/** Runs the same checks as the spawn button; a refusal leaves the template in the form with its reason. */
 /** A saved setup or recent lane holds no ticket, so the typed one goes with it. */
 const withTicket = (next: SpawnDraft, ticket: string | undefined): SpawnDraft => ticket === undefined ? next : { ...next, ticket };
 
@@ -564,6 +563,7 @@ function showTicketRefusal(refusal: string | null): void {
   if (refusal === TICKET_REFUSAL && typeof document !== "undefined") document.getElementById("spawn-ticket")?.focus();
 }
 
+/** Runs the same checks as the spawn button; a refusal leaves the template in the form with its reason. */
 function prepareTemplateStart(
   templateDraft: SpawnDraft,
   snapshot: FleetSnapshot,

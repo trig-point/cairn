@@ -35,6 +35,7 @@ import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-vie
 import { HOST_START_MS } from "./tracked-work-status.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
+import { storedRepositoryNames } from "./repository-names.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 import { sameLinearProject } from "./tracked-work-keys.ts";
@@ -44,6 +45,8 @@ import type { DirectorMachine } from "./director-machines.ts";
 type PaidAgent = Readonly<{ machine: string; agent: string; paidKey?: string; paidRecord?: "unreadable" | "unmatched" }>;
 
 export type TrackedWorkAccess = Readonly<{
+  /** Reads the repository links again, after a rename was recorded or removed. */
+  readRepositoryNames?: () => void;
   store: () => TrackedWorkStore | undefined;
   /** Each Linear connection, with the workspace from its linear.app URLs when it has one. */
   connections: readonly Readonly<{ connectionId: string; workspace?: string }>[];
@@ -107,6 +110,7 @@ const storedPrStatus = (store: TrackedWorkStore) => (prRef: ExternalRef) => stor
 export const storedPullReads = (store: TrackedWorkStore, ready: ReadonlySet<string>) => ({
   openTicketReads: (issueRef: ExternalRef) => ({ ready: ready.has(refKey(issueRef)), links: store.readObservation(issueRef, { role: "open-links" }) }),
   prStatusOf: storedPrStatus(store),
+  reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
 });
 
 export type RepositorySources = Readonly<{ fleet: () => FleetReading; tracked: () => TrackedWorkAccess | undefined }>;
@@ -116,7 +120,11 @@ export type RepositorySources = Readonly<{ fleet: () => FleetReading; tracked: (
  * tracked on a connected workspace names it as its Keel source or in a completed ticket's current pull request link.
  */
 export function allowsRepository(repository: string, sources: RepositorySources): boolean {
-  const same = (other: string) => normalizeRepositoryKey(other) === repository;
+  const names = storedRepositoryNames(sources.tracked()?.store());
+  const same = (other: string) => {
+    const key = normalizeRepositoryKey(other);
+    return key !== undefined && names.first(key) === names.first(repository);
+  };
   if (sources.fleet().roster.some(({ message }) => message.githubRepo !== undefined && same(message.githubRepo))) return true;
   const access = sources.tracked();
   const store = access?.store();
@@ -480,7 +488,6 @@ export function createTrackedWorkDispositions(
       buildTokens: store.readObservation(BUILD_TOKENS_SUBJECT, { role: "build-tokens" }),
       hostStarting: monotonicNow() - hostStartedAt < HOST_START_MS,
       startedPrReads: loadStartedPrReads(store, items.map(({ item }) => item.projectRef)),
-      reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
       ...asks === undefined ? {} : { asks },
       ...options.directorWait === undefined ? {} : { directorWait: options.directorWait() },
     };

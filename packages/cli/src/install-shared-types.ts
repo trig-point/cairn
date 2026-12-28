@@ -1,3 +1,4 @@
+import type { SetupAgent } from "./setup-agent-types.ts";
 import type { ConfigPublicationError, ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { MachineCredential, MemberQualification } from "@cairn/contract/fleet";
 import type { CairnConfig, ModelBalancerId } from "@cairn/contract/config";
@@ -58,6 +59,8 @@ export type HostInstallRequest = Readonly<{
   /** The fleet machine that runs the balancers; with it, the whole fleet reaches models through the gateway. */
   modelGatewayMachine?: string;
   modelGatewayKinds?: readonly ModelBalancerId[];
+  /** Setup sets it: a host without a review setting serves its own review database. */
+  keepReviewHistory?: true;
   /** Setup sets it: leaving a kind out of `modelGatewayKinds` takes it out of the fleet without `overwrite`; its container and data stay. */
   dropGatewayKinds?: true;
   /** The install sets it when `overwrite` comes with `modelGatewayKinds` that omit `gemini`: Gemini's container and keys are deleted. */
@@ -278,7 +281,7 @@ export type RecordedService = {
 };
 export type InstallRecord = {
   version: 1;
-  agentKinds?: readonly ("claude" | "codex")[];
+  agentKinds?: readonly SetupAgent[];
   /** Null records a completed lookup without agy. Older records omit the field. */
   antigravityPaths?: VerifiedAntigravityPaths | null;
   services: Record<string, RecordedService>;
