@@ -303,6 +303,8 @@ export {
   type MarkedAgentKind,
   type StartLaunchProof,
   type ManagedStartSettlement,
+  type LaneCopyActionPayload,
+  type LaneCopyActionResult,
   type WorkspaceCreateActionPayload,
   type ClaudeResumeSelection,
   type WorkspaceCreateActionResult,

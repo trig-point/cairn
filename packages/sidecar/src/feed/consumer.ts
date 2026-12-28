@@ -45,6 +45,7 @@ import {
 } from "./mapping.ts";
 import type { LaunchRecordStore } from "./launch-records.ts";
 import type { TurnCheckpointStore } from "./turn-checkpoint.ts";
+import type { TicketStamps } from "../tracked-work-review-stamp.ts";
 import { agentKey, turnKey, TurnCompletions, type AuthoritativeListListener, type TurnRow } from "./turn-completions.ts";
 import { inventoryIsFresh, type InventoryActivity, type LaneCountInventory, type OccupancyInventory } from "./lane-counts.ts";
 import {
@@ -360,7 +361,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private started = false;
   private closed = false;
 
-  private reviewPullRequests: ReadonlyMap<string, number> = new Map();
+  private ticketStamps: TicketStamps = { reviewPullRequests: new Map(), finished: new Map() };
 
   public constructor(
     sources: readonly DaemonFeedSource[],
@@ -777,14 +778,17 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  /** Sets which open pull request each ticket has, and re-sends the rows whose answer changed. */
-  public setReviewPullRequests(next: ReadonlyMap<string, number>): void {
-    const previous = this.reviewPullRequests;
-    this.reviewPullRequests = next;
+  /** Sets what the host knows about each ticket, and re-sends the rows whose answer changed. */
+  public setTicketStamps(next: TicketStamps): void {
+    const previous = this.ticketStamps;
+    this.ticketStamps = next;
     for (const machine of this.machines.values()) {
       if (!machine.available) continue;
       for (const { message } of machine.agents.values()) {
-        if (message === undefined || reviewPullRequestOf(message, previous) === reviewPullRequestOf(message, next)) continue;
+        if (message === undefined) continue;
+        const before = stampsOf(message, previous);
+        const after = stampsOf(message, next);
+        if (before.reviewPullRequest === after.reviewPullRequest && before.ticketFinished === after.ticketFinished) continue;
         this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
       }
     }
@@ -792,10 +796,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
 
   /** Every delivered or listed row passes here, so none leaves without its label. */
   private attributed(nodeId: string, message: AgentStateMessage): AttributedAgentStateMessage {
-    const reviewPullRequest = reviewPullRequestOf(message, this.reviewPullRequests);
     const oneShot = message.role === "lane" && this.reservations?.isOneShot(nodeId, message) === true;
     return attributedState(nodeId, { ...message,
-      ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(oneShot ? { oneShot } : {}) });
+      ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}) });
   }
 
   public republishStatus(nodeId: string): void {
@@ -2778,8 +2781,11 @@ export function sameAgentState(
     && previousMessage.state === currentMessage.state;
 }
 
-function reviewPullRequestOf(message: AgentStateMessage, byTicket: ReadonlyMap<string, number>): number | undefined {
-  return message.role === "lane" && message.ticket?.status === "known" ? byTicket.get(message.ticket.key) : undefined;
+function stampsOf(message: AgentStateMessage, stamps: TicketStamps): Pick<AgentStateMessage, "reviewPullRequest" | "ticketFinished"> {
+  if (message.role !== "lane" || message.ticket?.status !== "known") return {};
+  const reviewPullRequest = stamps.reviewPullRequests.get(message.ticket.key);
+  const ticketFinished = stamps.finished.get(message.ticket.key);
+  return { ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(ticketFinished === undefined ? {} : { ticketFinished }) };
 }
 
 function ticketReading(message: AgentStateMessage): string | undefined {
