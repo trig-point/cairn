@@ -168,6 +168,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "interrupt of a Codex version read still running at its deadline",
   "packages/connector/src/actions/executor.ts :: sendGitHubLaneSetup :: this.requestDaemon :: pane.send_input":
     "GitHub command setup in the verified launch shell",
+  // Test contract corrected because: CAI-7638 adds a line that resets a terminal an ended agent left.
+  "packages/connector/src/actions/executor.ts :: typeTerminalReset :: this.requestDaemon :: pane.send_text":
+    "terminal reset typed into an idle Windows launch shell that an ended agent left",
   // Test contract corrected because: CAI-6525 adds the one approved command typed into a plain terminal.
   "packages/connector/src/actions/executor.ts :: sendTerminalRunLine :: this.requestDaemon :: pane.send_input":
     "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check",
