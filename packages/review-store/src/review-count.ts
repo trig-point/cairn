@@ -17,7 +17,7 @@ const REVIEWERS: Readonly<Record<string, Reviewer>> = {
   // Checks the written rules, not the change: it votes and counts for nothing else.
   conventions: { company: "anthropic", commit: ["conventions"], aside: true },
   "gemini-neon": { company: "google", commit: ["neon-agy"], folder: ["gemini", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"] },
-  "gemini-hydrogen": { company: "google", commit: ["gemini-4-hydrogen"] },
+  "gemini-hydrogen": { company: "google", commit: ["hydrogen-agy", "gemini-4-hydrogen"] },
   glm: { company: "zhipu", folder: ["glm", "glm-5.3", "glm-gw", "glm-5.3-onprem"] },
   deepseek: { company: "deepseek", folder: ["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731", "deepseek-v4.1-flash-1214-gw"] },
   kimi: { company: "moonshot", folder: ["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot", "kimi-k3.1-pro-gw"] },

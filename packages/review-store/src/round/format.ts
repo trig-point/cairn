@@ -28,6 +28,8 @@ export interface SeatCensus {
   readonly durationMs?: number | undefined;
   readonly durationSource?: ReviewDurationSource | undefined;
   readonly timedOut?: boolean | undefined;
+  /** Set by the recorder where a seat's vote depends on the run. */
+  readonly voteWeight?: 0 | 1 | undefined;
   readonly inspected: readonly string[];
   readonly costUsd?: number | null | undefined;
 }
