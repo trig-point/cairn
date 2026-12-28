@@ -165,7 +165,7 @@ void test("a lane socket served through serveBrowserSocket is not pinged", async
   }
 });
 
-const CHROME_ON_ANDROID = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36";
+const CHROME_ON_ANDROID = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141 Mobile Safari/537.36";
 
 async function servedPage(context: TestContext, autoPong: boolean, userAgent: string | null = CHROME_ON_ANDROID) {
   const lines: string[] = [];
