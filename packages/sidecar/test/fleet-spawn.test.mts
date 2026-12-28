@@ -2080,3 +2080,20 @@ void test("a make that was never sent is asked once, and its line stands alone",
   assert.deepEqual(await made, { kind: "refused", line: "The machine could not be asked for the lane's own copy." });
   assert.deepEqual([asked, harness.dispatcher.actions], [["make"], []]);
 });
+
+void test("a terminal that took the start's time gets no agent, and the person hears why", async () => {
+  const time = manualSpawnTime();
+  const harness = spawnHarness(SPAWN_NODE_ID, time);
+  harness.capabilities.add("lane.copy");
+  harness.offered.add("lane.copy");
+  harness.dispatcher.queue("lane.copy", { outcome: "ok",
+    result: { kind: "copy", root: "/copies/a", startFolder: "/copies/a", mainCheckout: "/main", branch: "agent/a", others: [] } });
+  harness.dispatcher.queue("lane.copy", { outcome: "ok", result: { kind: "removed" } });
+  harness.dispatcher.onDispatch = action => {
+    if (action === "workspace.create") time.advanceTo(150_000);
+    if (action === "agent.start") harness.records.emit(harness.observation());
+  };
+  const response = await remoteStartHandler(harness, time).handleClientMessage(spawnMessage(), { ...SPAWN_REQUESTER, ticket: "CAI-1" });
+  assert.match((response as { message: string }).message, /No time was left to start an agent/u);
+  assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
+});

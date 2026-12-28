@@ -1179,8 +1179,9 @@ export class SpawnHandler {
     const folder = copy.kind === "copy" ? copy.folder : resolvedWorkingDirectory;
     if (copy.kind === "copy") message = { ...message, workingDirectory: folder };
     // After a copy the start gets what the answer's time leaves, so its reason still arrives.
-    const startMs = copy.kind === "copy" ? Math.min(this.#startTimeoutMs, Math.max(1, left())) : this.#startTimeoutMs;
-    const result = await this.spawnInPane(message, parentResolution, spawnRequester, folder, progress, startMs);
+    // Read before the terminal opens, so that opening it counts against the same time.
+    const startBy = copy.kind === "copy" ? this.#clock() + Math.min(this.#startTimeoutMs, Math.max(1, left())) : undefined;
+    const result = await this.spawnInPane(message, parentResolution, spawnRequester, folder, progress, startBy);
     return await this.withOwnCopy(result, copy, ask, copyId, left, reservation?.id);
   }
 
@@ -1215,7 +1216,7 @@ export class SpawnHandler {
   }
 
   private async spawnInPane(message: AgentSpawnMessage, parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
-    spawnRequester: SpawnRequester, workingDirectory: string, progress: SpawnProgress | undefined, startMs: number): Promise<ServerMessage> {
+    spawnRequester: SpawnRequester, workingDirectory: string, progress: SpawnProgress | undefined, startBy: number | undefined): Promise<ServerMessage> {
     let createdPane: CreatedPane;
     try {
       createdPane = await this.#port.createPane(
@@ -1229,11 +1230,15 @@ export class SpawnHandler {
 
     spawnRequester.onPaneCreated?.(createdPane);
     const postCreateStartTime = this.#clock();
-    const spawnDeadline = postCreateStartTime + startMs;
+    const spawnDeadline = startBy ?? postCreateStartTime + this.#startTimeoutMs;
     const readinessDeadline = Math.min(
       spawnDeadline,
       postCreateStartTime + this.#readinessTimeoutMs,
     );
+    if (startBy !== undefined && postCreateStartTime >= startBy) {
+      return await this.failureAfterReadiness(message, createdPane, spawnRequester, { kind: "expired", dispatch: NOT_DISPATCHED },
+        "No time was left to start an agent after the terminal opened.").finally(createdPane.finishLaunch);
+    }
     const readiness = await this.waitForPaneReady(message.nodeId, createdPane, spawnRequester, readinessDeadline);
     if (readiness.kind !== "ready" || this.#clock() >= readinessDeadline) {
       return await this.failureAfterReadiness(message, createdPane, spawnRequester,
@@ -1977,15 +1982,16 @@ export class SpawnHandler {
     createdPane: CreatedPane,
     requester: SpawnRequester,
     readiness: Extract<PaneReadiness, { kind: "expired" | "failed" }>,
+    words?: string,
   ): Promise<ErrorMessage> {
     const occupancy = await this.readPaneOccupancy(message.nodeId, createdPane, requester);
     const reason = readiness.kind === "expired"
       ? `did not become an available shell within ${this.#readinessTimeoutMs}ms`
       : describeFailure(readiness.error);
     const logPrefix = `spawn ${message.requestId}: pane ${createdPane.paneId} on machine ${message.nodeId} ${reason}; occupancy is ${describePaneOccupancy(occupancy)}`;
-    const shortLine = readiness.kind === "expired"
+    const shortLine = words ?? (readiness.kind === "expired"
       ? withDispatchDetail(`The shell on ${message.nodeId} took too long to start.`, readiness.dispatch === NOT_DISPATCHED ? undefined : readiness.dispatch)
-      : `Could not check whether pane ${createdPane.paneId} was ready on machine ${message.nodeId}: ${relaySpawnFailureText(reason, readiness.dispatch)}.`;
+      : `Could not check whether pane ${createdPane.paneId} was ready on machine ${message.nodeId}: ${relaySpawnFailureText(reason, readiness.dispatch)}.`);
     if (occupancy.status !== "empty" && occupancy.agentRecord !== "absent") {
       this.#onDiagnostic(`${logPrefix}; the pane was left open.`);
       const line = readiness.kind === "failed" ? `${shortLine} Pane ${createdPane.paneId} was left open because readiness was not established.` : shortLine;

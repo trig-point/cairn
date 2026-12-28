@@ -99,7 +99,7 @@ function ownCopyText({ ownCopy }: AgentSpawnedMessage): string[] {
 
 /** Sized before the copy exists, from the longest branch a copy gets and a path no shorter than the usual one. */
 function ownCopyBytes(ticket: string | undefined, workingDirectory: string): number {
-  return ticket === undefined ? 0 : Buffer.byteLength(ownCopyLine(`agent/${"x".repeat(60)}`, workingDirectory.padEnd(260, "x"))) + 1;
+  return ticket === undefined ? 0 : Buffer.byteLength(ownCopyLine(`agent/${"x".repeat(80)}`, workingDirectory.padEnd(260, "x"))) + 1;
 }
 
 function kickoffBytes(firstPrompt: string, fleet: FleetBrief, copyBytes: number): NonNullable<SpawnRequester["kickoffBytes"]> {
