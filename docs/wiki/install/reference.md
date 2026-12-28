@@ -264,7 +264,8 @@ itself in one case: the host announces that the gateways have moved to another m
 then switches to that machine without a rerun. If it can't, it keeps its old gateway, and the host's page shows an operator
 ask, `<machine> didn't follow the gateways to <gateway machine>`, with the reason. A missing certificate shows up only after
 10 minutes. The ask clears once the member has switched, or once the host announces what the member already uses. The old and
-the new gateway machine change only with their own install, so a move raises no ask for them.
+the new gateway machine change only with their own install, so a move raises no ask that they didn't follow. A move in progress
+raises no ask for them at all. Once it is done, a gateway still running on the old one does.
 
 To add an agent kind, rerun the host install with every kind you want in
 `--model-gateway-kinds`, not just the new one, along with the same gateway machine and relay
