@@ -361,7 +361,8 @@ void test("a value given with --env stands in no log line and no error", async (
   }).catch((error: unknown) => { failure = error; });
   assert.ok(failure instanceof OutsideCommandFailure);
   const text = await readFile(failure.logPath, "utf8");
-  assert.doesNotMatch(text + failure.message, /made-up|482/u);
+  // The log folder's name is random and can hold the digits.
+  assert.doesNotMatch((text + failure.message).replaceAll(failure.logPath, ""), /made-up|482/u);
   const row = JSON.parse(text.trim()) as Record<string, unknown>;
   assert.deepEqual([row.arguments, row.stderrTail], [given.map(([, shown]) => shown), "[redacted]|[redacted]|[redacted]|PIN=[redacted]"]);
 });
