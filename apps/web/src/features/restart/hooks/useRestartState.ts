@@ -15,8 +15,10 @@ import { useLeaseKeepalive, useLeaseTransport, type LeaseKey, type LeaseTranspor
 import { renameLeaseStep } from "../../rename/index.ts";
 import { beginSwitch,
   restartDetail,
+  awaitsRow,
   restartInFlight,
   restartNotice,
+  claimAfterSwitch,
   RestartStateStore,
   type RestartRecord,
   type RestartTarget, type RestartSubject } from "../state.ts";
@@ -159,6 +161,9 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const sessionId = subject?.sessionId ?? null;
   const agentKind = subject?.agentKind;
   const agentName = subject?.name ?? "";
+  const agentSwitch = subject?.agentSwitch;
+  const away = subject?.away;
+  const bypass = subject?.bypass ?? false;
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
       ? undefined
@@ -179,10 +184,15 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
       return;
     }
     const key = store.takeLeaseToReclaim({ nodeId: machine, agentId }, { occurrenceId, sessionId });
-    if (key !== undefined && leaseTransport.store.get(key).kind === "unclaimed") {
-      leaseTransport.claimLease(key);
-    }
+    if (key !== undefined) claimAfterSwitch(leaseTransport, key);
   }, [agentId, leaseTransport, machine, occurrenceId, record?.status, sessionId, store]);
+  useEffect(() => {
+    if (machine === undefined || agentId === undefined || record === undefined || (record.status !== "switching" && !awaitsRow(record))) {
+      return;
+    }
+    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass });
+    if (key !== undefined) claimAfterSwitch(leaseTransport, key);
+  }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record, sessionId, store]);
 
   const submit = useCallback((permissionMode: AgentPermissionMode): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {
@@ -206,7 +216,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     record,
     notice: restartNotice(record),
     detail: restartDetail(record),
-    busy: restartInFlight(record),
+    busy: restartInFlight(record) || record?.status === "switching",
     submit,
     reset,
   };

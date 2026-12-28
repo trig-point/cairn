@@ -2,7 +2,7 @@ import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 import type { SetupHandoffs } from "./setup-handoffs.ts";
 import { createSetupFinalRuntime } from "./setup-final-runtime.ts";
-import { parseSetupPlaneReport, SETUP_PROBE_DIRECTORY, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
+import { parseSetupPlaneReport, SETUP_PROBE_DIRECTORY, type SetupCheckExpectation, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { inspectNativeFile, planPrivateDirectory, protectPrivateDirectory } from "@cairn/host-service";
@@ -20,6 +20,8 @@ export interface SetupFinalOptions {
   runtime?: (context: SetupContext<SetupCheckMachines>) => SetupFinalRuntime;
   /** The one machine to check; the whole fleet without it. */
   machine?: string;
+  /** What that one machine must report. */
+  expect?: SetupCheckExpectation;
   progress?: InstallProgress | false;
   /** Keeps printing the elapsed time where there is no terminal, for a run nobody answers. */
   heartbeat?: boolean;
@@ -116,6 +118,12 @@ export async function ensureSetupProbeDirectory(machine: Pick<SetupContext, "env
     finally { await markInstallReceipt(receiptSite(context.environment, context.platform, "setup"), "end"); }
   } catch (error) { warn(`Setup check folder not made: ${publicSetupFailureReason(error, "Cannot make it.")}`); }
 }
+function failureLine(failure: SetupPlaneReport["failure"]): string {
+  if (failure === undefined) return "Final check failed without a reason. (uncertain, check-failed)";
+  const { machine, kind, stage, reason, fault = "uncertain", code = "check-failed" } = failure;
+  return `${machine} ${kind} ${stage}: ${reason} (${fault}, ${code})`;
+}
+
 /** Starts and stops plane agents; prints failures and the saved report path. Resolves the report only if it passed and was saved. */
 export async function runSetupPlaneProbe(context: SetupContext<SetupCheckMachines>, options: SetupFinalOptions, signal: AbortSignal): Promise<SetupPlaneReport | undefined> {
   const runtime = (options.runtime ?? createSetupFinalRuntime)(context);
@@ -124,11 +132,11 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupCheckMachine
   const progress = options.progress === false ? undefined : options.progress ?? bindInstallProgress();
   const wait = <Result>(label: string, operation: () => Promise<Result>) => installWait({ progress, signal, heartbeat: options.heartbeat === true }, label, options.clock ?? admissionClock, operation);
   try {
-    report = parseSetupPlaneReport(await wait("checking plane agents", () => runtime.plane(signal, options.machine)),
+    report = parseSetupPlaneReport(await wait("checking plane agents", () => runtime.plane(signal, options.machine, options.expect)),
       options.machine === undefined ? [context.answers.nodeId, context.answers.destination.hostNodeId] : [options.machine]);
     for (const notice of report.notices ?? []) options.print(notice);
     if (!report.ok) {
-      failure = report.failure === undefined ? "Final check failed without a reason." : `${report.failure.machine} ${report.failure.kind} ${report.failure.stage}: ${report.failure.reason}`;
+      failure = failureLine(report.failure);
       options.print(failure);
     }
     const evidence = { plane: report };
@@ -136,7 +144,7 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupCheckMachine
   } catch (error) {
     const detail = error instanceof Error ? error.message : "Cannot run final check.";
     if (failure !== undefined) options.print(`Check output not saved: ${detail}`);
-    else { failure = `${options.machine ?? context.answers.nodeId} unknown start: ${report?.ok === true ? "Check output not saved: " : ""}${detail}`; options.print(failure); }
+    else { failure = `${options.machine ?? context.answers.nodeId} unknown start: ${report?.ok === true ? "Check output not saved: " : ""}${detail} (uncertain, check-failed)`; options.print(failure); }
   }
   return failure === undefined && report?.ok === true ? report : undefined;
 }

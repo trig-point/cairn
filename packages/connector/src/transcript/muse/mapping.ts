@@ -1,0 +1,266 @@
+/**
+ * Maps the records of Muse's `session.jsonl` to chat items: what the person wrote, what the agent
+ * wrote, tool calls (a `!` command included), compactions and failed turns. Everything else is left
+ * out and counted. A line is one record, or a frame holding several as JSON text.
+ */
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { findSentIds, type SentId } from "@cairn/contract";
+import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
+import {
+  boundedLine, clipText, inputSummaryOf, isRecord, kindName, recordedAtOf, sentIdProblems, stringField,
+  type ClippedText,
+} from "../indexed-paging.ts";
+import {
+  JsonlFileReaderError, readJsonlAfter, readJsonlBackwards, type JsonlFileSystem, type JsonlRawRecord,
+  type ReadJsonlAfterResult, type ReadJsonlBackwardsResult,
+} from "../jsonl-file-reader.ts";
+import {
+  JsonlSessionIndex, JsonlTranscriptReader, type IndexedItem, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
+} from "../jsonl-transcript-reader.ts";
+import type { MaskedText, TextMask } from "../mask.ts";
+import { MUSE_VENDOR_LABEL, openMuseSessionFile } from "./file-reader.ts";
+
+const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "query", "url", "description"] as const;
+
+type Event =
+  | Readonly<{ kind: "you"; key: string; text: ClippedText; sentIds: readonly SentId[] }>
+  | Readonly<{ kind: "agent"; key: string; text: ClippedText }>
+  | Readonly<{ kind: "call"; callId: string; toolName: MaskedText; inputSummary: MaskedText }>
+  | Readonly<{ kind: "result"; callId: string; text: ClippedText }>
+  | Readonly<{ kind: "compaction"; key: string }>;
+type ParsedRecord = ParsedJsonlRecord & Readonly<{ events: readonly Readonly<{ event: Event; recordedAt: string | null }>[] }>;
+
+class MuseSessionIndex extends JsonlSessionIndex<ParsedRecord> {
+  private readonly toolByCallId = new Map<string, IndexedItem>();
+
+  protected applyBody(record: ParsedRecord): void {
+    record.events.forEach(({ event, recordedAt }, sub) => {
+      const at = { ...record, recordedAt };
+      if (event.kind === "you") {
+        const item = this.addItem(at, sub, "you", `you:${event.key}`, event.text);
+        if (item !== undefined) item.sentIds = event.sentIds;
+      } else if (event.kind === "agent") {
+        this.addItem(at, sub, "agent", `agent:${event.key}`, event.text);
+      } else if (event.kind === "compaction") {
+        this.addItem(at, sub, "divider", `compaction:${event.key}`, null);
+      } else if (event.kind === "call") {
+        const item = this.addItem(at, sub, "tool", `tool:${event.callId}`, null, event);
+        if (item !== undefined) this.toolByCallId.set(event.callId, item);
+      } else {
+        this.setResult(at, this.toolByCallId.get(event.callId), event.text);
+      }
+    });
+  }
+}
+
+type MuseTranscriptReaderOptions = JsonlTranscriptReaderOptions & Readonly<{ museHome: string; fileSystem?: JsonlFileSystem }>;
+
+export class MuseTranscriptReader extends JsonlTranscriptReader<ParsedRecord, MuseSessionIndex> {
+  private readonly options: MuseTranscriptReaderOptions;
+  private readonly folders = new Map<string, string>();
+
+  public constructor(options: MuseTranscriptReaderOptions) {
+    super(options, { label: MUSE_VENDOR_LABEL, cursorPrefix: "m1" });
+    this.options = options;
+  }
+
+  protected createIndex(): MuseSessionIndex { return new MuseSessionIndex(); }
+
+  protected parse(record: JsonlRawRecord, mask: TextMask): ParsedRecord {
+    return parseMuseLine(record, this.options.inlineClipBytes, mask);
+  }
+
+  protected async readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult> {
+    return await readJsonlBackwards({ ...this.fileOptions(sessionId), limit, ...(cursor === undefined ? {} : { cursor }) });
+  }
+
+  protected async readAfter(sessionId: string, cursor: ReadJsonlAfterResult["cursor"]): Promise<ReadJsonlAfterResult> {
+    return await readJsonlAfter({ ...this.fileOptions(sessionId), cursor });
+  }
+
+  private fileOptions(sessionId: string) {
+    const { museHome, fileSystem } = this.options;
+    return {
+      label: MUSE_VENDOR_LABEL,
+      homePath: museHome,
+      sessionId,
+      ...(fileSystem === undefined ? {} : { fileSystem }),
+      openSessionFile: (fs: JsonlFileSystem, missingCode: "not-found" | "cursor-stale") =>
+        openMuseSessionFile(museHome, sessionId, this.folders, fs, missingCode),
+      makeError: (code: JsonlFileReaderError["code"], message: string) => new JsonlFileReaderError(code, message),
+    };
+  }
+}
+
+/** Muse keeps its data where muse-proof.ts looks for it. */
+export function museTranscriptReaderFromConfig(
+  transcript: Readonly<{ inlineClipBytes: number; replyFrameBytes?: number }>,
+  onDiagnostic: (message: string) => void,
+  openMask: JsonlTranscriptReaderOptions["openMask"],
+): MuseTranscriptReader {
+  return new MuseTranscriptReader({
+    museHome: join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "muse"),
+    inlineClipBytes: transcript.inlineClipBytes,
+    ...(transcript.replyFrameBytes === undefined ? {} : { replyFrameBytes: transcript.replyFrameBytes }),
+    onDiagnostic,
+    openMask,
+  });
+}
+
+function parseMuseLine(line: JsonlRawRecord, clipBytes: number, mask: TextMask): ParsedRecord {
+  const events: Array<ParsedRecord["events"][number]> = [];
+  const drops: string[] = [];
+  const problems: string[] = [];
+  const read = (value: unknown): void => {
+    if (!isRecord(value)) { drops.push("non-object"); return; }
+    if (Array.isArray(value.children)) {
+      for (const child of value.children) read(isRecord(child) ? parsedJson(child.record_json) : undefined);
+      return;
+    }
+    // A retained marker stands where a record was left out of the file.
+    if (value.retained_marker !== undefined) { drops.push("retained-marker"); return; }
+    const recordedAt = recordedAtOf(typeof value.recorded_at === "number" ? value.recorded_at / 1_000 : null);
+    for (const event of eventsOf(value, clipBytes, drops, problems, mask)) events.push({ event, recordedAt });
+  };
+  read(parsedJson(line.raw));
+  return {
+    startOffset: line.startOffset, digest: createHash("sha256").update(line.raw).digest("hex"), recordedAt: null,
+    events, drops, sentIdProblems: problems,
+  };
+}
+
+type Reading = Readonly<{
+  payload: Record<string, unknown>;
+  clipped: (value: string) => ClippedText;
+  drop: (kind: string) => Event[];
+  problems: string[];
+  mask: TextMask;
+}>;
+
+function eventsOf(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[], mask: TextMask): Event[] {
+  const reading: Reading = {
+    payload: isRecord(record.payload) ? record.payload : {},
+    clipped: (value) => clipText(mask(value), clipBytes),
+    drop: (kind) => { drops.push(kind); return []; },
+    problems, mask,
+  };
+  const type = typeof record.payload_type === "string" ? record.payload_type.replaceAll(".", "_") : record.payload_type;
+  if (type === "runtime_user_intent_accepted") return intentEvents(reading);
+  if (type === "user_shell_command") return shellCall(reading) ?? reading.drop(kindName("record:", type));
+  if (type === "user_shell_result") return shellResult(reading) ?? reading.drop(kindName("record:", type));
+  const { payload } = reading;
+  const event = type === "runtime_session" && payload.kind === "run" && isRecord(payload.event) ? payload.event : undefined;
+  return event === undefined ? reading.drop(kindName("record:", type)) : runEvents(record, event, reading);
+}
+
+function intentEvents({ payload, clipped, drop, problems, mask }: Reading): Event[] {
+  const text = textOf(payload.model_messages);
+  const reason = payload.surface !== "main" ? "intent-surface" : text.trim() === "" ? "empty-prompt"
+    : text.trim() === CAIRN_CODEX_SESSION_LINE ? "cairn-session-line" : undefined;
+  const found = findSentIds(mask(text));
+  problems.push(...sentIdProblems(found, reason === undefined, "muse", undefined));
+  return reason === undefined ? [{ kind: "you", key: String(payload.intent_id), text: clipped(text), sentIds: found.ids }] : drop(reason);
+}
+
+/** A `!` command's record, or nothing without the ID that pairs it with its result. */
+function shellCall({ payload, mask }: Reading): Event[] | undefined {
+  const shell = isRecord(payload.record) ? payload.record : {};
+  const callId = stringField(shell, "command_id");
+  if (callId === undefined) return undefined;
+  return [{ kind: "call", callId, toolName: mask("shell"), inputSummary: inputSummaryOf({ command: shell.command_text }, INPUT_SUMMARY_FIELDS, mask) }];
+}
+
+function shellResult({ payload, clipped }: Reading): Event[] | undefined {
+  const shell = isRecord(payload.record) ? payload.record : {};
+  const callId = stringField(shell, "command_id");
+  if (callId === undefined) return undefined;
+  const output = typeof shell.visible_output === "string" ? shell.visible_output : "";
+  return [{ kind: "result", callId, text: clipped(withFailure(shell.exit_code, shell.terminal_state, output)) }];
+}
+
+const RUN_EVENTS: ReadonlyMap<unknown, (event: Record<string, unknown>, record: Record<string, unknown>, reading: Reading) => Event[]> = new Map([
+  ["started", startedEvents],
+  ["assistant_message_committed", replyEvents],
+  ["assistant_tool_calls_committed", callEvents],
+  ["tool_result_batch_committed", resultEvents],
+  ["context_compaction_installed", (_event, record) => [{ kind: "compaction", key: String(record.id) }]],
+  ["terminal", terminalEvents],
+]);
+
+function runEvents(record: Record<string, unknown>, event: Record<string, unknown>, reading: Reading): Event[] {
+  return RUN_EVENTS.get(event.kind)?.(event, record, reading) ?? reading.drop(kindName("event:", event.kind));
+}
+
+// A slash command or skill records no intent: its run's start holds what was typed, and the expansion goes to the model.
+function startedEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { payload, clipped, drop }: Reading): Event[] {
+  const typed = stringField(event, "prompt");
+  return typed?.startsWith("/") ? [{ kind: "you", key: String(payload.run_id), text: clipped(typed), sentIds: [] }] : drop("event:started");
+}
+
+function replyEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { clipped, drop }: Reading): Event[] {
+  const text = stringField(event, "text");
+  return text === undefined ? drop("empty-reply") : [{ kind: "agent", key: String(event.message_id), text: clipped(text) }];
+}
+
+function callEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { drop, mask }: Reading): Event[] {
+  return listOf(event.tool_calls).flatMap((call): Event[] => {
+    const callId = stringField(call, "call_id");
+    if (callId === undefined) return drop("tool-call:malformed");
+    return [{ kind: "call", callId, toolName: boundedLine(mask(stringField(call, "name") ?? "unknown")),
+      inputSummary: inputSummaryOf(argumentsOf(call.args), INPUT_SUMMARY_FIELDS, mask) }];
+  });
+}
+
+function resultEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { clipped, drop }: Reading): Event[] {
+  return listOf(event.results).flatMap((result): Event[] => {
+    const callId = stringField(result, "tool_call_id");
+    if (callId === undefined) return drop("tool-result:malformed");
+    return [{ kind: "result", callId, text: clipped(outputOf(typeof result.text === "string" ? result.text : "")) }];
+  });
+}
+
+function terminalEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { payload, clipped, drop }: Reading): Event[] {
+  if (event.terminal !== "failed") return drop("event:terminal");
+  const reason = stringField(event, "reason");
+  return reason === undefined ? drop("turn:failed-without-reason") : [{ kind: "agent", key: `turn:${String(payload.run_id)}`, text: clipped(reason) }];
+}
+
+function parsedJson(text: unknown): unknown {
+  if (typeof text !== "string") return undefined;
+  try { return JSON.parse(text); } catch (error: unknown) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return undefined;
+  }
+}
+
+function listOf(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+function textOf(messages: unknown): string {
+  return listOf(messages).flatMap((message) => listOf(message.content))
+    .flatMap((part) => (part.kind === "text" && typeof part.text === "string" ? [part.text] : [])).join("\n");
+}
+
+/** The model's argument JSON arrives verbatim and may not parse. */
+function argumentsOf(args: unknown): unknown {
+  const parsed = parsedJson(args);
+  return isRecord(parsed) ? parsed : { command: args };
+}
+
+/** A command tool's result is an envelope around its output; any other text is the output itself. */
+function outputOf(text: string): string {
+  const parsed = parsedJson(text);
+  return isRecord(parsed) && typeof parsed.chunk_id === "string" && typeof parsed.output === "string"
+    ? withFailure(parsed.exit_code, parsed.terminal_status, parsed.output)
+    : text;
+}
+
+/** A command that did not succeed says so above its output, which may be empty. */
+function withFailure(exitCode: unknown, status: unknown, output: string): string {
+  const failure = typeof exitCode === "number" && exitCode !== 0 ? `Exit code ${String(exitCode)}`
+    : typeof status === "string" && status !== "completed" ? `Status: ${status}` : undefined;
+  return failure === undefined ? output : output === "" ? failure : `${failure}\n${output}`;
+}
