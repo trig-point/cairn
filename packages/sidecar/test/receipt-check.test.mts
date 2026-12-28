@@ -45,6 +45,7 @@ async function fixture(context: TestContext) {
   const entry = (receipt: DesignDecisionDraft["receipt"], words: string) => {
     const draft = { words, saidAt: "2027-01-15T00:00:00.000Z", covers: "Covers", proof: "Proves", receipt, tickets: [] };
     const saved = addDesignDecision(db, draft, { writtenBy: "lane", node: "m1" }, false, { result: "not-checked" }, new Date());
+    if (!("decision" in saved)) throw new Error(`Not saved: ${saved.kind}`);
     db.prepare("DELETE FROM design_decision_checks WHERE id = ?").run(saved.decision.entry.id);
   };
   const results = () => {
