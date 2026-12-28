@@ -392,6 +392,7 @@ export class FeedLeaseRouterController {
       "machine.update.subscribe": { kind: "unsupported" },
       "operator.ruling.request": { kind: "unsupported" },
       "director.inbox.request": directorInbox,
+      "workflow-change.request": { kind: "unsupported" },
       "agent.command.request": { kind: "unsupported" },
       "agent.restarts.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
@@ -1239,7 +1240,7 @@ export class FeedLeaseRouterController {
     if (!this.requireCurrent(requestId, context, current())) return;
     const refuse = (code: ErrorMessage["code"], text: string) => context.send({ type: "error", requestId, code, message: text });
     if (occurrenceId === undefined || message.attachments !== undefined || message.senderRef !== undefined
-      || message.expectsReply !== undefined || !isSessionCommandText(prompt)) {
+      || message.expectsReply !== undefined || message.delivery !== undefined || !isSessionCommandText(prompt)) {
       refuse("validation-failed", "Send one slash command without images");
       return;
     }

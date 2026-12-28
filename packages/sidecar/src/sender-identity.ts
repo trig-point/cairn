@@ -107,7 +107,7 @@ export function resolveSenderOnNode(roster: readonly AttributedAgentStateMessage
   return matched === undefined ? undefined : pairs.find(item => item.groupable === matched);
 }
 
-function displayNameOf({ agentName, name, paneId }: AttributedAgentStateMessage["message"]): string {
+export function displayNameOf({ agentName, name, paneId }: AttributedAgentStateMessage["message"]): string {
   return realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId }) ?? name;
 }
 

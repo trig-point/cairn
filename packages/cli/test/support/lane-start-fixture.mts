@@ -25,7 +25,6 @@ import { startFakePlane, type FakePlaneOptions } from "./setup-plane.mts";
 export const pins = { model: "gpt-test", effort: "high" } as const;
 export const flags = ["start", "worker", "--machine", "member", "--kind", "codex", "--cwd", "C:\\work", "--model", pins.model, "--effort", pins.effort, "--brief", "brief.md"];
 export const managed = ["--managed", "--parent", "crew-orch", "--ticket", "CAI-4200"];
-export const MANAGED_TICKET_REFUSAL = "--managed takes CAI tickets only; use --parent without --managed for other teams";
 export const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
 
 async function writeLaneStartConfig(root: string, environment: NodeJS.ProcessEnv, planeUrl: string) {

@@ -140,7 +140,7 @@ const workflow = [
   "Set `CAIRN_CHECKOUT` to the absolute path of the built Cairn checkout. Use a TLS uplink or a loopback IP for local testing.",
   "",
   "```sh",
-  "cairn lane start <name> --managed --ticket CAI-NNN --parent <orchestrator> --machine <node> --kind <kind> --cwd <target-dir> --model <model> --effort <effort> --brief <brief-file>",
+  "cairn lane start <name> --managed --ticket ABC-123 --parent <orchestrator> --machine <node> --kind <kind> --cwd <target-dir> --model <model> --effort <effort> --brief <brief-file>",
   "```",
   "",
   "Pass the approved model and effort pins with `--model` and `--effort`; the command refuses a start without both. Add `--bypass` when approved.",
