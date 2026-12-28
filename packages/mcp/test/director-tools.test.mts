@@ -60,7 +60,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["design_decision", "receipt_check", "workflow_change", "pull_request_agent"];
+const EVERY_AGENT_TOOLS = ["design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -289,12 +289,14 @@ void test("behind the shared process of a Mac host the pane is not checked, and 
 	assert.deepEqual(checked, [PANE]);
 });
 
-void test("the usage read sends no pane ID and returns a snapshot with an unread provider whole", async context => {
+void test("the usage read sends no pane ID and returns the summary, then the snapshot whole", async context => {
 	const sidecar = await host(context, () => usageReply(JSON.stringify(SNAPSHOT)));
-	const {call} = await machine(context, sidecar.port, {});
+	const {call} = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "orchestrator"});
 	const answer = await call(USAGE);
 	assert.equal(answer.isError, false);
-	assert.deepEqual(JSON.parse(answer.text), SNAPSHOT);
+	const lines = answer.text.split("\n");
+	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
+	assert.deepEqual(JSON.parse(lines.at(-1)!), SNAPSHOT);
 	const request = sidecar.connections[0]?.frames.at(-1);
 	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
@@ -681,6 +683,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool/u);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
@@ -709,12 +712,18 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	let answer: StoreResult;
 	const figures = {date: "2026-12-22", day: {rounds: 3}};
 	answer = stored({...figures, markdown: "# Review report\n\n3 rounds."});
-	const member = await reviewMachine(context, () => answer);
+	let later: StoreResult | undefined;
+	const member = await reviewMachine(context, () => {
+		const now = answer;
+		answer = later ?? answer;
+		later = undefined;
+		return now;
+	});
 	const {call, asked, listener, configPath} = member;
 	assert.deepEqual(await call(report("2026-12-22")), {text: "# Review report\n\n3 rounds.", isError: false});
 	assert.deepEqual(await call(report("2026-12-22", true)), {text: `# Review report\n\n3 rounds.\n${JSON.stringify(figures)}`, isError: false});
 	assert.deepEqual(asked, Array(2).fill({name: "review_report", arguments: {date: "2026-12-22"}}));
-	await storedRunsCase(context, member, next => { answer = next; });
+	await storedRunsCase(context, member, (next, then) => { answer = next; later = then; });
 
 	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
 	const refused = async (date: string, reason: RegExp) => {
@@ -962,7 +971,7 @@ void test("director_crew_set reports a refusal as an error with its reason, and 
 });
 
 // Runs inside the daily report's case: a second helper scope would start another powershell.exe on Windows.
-async function storedRunsCase(context: TestContext, {call, asked}: Awaited<ReturnType<typeof reviewMachine>>, answerWith: (next: StoreResult) => void) {
+async function storedRunsCase(context: TestContext, {call, asked}: Awaited<ReturnType<typeof reviewMachine>>, answerWith: (next: StoreResult, then?: StoreResult) => void) {
 	await context.test("stored review runs are asked for by commit or by run, and the store's words come back", async () => {
 		const runs = {page: 1, more: false, runs: []};
 		answerWith(stored(runs));
@@ -973,6 +982,18 @@ async function storedRunsCase(context: TestContext, {call, asked}: Awaited<Retur
 		const incomplete = await call({name: "review_run_read", arguments: {repository: "owner/repo"}});
 		assert.equal(incomplete.isError, true);
 		assert.equal(asked.length, before + 1);
+		// The session has no role, and a lost answer is asked for again under the same ID.
+		const decided = {runId: "panel-run-1", findings: [], declinedHolds: []};
+		answerWith({outcome: "delivery-unconfirmed"});
+		assert.match((await call({name: "review_findings_record", arguments: decided})).text, /^\[delivery-unconfirmed\]/u);
+		const [first, second, ...rest] = asked.slice(before + 1) as {name: string; arguments: object; operationId: string}[];
+		assert.deepEqual([first, rest], [second, []]);
+		assert.deepEqual([first.name, first.arguments, first.operationId.length], ["review_findings_record", decided, 36]);
+		answerWith({outcome: "delivery-unconfirmed"}, {outcome: "unavailable", reason: "data-host-unavailable"});
+		assert.match((await call({name: "review_findings_record", arguments: decided})).text, /^\[delivery-unconfirmed\]/u, "the first call may have been recorded");
+		const refusal = {code: "RUN_NOT_STORED", message: "If it waits on member, run there: cairn review-panel record panel-run-1 --file <path>"};
+		answerWith(stored(refusal, true));
+		assert.deepEqual(await call({name: "review_findings_record", arguments: decided}), {text: JSON.stringify(refusal), isError: true});
 		answerWith({outcome: "unavailable", reason: "data-host-unavailable"});
 		assert.match((await call({name: "review_run_read", arguments: at})).text, /^\[data-host-unavailable\] Could not reach/u);
 	});

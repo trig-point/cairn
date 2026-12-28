@@ -1669,7 +1669,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Uplink: actions, replies, feed",
+      "label": "Uplink: actions, replies, feed, disk space",
       "pointers": [
         {
           "path": "packages/connector/src/uplink/socket.ts",
@@ -1678,6 +1678,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "const webSocketServer = new WebSocketServer("
+        },
+        {
+          "path": "packages/connector/src/machine-disks.ts",
+          "symbol": "export function machineDiskReader("
         }
       ]
     },
@@ -2231,7 +2235,7 @@
       "from": "mcp-server",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Reads the daily review report and stored review runs",
+      "label": "Reads review reports and runs, and records decisions",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2248,7 +2252,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Stores each review panel run",
+      "label": "Stores each review panel run and the decisions about it",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",

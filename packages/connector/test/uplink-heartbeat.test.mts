@@ -1,6 +1,9 @@
+import { machineDiskReader } from "../src/machine-disks.ts";
 import { machineLoadSampler } from "../src/machine-load.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import test from "node:test";
 import {
   CONNECTOR_PROTOCOL_VERSION,
@@ -412,6 +415,68 @@ void test("machine CPU resets independently of Windows load and RAM", () => {
   assert.equal(sample().cpuBusy, 1);
   user = 1;
   assert.equal(sample().cpuBusy, null);
+});
+
+void test("the heartbeat carries the last disk reading, never waits for a disk, and drops one that got old", async () => {
+  const gigabyte = 1e9;
+  const probe = (device: number, free: number) => ({ device, space: { freeBytes: free * gigabyte, totalBytes: 100 * gigabyte } });
+  const answers = new Map<string, () => Promise<ReturnType<typeof probe>>>([
+    ["/state", () => Promise.resolve(probe(1, 30))], ["/lanes", () => Promise.resolve(probe(1, 30))]]);
+  const diagnostics: string[] = [];
+  let now = 0;
+  const read = machineDiskReader({ state: "/state", lanes: "/lanes" }, message => { diagnostics.push(message); },
+    folder => answers.get(folder)!(), () => now);
+  const sample = machineLoadSampler(undefined, read);
+  const later = async (milliseconds: number) => { now += milliseconds; sample(); await nextTurn(); return sample().disks; };
+  assert.equal("disks" in sample(), false, "nothing is known before the first answer");
+  const space = (free: number) => probe(1, free).space;
+  assert.deepEqual(await later(1), { state: space(30) }, "one disk is told once");
+  answers.set("/lanes", () => Promise.resolve(probe(2, 4)));
+  assert.deepEqual(await later(60_000), { state: space(30), lanes: space(4) });
+  answers.set("/lanes", () => Promise.reject(new Error("gone")));
+  assert.deepEqual(await later(60_000), { state: space(30), lanes: null });
+  assert.deepEqual(await later(60_000), { state: space(30), lanes: null });
+  assert.deepEqual(diagnostics, ["The lanes disk could not be read"]);
+  answers.set("/lanes", () => new Promise(() => undefined));
+  answers.set("/state", () => Promise.resolve(probe(1, 29)));
+  assert.deepEqual(await later(60_000), { state: space(29), lanes: null });
+  answers.set("/state", () => Promise.resolve(probe(1, 28)));
+  assert.deepEqual(await later(240_000), { state: space(28), lanes: null }, "a hanging folder never holds up the other one");
+  answers.set("/state", () => new Promise(() => undefined));
+  assert.deepEqual(await later(60_000), { state: space(28), lanes: null }, "a hanging disk leaves the last reading");
+  assert.deepEqual(await later(180_000), { state: null, lanes: null });
+});
+
+void test("one disk never looks like two while a folder has not answered or fails", async () => {
+  const space = { freeBytes: 3, totalBytes: 100 };
+  const good = () => Promise.resolve({ device: 1, space });
+  let state: () => ReturnType<typeof good> = () => new Promise(() => undefined);
+  let now = 0;
+  const reader = () => machineDiskReader({ state: "/state", lanes: "/lanes" }, () => undefined, folder => folder === "/state" ? state() : good(), () => now);
+  const hanging = reader();
+  await nextTurn();
+  assert.equal(hanging(), undefined);
+  now = 180_001;
+  hanging();
+  await nextTurn();
+  assert.deepEqual(hanging(), { state: null, lanes: space }, "a folder that never answers is not read");
+  state = good;
+  const failing = reader();
+  await nextTurn();
+  assert.deepEqual(failing(), { state: space });
+  state = () => Promise.reject(new Error("denied"));
+  now += 60_000;
+  failing();
+  await nextTurn();
+  assert.deepEqual(failing(), { state: space });
+});
+
+void test("the disk reader reads this machine's own disk", async () => {
+  const read = machineDiskReader({ state: tmpdir(), lanes: tmpdir() }, message => { assert.fail(message); });
+  assert.ok(await waitUntil(() => read() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS));
+  const disks = read()!;
+  assert.ok(disks.state !== null && disks.state.freeBytes > 0 && disks.state.freeBytes <= disks.state.totalBytes);
+  assert.equal(disks.lanes, undefined);
 });
 
 void test("provider usage stays independent and fenced to its admitted connection", {

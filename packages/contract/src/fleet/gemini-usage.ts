@@ -29,7 +29,7 @@ function list<Row>(row: zod.ZodType<Row>) {
 }
 export const geminiListsShape = { accounts: list(account), keys: list(key) };
 
-/** A reading older than this reads as old, on the host and in the browser. */
+/** A reading older than this reads as old, on the host. */
 export const GEMINI_STALE_MS = 180_000;
 const notRead = zod.enum([...failure.options, "reading", "unsupported", "read-failed"]);
 /** Each half of the host's reading has its own time, so one that fails neither drops nor renews the other. */

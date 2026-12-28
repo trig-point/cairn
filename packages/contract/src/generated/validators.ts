@@ -253,6 +253,20 @@ export const fleetHealthSnapshotSchema = zod.object({
     "ageMs": zod.number().int().min(0).max(2147483647),
     "expiresInMs": zod.number().int().min(0).max(2147483647),
   }).strip()).optional(),
+  "disks": zod.array(zod.object({
+    "nodeId": zod.string().min(1),
+    "name": zod.string().min(1),
+    "use": zod.enum(["state", "lanes"]),
+    "space": zod.object({
+      "freeBytes": zod.number().int().min(0).max(9007199254740991),
+      "totalBytes": zod.number().int().min(0).max(9007199254740991),
+      "limitBytes": zod.number().int().min(0).max(9007199254740991),
+      "low": zod.boolean(),
+      "recovered": zod.boolean(),
+    }).strip().optional(),
+    "ageMs": zod.number().int().min(0).max(2147483647),
+    "expiresInMs": zod.number().int().min(0).max(2147483647),
+  }).strip()).optional(),
   "gatewayKeyFailures": zod.array(zod.object({
     "nodeId": zod.string().min(1),
     "balancer": zod.enum(["claude", "codex", "gemini"]),
@@ -1451,6 +1465,17 @@ export const usageSnapshotSchema = zod.object({
   "type": zod.literal("usage.snapshot"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "snapshot": zod.string().min(1),
+  "balancers": zod.object({
+    "claude": zod.object({
+      "machine": zod.string().min(1).optional(),
+    }).strip().optional(),
+    "codex": zod.object({
+      "machine": zod.string().min(1).optional(),
+    }).strip().optional(),
+    "gemini": zod.object({
+      "machine": zod.string().min(1).optional(),
+    }).strip().optional(),
+  }).strip().optional(),
 }).strip();
 export const trackedWorkPageGetSchema = zod.object({
   "type": zod.literal("tracked-work.page.get"),
@@ -1808,6 +1833,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "connected": zod.boolean(),
       "build": zod.string().min(1).optional(),
       "update": zod.string().min(1).optional(),
+      "disk": zod.string().min(1),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("error"),

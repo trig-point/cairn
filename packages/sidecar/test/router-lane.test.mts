@@ -94,7 +94,9 @@ void test("usage checks authority and version before returning a strict bounded 
   }
   assert.equal(reads, 1);
   assert.doesNotMatch(JSON.stringify(operator.sentFrames), /private@example|private-credential/u);
-  const frame = { type: "usage.snapshot" as const, requestId: "x".repeat(64), snapshot: '"'.repeat(MAX_USAGE_SNAPSHOT_BYTES) };
+  const longest = { machine: "x".repeat(64) };
+  const frame = { type: "usage.snapshot" as const, requestId: "x".repeat(64), snapshot: '"'.repeat(MAX_USAGE_SNAPSHOT_BYTES),
+    balancers: { claude: longest, codex: longest, gemini: longest } };
   assert.equal(Buffer.byteLength(JSON.stringify(frame)), MAX_USAGE_REPLY_BYTES);
   connection?.send({ ...frame, snapshot: "界" + frame.snapshot.slice(1) });
   assert.deepEqual(operator.sentFrames.at(-1), { type: "error", requestId: frame.requestId, code: "reply-over-cap", message: "Usage reply too large" });
@@ -116,6 +118,21 @@ void test("a Gemini read that fails or answers wrongly leaves the Claude and Cod
     assert.doesNotMatch(JSON.stringify(logged), /made-up/u);
     assert.equal(logged.length, lines);
     for (const line of logged) assert.match(JSON.stringify(line), /the Gemini read failed/u);
+  }
+});
+
+void test("the balancers' machines travel beside the snapshot, and a failed read leaves the snapshot as it is", () => {
+  const balancers = { claude: { machine: "gateway-box" }, gemini: {} };
+  for (const [readBalancerMachines, sent] of [
+    [() => balancers, balancers],
+    [(): never => { throw new Error("made-up"); }, undefined],
+  ] as const) {
+    const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
+      readUsageSnapshot: () => usage, readBalancerMachines });
+    const socket = connect(router, undefined, { operatorAuthenticated: true });
+    sendUsage(socket);
+    const reply = socket.sentFrames.at(-1);
+    assert.deepEqual(reply?.type === "usage.snapshot" && [JSON.parse(reply.snapshot), reply.balancers], [usage, sent]);
   }
 });
 
