@@ -1,7 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, resolveProgramRunPath, saveProgramRun, showProgramRunAlive, type ProgramRun } from "@cairn/contract/program-run";
+import { aheadIn, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, resolveProgramRunPath, saveProgramRun, showProgramRunAlive, type ProgramRun } from "@cairn/contract/program-run";
 
 /** One step of a run. A break can come at any moment, so each function must be safe to call again. */
 export type ProgramStep = Readonly<{
@@ -76,22 +76,23 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     await saveProgramRun(next, environment, operations);
     journal = next;
   }
-  const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null): Pick<ProgramRun, "steps"> => ({
-    steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, at: step.state === state ? step.at : new Date().toISOString() } : step),
+  // The machine ahead stays named until the step works: a later failure may only mean that nobody answered.
+  const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null, error?: unknown): Pick<ProgramRun, "steps"> => ({
+    steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, ahead: state === "finished" || state === "undone" ? undefined : aheadIn(error) ?? step.ahead, at: step.state === state ? step.at : new Date().toISOString() } : step),
   });
-  const recordFailure = (index: number, state: "begun" | "undoing", error: unknown) => save(mark(index, state, text(error)));
+  const recordFailure = (index: number, state: "begun" | "undoing", error: unknown) => save(mark(index, state, text(error), error));
   const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack === true && journal.steps[index]!.state === "finished");
 
   async function forward(index: number): Promise<Direction> {
     const step = steps[index]!;
     if (journal.steps[index]!.state === "waiting") await save(mark(index, "begun"));
-    let failure: string | undefined;
+    let failure: unknown;
     try {
       if (!await step.isDone()) {
         await step.run();
-        if (!await step.isDone()) failure = `${step.name} had no effect.`;
+        if (!await step.isDone()) failure = new Error(`${step.name} had no effect.`);
       }
-    } catch (error) { failure = text(error); }
+    } catch (error) { failure = error ?? new Error(); }
     if (failure !== undefined && step.noWayBack === true) {
       // The step may have worked although it failed, so its effect decides, and "can't tell" never goes back.
       try { if (await step.isDone()) failure = undefined; } catch (error) {
@@ -107,7 +108,7 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
       await recordFailure(index, "begun", failure);
       return "again";
     }
-    await save({ ...mark(index, "begun", failure), direction: "back", reason: failure });
+    await save({ ...mark(index, "begun", text(failure), failure), direction: "back", reason: text(failure) });
     return "back";
   }
 

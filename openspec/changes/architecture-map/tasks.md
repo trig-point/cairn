@@ -101,6 +101,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
   The same fields as the page's dialog, and the check that Tracked work task 6.26 built (CAI-6660). It waits for Tracked work task 6.31 (CAI-6703), so that only the sessions that need the tool list it. Low need: placed, not started. Tests: the director starts one lane; a second start while one runs is refused; an orchestrator and a lane are refused and nothing starts.
 - [ ] 4.11 The repository list asks nothing while it is hidden, and keeps the keyboard focus after a late release
   Follow-up of 4.8. Start it with the next change to `RepositoryList.tsx`, or when the timing case of "Allow a new start" turns red without a cause. Tests: a narrowed window sends no list request while the clock moves on; the focus lands on the list's heading when the button goes away late.
+- [ ] 4.12 The list shows only the person's own repositories (CAI-7504)
+  Cairn's own map stands in everybody's list today. It shows only for a person whose record holds that repository. Tests: a host without it doesn't list it; a host with it does; an empty list says in one line how a repository gets there. The test of a map that is still being read, which failed once without a cause, waits for the page before it moves the clock (CAI-7588).
 
 ## Keel
 
@@ -140,7 +142,8 @@ The tasks below build the round 2 pick. 4.3 and 4.4 can start together; 4.5, 4.6
     { "task": "4.8", "ticket": "CAI-6419", "noPr": null, "dependsOn": ["4.7", "4.8b", "4.8e"], "complexity": "judgment", "gate": "none" },
     { "task": "4.9", "ticket": "CAI-6420", "noPr": null, "dependsOn": ["4.7"], "complexity": "standard", "gate": "none" },
     { "task": "4.10", "ticket": "CAI-6664", "noPr": null, "dependsOn": ["4.8"], "waitsFor": "CAI-6720: the host is first proven to know which session asks.", "complexity": "standard", "gate": "none" },
-    { "task": "4.11", "ticket": "CAI-6679", "noPr": null, "dependsOn": ["4.8"], "waitsFor": "The next change to RepositoryList.tsx, or a red timing case of \"Allow a new start\" without a cause.", "complexity": "standard", "gate": "none" }
+    { "task": "4.11", "ticket": "CAI-6679", "noPr": null, "dependsOn": ["4.8"], "waitsFor": "The next change to RepositoryList.tsx, or a red timing case of \"Allow a new start\" without a cause.", "complexity": "standard", "gate": "none" },
+    { "task": "4.12", "ticket": "CAI-7504", "noPr": null, "dependsOn": ["4.8"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
