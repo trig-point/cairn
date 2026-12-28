@@ -1969,8 +1969,8 @@ void test("a fresh ticket start runs in its own copy, and a resume, a refusal or
   assert.equal(folderOf(asToday), spawnMessage().workingDirectory);
   assert.partialDeepStrictEqual(asToday.response, { type: "agent.spawned", ownCopyLine: "No own copy: not a main checkout." });
 
-  const refused = await start([{ kind: "refused", line: "Could not fetch the main branch from GitHub." }]);
-  assert.deepEqual(refused.actions, ["lane.copy"]);
+  const refused = await start([{ kind: "refused", line: "Could not fetch the main branch from GitHub." }, { kind: "removed" }]);
+  assert.deepEqual(refused.actions, ["lane.copy", "lane.copy"]);
   assert.partialDeepStrictEqual(refused.response, { type: "error" });
 
   const failed = await start([copy, { kind: "kept", line: "It holds changes or files." }], {}, true, true);
@@ -2012,4 +2012,15 @@ void test("a copy call asks for no more time than the machine allows, waits out 
   let next = 0;
   assert.match(await line(["unanswered", "unanswered"]), /A copy may remain\.$/u);
   assert.doesNotMatch(await line(["unanswered", { kind: "removed" }]), /may remain/u);
+});
+
+void test("a make refused after the copy was added, as when its marker cannot be written, asks for the removal", async () => {
+  const refused = { kind: "refused", line: "Could not make the lane's own copy." } as const;
+  for (const [removal, line] of [[{ kind: "removed" }, refused.line],
+    [{ kind: "kept", line: "It holds changes or files." }, `${refused.line} A copy may remain.`]] as const) {
+    const asked: string[] = [];
+    const made = await makeOwnCopy(async payload => { asked.push(payload.op); return payload.op === "make" ? refused : removal; },
+      { attemptId: "attempt", lane: "a", ticket: "CAI-1", kind: "codex", workingDirectory: "/repo" }, 1_000, () => 10_000);
+    assert.deepEqual([asked, made], [["make", "remove"], { kind: "refused", line }]);
+  }
 });

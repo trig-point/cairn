@@ -35,18 +35,16 @@ export function requestAttemptId(owner: string, requestId: string): string {
 export async function makeOwnCopy(ask: AskForCopy, start: OwnCopyStart, budgetMs: number, left: () => number): Promise<OwnCopy> {
   const answer = await ask({ op: "make", ...start }, budgetMs);
   if (answer === "unoffered") return { kind: "none" };
-  if (answer === "unanswered") {
-    // The machine takes one call at a time for an attempt, so this one waits for the make.
-    const removal = left() >= REMOVAL_MIN_MS ? await ask({ op: "remove", attemptId: start.attemptId }, left()) : "unanswered";
-    const removed = typeof removal !== "string" && removal.kind === "removed";
-    return { kind: "refused", line: `Making the lane's own copy took too long. Repeat the start.${removed ? "" : " A copy may remain."}` };
+  if (answer !== "unanswered") {
+    if (answer.kind === "copy") return { kind: "copy", folder: answer.startFolder, branch: answer.branch, mainCheckout: answer.mainCheckout, others: answer.others };
+    if (answer.kind === "as-today") return { kind: "none", line: answer.line };
   }
-  switch (answer.kind) {
-    case "copy": return { kind: "copy", folder: answer.startFolder, branch: answer.branch, mainCheckout: answer.mainCheckout, others: answer.others };
-    case "as-today": return { kind: "none", line: answer.line };
-    case "refused": return { kind: "refused", line: answer.line };
-    default: return { kind: "refused", line: "Could not make the lane's own copy." };
-  }
+  const line = answer === "unanswered" ? "Making the lane's own copy took too long. Repeat the start."
+    : answer.kind === "refused" ? answer.line : "Could not make the lane's own copy.";
+  // A refused or lost make may still have left a copy. The machine takes one call at a time for an attempt, so this waits.
+  const removal = left() >= REMOVAL_MIN_MS ? await ask({ op: "remove", attemptId: start.attemptId }, left()) : "unanswered";
+  const removed = typeof removal !== "string" && removal.kind === "removed";
+  return { kind: "refused", line: removed ? line : `${line} A copy may remain.` };
 }
 
 /** Asks the machine to take the copy of a failed start away, and says what stayed. */
