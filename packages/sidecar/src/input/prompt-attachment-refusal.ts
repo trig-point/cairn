@@ -26,3 +26,5 @@ export const MENU_OPEN_TEXT = "a menu or question is open";
 export const NO_CLAUDE_COMPOSER_TEXT = "no ready Claude composer was recognised";
 export const NO_COMPOSER_TEXT = "no ready composer was recognised";
 export const PANE_UNREAD_TEXT = "the pane could not be read";
+export const DELIVERY_NOT_PROVEN_TEXT = "this delivery way is not proven for this agent on this machine";
+export const DELIVERY_SETTING_CHANGED_TEXT = "Gemini Queued Messages setting is not Queue or could not be read";

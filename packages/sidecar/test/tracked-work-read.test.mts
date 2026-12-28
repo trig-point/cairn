@@ -18,6 +18,7 @@ import {
   TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   TRACKED_WORK_SUMMARY_MAX_BYTES,
   type DirectorWait,
+  type ReadinessStarts,
   type FreeLanes,
   type TrackedWorkSlice,
   type TrackedWorkSliceRequest,
@@ -34,6 +35,7 @@ import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { deriveTrackedWork, newestConfirmed } from "../src/tracked-work-state.ts";
 import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, loadItemEvidence, REFUSAL_LOG_LIMIT, REFUSAL_LOG_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { HOST_START_MS } from "../src/tracked-work-status.ts";
+import { ReadinessStartStore } from "../src/readiness-start-store.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
@@ -306,6 +308,32 @@ void test("CAI-5279: access, setup and capacity each give their own refusal befo
   if (route.kind === "handler") void route.handle({ type: "tracked-work.page.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) }, { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext);
   assert.deepEqual(sent.map(code), ["not-configured"]);
   assert.equal(sent[0]?.type === "error" && sent[0].configKey, LINEAR_CONFIG_KEY);
+});
+
+void test("recorded starts are read without Linear, filtered before the rows that do not fit are counted, and unreadable is not none", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-read-starts-"));
+  const starts = new ReadinessStartStore({ path: join(folder, "starts.sqlite"), lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  // One hook: Windows cannot delete an open SQLite file.
+  t.after(() => { starts.close(); rmSync(folder, { recursive: true, force: true }); });
+  for (let index = 0; index < 105; index += 1) {
+    starts.accepted({ startId: `start-${index}`, requestId: `request-${index}`, attemptId: undefined, via: "web", requesterNode: undefined, requesterName: undefined,
+      nodeId: "a", agentName: "lane", agentKind: "claude", resumeSessionId: undefined, ticket: index < 2 ? "CAI-1" : undefined }).ended("started");
+  }
+  const ask = (source: Pick<ReadinessStartStore, "read">, filter: object = {}) => {
+    const route = createTrackedWorkDispositions(undefined, { starts: source })["tracked-work.slice.get"];
+    const sent: Reply[] = [];
+    if (route.kind === "handler") void route.handle({ type: "tracked-work.slice.get", requestId: "r1", version: "1", request: JSON.stringify({ list: "starts", ...filter }) },
+      { ...operator, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext);
+    const reply = sent[0]!;
+    return JSON.parse(reply.type === "tracked-work.slice.snapshot" ? reply.slice : assert.fail(JSON.stringify(reply))) as ReadinessStarts;
+  };
+  const all = ask(starts);
+  assert.deepEqual([all.state, all.rows.length, all.leftOut, all.recordingSince.length], ["read", 100, 5, 1]);
+  assert.deepEqual(ask(starts, { ticket: "CAI-1" }).rows.map(row => row.startId), ["start-1", "start-0"]);
+  assert.deepEqual(ask(starts, { startId: "request-7" }).rows.map(row => row.startId), ["start-7"]);
+  assert.deepEqual([ask(starts, { wouldRefuse: true }).rows, ask(starts, { wouldRefuse: true }).state], [[], "read"]);
+  const unopened = new ReadinessStartStore({ path: folder, lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  assert.equal(ask(unopened).state, "not-read");
 });
 
 void test("a host whose tracked-work store did not open names the store, also while its Linear keys are unread", () => {

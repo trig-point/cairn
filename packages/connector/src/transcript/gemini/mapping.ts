@@ -9,6 +9,7 @@
  * at step s + 1 + k. A RUNNING record is never written again, so it is that call's final result.
  */
 import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
@@ -18,9 +19,11 @@ import {
 } from "../indexed-paging.ts";
 import type { MaskedText, OpenMask, TextMask } from "../mask.ts";
 import {
-  JsonlSessionIndex, JsonlTranscriptReader, type IndexedItem, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
+  JsonlSessionIndex, JsonlTranscriptReader, type IndexedItem, type JsonlSessionState, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
 } from "../jsonl-transcript-reader.ts";
 import type { ReadJsonlBackwardsResult } from "../jsonl-file-reader.ts";
+import type { WaitingQueue } from "../waiting.ts";
+import { geminiWaiting } from "./waiting.ts";
 import {
   GEMINI_VENDOR_LABEL, readGeminiSessionAfter, readGeminiSessionBackwards,
   type GeminiFileSystem, type GeminiRawRecord, type ReadGeminiSessionAfterResult,
@@ -69,14 +72,77 @@ class GeminiSessionIndex extends JsonlSessionIndex<ParsedRecord> {
   }
 }
 
-type GeminiTranscriptReaderOptions = JsonlTranscriptReaderOptions & Readonly<{ geminiHome: string; fileSystem?: GeminiFileSystem }>;
+type GeminiTranscriptReaderOptions = JsonlTranscriptReaderOptions & Readonly<{
+  geminiHome: string; fileSystem?: GeminiFileSystem;
+  /** When this reader began to remember take-backs; now where not given. */
+  keptSince?: number;
+  /** When the conversation's agy started; absent or unknown, nothing is said to wait. */
+  processStartedAt?: (sessionId: string) => number | undefined | Promise<number | undefined>;
+}>;
+type SessionState = JsonlSessionState<GeminiSessionIndex>;
 
 export class GeminiTranscriptReader extends JsonlTranscriptReader<ParsedRecord, GeminiSessionIndex> {
   private readonly options: GeminiTranscriptReaderOptions;
+  private readonly takenBack = new Map<string, ReadonlySet<string>>();
+  private history: Readonly<{ size: number; mtimeMs: number; text: string }> | undefined;
+  /** What was taken back is kept in memory only, so from here on. */
+  private readonly keptSince: number;
 
   public constructor(options: GeminiTranscriptReaderOptions) {
     super(options, { label: GEMINI_VENDOR_LABEL, cursorPrefix: "g1" });
     this.options = options;
+    this.keptSince = options.keptSince ?? Date.now();
+  }
+
+  protected override async newestPart(sessionId: string, state: SessionState): Promise<Readonly<{ waiting?: readonly (string | undefined)[] }>> {
+    const queue = await this.queueOf(sessionId, state);
+    return queue === undefined ? {} : { waiting: queue.waiting.map(({ sendId }) => sendId) };
+  }
+
+  /** Undefined when the running process's start or the history cannot be told. */
+  private async queueOf(sessionId: string, state: SessionState): Promise<WaitingQueue | undefined> {
+    const since = await this.options.processStartedAt?.(sessionId);
+    if (since === undefined || state.heldBytes > 0) return undefined;
+    let history: string;
+    try {
+      history = await this.readHistory();
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`gemini transcript ${sessionId}: history.jsonl could not be read (${error instanceof Error ? error.message : String(error)})`);
+      return undefined;
+    }
+    const prompts = state.index.items.flatMap((item) => item.kind === "you" ? [item] : []);
+    const delivered = {
+      sendIds: new Set(prompts.flatMap((item) => (item.sentIds ?? []).map(({ id }) => id))),
+      // A prompt with no time may be any line of its text.
+      prompts: prompts.flatMap((item) => item.text === null ? [] : [{ text: item.text.text.trim(), at: item.recordedAt === null ? Infinity : Date.parse(item.recordedAt) }]),
+    };
+    const waiting = geminiWaiting(history, sessionId, since, delivered, this.takenBack.get(sessionId) ?? new Set(), this.keptSince);
+    return waiting === undefined ? undefined : { waiting, popped: [], taken: [...delivered.sendIds] };
+  }
+
+  /** The file grows for ever and every poll of an open chat asks, so it is read again only once it changed. */
+  private async readHistory(): Promise<string> {
+    const path = join(this.options.geminiHome, "history.jsonl");
+    const { size, mtimeMs } = await stat(path);
+    if (this.history?.size === size && this.history.mtimeMs === mtimeMs) return this.history.text;
+    const text = await readFile(path, "utf8");
+    this.history = { size, mtimeMs, text };
+    return text;
+  }
+
+  public async readQueue(sessionId: string): Promise<WaitingQueue | undefined> {
+    try {
+      return await this.withSession(sessionId, async (state) => {
+        return state === undefined ? undefined : await this.queueOf(sessionId, state);
+      });
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`gemini transcript ${sessionId}: its queue could not be read (${error instanceof Error ? error.message : String(error)})`);
+      return undefined;
+    }
+  }
+
+  public tookBack(sessionId: string, sendIds: readonly string[]): void {
+    this.takenBack.set(sessionId, new Set([...this.takenBack.get(sessionId) ?? [], ...sendIds]));
   }
 
   protected createIndex(): GeminiSessionIndex { return new GeminiSessionIndex(); }
@@ -111,6 +177,7 @@ export function geminiTranscriptReaderFromConfig(
   homeDirectory: string,
   onDiagnostic: (message: string) => void,
   openMask: OpenMask,
+  processStartedAt?: (sessionId: string) => number | undefined | Promise<number | undefined>,
 ): GeminiTranscriptReader {
   return new GeminiTranscriptReader({
     geminiHome: transcript.geminiHome ?? join(homeDirectory, DEFAULT_GEMINI_HOME_RELATIVE_PATH),
@@ -118,6 +185,7 @@ export function geminiTranscriptReaderFromConfig(
     ...(transcript.replyFrameBytes === undefined ? {} : { replyFrameBytes: transcript.replyFrameBytes }),
     onDiagnostic,
     openMask,
+    ...(processStartedAt === undefined ? {} : { processStartedAt }),
   });
 }
 
