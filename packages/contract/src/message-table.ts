@@ -714,6 +714,7 @@ const actionCapabilitiesField = {
       "balancer.gatewayEndpoints",
       "balancer.providerKeys",
       "terminal.run",
+      "terminal.run.read",
     ],
   },
   optional: true,
@@ -965,7 +966,7 @@ const corpusInboxEntryField = {
 
 // The chat view's page of a provider session, as the agent's connector returned it (browser
 // protocol 24). The item shapes mirror the uplink's transcript.read result.
-const transcriptVendorField = { kind: "enum", values: ["claude", "codex", "gemini"] } as const;
+const transcriptVendorField = { kind: "enum", values: ["claude", "codex", "gemini", "muse"] } as const;
 const transcriptClipField = {
   kind: "object",
   fields: {
@@ -1026,6 +1027,7 @@ const transcriptItemField = {
       text: { kind: "string", nullable: true },
       clip: transcriptClipField,
       abandoned: { kind: "boolean" },
+      noFullOutput: { kind: "boolean", optional: true },
     },
     divider: {
       ...transcriptItemBaseFields,
@@ -3131,6 +3133,17 @@ export const wireMessageTable = {
       launchEnvironment: launchEnvironmentField,
       fleetSettings: fleetSettingsField,
       harness: harnessField,
+      // What the machine's newest hello named since the host started; an offline machine keeps it, and after a restart has none.
+      build: { ...nonEmptyStringField, optional: true },
+      // Read when that machine's connector started; an absent kind is not reported.
+      corpusTools: {
+        kind: "object", optional: true,
+        fields: {
+          claude: { kind: "enum", values: ["registered", "missing"], optional: true },
+          codex: { kind: "enum", values: ["registered", "missing"], optional: true },
+          gemini: { kind: "enum", values: ["registered", "missing"], optional: true },
+        },
+      },
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
       // The build that command installs.
@@ -4198,6 +4211,7 @@ export const wireMessageTable = {
       permissionMode: permissionModeField,
       outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
+      switchId: { ...nonEmptyStringField, optional: true },
       startCode: { ...nonEmptyStringField, optional: true },
       droppedFlags: { kind: "array", items: { kind: "string", pattern: DROPPED_FLAG_PATTERN }, optional: true },
     },

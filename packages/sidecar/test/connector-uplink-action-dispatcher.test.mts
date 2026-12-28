@@ -1111,7 +1111,8 @@ void test("a connector with terminals but no terminalClose refuses terminal.clos
         const run = await awaitUplinkOperation(dispatcher.dispatch(CREDENTIAL.nodeId, action,
           { paneId: "pane-a", expectedTerminalId: "term-a", folder: "/w", command: "true", nonce: "abc123def456" },
           { deadline: Deadline.after(10_000, Date.now), fence: 3, daemonGeneration: 7, mutation: action === "terminal.run" }), action);
-        assert.equal(run.outcome === "unsupported" ? run.message : run.outcome, `Update Cairn on ${CREDENTIAL.nodeId}`, action);
+        const expected = action === "terminal.run" ? "Can't run commands" : `Update Cairn on ${CREDENTIAL.nodeId}`;
+        assert.equal(run.outcome === "unsupported" ? run.message : run.outcome, expected, action);
       }
     },
     "terminal close absent",

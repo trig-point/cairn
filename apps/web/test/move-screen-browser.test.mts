@@ -17,7 +17,7 @@ const plan: MovePlan = {
     { name: "lane-two-with-a-long-name-that-has-no-place-to-break-0123456789", machine: "Machine two", kind: "lane", ends: true, busy: false, unsavedFiles: null },
     { name: "crew-one", machine: "Machine one", kind: "orchestrator", ends: true, busy: true, unsavedFiles: 0 },
   ],
-  leftovers: ["old-copy"], wayBack: "The same move, the other way", waitsForWindowsSignIn: true, madeAt: AT,
+  leftovers: ["old-copy"], notReported: [{ nodeId: "three", name: "Machine three" }], wayBack: "The same move, the other way", waitsForWindowsSignIn: true, madeAt: AT,
 };
 const ready: MoveView = { kind: "ready", plan, digest: "first", validForMilliseconds: 60_000 };
 const given: MoveView = { kind: "given", plan, at: AT, programSilent: false };
@@ -256,6 +256,9 @@ void test("a changed plan is said and asked again, and only the plan on the scre
   await drag(page, 400);
   await page.getByText("Checking the plan again").waitFor();
   assert.equal(await lever.count(), 0, "no lever without a valid plan");
+  await next({ kind: "waiting", plan, reason: "check-failed", because: "Machine two has not reported." });
+  await page.getByText("Not ready: Machine two has not reported.", { exact: true }).waitFor();
+  assert.equal(await lever.count(), 0);
   await next({ ...ready, digest: "fourth", lastRefusal: "Machine two is not connected." });
   await page.getByText("Not moved: Machine two is not connected.").waitFor();
   assert.equal(await page.getByRole("status").innerText(), "New plan, look again\n\nNot moved: Machine two is not connected.", "the refusal of an earlier plan is gone");
@@ -371,9 +374,13 @@ void test("the plan fits a phone, names what ends and what is unsaved, and count
   await lever.waitFor();
   const row = (name: string) => page.locator("dl > div, details").filter({ has: page.getByText(name, { exact: true }) });
   for (const [name, text] of [["Away", "about 12 min"], ["Measured", "Jan 14, 9:00 PM ET"], ["Ends", "2 lanes, 1 orchestrator"], ["Busy", "1 lane, 1 orchestrator"],
-    ["Unsaved work", "1 lane, 1 not known"], ["Deletes", "1 leftover"], ["Way back", "The same move, the other way"], ["After a power cut", "waits for a Windows sign-in"]] as const) {
+    ["Unsaved work", "1 lane, 1 not known"], ["Deletes", "1 leftover"], ["Not heard from", "1 machine"], ["Way back", "The same move, the other way"], ["After a power cut", "waits for a Windows sign-in"]] as const) {
     assert.ok((await row(name).innerText()).includes(text), name);
   }
+  // Open without a tap, with the risk and what to do.
+  assert.ok(await row("Not heard from").getByText("Machine three", { exact: true }).isVisible());
+  assert.ok(await row("Not heard from").getByText("May already be the host. Turn it on first.", { exact: true }).isVisible());
+  assert.equal(await row("Deletes").getByText("old-copy").isVisible(), false);
   await row("Unsaved work").getByText("1 lane, 1 not known").click();
   assert.deepEqual(await row("Unsaved work").getByRole("listitem").allInnerTexts(), [`lane-one, Machine one, 3 files`, `${plan.agents[1]!.name}, Machine two, not known`]);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scrolling");
