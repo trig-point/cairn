@@ -1,4 +1,5 @@
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
+import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
@@ -219,6 +220,7 @@ import {
   promptBaseline,
   promptStandsInLine,
   readComposer,
+  codexComposerRows,
   readDeliveryScreen,
   readClaudeStopScreen,
   readIdleEmptyComposer,
@@ -550,6 +552,8 @@ export type ActionExecutorOptions = Readonly<{
   /** The mode a Claude session runs in now, from its own file. */
   claudePermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
   commandProof?: CommandProofReader | undefined;
+  /** Reads a session's last ended turn for a retry's check; without it a `requireFailedTurn` prompt is refused. */
+  failedTurns?: Pick<LivePermissionModeReader, "readTurn"> | undefined;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
     launchInPane: typeof resumeClaudeInPane;
@@ -723,6 +727,20 @@ const MAX_SEEN_REQUEST_IDS_PER_LEG = 1_024;
 const SESSION_COMMAND_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([
   ["draft", "prompt-draft-present"], ["queued", "prompt-messages-queued"], ["busy", "busy"],
 ]);
+const RETRY_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([...SESSION_COMMAND_SCREEN_REFUSALS, ["menu", "prompt-menu-open"]]);
+
+/** What a retry finds on the screen; "ready" only over an empty input line with no turn and nothing open. */
+function retryScreenReading(kind: "claude" | "codex", screen: string): string {
+  if (readAgentInputLine(kind, screen).state === "text") return "draft";
+  if (kind === "claude") return readIdleEmptyComposer(screen);
+  // The delivery reader has no busy state for Codex; its stop reader sees a running turn.
+  const stop = readCodexStopScreen(stripVTControlCharacters(screen).split(/\r?\n/u));
+  if (stop !== "unclear") return stop === "working" ? "busy" : "menu";
+  const { state } = readDeliveryScreen(kind, screen);
+  if (state === "blocked") return "menu";
+  return state === "empty" && codexComposerRows(screen) === 1 ? "ready" : "unconfirmed";
+}
+const RETRY_PROMPT_FIELDS: ReadonlySet<string> = new Set(["paneId", "text", "requireFailedTurn"]);
 const REPLAY_EVICTION_LOG_INTERVAL_MS = 60_000;
 // At the measured collapse rate of about one in two, three screen-high replies in a row is about one in 8.
 const MAX_RECENT_READS = 3;
@@ -880,6 +898,8 @@ function failureTag(failure: unknown): string {
   if (failure instanceof HerdrDaemonClientError) return ` (${failure.kind})`;
   return failure instanceof Error ? ` (${safeErrorName(failure)})` : "";
 }
+
+const markField = (transcriptMark: number | undefined) => transcriptMark === undefined ? {} : { transcriptMark };
 
 class ActionRefusalError extends Error {
   public readonly code: UplinkRefusalCode;
@@ -1277,6 +1297,7 @@ export class ActionExecutor {
   private readonly onEffortKey: ActionExecutorOptions["onEffortKey"];
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
+  private readonly failedTurns: ActionExecutorOptions["failedTurns"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly laneHiddenSkills: LaneHiddenSkillsConfig | undefined;
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
@@ -1405,6 +1426,7 @@ export class ActionExecutor {
     this.onEffortKey = options.onEffortKey;
     this.claudePermissionMode = options.claudePermissionMode;
     this.commandProof = options.commandProof;
+    this.failedTurns = options.failedTurns;
     this.claudeResume = options.claudeResume;
     this.laneHiddenSkills = options.laneHiddenSkills;
     this.allowBypass = options.allowBypass === true;
@@ -3545,6 +3567,7 @@ export class ActionExecutor {
   }
 
   private async executePrompt(entry: PendingAction, payload: PromptInputActionPayload): Promise<PromptActionResult> {
+    if (payload.requireFailedTurn !== undefined) return await this.executeFailedTurnPrompt(entry, payload, payload.requireFailedTurn);
     if (payload.requireIdleEmpty?.sessionCommand === true) return await this.executeSessionCommand(entry, payload, payload.requireIdleEmpty.claudeSessionId);
     const hasImages = payload.attachments !== undefined;
     // Check image-delivery eligibility before staging image files on disk.
@@ -3572,7 +3595,7 @@ export class ActionExecutor {
         : {};
       if (claudeImages) {
         const result = await this.executeClaudeImagePrompt(entry, payload, images!.result, occupant, deliveryTarget);
-        return guard.transcriptMark === undefined ? result : { ...result, transcriptMark: guard.transcriptMark };
+        return { ...result, ...markField(guard.transcriptMark) };
       }
       if (shouldVerifyPlainDeliveryFallback(verifyText, hasImages, payload.verifySubmission, deliveryTarget)) {
         verifyText = true;
@@ -4057,6 +4080,16 @@ export class ActionExecutor {
     }
   }
 
+  private async executeFailedTurnPrompt(
+    entry: PendingAction, { paneId, text }: PromptInputActionPayload, failed: NonNullable<PromptInputActionPayload["requireFailedTurn"]>,
+  ): Promise<PromptActionResult> {
+    await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
+      writeWithConnect: true,
+      beforeWrite: async () => { await this.refuseUnlessFailedTurnStands(entry, paneId, failed); },
+    });
+    return { accepted: true };
+  }
+
   /**
    * The strict form of the composer guard: the named Claude session, idle, over an empty box, read once
    * right before the send. Returns where its transcript ends.
@@ -4099,6 +4132,41 @@ export class ActionExecutor {
     if (!idle) refuse("busy", "the agent is not idle", "busy");
     entry.composerReading = reading;
     return mark;
+  }
+
+  /** A retry's check, right before the write: the same session and failed turn, idle, over an empty input line. */
+  private async refuseUnlessFailedTurnStands(
+    entry: PendingAction, paneId: string, { sessionId, turnId }: NonNullable<PromptInputActionPayload["requireFailedTurn"]>,
+  ): Promise<void> {
+    const refuse = (code: UplinkRefusalCode, why: string): never => { throw new ActionRefusalError(code, why); };
+    await this.resizesSettled(entry, paneId);
+    const agent = asOptionalRecord(await this.readBeforeRetry(() => this.paneAgent(entry, paneId, { readOnly: true })));
+    const kind = supportedAgentKindFor(typeof agent?.agent === "string" ? agent.agent : undefined);
+    if ((kind !== "claude" && kind !== "codex") || this.failedTurns === undefined) return refuse("unsupported-action", "no failed turn is read for this agent");
+    if (asOptionalRecord(agent?.agent_session)?.value !== sessionId) refuse("not-found", "the pane does not hold that session");
+    const turn = await this.failedTurns.readTurn(kind, sessionId).catch((error: unknown) => {
+      this.onDiagnostic("Failed turn unreadable", error);
+      return refuse("prompt-pane-unread", "the session file could not be read");
+    });
+    if (turn?.id !== turnId || turn.error === undefined) refuse("failed-turn-changed", "that failed turn is not the last one");
+    // Read last, so it is the newest thing known at the write.
+    const screen = await this.readBeforeRetry(() => this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi"));
+    const reading = retryScreenReading(kind, screen);
+    const idle = agent?.agent_status === "idle" || agent?.agent_status === "done";
+    const shown = !idle && (reading === "ready" || reading === "unconfirmed") ? "busy" : reading;
+    entry.composerReads += 1;
+    entry.composerReading = shown;
+    if (shown !== "ready") refuse(RETRY_SCREEN_REFUSALS.get(shown) ?? "prompt-composer-unconfirmed", `the retry's check reads ${shown}`);
+  }
+
+  private async readBeforeRetry<Result>(read: () => Promise<Result>): Promise<Result> {
+    try {
+      return await read();
+    } catch (error: unknown) {
+      if (error instanceof ActionRefusalError) throw error;
+      this.onDiagnostic("Could not read the pane before a retry", error);
+      throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
+    }
   }
 
   /** Waits for the command's own output: Claude writes it only once the command ends. */
@@ -9277,7 +9345,8 @@ export class ActionExecutor {
     if (request.action !== "agent.prompt") {
       return;
     }
-    const guard = seen.composer ?? (request.payload.composerGuard === true || request.payload.requireIdleEmpty !== undefined ? "not-reached" : "unguarded");
+    const guard = seen.composer ?? (request.payload.composerGuard === true || request.payload.requireIdleEmpty !== undefined
+      || request.payload.requireFailedTurn !== undefined ? "not-reached" : "unguarded");
     const submission = reply.outcome === "ok" ? asOptionalRecord(reply.result)?.submission : undefined;
     const submissionLabel = submission === "confirmed" ? "submitted"
       : submission === "held" ? "still-in-box" : submission === "unconfirmed" ? "unconfirmed" : "not-checked";
@@ -9627,7 +9696,9 @@ function decodedPromptImages(attachments: readonly Readonly<{ data: string }>[])
 
 function invalidPayloadCode(request: ConnectorActionRequestFrame): UplinkRefusalCode | undefined {
   if (request.action === "agent.prompt") {
-    const { attachments, requireIdleEmpty } = request.payload;
+    const { attachments, requireIdleEmpty, requireFailedTurn } = request.payload;
+    // A retry is one plain text write, and any other field would be dropped unread.
+    if (requireFailedTurn !== undefined && Object.keys(request.payload).some((field) => !RETRY_PROMPT_FIELDS.has(field))) return "invalid-payload";
     if (requireIdleEmpty?.sessionCommand === true && attachments !== undefined) return "invalid-payload";
     return attachments !== undefined && checkEncodedPromptAttachments(attachments) !== undefined
       ? "invalid-payload"

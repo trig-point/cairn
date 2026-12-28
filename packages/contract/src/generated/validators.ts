@@ -3097,6 +3097,7 @@ export const agentStateSchema = zod.object({
   "lastTurn": zod.object({
     "id": zod.string().min(1),
     "at": zod.string().min(1),
+    "workedAt": zod.string().min(1).optional(),
     "error": zod.object({
       "curable": zod.boolean(),
       "code": zod.string().min(1),
