@@ -9,7 +9,7 @@ import type { UplinkActionName } from "@cairn/contract/fleet";
 import { MachineAuthorityRegistry, type AuthorityDispatcherPort, type DispatchedSettlement } from "../src/connector-uplink/machine-authority.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
-import { directorPaneSizeDisposition, PinnedSizes } from "../src/resize/index.ts";
+import { directorPaneSizeDisposition, operatorPaneSizeDisposition, PinnedSizes } from "../src/resize/index.ts";
 import { PINNED_SIZE_KEEP_MS, PINNED_SIZE_RETRY_MS } from "../src/resize/pinned.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { NODE_ID, paneSizeWorld } from "./pane-size-harness.mts";
@@ -305,4 +305,31 @@ void test("an ID that cannot be read for a moment keeps the kept size, and only 
   world.setIdUnreadable("one", false);
   state("none");
   assert.equal(pinned!.sizeFor(NODE_ID, "w1:p1", PHONE), PHONE);
+});
+
+void test("the operator's switch is stored for every device, each change is told to the host, and only an operator may use it", async (context) => {
+  const { admit, store, state } = await world(context);
+  admit();
+  const pinned = store();
+  const changes: (string | undefined)[] = [];
+  const released: string[] = [];
+  pinned.onStateChange((nodeId, cairnAgentId) => changes.push(pinned.rowState(nodeId, cairnAgentId)));
+  const disposition = operatorPaneSizeDisposition({ pinned, sizeChanged: (_nodeId, paneId) => { released.push(paneId); }, onError: assert.fail });
+  assert.ok(disposition.kind === "handler");
+  const replies: ServerMessage[] = [];
+  const press = async (keep: boolean, operatorAuthenticated = true) => {
+    await disposition.handle({ type: "agent.pane-size.set", requestId: "press", nodeId: NODE, paneId: PANE, cairnAgentId: "cairn-one", keep },
+      { operatorAuthenticated, ownerId: "page", send: (reply: ServerMessage) => replies.push(reply) } as unknown as RouterHandlerContext, 0);
+    await Promise.resolve();
+  };
+  state(pinned, PHONE);
+  await press(true, false);
+  assert.equal(pinned.state(NODE, "cairn-one"), "off");
+  await press(true);
+  state(pinned, PINNED);
+  await Promise.resolve();
+  await press(false);
+  assert.deepEqual(changes, ["setting", "kept", "off"]);
+  assert.deepEqual(released, [PANE]);
+  assert.deepEqual(replies.map((reply) => reply.type === "error" ? reply.code : reply.type), ["unauthorized", "agent.pane-size.set.result", "agent.pane-size.set.result"]);
 });

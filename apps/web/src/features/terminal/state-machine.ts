@@ -90,7 +90,7 @@ export interface PaneConnectionConfig {
   readonly reconnect?: boolean;
 }
 
-type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
+export type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
 
 /** What a page knows about its own lease: the fields the pane needs out of LeaseState. */
 export type PaneLeaseReading = Readonly<{ kind: string; epoch: number; reason?: string | null | undefined }>;
@@ -201,6 +201,8 @@ export interface PaneMachineState extends PaneConnectionConfig {
    * fits measured under it are ignored, so the pane keeps its size until the cover clears. CAI-4035.
    */
   readonly layoutHeld: boolean;
+  /** The host keeps the pane at one size, so this page sends none. */
+  readonly fixedSize: boolean;
 }
 
 type PaneMachineCommandType = "attach" | "detach" | "resize";
@@ -243,6 +245,7 @@ export type PaneMachineEvent =
       readonly resizeTarget?: PaneGeometry;
       readonly ownFit?: PaneGeometry;
     }
+  | { readonly type: "fixed-size-changed"; readonly fixed: boolean }
   | { readonly type: "terminal-creation-failed" };
 
 export type PaneMachineCommand =
@@ -357,7 +360,7 @@ function holderResize(
   state: PaneMachineState,
 ): Readonly<{ state: PaneMachineState; command: PaneMachineCommand }> | undefined {
   const geometry = state.resizeTarget ?? (state.resizeRecovery ? undefined : state.geometry);
-  if (state.layoutHeld || !holdsLease(state.resizeAuthority) || geometry === undefined) {
+  if (state.fixedSize || state.layoutHeld || !holdsLease(state.resizeAuthority) || geometry === undefined) {
     return undefined;
   }
   if (geometryMatches(state.sentResizeGeometry, geometry)) {
@@ -375,6 +378,7 @@ function flushPendingView(result: PaneMachineTransition): PaneMachineTransition 
   if (
     !state.viewPending
     || state.layoutHeld
+    || state.fixedSize
     || state.connectionState !== "attached"
     || state.ownFit === undefined
     || !mayViewPane(state.resizeAuthority)
@@ -1156,6 +1160,7 @@ export function createPaneMachineState(config: PaneConnectionConfig): PaneMachin
     viewFocused: undefined,
     ownFit: undefined,
     layoutHeld: false,
+    fixedSize: false,
   };
 }
 
@@ -1262,6 +1267,13 @@ export function reducePaneMachine(
   return flushPendingView(forgetPaneSizeOutOfSight(result));
 }
 
+// Turning it off counts as a new view, so the pane gets this page's size again.
+function reduceFixedSize(state: PaneMachineState, fixed: boolean): PaneMachineTransition {
+  if (state.fixedSize === fixed) return noChange(state);
+  return transition(fixed ? { ...state, fixedSize: true }
+    : { ...state, fixedSize: false, sentResizeGeometry: undefined, viewPending: true });
+}
+
 function reduceViewFocus(state: PaneMachineState, focused: boolean): PaneMachineTransition {
   if (state.viewFocused === focused) {
     return noChange(state);
@@ -1356,6 +1368,9 @@ function reducePaneMachineEvent(
     return reduceLayoutHold(state, event);
   }
 
+  if (event.type === "fixed-size-changed") {
+    return reduceFixedSize(state, event.fixed);
+  }
   if (event.type === "view-focus-changed") {
     return reduceViewFocus(state, event.focused);
   }

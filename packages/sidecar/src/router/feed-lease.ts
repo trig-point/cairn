@@ -401,6 +401,7 @@ export class FeedLeaseRouterController {
       "gateway.move.agents.request": { kind: "unsupported" },
       "director.role.request": { kind: "unsupported" },
       "director.pane-size.request": { kind: "unsupported" },
+      "agent.pane-size.set": { kind: "unsupported" },
       "director.crew.request": { kind: "unsupported" },
       "repository.rename.request": { kind: "unsupported" },
       "fleet.health.get": { kind: "unsupported" },

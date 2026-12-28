@@ -41,6 +41,7 @@ import {
   visiblePaneSendFailure,
   watchdogDetachNotFound,
 } from "./state-machine.ts";
+import { keepsSize, keptGrid, type PaneSizeState } from "./fixedSize.ts";
 import type { PaneFrameEpochReason } from "./reducer.ts";
 import {
   browserTerminalFontSizeStore,
@@ -103,6 +104,8 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   readonly credentialless?: boolean;
   readonly enabled?: boolean;
   readonly inputPaused?: boolean;
+  /** Whether the host keeps this pane at one size. */
+  readonly paneSize?: PaneSizeState | undefined;
   /**
    * False while the machine has no connector to stream from. The pane then holds its dial and says
    * it is waiting, and attaches once this turns true. Omitted reads as ready.
@@ -426,6 +429,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     credentialless,
     enabled,
     inputPaused = false,
+    paneSize,
     machineReady,
     reconnect,
     reconnectDelayMs,
@@ -724,10 +728,16 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     settledViewGeometry.current = undefined;
   }
   const lastWatcherGeometry = useRef<WatchedPaneGeometry | undefined>(undefined);
-  const { geometry: watcherGeometry, awaitingWidth: awaitingWatcherWidth } = resolveWatcherGeometry(
+  const fixedSize = keepsSize(paneSize);
+  const kept = keptGrid(paneSize, nativeGeometryRef.current);
+  const resolved = resolveWatcherGeometry(
     leaseKind, recoveredGeometry, settledViewGeometry.current ?? nativeGeometryRef.current,
     nativeRows, watcherTarget, lastWatcherGeometry.current,
   );
+  // Every view of a kept pane fits the text to that grid, the one that holds the input too.
+  const { geometry: watcherGeometry, awaitingWidth: awaitingWatcherWidth } = kept === undefined
+    ? resolved : { geometry: kept, awaitingWidth: false };
+  const ownGrid = leaseKind === "yours" && !fixedSize;
   const watcherPaneColumns = watcherGeometry?.width;
   const watcherPaneRows = watcherGeometry?.height;
   const watcherPane = paneGrid(watcherPaneColumns, watcherPaneRows);
@@ -740,7 +750,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   useLayoutEffect(() => {
     const geometry = paneGeometry(watcherPaneColumns, watcherPaneRows);
     // An incomplete listing cannot restore a grid whose rows already changed.
-    lastWatcherGeometry.current = leaseKind === "yours" || (geometry === undefined && !awaitingWatcherWidth)
+    lastWatcherGeometry.current = ownGrid || (geometry === undefined && !awaitingWatcherWidth)
       ? undefined
       : { target: watcherTarget, geometry };
     if (leaseKind !== "yours" && (geometry !== undefined || awaitingWatcherWidth)) {
@@ -751,7 +761,11 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       ));
     }
     terminalAdapterRef.current?.setWatcherPane(paneGrid(watcherPaneColumns, watcherPaneRows), awaitingWatcherWidth);
-  }, [awaitingWatcherWidth, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, watcherPaneColumns, watcherPaneRows, watcherTarget]);
+  }, [awaitingWatcherWidth, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, ownGrid, watcherPaneColumns, watcherPaneRows, watcherTarget]);
+
+  useLayoutEffect(() => {
+    handleMachineEvent({ type: "fixed-size-changed", fixed: fixedSize });
+  }, [fixedSize, handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
   // After the watcher effect, so new rows and columns land as one attach.
   useLayoutEffect(() => {

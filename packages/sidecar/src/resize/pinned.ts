@@ -1,3 +1,4 @@
+import { live } from "../terminal-operator.ts";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -54,6 +55,8 @@ export class PinnedSizes {
   readonly #options: PinnedSizesOptions;
   /** Missing when the file could not be opened: the host runs, and every view sizes its pane. */
   readonly #database: DatabaseSync | undefined;
+  readonly #announced = new Map<string, string>();
+  #changed: ((nodeId: string, cairnAgentId: string) => void) | undefined;
   /** The stored settings, with when each agent was last listed. */
   readonly #pinned = new Map<string, number>();
   readonly #listed = new Map<string, Listed>();
@@ -96,6 +99,26 @@ export class PinnedSizes {
       : asked;
   }
 
+  /** Hears of each agent whose kept size stands differently than it did. */
+  onStateChange(changed: (nodeId: string, cairnAgentId: string) => void): void { this.#changed = changed; }
+
+  /** What an agent's row says: state(), or unavailable when the settings file could not be opened. */
+  rowState(nodeId: string, cairnAgentId: string): PinnedSizeState | "unavailable" {
+    return this.available ? this.state(nodeId, cairnAgentId) : "unavailable";
+  }
+
+  // Later, because a reading that changes the state arrives from inside the feed's own publishing.
+  #announce(nodeId: string, cairnAgentId: string): void {
+    queueMicrotask(() => {
+      if (this.#closed) return;
+      const key = agentKey(nodeId, cairnAgentId);
+      const state = this.state(nodeId, cairnAgentId);
+      if ((this.#announced.get(key) ?? "off") === state) return;
+      this.#announced.set(key, state);
+      this.#changed?.(nodeId, cairnAgentId);
+    });
+  }
+
   public state(nodeId: string, cairnAgentId: string): PinnedSizeState {
     const key = agentKey(nodeId, cairnAgentId);
     if (!this.#pinned.has(key)) return "off";
@@ -111,9 +134,11 @@ export class PinnedSizes {
     if (!on) {
       this.#database.prepare("DELETE FROM pinned_sizes WHERE node_id = ? AND cairn_agent_id = ?").run(nodeId, cairnAgentId);
       this.#pinned.delete(key);
+      this.#announce(nodeId, cairnAgentId);
       return;
     }
     this.#store(nodeId, cairnAgentId, this.#now());
+    this.#announce(nodeId, cairnAgentId);
     for (const listed of this.#listed.values()) if (agentKey(listed.nodeId, listed.cairnAgentId) === key) this.#keep(listed);
   }
 
@@ -186,6 +211,7 @@ export class PinnedSizes {
 
   // A drift counts against the same tries until the size has held for the longest pause, so a herdr client is not fought for ever.
   #keep(listed: Listed): void {
+    this.#announce(listed.nodeId, listed.cairnAgentId);
     const key = agentKey(listed.nodeId, listed.cairnAgentId);
     let keeping = this.#keeping.get(key);
     if (matches(listed)) {
@@ -244,6 +270,25 @@ type DirectorOptions = Parameters<typeof checkNamedDirector>[2] & Readonly<{
   sizeChanged: (nodeId: string, paneId: string) => void;
   onError: (error: Error) => void;
 }>;
+
+/** `agent.pane-size.set`: the operator turns an agent's kept size on or off from its page. */
+export function operatorPaneSizeDisposition(options: Pick<DirectorOptions, "pinned" | "sizeChanged" | "onError">): RouterDispositionTable["agent.pane-size.set"] {
+  return { kind: "handler", handle({ requestId, nodeId, paneId, cairnAgentId, keep }, context) {
+    if (!live(context)) {
+      context.send({ type: "error", requestId, code: "unauthorized", message: "Operator sign-in required" });
+      return;
+    }
+    let outcome: "done" | "unavailable" = "done";
+    try {
+      options.pinned.set(nodeId, cairnAgentId, keep);
+      if (!keep) options.sizeChanged(nodeId, paneId);
+    } catch (error: unknown) {
+      options.onError(new Error("pane size not saved", { cause: error }));
+      outcome = "unavailable";
+    }
+    context.send({ type: "agent.pane-size.set.result", requestId, outcome });
+  } };
+}
 
 /** `director.pane-size.request`: the named director reads or sets whether an agent keeps one terminal size. */
 export function directorPaneSizeDisposition(options: DirectorOptions): RouterDispositionTable["director.pane-size.request"] {

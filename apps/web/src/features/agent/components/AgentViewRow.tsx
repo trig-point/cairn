@@ -1,8 +1,12 @@
+import { useContext } from "react";
+import type { AgentRow } from "../../../shared/fleet/model.ts";
+import { keepsSize, PaneSizeContext } from "../../terminal/fixedSize.ts";
 import { Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
 
 export type AgentView = "terminal" | "chat";
 
 export interface AgentViewRowProps {
+  readonly agent?: AgentRow | undefined;
   /** Prefixes the tab and panel ids, so each tab names the panel it controls. */
   readonly switcherId: string;
   readonly view: AgentView;
@@ -23,6 +27,7 @@ export function AgentViewRow({
   chatTabLabel,
   toolCalls,
   onToolCallsChange,
+  agent,
 }: AgentViewRowProps): React.JSX.Element {
   return (
     <div className="flex shrink-0 items-center gap-2 in-data-[agent-header-compact]:max-w-full in-data-[agent-header-compact]:flex-wrap" data-agent-view-row="">
@@ -63,6 +68,37 @@ export function AgentViewRow({
         />
         Tool calls
       </label>
+      {agent === undefined ? null : <FixedSizeSwitch agent={agent} />}
     </div>
+  );
+}
+
+/** Keeps the agent's terminal at one size for every device; the host stores it. */
+function FixedSizeSwitch({ agent }: { agent: AgentRow }): React.JSX.Element | null {
+  const send = useContext(PaneSizeContext);
+  const { paneSize, cairnAgentId } = agent;
+  if (send === null || paneSize === undefined || cairnAgentId === undefined) return null;
+  const unavailable = paneSize === "unavailable";
+  return (
+    <>
+      <label
+        className="flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
+        title={unavailable ? "Not available on the host" : "120x40 on every device"}
+      >
+        <input
+          checked={keepsSize(paneSize)}
+          className="size-4"
+          data-fixed-size-toggle
+          data-touch-exempt="agent-header"
+          disabled={unavailable}
+          onChange={(event) => send({ nodeId: agent.machine, paneId: agent.paneId, cairnAgentId }, event.currentTarget.checked)}
+          type="checkbox"
+        />
+        Fixed size
+      </label>
+      {paneSize === "cannot-keep"
+        ? <span className="text-step--1 text-ink" role="status" title="A Herdr window on that machine sets its own size">Can't keep the size.</span>
+        : null}
+    </>
   );
 }

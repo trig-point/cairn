@@ -12,6 +12,7 @@ import {
   type PaneMachineState,
 } from "../src/features/terminal/state-machine.ts";
 import { LeaseStateStore, type LeaseState } from "../src/features/lease/state.ts";
+import { keptGrid } from "../src/features/terminal/fixedSize.ts";
 
 const paneConfig: PaneConnectionConfig = { nodeId: "node-1", sessionId: "session-1", paneId: "pane-1" };
 const ownFit = { width: 150, height: 44 } as const;
@@ -327,4 +328,23 @@ void test("this page's own hold, named for a row not listed yet, is not read as 
   assert.deepEqual(page.sent(), []);
   page.store.observeListed(agentKey, "occurrence-1");
   assert.equal(page.store.get(agentKey).kind, "yours");
+});
+
+void test("a view of a kept pane sends no size, holding the input or with a keyboard open, and sends its own once released", () => {
+  const keyboardOpen: PaneMachineEvent = { type: "browser-resized", geometry: watchedGrid, resizeTarget: { width: 48, height: 12 }, ownFit: { width: 48, height: 12 } };
+  const fixed: PaneMachineEvent = { type: "fixed-size-changed", fixed: true };
+  const release: PaneMachineEvent = { type: "fixed-size-changed", fixed: false };
+  const holder = run(attachedPage(undefined), fixed, { type: "lease-changed", authority: { kind: "yours", epoch: 1 } }, keyboardOpen, { type: "viewed" });
+  assert.deepEqual(resizes(holder), [], "the view that holds the input");
+  const other = run(attachedPage("unclaimed"), fixed, keyboardOpen, { type: "view-focus-changed", focused: true }, { type: "viewed" });
+  assert.deepEqual(resizes(other), [], "a second view");
+  assert.deepEqual(resizes(run(holder.state, release)).map(({ width, height }) => ({ width, height })), [{ width: 48, height: 12 }]);
+});
+
+void test("a view draws the kept grid, and the machine's own only when the size cannot be kept", () => {
+  const native = { width: 90, height: 30 };
+  const kept = { width: 120, height: 40 };
+  const states = ["off", "kept", "setting", "cannot-keep", "unavailable", undefined] as const;
+  assert.deepEqual(states.map((state) => keptGrid(state, native)), [undefined, kept, kept, native, undefined, undefined]);
+  assert.deepEqual(keptGrid("cannot-keep", undefined), kept);
 });
