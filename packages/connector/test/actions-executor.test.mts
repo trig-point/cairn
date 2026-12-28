@@ -50,7 +50,7 @@ import { PaneResizeDebouncer } from "../src/actions/pane-resize.ts";
 import { ConnectorFence } from "../src/actions/fence.ts";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { loginShellAgent } from "../../../test-support/agent-cli.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
@@ -4501,7 +4501,8 @@ void test("payload args off the allowlist refuse agent.start with zero daemon ca
   }
 });
 function roundWriteFixture(context: { after(cleanup: () => void): void }, operations?: DurableWriteOperations, existing = false) {
-  const root = mkdtempSync(join(homedir(), ".round-approval-"));
+  // The writer refuses a folder below one that everybody can write to, so this needs the account's real home.
+  const root = mkdtempSync(join(userInfo().homedir, ".round-approval-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const directory = join(root, "state", "tokens");
   if (existing) mkdirSync(directory, { recursive: true, mode: 0o700 });
