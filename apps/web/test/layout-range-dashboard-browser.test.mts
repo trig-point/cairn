@@ -254,3 +254,29 @@ void test("CAI-7813: at 1280 four warnings are only a count, and the project's n
     await closeDashboardPage(page);
   });
 });
+
+void test("CAI-7813: at 1280 a missing map keeps its own words beside the counted warnings, and the name stands whole", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const detail = { ...unevenKeel(), keel: null, noAccess: ["acme"] };
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: detail });
+    await page.locator(".tracked-work-project__warnings").waitFor();
+    const reading = await page.evaluate(() => {
+      const name = document.querySelector<HTMLElement>(".tracked-work-project__name")!;
+      (name.querySelector("a") ?? name).textContent = "Web fleet pages, asks and alerts";
+      const row = document.querySelector<HTMLElement>(".tracked-work-project__row")!;
+      const note = row.querySelector<HTMLElement>(".tracked-work-project__map-note")!;
+      return {
+        said: [note.innerText, row.querySelector<HTMLElement>(".tracked-work-project__warnings")!.innerText],
+        noteCut: note.scrollWidth > note.clientWidth,
+        nameCut: [name, ...name.children].some((part) => part.scrollWidth > part.clientWidth + 1 || part.scrollHeight > part.clientHeight + 1),
+        out: [...row.children].some((part) => part.getBoundingClientRect().right > row.getBoundingClientRect().right + 1),
+      };
+    });
+    console.log(`NOTE ${JSON.stringify(reading)}`);
+    assert.deepEqual(reading, { said: ["Keel not set up", "2 warnings"], noteCut: false, nameCut: false, out: false });
+    // A screen reader hears the warnings once: the hidden full text and the folded Details are left out.
+    const heard = await page.locator(".tracked-work-project__header").ariaSnapshot();
+    assert.equal(heard.split("acme").length - 1, 0, heard);
+    await closeDashboardPage(page);
+  });
+});

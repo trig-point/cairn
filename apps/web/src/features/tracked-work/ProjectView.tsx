@@ -70,7 +70,7 @@ export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapU
   const detailsId = useId();
   const notSetUpLine = waiting.length === 0 ? null : `Not set up: ${waiting.map((section) => SECTION_LABELS[section]).join(", ")}`;
   // What needs the operator stays in view; the rest waits in Details.
-  const warnings = [...notes.noAccess, ...notes.failedReads, ...(notSetUpLine === null ? [] : [notSetUpLine]), ...(mapUnavailable === null ? [] : [mapUnavailable])];
+  const warnings = [...notes.noAccess, ...notes.failedReads, ...(notSetUpLine === null ? [] : [notSetUpLine])];
   const hasDetails = warnings.length > 0 || notes.notes.length > 0 || record !== undefined;
   return (
     <Tabs value={shownView(chosen, mapUnavailable)} onValueChange={(next) => { setChosen(next === "map" || next === "next" ? next : "issues"); }} className="tracked-work-project" aria-label={name}>
@@ -87,6 +87,8 @@ export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapU
           <div className="tracked-work-project__meta">
             {orchestrators === undefined ? orchestratorText(entry) : <OrchestratorPicker key={entry.itemId} entry={entry} choice={orchestrators} />} · {lanesText(entry.lanes, !notSetUp.has("lanes"))}
           </div>
+          {/* Says why there is no map; nothing is wrong, so it is not counted with the warnings. */}
+          {mapUnavailable === null ? null : <p className="tracked-work-project__map-note" data-map-note="">{mapUnavailable}</p>}
           <WarningsLine warnings={warnings} />
           {!hasDetails ? null : (
             <button type="button" className="tracked-work-project__details-toggle" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => { setDetailsOpen(!detailsOpen); }}>Details</button>
@@ -103,7 +105,6 @@ export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapU
             {notes.noAccess.map((line) => <p key={line} className="tracked-work-project__meta">{line}</p>)}
             <NoteList title="Not read for this project" lines={notes.failedReads} />
             {notSetUpLine === null ? null : <p className="tracked-work-project__meta" data-not-set-up>{notSetUpLine}</p>}
-            {mapUnavailable === null ? null : <p className="tracked-work-project__map-note" data-map-note="">{mapUnavailable}</p>}
             <NoteList title="Notes" lines={notes.notes} />
           </div>
         )}
