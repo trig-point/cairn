@@ -1,4 +1,4 @@
-import type { CorpusToolsReport } from "@cairn/contract";
+import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { LaneCopies } from "./lane-copies/lane-copies.ts";
@@ -295,6 +295,8 @@ export type FleetConnectorOptions = Readonly<{
   keepaliveTimer?: UplinkTimer;
   /** Read once at start: the update that changes the answer also restarts the connector. */
   updateNeedsPassword?: boolean;
+  /** The latest reading of this machine's disks; undefined while there is none. */
+  readDisks?: () => MachineDisks | undefined;
   /**
    * Only the canonical connector has one (CAI-2069): it runs while the connector runs, and every
    * heartbeat carries its latest sample.
@@ -329,6 +331,8 @@ export type FleetConnectorOptions = Readonly<{
    */
   nodeLock?: NodeLock & Readonly<{ ownerId?: string }>;
   stopReviewGateway?: (() => void | Promise<void>) | undefined;
+  /** Ends what was started beside the connector and waits for nothing. */
+  onStop?: () => void;
   agentProfileStateRoot?: string;
   reconcileCodexHook?: ReconcileCodexHook;
   startAttemptStateRoot?: string;
@@ -469,6 +473,8 @@ export type FleetConnectorOptions = Readonly<{
   releaseBuild?: string;
   /** Read at every control hello and heartbeat; absent reports nothing. */
   corpusTools?: () => CorpusToolsReport;
+  /** Reads an agent's default model around a model switch. */
+  defaultModel?: ActionExecutorOptions["defaultModel"];
   /**
    * The vendor readers transcript.read serves from, with the configured clip and reply frame
    * bytes. The hello advertises transcript.read only while at least one reader is registered.
@@ -843,6 +849,8 @@ export class FleetConnector {
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           onEffortKey: (paneId) => options.launchReadback?.effortKeySent(paneId),
+          defaultModel: options.defaultModel,
+          onModelSwitch: (paneId, sessionId, at) => options.launchReadback?.modelSwitched(paneId, sessionId, at),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,
@@ -1022,6 +1030,7 @@ export class FleetConnector {
     let fail!: (error: unknown) => void;
     this.stopPromise = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
     this.stopped = true;
+    this.options.onStop?.();
     const judgeDrainMs = Math.max(0, Math.min(this.localReviewJudge.stopDrainMs, budget.start() - 1_000 - budget.clock.now()));
     const judgeDrain = this.localReviewJudge.stop(judgeDrainMs);
     const judgeCancellation = this.reviewHistory.judgeCancellation;
@@ -1694,7 +1703,7 @@ export class FleetConnector {
     if (this.stopped) {
       return undefined;
     }
-    const sampleLoad = machineLoadSampler();
+    const sampleLoad = machineLoadSampler(undefined, this.options.readDisks);
     const readGatewayHealth = this.gatewayHealthOnLeg();
     const factory = this.socketFactory ?? keepaliveSocketFactory({
       keepaliveIntervalMilliseconds:

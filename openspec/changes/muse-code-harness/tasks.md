@@ -26,7 +26,7 @@ Rows are in the order of the work. Every ticket names the merged Gemini, Codex o
 
 ## 4. A Muse agent's chat, questions and forms on the page
 
-- [ ] 4.1 CAI-2676 The chat shows a Muse agent's conversation (depends on: 1.1)
+- [x] 4.1 CAI-2676 The chat shows a Muse agent's conversation (depends on: 1.1)
 - [ ] 4.2 CAI-2677 The spawn form, past conversations and command list offer Muse (depends on: 4.1, 1.2, 2.1)
 - [ ] 4.3 CAI-2678 Muse chat shows full tool output on request (depends on: 4.1)
 

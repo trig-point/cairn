@@ -87,7 +87,7 @@ declare global {
     storyWire?: StoryWire;
     /** The page's fleet source, so a test can deliver a later snapshot. */
     storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void> };
-    publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"], gatewayKeyFailures?: FleetHealthSnapshotMessage["gatewayKeyFailures"]) => Promise<void>;
+    publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"], gatewayKeyFailures?: FleetHealthSnapshotMessage["gatewayKeyFailures"], disks?: FleetHealthSnapshotMessage["disks"]) => Promise<void>;
     storyAsks?: StoryAsks;
     /** Present when the page was opened with `hovers`. */
     storyHovers?: StoryHovers;
@@ -364,11 +364,12 @@ export async function openDashboardPage(
         return true;
       });
       bridge.connect("test-host");
-      window.publishStoryHealth = async (readings, gatewayKeyFailures) => {
+      window.publishStoryHealth = async (readings, gatewayKeyFailures, disks) => {
         if (requestId === undefined) throw new Error("Fleet Health did not request a snapshot");
         await harness.act(() => {
           bridge.receive({ type: "fleet.health.snapshot", version: "1", requestId, readings,
-            ...(gatewayKeyFailures === undefined ? {} : { gatewayKeyFailures }) });
+            ...(gatewayKeyFailures === undefined ? {} : { gatewayKeyFailures }),
+            ...(disks === undefined ? {} : { disks }) });
         });
       };
       return bridge.reader;
