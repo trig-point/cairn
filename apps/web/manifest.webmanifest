@@ -1,6 +1,6 @@
 {
-  "name": "Tidewaiter",
-  "short_name": "Tidewaiter",
+  "name": "%PRODUCT_NAME%",
+  "short_name": "%PRODUCT_NAME%",
   "description": "Cairn web control plane",
   "start_url": "/",
   "scope": "/",

@@ -1,4 +1,5 @@
 import type { DaemonAgentStatus, MachineLoadSample } from "@cairn/contract/fleet";
+import type { DiskRow } from "../fleet-disks.ts";
 import type { GitHubActionsActivity } from "../github-actions.ts";
 import type { ReviewCapacityReport } from "../connector-uplink/review-capacity.ts";
 import {
@@ -254,6 +255,7 @@ type FleetOccupancy = ReturnType<typeof readFleetOccupancy>;
 
 type ActionsActivity = ReturnType<GitHubActionsActivity["read"]>;
 export type FleetOccupancyReport = FleetOccupancy & {
+  disks: readonly DiskRow[];
   nodes: Record<string, FleetOccupancy["nodes"][string] & {
     githubActions: ActionsActivity["nodes"][string];
     reviewCapacity: ReviewCapacityReport;
