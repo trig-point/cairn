@@ -59,14 +59,21 @@ void test("the key is saved with the listed revision by the run's operator, and 
   }
 });
 
-void test("the Mac driver takes the key out of its environment before it does anything else", async context => {
+void test("each driver takes the key out of its environment first, and Windows evidence holding it is refused", async context => {
   const folder = await mkdtemp(join(tmpdir(), "one-computer-key-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
   const probe = join(folder, "probe.mjs");
   await writeFile(probe, `process.on("exit", () => process.stdout.write("key in environment: " + ("CAIRN_ONE_COMPUTER_GITHUB_KEY" in process.env)));\n`);
-  const driver = fileURLToPath(new URL("../support/install-macos-host-guest.mts", import.meta.url));
-  const result = spawnSync(process.execPath, ["--import", pathToFileURL(probe).href, driver, "pair-release"],
-    { encoding: "utf8", windowsHide: true, env: { PATH: process.env.PATH, HOME: folder, CAIRN_ONE_COMPUTER_GITHUB_KEY: "made-up-key" } });
-  assert.equal(result.stdout, "key in environment: false", result.stderr);
-  assert.doesNotMatch(result.stderr, /made-up-key/u);
+  const env = { PATH: process.env.PATH, HOME: folder, USERPROFILE: folder, CAIRN_ONE_COMPUTER_GITHUB_KEY: "made-up-key" };
+  const support = (name: string) => new URL(`../support/${name}`, import.meta.url);
+  for (const driver of ["install-macos-host-guest.mts", "install-windows.mts"]) {
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(probe).href, fileURLToPath(support(driver)), "pair-release"], { encoding: "utf8", windowsHide: true, env });
+    assert.equal(result.stdout, "key in environment: false", `${driver}: ${result.stderr}`);
+    assert.doesNotMatch(result.stderr, /made-up-key/u);
+  }
+  // In a process of its own, so that no sign-in of this computer is read.
+  const refused = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const { windowsAccountEvidenceSecrets } = await import("${support("install-windows.mts").href}"); process.stdout.write(JSON.stringify(await windowsAccountEvidenceSecrets()));`],
+    { encoding: "utf8", windowsHide: true, env });
+  assert.equal(refused.stdout, '["made-up-key"]', refused.stderr);
 });
