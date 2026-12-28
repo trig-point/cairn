@@ -2,15 +2,16 @@
  * Loaded with `--import` by every package's `node --test` script and by the root and web test runners (CAI-3172); the
  * Vitest suites do not load it. It puts a shim for each guarded program first on PATH. A shim records the call and
  * exits non-zero, and the test process whose run made the call exits non-zero naming itself, so a test that reaches a
- * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. On Windows
- * it gives the run its own LOCALAPPDATA, HOME and USERPROFILE (the XDG folders unset), keeps an inherited PowerShell
- * module cache path (else uses the one under the original LOCALAPPDATA), and puts the lane's native Git first on PATH
- * for local fixtures. There it also counts each test file's powershell.exe starts against its allowance (docs/TESTING.md),
+ * real docker, launchctl, systemctl or gh fails even when the code under test swallows the failed command. It gives the
+ * run a home folder of its own and unsets every other variable that leads to the person's. On Windows it also gives the
+ * run its own LOCALAPPDATA, keeps an inherited PowerShell module cache path (else uses the one under the original
+ * LOCALAPPDATA), and puts the lane's native Git first on PATH for local fixtures. There it also counts each test file's powershell.exe starts against its allowance (docs/TESTING.md),
  * excluding any synchronous start that timed out.
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
+import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, win32 } from "node:path";
 import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -113,7 +114,8 @@ function installGuard(): { directory: string; created: boolean } {
     if (process.env["LOCALAPPDATA"] !== undefined) process.env["PLAYWRIGHT_BROWSERS_PATH"] ??= join(process.env["LOCALAPPDATA"], "ms-playwright");
     Object.assign(process.env, variables);
   }
-  for (const folder of isolateWindowsHome(process.platform, directory, process.env)) mkdirSync(folder, { recursive: true });
+  for (const [name, folder] of Object.entries(sharedToolFolders(process.platform, homedir(), process.env))) process.env[name] ??= folder;
+  for (const folder of isolateHome(process.platform, directory, process.env)) mkdirSync(folder, { recursive: true });
   return { directory, created: true };
 }
 /** Windows keeps the install receipt under LOCALAPPDATA, so a test run gets its own and never the machine's (CAI-3789). */
@@ -122,24 +124,36 @@ export function isolatedLocalAppData(platform: NodeJS.Platform, guardDirectory: 
 }
 
 /**
- * On Windows, points HOME and USERPROFILE at one folder inside the guard folder and unsets the XDG folders, so they default
- * under it and a test that sets only HOME gets its own. Cairn resolves its state folder from them, so a test never writes
- * into the machine's, and code that needs HOME works where it is unset (CAI-6384). Returns the folder to create.
+ * Where Playwright's browsers, Corepack's package managers and the pnpm store are on macOS and Linux. A run names them
+ * before its home changes, so no test downloads them again. Turbo's cache is in the checkout and needs no name.
  */
-export function isolateWindowsHome(platform: NodeJS.Platform, guardDirectory: string, environment: NodeJS.ProcessEnv): readonly string[] {
-  if (platform !== "win32") return [];
-  const home = join(guardDirectory, "home");
+export function sharedToolFolders(platform: NodeJS.Platform, home: string, environment: NodeJS.ProcessEnv): Readonly<Record<string, string>> {
+  if (platform === "win32") return {};
+  const cache = environment["XDG_CACHE_HOME"] || join(home, ".cache");
+  const data = environment["XDG_DATA_HOME"] || (platform === "darwin" ? join(home, "Library") : join(home, ".local", "share"));
+  return {
+    PLAYWRIGHT_BROWSERS_PATH: join(platform === "darwin" ? join(home, "Library", "Caches") : cache, "ms-playwright"),
+    COREPACK_HOME: join(cache, "node", "corepack"),
+    pnpm_config_store_dir: join(environment["PNPM_HOME"] || join(data, "pnpm"), "store"),
+  };
+}
+
+/**
+ * Points HOME (and USERPROFILE on Windows) at one folder inside the guard folder and unsets the other variables, so they
+ * default under it and a test that sets only HOME gets its own. A test never writes into the person's folders, and code
+ * that needs HOME works where it is unset (CAI-6384, CAI-7616). Code that asks userInfo() for the home still gets the
+ * real one. Returns the folders to create.
+ */
+export function isolateHome(platform: NodeJS.Platform, guardDirectory: string, environment: NodeJS.ProcessEnv): readonly string[] {
+  const home = join(guardDirectory, "home"), windows = platform === "win32";
   for (const name of HOME_VARIABLES) {
-    switch (name) {
-      case "HOME": case "USERPROFILE": environment[name] = home; break;
-      case "XDG_STATE_HOME": case "XDG_CONFIG_HOME": case "XDG_DATA_HOME": case "XDG_CACHE_HOME": delete environment[name]; break;
-      // LOCALAPPDATA is the guard's own (isolatedWindowsVariables); APPDATA holds tools' own settings and stays.
-      case "LOCALAPPDATA": case "APPDATA": break;
-      default: { const unclassified: never = name; throw new Error(`unclassified home variable ${String(unclassified)}`); }
-    }
+    // LOCALAPPDATA is the guard's own (isolatedWindowsVariables); APPDATA holds tools' own settings and stays.
+    if (windows && (name === "LOCALAPPDATA" || name === "APPDATA")) continue;
+    if (name === "HOME" || (windows && name === "USERPROFILE")) environment[name] = home;
+    else delete environment[name];
   }
   // turbo derives its global config folder from USERPROFILE\AppData\Roaming and needs it to exist.
-  return [home, join(home, "AppData", "Roaming")];
+  return windows ? [home, join(home, "AppData", "Roaming")] : [home];
 }
 
 const MODULE_CACHE_FILE = "ModuleAnalysisCache";
