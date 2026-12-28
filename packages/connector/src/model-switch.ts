@@ -166,6 +166,8 @@ async function pickInMenu(kind: MenuKind, target: ModelMenuName, pane: MenuPane,
     const at = menu.rows.findIndex((row) => row.cursor);
     if (at === -1) return "unknown";
     const wanted = menu.rows.findIndex((row) => matches(kind, row, target));
+    // Two versions under one name, and the pick names neither.
+    if (wanted !== menu.rows.findLastIndex((row) => matches(kind, row, target))) return "unknown";
     if (wanted === at) break;
     const here = menu.rows[at]!.name;
     if (wanted === -1 && (stuck || visited.has(here))) {

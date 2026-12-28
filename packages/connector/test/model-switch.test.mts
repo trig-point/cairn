@@ -115,6 +115,11 @@ void test("Claude: on a narrow pane one space parts the columns, and an unreadab
   const small = pane(captured50, (key) => key === "s" ? `${PROMPT}  ⎿  Set model to Opus 5.6 for this session only\n`
     : cursorOn(captured50, "❯", key === "up" && !small.keys.slice(0, -1).includes("up") ? 4 : Math.max(2, 5 - small.keys.length)));
   assert.equal(await switchThroughMenu("claude", target("claude", "claude-opus-5-6"), small, typed, stopped), "switched");
+  const twice = captured50.replace("3. Fable                  Fable 5.2", "3. Opus                   Opus 5");
+  const both = (cursor: number) => pane(cursorOn(twice, "❯", cursor), (key) =>
+    key === "s" ? `${PROMPT}  ⎿  Set model to Opus 5 for this session only\n` : PROMPT);
+  assert.equal(await switchThroughMenu("claude", target("claude", "claude-opus-5"), both(3), typed, stopped), "switched");
+  assert.equal(await switchThroughMenu("claude", target("claude", "opus"), both(2), typed, stopped), "unknown");
   const cut = CLAUDE.replace(/Fable 5\.2 ·.*$/mu, "Fabl…");
   const unread = pane(cut, (key, screen) => key === "escape" ? PROMPT : claudeRows(4)(key, screen).replace(/Fable 5\.2 ·.*$/mu, "Fabl…"));
   assert.equal(await switchThroughMenu("claude", target("claude", "claude-fable-5-1"), unread, typed, stopped), "unknown");
