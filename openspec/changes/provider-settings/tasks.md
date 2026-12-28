@@ -551,7 +551,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   codex-lb counts a connection for as long as it is open and keeps one per account free, so three accounts stopped the fleet at 21 Codex connections and the account preference had no effect. The live gateway has 16 since Dec 25, 2026, 10:16 PM ET, as the dashboard value `proxyAccountStreamLimit`. A value that a person set there wins, and a container from before this change stays as it is. Tests: a new gateway, a person's value, an older container.
 
-- [ ] 12.9 Claude agents keep working when one pooled account reaches its limit: the gateway hides that account's limit warning while others have room (CAI-7562)
+- [x] 12.9 Claude agents keep working when one pooled account reaches its limit: the gateway hides that account's limit warning while others have room (CAI-7562)
 
 - [ ] 12.10 The Usage page and the director's tool show how much of the Gemini and Muse accounts' five hours and week is used (CAI-7430)
 
