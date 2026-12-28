@@ -316,7 +316,7 @@ for (const [name, view, expected] of [
 type Pull = { number: number; title: string; body: string; files: string[]; changedFiles?: number };
 
 /** Publishes one release over v0.24.0 whose comparison holds the given pull requests. */
-function releaseNotes(pulls: Pull[], graphql?: () => string) {
+function releaseNotes(pulls: Pull[], graphql?: (request: number) => string | undefined) {
   const releases = [{ tag_name: "v0.24.0", target_commitish: previous, draft: false, prerelease: false }];
   const reported: string[] = [];
   let body = "";
@@ -325,7 +325,7 @@ function releaseNotes(pulls: Pull[], graphql?: () => string) {
     const endpoint = args.at(-1)!;
     if (args[1] === "graphql") {
       requests += 1;
-      return graphql?.() ?? JSON.stringify({ data: { repository: Object.fromEntries(pulls.map(pull => ["p" + pull.number,
+      return graphql?.(requests) ?? JSON.stringify({ data: { repository: Object.fromEntries(pulls.map(pull => ["p" + pull.number,
         { body: pull.body, changedFiles: pull.changedFiles ?? pull.files.length, files: { nodes: pull.files.map(path => ({ path })) } }])) } });
     }
     if (endpoint.endsWith("releases?per_page=100")) return JSON.stringify([releases]);
@@ -345,7 +345,7 @@ function releaseNotes(pulls: Pull[], graphql?: () => string) {
   return { body, forUsers, folded, reported, requests };
 }
 
-const internalPull = { number: 1, title: "CAI-10: the install watcher uses its own token", body: "Release note: fixed: the install watcher", files: ["ci/watch.mts", "docs/TESTING.md", "packages/web/test/a.mts", "apps/web/AGENTS.md"] };
+const internalPull = { number: 1, title: "CAI-10: the install watcher uses its own token", body: "Release note: <kind>: <text>", files: ["ci/watch.mts", "docs/TESTING.md", "packages/web/test/a.mts", "apps/web/AGENTS.md"] };
 
 void test("a release with only internal changes says there are none for users and folds them", () => {
   const { forUsers, folded, reported } = releaseNotes([internalPull]);
@@ -388,4 +388,39 @@ void test("a failed read of the pull requests still publishes today's notes and 
     assert.equal(reported.length, 1);
     assert.match(reported[0]!, /no pull request could be read/u);
   }
+});
+
+void test("a line for users counts on a pull request that changes only internal paths", () => {
+  const { forUsers, folded } = releaseNotes([{ number: 7, title: "Bootstrap", body: "Release note: fixed: The installer finds Node.", files: ["scripts/bootstrap-tools.mts"] }]);
+  assert.match(forUsers, /^### Fixed\n\n- The installer finds Node\. \(\[#7\]/u);
+  assert.doesNotMatch(folded, /#7\b/u);
+});
+
+void test("an indented end of a code block does not hide a step for the user", () => {
+  const body = "```\nfirst\n  ```\nRelease note: action: Restart the host.\n```\nsecond\n```";
+  assert.match(releaseNotes([{ number: 8, title: "Restart", body, files: ["packages/cli/src/a.ts"] }]).forUsers, /^### What you have to do\n\n- Restart the host\./u);
+});
+
+void test("a pull request that GitHub lists twice stands once under its first title", () => {
+  const pull = { number: 9, title: "Real title", body: "", files: ["packages/cli/src/a.ts"] };
+  const { body } = releaseNotes([pull, { ...pull, title: "@someone made their first contribution" }]);
+  assert.equal(body.match(/\[#9\]/gu)?.length, 1);
+  assert.match(body, /- Real title \(\[#9\]/u);
+});
+
+const manyPulls = Array.from({ length: 41 }, (_, index) => ({ number: index + 100, title: "Change " + (index + 100),
+  body: "Release note: new: Line " + (index + 100), files: ["packages/cli/src/a.ts"] }));
+
+void test("a failed request is tried once more before its pull requests lose their lines", () => {
+  const failing = (...failed: number[]) => (request: number) => {
+    if (failed.includes(request)) throw new Error("HTTP 502");
+    return undefined;
+  };
+  const once = releaseNotes(manyPulls, failing(2));
+  assert.match(once.forUsers, /- Line 140 \(\[#140\]/u);
+  assert.deepEqual([once.requests, once.reported], [3, []]);
+  const twice = releaseNotes(manyPulls, failing(2, 3));
+  assert.match(twice.forUsers, /### Other changes in the product\n\n- Change 140 \(\[#140\]/u);
+  assert.equal(twice.requests, 3);
+  assert.match(twice.reported.join(), /#140 \(no answer\)\..*HTTP 502/u);
 });

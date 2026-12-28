@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Project instructions for agents working in **trig-point/cairn**, the official Cairn repository. Global rules (`~/.claude/AGENTS.md`) still apply; the items below are repo-specific.
+Instructions for agents in **trig-point/cairn**, the Cairn repository. Global rules (`~/.claude/AGENTS.md`) still apply.
 
 A short rule here has its full text in [docs/agent-rules.md](docs/agent-rules.md), under the same heading: open that section before you work on what the rule covers. Both bind; change both together.
 
@@ -10,7 +10,7 @@ Read `openspec/changes/cross-machine-control-plane/proposal.md` for V1 scope and
 
 ## User docs
 
-User docs and `Release note:` lines say what the reader does and sees. No test history, dates, ticket keys or unverified claims; that belongs in the PR or AIDB.
+Each PR has one `Release note:` line (form: `.github/pull_request_template.md`; `none` if unnoticed). It and user docs say what readers do and see. No test history, dates, ticket keys or unverified claims; use PR or AIDB.
 
 ## Corpus
 

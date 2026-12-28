@@ -210,10 +210,13 @@ export function publishDeployRelease(target: string, rollback: string, command: 
       "-f", "previous_tag_name=" + latest, apiRoot + "/releases/generate-notes"]).trim();
     if (!generated) throw new Error("GitHub returned empty release notes");
     const compare = { label: latest + "..." + tag, url: webRoot + "/compare/" + latest + "..." + tag };
-    const pulls = generated.split("\n").flatMap(line => {
+    // GitHub's "New Contributors" lines name a pull request again, after its own line.
+    const titles = new Map<number, string>();
+    for (const line of generated.split("\n")) {
       const pull = pullLine.exec(line);
-      return pull ? [{ title: pull[1]!, number: Number(pull[2]) }] : [];
-    });
+      if (pull && !titles.has(Number(pull[2]))) titles.set(Number(pull[2]), pull[1]!);
+    }
+    const pulls = [...titles].map(([number, title]) => ({ number, title }));
     const notes = pulls.length === 0 ? undefined : userNotes(pulls, { repository, webRoot, compare, command, report });
     body = notes === undefined
       ? [...commits, "- Previous release commit: " + base, "- Compare: " + compare.url, "", "## Changes", "", groupedNotes(generated)].join("\n")

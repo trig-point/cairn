@@ -4,7 +4,7 @@
 export const INTERNAL_OPEN = "<details>\n<summary>Changes with nothing new for users</summary>";
 export const INTERNAL_CLOSE = "</details>";
 
-/** A pull request is internal when every file it changes matches one of these. */
+/** A pull request with no `Release note:` line is internal when every file it changes matches one of these. */
 const INTERNAL_PATHS = [
   /^(?:ci|\.github|scripts|openspec|\.cairn|packages\/journeys)\//u,
   /^docs\/(?!wiki\/)/u,
@@ -25,11 +25,13 @@ function readNoteLines(body: string): { notes: { kind: Kind; text: string }[]; n
   let none = false;
   let wrong = false;
   // The template keeps its examples in a comment.
-  const visible = body.replace(/<!--[\s\S]*?-->/gu, "").replace(/^(```|~~~)[\s\S]*?^\1.*$/gmu, "");
+  const visible = body.replace(/<!--[\s\S]*?-->/gu, "");
   for (const line of visible.split(/\r\n|\r|\n/u)) {
     const attempt = /^ {0,3}(?:[-*] +)?(?:\*\*)?release[ -]?notes?(?:\*\*)? *:(?:\*\*)?(.*)$/iu.exec(line);
     if (!attempt) continue;
     const value = attempt[1]!.trim();
+    // The template's own line, left as it was.
+    if (value === "<kind>: <text>") continue;
     const note = /^(action|new|changed|fixed) *:\s*(\S.*)$/iu.exec(value);
     if (note) notes.push({ kind: note[1]!.toLowerCase() as Kind, text: note[2]! });
     else if (/^none\.?$/iu.test(value)) none = true;
@@ -57,15 +59,17 @@ function readPulls(pulls: readonly ListedPull[], repository: string, command: (a
   for (let start = 0; start < pulls.length; start += BATCH) {
     const batch = pulls.slice(start, start + BATCH);
     const fields = batch.map(pull => `p${pull.number}: pullRequest(number: ${pull.number}) { body changedFiles files(first: 100) { nodes { path } } }`);
-    try {
+    // One more try: a request that fails once often answers the next time.
+    for (let attempt = 1; attempt <= 2; attempt += 1) try {
       const reply = JSON.parse(command(["api", "graphql", "-f", `query=query { repository(owner: "${owner}", name: "${name}") { ${fields.join(" ")} } }`])) as
         { data?: { repository?: Record<string, Answer | null> } };
       for (const pull of batch) {
         const answer = reply.data?.repository?.["p" + pull.number];
         if (Array.isArray(answer?.files?.nodes)) answers.set(pull.number, answer);
       }
+      break;
     } catch (error) {
-      failure = error;
+      if (attempt === 2) failure = error;
     }
   }
   return { answers, failure };
@@ -97,13 +101,11 @@ export function userNotes(pulls: readonly ListedPull[], { repository, webRoot, c
     const paths = answer.files.nodes.map(file => file.path);
     const allRead = answer.changedFiles <= paths.length;
     const internal = allRead && paths.length > 0 && paths.every(path => INTERNAL_PATHS.some(pattern => pattern.test(path)));
-    // A step for the user counts whatever the files are.
-    const counted = notes.filter(note => note.kind === "action" || !internal);
-    for (const note of counted) entries[note.kind].push(`- ${plainText(note.text)} (${link})`);
+    for (const note of notes) entries[note.kind].push(`- ${plainText(note.text)} (${link})`);
     if (wrong) {
       entries.other.push(titled);
       problems.push(`#${number} (wrong Release note line)`);
-    } else if (counted.length === 0) {
+    } else if (notes.length === 0) {
       if (internal || none) entries.internal.push(titled);
       else {
         entries.other.push(titled);
