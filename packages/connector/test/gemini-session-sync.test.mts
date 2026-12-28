@@ -322,3 +322,13 @@ void test("an agy resumed by hand after a quit is read again when its first read
   await list();
   assert.equal(sync.heldNow().get("term-1"), FIRST);
 });
+
+void test("the start of the agy holding a conversation is known once its lock was read", async () => {
+  const { state, sync, list } = pane();
+  state.startedAtMs = 42;
+  assert.equal(sync.startedAt(FIRST), undefined);
+  await list();
+  assert.deepEqual([sync.startedAt(FIRST), sync.startedAt(SECOND)], [42, undefined]);
+  sync.reset();
+  assert.equal(sync.startedAt(FIRST), undefined);
+});

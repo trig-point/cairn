@@ -1,3 +1,6 @@
+import { readFile } from "node:fs/promises";
+import { geminiWaiting } from "./waiting.ts";
+import type { WaitingQueue } from "../waiting.ts";
 /**
  * Thin Antigravity CLI (`agy`) transcript reader for the `gemini` contract kind: reads
  * `transcript_full.jsonl` (falling back to `transcript.jsonl`) and maps user prompts, assistant
@@ -143,12 +146,15 @@ type GeminiTranscriptReaderOptions = Readonly<{
   geminiHome: string; inlineClipBytes: number; onDiagnostic: (message: string) => void; openMask: OpenMask;
   maxSessions?: number; idleMilliseconds?: number; replyFrameBytes?: number; recordPageLimit?: number;
   now?: () => number; fileSystem?: GeminiFileSystem;
+  /** When the conversation's agy started; absent or unknown, nothing is said to wait. */
+  processStartedAt?: (sessionId: string) => number | undefined | Promise<number | undefined>;
 }>;
 
 export class GeminiTranscriptReader implements TranscriptReader {
   private readonly options: GeminiTranscriptReaderOptions;
   private readonly sessions = new Map<string, SessionState>();
   private readonly locks = new SessionLocks();
+  private readonly takenBack = new Map<string, ReadonlySet<string>>();
 
   public constructor(options: GeminiTranscriptReaderOptions) { this.options = options; }
 
@@ -162,12 +168,53 @@ export class GeminiTranscriptReader implements TranscriptReader {
         if (cursor?.kind === "position") throw new TranscriptReadRefusal("cursor-stale", "the Gemini session file is gone");
         return { entries: [], cursor: CURSOR_CODEC.emptyCursor, reachedEnd: true };
       }
-      if (request.direction === "before") return pageBefore(state, cursor, request.limit, CURSOR_CODEC, toTranscriptItem);
+      if (request.direction === "before") {
+        const older = pageBefore(state, cursor, request.limit, CURSOR_CODEC, toTranscriptItem);
+        return cursor?.kind === "position" ? older : { ...older, ...await this.waitingPart(request.sessionId, state) };
+      }
       const room = itemRoom(this.options.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES, request.envelopeBytes);
       const { page, skipped } = pageAfter(state, cursor, request.limit, room, CURSOR_CODEC, toTranscriptItem);
       if (skipped > 0) this.options.onDiagnostic(`gemini transcript ${request.sessionId}: skipped ${skipped} repeated item(s) too large for the reply frame beside the anchor`);
-      return page;
+      return { ...page, ...await this.waitingPart(request.sessionId, state) };
     });
+  }
+
+  private async waitingPart(sessionId: string, state: SessionState): Promise<Readonly<{ waiting?: readonly (string | undefined)[] }>> {
+    const queue = await this.queueOf(sessionId, state);
+    return queue === undefined ? {} : { waiting: queue.waiting.map(({ sendId }) => sendId) };
+  }
+
+  /** Undefined when the running process's start or the history cannot be told. */
+  private async queueOf(sessionId: string, state: SessionState): Promise<WaitingQueue | undefined> {
+    const since = await this.options.processStartedAt?.(sessionId);
+    if (since === undefined) return undefined;
+    let history: string;
+    try {
+      history = await readFile(join(this.options.geminiHome, "history.jsonl"), "utf8");
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`gemini transcript ${sessionId}: history.jsonl could not be read (${error instanceof Error ? error.message : String(error)})`);
+      return undefined;
+    }
+    const prompts = state.index.items.flatMap((item) => item.kind === "you" ? [item] : []);
+    const delivered = { sendIds: new Set(prompts.flatMap((item) => (item.sentIds ?? []).map(({ id }) => id))), texts: new Set(prompts.flatMap((item) => item.text === null ? [] : [item.text.text.trim()])) };
+    const waiting = geminiWaiting(history, sessionId, since, delivered, this.takenBack.get(sessionId) ?? new Set());
+    return waiting === undefined ? undefined : { waiting, popped: [], taken: [...delivered.sendIds] };
+  }
+
+  public async readQueue(sessionId: string): Promise<WaitingQueue | undefined> {
+    try {
+      return await this.locks.run(sessionId, async () => {
+        const state = await this.refresh(sessionId, this.options.openMask());
+        return state === undefined ? undefined : await this.queueOf(sessionId, state);
+      });
+    } catch (error: unknown) {
+      this.options.onDiagnostic(`gemini transcript ${sessionId}: its queue could not be read (${error instanceof Error ? error.message : String(error)})`);
+      return undefined;
+    }
+  }
+
+  public tookBack(sessionId: string, sendIds: readonly string[]): void {
+    this.takenBack.set(sessionId, new Set([...this.takenBack.get(sessionId) ?? [], ...sendIds]));
   }
 
   public async readItem(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> {
@@ -279,6 +326,7 @@ export function geminiTranscriptReaderFromConfig(
   homeDirectory: string,
   onDiagnostic: (message: string) => void,
   openMask: OpenMask,
+  processStartedAt?: (sessionId: string) => number | undefined | Promise<number | undefined>,
 ): GeminiTranscriptReader {
   return new GeminiTranscriptReader({
     geminiHome: transcript.geminiHome ?? join(homeDirectory, DEFAULT_GEMINI_HOME_RELATIVE_PATH),
@@ -286,6 +334,7 @@ export function geminiTranscriptReaderFromConfig(
     ...(transcript.replyFrameBytes === undefined ? {} : { replyFrameBytes: transcript.replyFrameBytes }),
     onDiagnostic,
     openMask,
+    ...(processStartedAt === undefined ? {} : { processStartedAt }),
   });
 }
 

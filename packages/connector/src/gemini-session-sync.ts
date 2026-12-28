@@ -99,6 +99,7 @@ export class GeminiSessionSync {
   private readonly changed = new Set<string>();
   /** Null is an agy in front that holds no conversation; a terminal that is not known has no entry. */
   private readonly held = new Map<string, string | null>();
+  private readonly started = new Map<string, number>();
   /** Terminals whose last read failed. Their proof stays, but a record is not marked from it. */
   private readonly unread = new Set<string>();
   /** Outlasts its agy, for a write that comes after the quit. */
@@ -113,6 +114,11 @@ export class GeminiSessionSync {
 
   public constructor(options: GeminiSessionSyncOptions) {
     this.options = options;
+  }
+
+  /** When the agy last seen holding that conversation started. */
+  public startedAt(conversation: string): number | undefined {
+    return this.started.get(conversation);
   }
 
   /** True once this terminal's agy was seen holding that conversation's lock. */
@@ -159,6 +165,7 @@ export class GeminiSessionSync {
     this.held.clear();
     this.unread.clear();
     this.last.clear();
+    this.started.clear();
     this.diagnosed.clear();
     this.remembered.clear();
     this.folder = undefined;
@@ -280,6 +287,7 @@ export class GeminiSessionSync {
     }
     state.emptyLeft = 0;
     this.hold(pane.terminalId, lock.conversation);
+    this.started.set(lock.conversation, pane.startedAtMs);
     try {
       if (lock.conversation === pane.session) {
         await this.remember(pane, lock.conversation);

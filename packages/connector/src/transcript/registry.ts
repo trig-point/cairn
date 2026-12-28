@@ -1,4 +1,4 @@
-import type { ClaudeQueue } from "./claude/waiting.ts";
+import type { WaitingQueue } from "./waiting.ts";
 import type {
   ConnectorActionReplyFrame,
   ConnectorActionRequestFrame,
@@ -88,7 +88,9 @@ export type TranscriptItemOutput = Readonly<{ bytes: MaskedBytes; totalBytes: nu
 
 export interface TranscriptReader {
   /** Present only for a kind whose record proves a take-back. */
-  readQueue?(sessionId: string): Promise<ClaudeQueue | undefined>;
+  readQueue?(sessionId: string): Promise<WaitingQueue | undefined>;
+  /** For a kind whose record keeps a taken-back message: what was taken back, so it stops waiting. */
+  tookBack?(sessionId: string, sendIds: readonly string[]): void;
   read(request: TranscriptReadRequest): Promise<TranscriptReaderPage>;
   readItem?(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput>;
 }
