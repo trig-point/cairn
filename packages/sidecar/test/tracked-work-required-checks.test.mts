@@ -56,3 +56,16 @@ void test("CAI-7434: each open pull request's target branch is read, and a close
   const found = await read(reply({ pr0: pull(branch(), "main"), pr1: pull(branch({ rules: rulesOf(["ci", 1]) }), "release"), pr2: pull(branch(), "old", "MERGED") }), [1, 2, 3]);
   assert.deepEqual([...found!.branches.keys()], ["main", "release"]);
 });
+
+void test("CAI-7434: an answer that came is kept when a pull request cannot be named or a later part is not sent", async () => {
+  let part = 0;
+  const found = await read(() => {
+    part++;
+    // The second part spends the points to the reserve, so the third is not sent.
+    const rateLimit = { cost: 1, limit: 5000, remaining: part === 2 ? 1 : 4000, resetAt: "2999-01-01T00:00:00Z" };
+    const pulls = part === 1 ? { pr0: null, pr1: pull(branch(), "main") } : { pr0: pull(branch(), "release") };
+    const rest = Object.fromEntries(Array.from({ length: 25 }, (_, index) => [`pr${index}`, pull(branch(), "x", "MERGED")]));
+    return Response.json({ data: { rateLimit, repository: { nameWithOwner: "trig-point/cairn", ...rest, ...pulls } } });
+  }, Array.from({ length: 51 }, (_, index) => index + 1));
+  assert.deepEqual([part, found?.failure, [...found!.branches.keys()]], [2, "malformed-response", ["main", "release"]]);
+});

@@ -1012,7 +1012,7 @@ export class TrackedWorkStore {
       const changes: string[] = [];
       const known = this.#database.prepare("SELECT DISTINCT branch FROM required_checks WHERE repository = ? AND branch <> ''").all(repository).map((row) => text(row.branch));
       const answers = new Map(read.failure === undefined ? [] : (known.length === 0 && read.branches.size === 0 ? [""] : known).map((branch) => [branch, { failure: read.failure! }]));
-      for (const [branch, answer] of [...answers, ...read.branches]) this.#saveBranchChecks(repository, branch, answer, at, changes);
+      for (const [branch, answer] of new Map([...answers, ...read.branches])) this.#saveBranchChecks(repository, branch, answer, at, changes);
       if (read.branches.size > 0) this.#database.prepare("DELETE FROM required_checks WHERE repository = ? AND branch = ''").run(repository);
       return { kind: "saved", changes } as const;
     });

@@ -1857,3 +1857,19 @@ void test("CAI-7434: a changed list keeps the earlier one, and a failed read kee
   assert.deepEqual(main(), { answer: "nothing-required", current: list([], 4), earlier: [list(build, 1, 2)] });
   store.close();
 });
+
+void test("CAI-7434: a branch that was read is not first marked not read by another part's failure", (context) => {
+  const path = scratch(context);
+  const store = openStore(path);
+  const save = (hour: number, failure: string | undefined, checks: readonly { name: string; app: null; sources: ["rule"] }[]) => {
+    const saved = store.saveRequiredChecks("trig-point/cairn", { ...failure === undefined ? {} : { failure }, branches: new Map([["main", { checks }]]) }, `2026-12-08T0${hour}:00:00.000Z`);
+    assert.ok(saved.kind === "saved");
+    return saved.changes;
+  };
+  save(0, undefined, [{ name: "build", app: null, sources: ["rule"] }]);
+  assert.deepEqual(save(1, "read-error", []), [" at main: nothing is required"]);
+  store.close();
+  const raw = new DatabaseSync(path);
+  assert.deepEqual(raw.prepare("SELECT failure FROM required_checks ORDER BY sequence").all().map((row) => row.failure), [null, null]);
+  raw.close();
+});

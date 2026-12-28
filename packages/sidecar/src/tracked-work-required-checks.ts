@@ -27,10 +27,12 @@ export async function readRequiredChecks(reader: Pick<GitHubMergeReader, "sendCa
     const chunk = numbers.slice(start, start + PULLS_PER_CALL);
     const reply = await reader.sendCall(owner, requiredChecksCall(owner, name, chunk), signal);
     if ("failure" in reply) {
-      if (!reply.record) return null;
-      return { failure: reply.failure, branches };
+      // Nothing was asked and nothing came before, so there is nothing to record. Answers that did come are kept.
+      if (!reply.record && start === 0) return null;
+      return { failure: failure ?? reply.failure, branches };
     }
-    failure ??= interpret(repository, reply, chunk.length, branches);
+    const unnamed = interpret(repository, reply, chunk.length, branches);
+    failure ??= unnamed;
   }
   return { ...failure === undefined ? {} : { failure }, branches };
 }
