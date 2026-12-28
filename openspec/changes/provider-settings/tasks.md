@@ -712,7 +712,7 @@ Their numbers are not used again.
     { "task": "12.15", "ticket": "CAI-4525", "noPr": null, "dependsOn": ["12.14"], "complexity": "judgment", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "13.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7539.", "complexity": "judgment", "gate": "none" },
+    { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "13.4", "ticket": "CAI-7538", "noPr": null, "dependsOn": ["13.3"], "complexity": "judgment", "gate": "none" },
     { "task": "13.5", "ticket": "CAI-7576", "noPr": null, "dependsOn": ["13.3", "13.4"], "complexity": "judgment", "gate": "none" },
     { "task": "13.7", "ticket": "CAI-6713", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },

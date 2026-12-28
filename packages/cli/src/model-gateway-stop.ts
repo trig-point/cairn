@@ -41,6 +41,8 @@ export type StopRun = Readonly<{
   failed: { line: string };
   /** A move renames containers, so a recorded ID finds one Cairn didn't make too. */
   byId?: true;
+  /** Set with more than one Docker: the go-ahead waits here until every one has closed. */
+  goAhead?: { inWsl: boolean };
 }>;
 
 export async function runModelGatewayStopCommand(argumentsList: readonly string[], context: GatewayStopContext): Promise<number> {
@@ -79,36 +81,54 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
 /** Where another machine carries the gateways, the ones a move left here are stopped too, each through its own Docker. */
 async function stopEverywhere(context: GatewayStopContext, record: InstallRecord, { paths, clock, progress }: Omit<OpenedRecord, "record">,
   agreed: boolean, signals: StopRun["signals"], failed: StopRun["failed"]): Promise<number> {
-  if (openGatewayMove(record.modelGateway)) throw new MoveProblem(GATEWAY_MOVE_OPEN);
   const dockerAt = context.dockerAt ?? ((host) => createModelGatewayDockerAdapter(process.platform, undefined, undefined, undefined, undefined, () => host));
   const presentHost = configuredGatewayDockerEndpoint(context.environment);
   const { gateway, keptGateways } = recordedGateway(record, teamClaudeCaPath(paths.cairnState), presentHost, dockerAt);
-  const targets = [...gateway === undefined ? [] : [{ gateway, docker: context.adapter }], ...keptGateways]
+  const targets = [...gateway === undefined ? [] : [{ gateway: withUpdateContainers(gateway), docker: context.adapter }], ...keptGateways]
     .filter((target) => target.gateway.resources.some((resource) => resource.kind === "container"));
   if (targets.length === 0) throw new MoveProblem("No gateway is installed here.");
+  const goAhead = targets.length > 1 ? { inWsl: false } : undefined;
   let exitCode = 0;
   for (const target of targets) {
     failed.line = NOTHING_STOPPED;
-    const run: StopRun = { ...stopRun({ ...context, adapter: target.docker }, { gateway: target.gateway, clock, progress }, signals, failed), byId: true };
+    const run: StopRun = { ...stopRun({ ...context, adapter: target.docker }, { gateway: target.gateway, clock, progress }, signals, failed), byId: true, ...goAhead === undefined ? {} : { goAhead } };
     try { exitCode = Math.max(exitCode, await stop(run, agreed)); }
     catch (error) {
       if (targets.length === 1) throw error;
       context.print(`Docker at ${ownAddress(target.docker) ?? "this computer"}: ${reason(error, "The gateway stop failed.")}`);
-      if (failed.line === STOP_UNKNOWN) context.print(STOP_UNKNOWN);
       exitCode = 1;
     }
-    if (signals.count > 0) return 1;
+    if (signals.count > 0) break;
   }
-  return exitCode;
+  if (goAhead !== undefined) {
+    if (exitCode !== 0 || signals.count > 0) context.print(STOP_UNKNOWN);
+    else {
+      const refusal = await readGatewayMoveRefusal(context.environment);
+      if (refusal !== undefined) context.print(refusal);
+      context.print(goAhead.inWsl ? "You can stop WSL now." : "Gateways stopped.");
+    }
+  }
+  return signals.count > 0 ? 1 : exitCode;
+}
+
+/** An unfinished update no longer matters where nothing starts again: both its containers are stopped, and the record keeps it. */
+function withUpdateContainers(gateway: ModelGatewayInstallRecord): ModelGatewayInstallRecord {
+  const move = openGatewayMove(gateway);
+  if (move === undefined) return gateway;
+  const ids = [move.oldId, ...move.newId === undefined ? [] : [move.newId]];
+  const server = gateway.resources.find((entry) => entry.kind === "container"
+    && (entry.name === MODEL_GATEWAY_CONTAINER_NAMES.claude || ids.includes(entry.containerId ?? "")));
+  if (server?.kind !== "container") return gateway;
+  return { ...gateway, resources: [...gateway.resources.filter((entry) => entry !== server), ...ids.map((containerId) => ({ ...server, containerId }))] };
 }
 
 async function printFailure(error: unknown, stopping: boolean, failed: StopRun["failed"], context: GatewayStopContext): Promise<number> {
   const problem = reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`);
   const refusal = stopping ? await readGatewayMoveRefusal(context.environment) : undefined;
-  // The gate refuses the update that an unfinished one names, so the move comes first. On a closed machine no update follows.
+  // The gate refuses the update that an unfinished one names, so the move comes first.
   if (refusal !== undefined && problem === GATEWAY_MOVE_OPEN) {
     context.print(refusal);
-    if (!await closedHere(context)) context.print("Then run: cairn model-gateway update");
+    context.print("Then run: cairn model-gateway update");
   } else {
     context.print(problem);
     if (refusal !== undefined) context.print(refusal);
@@ -230,6 +250,10 @@ async function allowStoppingWsl(run: StopRun, servers: readonly Server[]): Promi
   const { print } = run.context;
   const { problems, inWsl } = await saveStoppedFiles(run, servers);
   if (problems !== undefined) return problems;
+  if (run.goAhead !== undefined) {
+    run.goAhead.inWsl ||= inWsl;
+    return undefined;
+  }
   const refusal = await readGatewayMoveRefusal(run.context.environment);
   const held = refusal !== undefined;
   if (held) print(refusal);

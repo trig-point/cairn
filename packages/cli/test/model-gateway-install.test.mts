@@ -6122,6 +6122,36 @@ void test("gateway stop on the machine the gateways left reaches the containers 
   assert.deepEqual(gateway.adapter.calls.filter((call) => call.argumentsList[1] === "start"), []);
 });
 
+void test("gateway stop on a closed machine stops both containers of an unfinished update and keeps the update", async (t) => {
+  const gateway = await stoppable(t);
+  const { claude, adapter } = gateway;
+  const newId = fakeContainerId("teamclaude", 2);
+  const oldId = claude.containerId;
+  const old = { ...claude, name: "teamclaude-previous", restart: "always" };
+  adapter.containers.set(old.name, old);
+  const next = Object.assign(claude, { containerId: newId, restart: "always" });
+  const move = { step: "starting", oldId, newId, oldImage: "old:1", oldDigest: "old@sha256:1", newImage: "new:1", newDigest: "new@sha256:1", accounts: [], keyRequired: true } as const;
+  await gateway.save({ move });
+  await recordMovedGateways(gateway.context.environment, "old");
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
+  assert.deepEqual([old.running, next.running, old.restart, next.restart], [false, false, "no", "no"]);
+  assert.deepEqual(adapter.calls.filter((call) => call.argumentsList[1] === "start"), []);
+  assert.deepEqual(JSON.parse(await readFile(gateway.paths.recordPath, "utf8")).modelGateway.move, move);
+});
+
+void test("gateway stop with a second Docker address that doesn't answer stops the first and gives no go-ahead", async (t) => {
+  const gateway = await stoppable(t);
+  const [claude, codex] = [gateway.claude, gateway.codex].map((server) => gateway.gateway.resources.filter((entry) => entry.name === server.name));
+  await writeInstallRecord(gateway.paths.recordPath, { ...emptyRecord(), movedGateways: [{ resources: claude! }, { resources: codex!, dockerHost: "ssh://made@up" }] });
+  await recordMovedGateways(gateway.context.environment, "old");
+  const silent = Object.assign(new FakeDockerAdapter(), { commandPrefix: "docker --host ssh://made@up", run: () => Promise.resolve({ exitCode: 1, stdout: "" }) });
+  const dockerAt = (host: string | undefined) => host === undefined ? gateway.adapter : silent;
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], { ...gateway.context, dockerAt }), 1, gateway.output.join("\n"));
+  assert.equal(gateway.claude.running, false);
+  assert.ok(gateway.output.some((line) => line.startsWith("Docker at ssh://made@up: ")), gateway.output.join("\n"));
+  assert.deepEqual(gateway.output.filter((line) => line.includes("stop WSL")), ["Do not stop WSL."]);
+});
+
 void test("a member whose record names another gateway machine refuses the gateway install before Docker", async () => {
   const fixture = await memberFixture();
   try {
@@ -6130,6 +6160,23 @@ void test("a member whose record names another gateway machine refuses the gatew
     fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: ["codex"] } };
     const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, docker });
     assert.equal(outcome.status === "refused" ? outcome.reason : outcome.status, "new runs the gateways.");
+    assert.equal(docker.containers.size + docker.volumes.size, 0);
+  } finally { await fixture.close(); }
+});
+
+void test("guided setup refuses a gateway machine its record doesn't name before Docker", async () => {
+  const fixture = await memberFixture();
+  try {
+    const docker = new FakeDockerAdapter();
+    await recordDoneMove(fixture.context.environment);
+    const gateway = { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: ["codex"] } as const;
+    // Guided setup reads the gateway plan only over an installed member, so this one is a client first.
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { ...gateway, gatewayNodeId: "new" } };
+    assert.equal((await runMemberInstall(memberRequest, { ...fixture.context, docker })).status, "written");
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: gateway };
+    const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true, gatewayClientExpected: true },
+      { ...fixture.context, docker, guidedSetup: true, qualifyGateway: () => Promise.resolve({ nodeId: "member-node", modelGateway: gateway }) });
+    assert.match(outcome.status === "refused" ? outcome.reason : outcome.status, /new runs the gateways\./u);
     assert.equal(docker.containers.size + docker.volumes.size, 0);
   } finally { await fixture.close(); }
 });
