@@ -662,6 +662,14 @@
       "arguments": "launch",
       "reason": "runReviewPanelCommand: a parameter reaches storeSavedRun"
     },
+    "packages/cli/src/review-panel/risk-question.ts#askRiskQuestion": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "askRiskQuestion: a parameter reaches askHost"
+    },
     "packages/cli/src/review-panel/seat-login.ts#openSeatLogins": {
       "value": [
         ""
@@ -3314,8 +3322,12 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 9,
-      "reason": "deliverPanelRuns in runReviewPanelCommand; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run; storeSavedRun in runReviewPanelCommand"
+      "count": 10,
+      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runReviewPanelCommand; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run; storeSavedRun in runReviewPanelCommand"
+    },
+    "packages/cli/src/review-panel/risk-question.ts": {
+      "count": 3,
+      "reason": "askHost in askRiskQuestion (2); requestLocalReviewHistory in askHost"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
       "count": 9,
@@ -3791,7 +3803,8 @@
     },
     "packages/mcp/src/director-tools.ts": {
       "count": 5,
-      "reason": "askReviewHistory in readReviewReport; askReviewHistory in readStoredRuns; readReviewReport in registerDirectorTools; readStoredRuns in registerDirectorTools; requestLocalReviewHistory in askReviewHistory"
+      "count": 7,
+      "reason": "askReviewHistory in readReviewReport; askReviewHistory in readRiskAnswer; askReviewHistory in readStoredRuns; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; readStoredRuns in registerDirectorTools; requestLocalReviewHistory in askReviewHistory"
     },
     "packages/mcp/src/server.ts": {
       "count": 2,

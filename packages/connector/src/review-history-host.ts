@@ -1,5 +1,5 @@
 import { requireReviewHistoryDatabase, resolveConfigFilePath, type CairnConfig } from "@cairn/contract/config";
-import { backfillMode } from "@cairn/contract/review-history-tools";
+import { backfillMode, riskReadInput, roundInput } from "@cairn/contract/review-history-tools";
 import { reviewBootIdentity } from "@cairn/critic-harness";
 import { randomUUID } from "node:crypto";
 import {
@@ -8,6 +8,7 @@ import {
 } from "@cairn/contract/fleet";
 import type { CanonicalDocumentRead, openReviewHistory, ReviewToolStore } from "@cairn/review-store";
 import type { CorpusReaderPort } from "./corpus/reader.ts";
+import { createReviewRisk, type ReviewRiskOptions } from "./review-risk.ts";
 import type { ReviewHistoryRoute } from "./uplink/review-history.ts";
 
 type ReviewHistoryStore = ReviewToolStore & Pick<ReturnType<typeof openReviewHistory>, "readRound">;
@@ -45,8 +46,9 @@ export async function configureReviewHistoryHost(options: Readonly<{
   environment: NodeJS.ProcessEnv;
   relayRead: Parameters<typeof canonicalDocumentReader>[1];
   localReader?: Pick<CorpusReaderPort, "call"> | undefined;
+  riskAccess?: Pick<ReviewRiskOptions, "requestToken" | "report"> | undefined;
 }>): Promise<ReviewHistoryRoute | undefined> {
-  const { config, nodeId, environment, relayRead, localReader } = options;
+  const { config, nodeId, environment, relayRead, localReader, riskAccess } = options;
   const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
   if (config.reviewHistory?.serveOnDataHost !== true || dataHostNodeId !== nodeId || config.daemon.nodeId !== nodeId) {
     return undefined;
@@ -57,15 +59,38 @@ export async function configureReviewHistoryHost(options: Readonly<{
   }
   const { resolveReviewStorePath } = await import("@cairn/review-store");
   return createReviewHistoryHost(config, resolveReviewStorePath(environment), resolveConfigFilePath(environment),
-    undefined, canonicalDocumentReader(config, relayRead, localReader));
+    undefined, canonicalDocumentReader(config, relayRead, localReader), riskAccess);
 }
 
 const canonicalReadBudgetMs = REVIEW_HISTORY_ATTEMPT_MS - 5_000;
 
-function hostToolError(message: string): ReviewHistoryResult {
+function hostToolError(message: string, code = "STORE_ERROR"): ReviewHistoryResult {
   return { outcome: "tool-result", result: {
-    isError: true, content: [{ type: "text", text: JSON.stringify({ code: "STORE_ERROR", message }, null, 2) }],
+    isError: true, content: [{ type: "text", text: JSON.stringify({ code, message }, null, 2) }],
   } };
+}
+
+function serveRiskRead(input: unknown, service: Awaited<ReturnType<typeof createReviewRisk>>): ReviewHistoryResult {
+  const parsed = riskReadInput.safeParse(input);
+  if (!parsed.success) return hostToolError("review_risk_read takes repo, commit and optionally pr and base", "BAD_INPUT");
+  return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify(service.ask(parsed.data), null, 2) }] } };
+}
+
+// The record's reply never waits for this and never fails because of it.
+function startRiskAnswer(input: unknown, result: ReviewHistoryResult, service: () => ReturnType<typeof createReviewRisk>,
+  report: ReviewRiskOptions["report"]): void {
+  const round = roundInput.safeParse(input);
+  if (!round.success || result.outcome !== "tool-result" || result.result.isError === true) return;
+  void service().then((risk) => risk.recorded(round.data)).catch((cause: unknown) => report("Risk answer was not started", cause));
+}
+
+function checkedPreview(result: ReviewHistoryResult, { requestId, operation, largeReply }:
+  Pick<Parameters<NonNullable<ReviewHistoryRoute["serve"]>>[0], "requestId" | "operation" | "largeReply">, deadline: number) {
+  if (largeReply !== true && encodeReviewHistoryFrame({ type: "connector.review-history.serve.reply", requestId, name: operation.name,
+    operationId: reviewHistoryOperationId(operation), result }) === undefined) {
+    return hostToolError("Review backfill preview exceeds the reply limit");
+  }
+  return performance.now() >= deadline ? hostToolError("Review backfill preview timed out") : result;
 }
 
 type MarkdownDispatch = typeof import("@cairn/review-store").dispatchScorecardMarkdown;
@@ -97,6 +122,7 @@ export function createReviewHistoryHost(
   configPath: string,
   dispatch?: (operation: ReviewHistoryServeOperation, store: ReviewHistoryStore) => ReviewHistoryResult,
   readCanonical: CanonicalDocumentRead = noCanonicalRead,
+  riskAccess?: Omit<ReviewRiskOptions, "read" | "write">,
 ): ReviewHistoryRoute {
   const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
   if (dataHostNodeId !== config.daemon.nodeId) throw new Error("Review history is assigned to another node");
@@ -110,9 +136,64 @@ export function createReviewHistoryHost(
       process.emitWarning("Windows review clock unavailable", { code: "CAIRN_REVIEW_BOOT" });
     }
   }
+  // Opened for each call, like every other use of the store here.
+  const databaseOptions = () => ({
+    databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites,
+  });
+  let risk: ReturnType<typeof createReviewRisk> | undefined;
+  const riskService = (store: typeof import("@cairn/review-store"), access: NonNullable<typeof riskAccess>) => {
+    const held = <Result>(run: (opened: ReturnType<typeof databaseOptions>) => Result): Result => {
+      const opened = databaseOptions();
+      const keeper = store.warmColdReviewHistory(opened);
+      try {
+        return run(opened);
+      } finally {
+        keeper?.close();
+      }
+    };
+    return risk ??= createReviewRisk({
+      ...access,
+      read: (run) => held((opened) => {
+        const reader = store.openReviewHistory(opened);
+        try {
+          return run(reader);
+        } finally {
+          reader.close();
+        }
+      }),
+      write: (answer) => held((opened) => {
+        const writer = store.openReviewRoundWriter(opened);
+        try {
+          writer.recordRiskAnswer(answer);
+        } finally {
+          writer.close();
+        }
+      }),
+    }).catch((cause: unknown) => {
+      risk = undefined;
+      throw cause;
+    });
+  };
+  const answerRisk = async (store: typeof import("@cairn/review-store"), input: unknown) => {
+    if (riskAccess === undefined) return hostToolError("This data host calculates no risk answers");
+    try {
+      return serveRiskRead(input, await riskService(store, riskAccess));
+    } catch (cause) {
+      riskAccess.report("Risk answer was not read", cause);
+      return hostToolError("Review history could not be read");
+    }
+  };
+  const noteRecorded = (store: typeof import("@cairn/review-store"), operation: ReviewHistoryServeOperation,
+    result: ReviewHistoryResult) => {
+    if (operation.name !== "review_record" || riskAccess === undefined) return;
+    startRiskAnswer(operation.arguments, result, () => riskService(store, riskAccess), riskAccess.report);
+  };
   return {
     dataHostNodeId,
     ...(judgeWrites ? { acceptsJudgeWrites: true as const } : {}),
+    close: () => {
+      void risk?.then((service) => service.close(), (cause: unknown) => riskAccess?.report("Risk answers did not start", cause));
+    },
     async serve({ callerNodeId, operation, requestId, largeReply, judgeWriter }, isCurrent) {
       const deadline = performance.now() + canonicalReadBudgetMs;
       let store: typeof import("@cairn/review-store");
@@ -190,6 +271,7 @@ export function createReviewHistoryHost(
         },
       });
       try {
+        if (operation.name === "review_risk_read") return await answerRisk(store, operation.arguments);
         if (requiresJudgeWriter(operation)) return serveJudge();
         if (operation.name === "review_scorecard_markdown") {
           const result = await serveMarkdownScorecard(operation.arguments, store.dispatchScorecardMarkdown, readCanonical,
@@ -202,13 +284,10 @@ export function createReviewHistoryHost(
           const result = await store.dispatchBackfillPreview(operation.arguments, readCanonical,
             () => read((reader) => reader.readLegacyPreviewBaseline()), signal, deadline);
           if (preflightFailed) return reviewHistoryDeliveryFailure(false);
-          if (largeReply !== true && encodeReviewHistoryFrame({ type: "connector.review-history.serve.reply", requestId, name: operation.name,
-            operationId: reviewHistoryOperationId(operation), result }) === undefined) {
-            return hostToolError("Review backfill preview exceeds the reply limit");
-          }
-          return performance.now() >= deadline ? hostToolError("Review backfill preview timed out") : result;
+          return checkedPreview(result, { requestId, operation, largeReply }, deadline);
         }
         const result = run();
+        noteRecorded(store, operation, result);
         return preflightFailed ? reviewHistoryDeliveryFailure(false) : result;
       } catch (cause) {
         if (preflightFailed) return reviewHistoryDeliveryFailure(false);
