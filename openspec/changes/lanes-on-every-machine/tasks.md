@@ -52,8 +52,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 1.23 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 6.3)
 - [x] 1.24 CAI-5035 A registered orchestrator without "orch" in its name can be a lane's parent
   - Closed without a change of its own: since CAI-5912 a parent is chosen by its stored role.
-- [ ] 1.25 CAI-6180 `cairn lane start --standalone --resume` clears a saved parent link
-  - `cairn lane set-parent --clear` does it by hand. #486 was closed without a merge; the ticket says why.
 - [ ] 1.26 CAI-7253 A lane started with the same folder and parent as a running lane joins that lane's tab
   - Waits for: Version 1.0.0 is released.
 
@@ -122,8 +120,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 2.35 CAI-7035 A lane start waits until the pane's shell is back at its prompt after Cairn's setup line
   - On the host Mac a slow prompt hook makes Herdr refuse the start as busy, and each new try types the line again.
 - [x] 2.36 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 2.35)
-- [ ] 2.37 CAI-6933 A real lease conflict on one agent no longer refuses another agent's start (depends on: 2.34)
-  - Waits for its trigger: such a refusal in the host's log on a build that has 2.34.
 
 ## 3. Every machine has what agents need, and is proven with them
 
@@ -205,10 +201,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
   - Measured on the host: 95 MB for an idle server that has not searched, 1,238 MB for one that has. One runs for each agent.
 - [x] 3.34 CAI-6903 The connector's gateway probe test ends on a Mac instead of spinning at exit
   - It has to answer whether a running connector can do the same.
-- [ ] 3.35 CAI-5875 OPS (no PR): Claude and Codex lanes on the M1 can read Linear
-  - A lane on the M1 checks first whether this is still missing.
-- [ ] 3.36 CAI-5872 OPS (no PR): the M1 has an SSH config, so the machine check reaches the Windows host by name
-  - Checked together with 3.35.
 - [ ] 3.37 CAI-5311 On the Windows host, a lane's commands run without console windows on the desktop
   - Waits for: The window log on the Windows host shows a new window. A day without one closes the ticket.
 
@@ -243,8 +235,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 4.15 CAI-6776 The connector test for readiness while Gemini's ingress starts no longer runs into its time limit in CI
 - [x] 4.16 CAI-7028 Cairn knows which conversation a Gemini agent is in, also after /clear or /resume inside agy (depends on: 4.7)
   - The first half of 6.27, split for its size. The approach gate of 6.27 covers it.
-- [ ] 4.17 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 6.27, 4.16)
-  - Waits for: Version 1.0.0 is released.
 
 ## 5. A permission switch always brings the agent back
 
@@ -279,7 +269,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 5.21 CAI-7280 The host saves a permission switch, wraps the agent up and asks for the end, and an open switch holds the pane and the conversation; nothing calls it yet (depends on: 5.15, 5.14, 5.16, 5.18)
 - [x] 5.22 CAI-7410 The host keeps the lane and name of an agent that is away for its permission switch, and closes the lane if the switch ends without it (depends on: 5.21)
 - [ ] 5.23 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 5.15, 5.17, 5.16, 5.18, 5.19, 5.20, 5.21, 5.22)
-- [ ] 5.24 CAI-7068 A Gemini agent's permission switch is saved first too, so it comes back when it ends late (depends on: 5.23, 6.27)
 - [ ] 5.25 CAI-7638 On Windows, Start brings a Claude agent back in a pane whose Claude was ended from outside (depends on: 5.23)
 
 ## 6. Agents come back after a restart or a resume as they were
@@ -341,8 +330,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
   - Closing that pane would take the agent off the list of 6.22, with its resume command.
 - [x] 6.31 CAI-7037 agent-config: the hourly sync installs herdr-reap too (depends on: 6.30)
   - The installer skips every file named herdr-*, so the fix of 6.30 reaches no machine.
-- [ ] 6.32 CAI-7050 An agent comes back after a restart when Herdr gave it the pane ID of an older agent that is gone (depends on: 6.27)
-  - Waits for: It is moved from Known issues back into this project.
 - [ ] 6.33 CAI-7535 After a restart on Windows, Gemini agents come back by themselves too
 - [ ] 6.34 CAI-7558 After a restart, a Claude agent that worked in a worktree doesn't go on in the main checkout without knowing it
   - Waits for: Version 1.0.0 is released.
@@ -385,10 +372,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
   - Blockers outside this keel: CAI-5417 (a lane waiting on a permission prompt alerts its orchestrator) and CAI-5195 (Codex profile hook trust); both moved to Web V1 fast follows on Dec 19. CAI-5417 is back in this project as 7.14.
 - [x] 7.16 CAI-6685 A lane's parent is woken once when the lane stops without a report, and not for further turns after its report
 - [x] 7.17 CAI-6962 The fleet list says "In review" with the pull request number for a lane whose pull request is being reviewed
-- [ ] 7.18 CAI-6676 A lane's parent also hears of a second prompt that began while the machine's view was lost (depends on: 7.14)
-  - Waits for its trigger: a parent really missed a second prompt after a connection loss, seen once.
-- [ ] 7.19 CAI-6706 A lane moved to another orchestrator while its report is still queued also tells the new one that it finished
-  - Waits for its trigger: an orchestrator misses such a finish, or the next change to the finished notice.
 - [ ] 7.20 CAI-7264 An orchestrator answers its lane's on-screen question on another machine from the command line, by naming the option
   - Waits for: Version 1.0.0 is released.
 
@@ -407,8 +390,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 8.6 CAI-6908 An agent sends an approved slash command to another session by CLI or MCP tool, under its own name (depends on: 8.5)
   - Asked for by the operator on Dec 24. Approach check first. Its check for an idle session at an empty prompt is the one that CAI-4681 needs too.
 - [x] 8.7 CAI-6923 The MCP tool for such a command, and the chat and the receiving agent see who sent it (depends on: 8.6)
-- [ ] 8.8 CAI-6935 A slash command to somebody else's session goes only through the command made for it (depends on: 8.6)
-  - Counted on Dec 24: nothing would be refused today. Waits for its trigger, which is on the ticket.
 - [ ] 8.9 CAI-7654 The host keeps messages between agents in a file of their own, with their states and limits
 - [ ] 8.10 CAI-7655 The host delivers a waiting message to the right agent once, and never into a draft or a question (depends on: 8.9)
 - [ ] 8.11 CAI-7656 A lane under the director reports into the director's inbox, and a one-shot lane closes on its proven report
@@ -510,8 +491,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 11.24 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows (depends on: 5.14)
   - The approach is approved: after a Herdr restart Cairn closes its own empty workspaces whose text has not changed since the restore and whose shell has no child. A pane that a saved switch needs stays.
 - [x] 11.25 CAI-6996 The web form starts a one-shot lane, and the fleet list marks it (depends on: 11.21)
-- [ ] 11.26 CAI-6701 Renaming an agent in Cairn Web gives its session back when the rename is done
-  - Waits for its trigger: a stop is refused after a rename, or the next change to the rename.
 
 ## 12. The hooks work: they stop a harmful command and let the rest through
 
@@ -617,7 +596,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "1.22", "ticket": "CAI-6310", "noPr": null, "dependsOn": ["1.21"], "complexity": "standard", "gate": "none" },
     { "task": "1.23", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["6.3"], "complexity": "standard", "gate": "none" },
     { "task": "1.24", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
-    { "task": "1.25", "ticket": "CAI-6180", "noPr": null, "dependsOn": [], "waitsFor": "Someone meets a lane that stayed under its old orchestrator after a resume with --standalone.", "complexity": "standard", "gate": "none" },
     { "task": "1.26", "ticket": "CAI-7253", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "standard", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-5717", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-5663", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -655,7 +633,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "2.34", "ticket": "CAI-6911", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.35", "ticket": "CAI-7035", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.36", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["2.35"], "complexity": "standard", "gate": "none" },
-    { "task": "2.37", "ticket": "CAI-6933", "noPr": null, "dependsOn": ["2.34"], "waitsFor": "The host log shows a start refused because of another agent's write, on a build that has 2.34.", "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5756", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-5773", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-5775", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -690,8 +667,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "3.32", "ticket": "CAI-6251", "noPr": null, "dependsOn": ["3.30", "3.31"], "complexity": "standard", "gate": "none" },
     { "task": "3.33", "ticket": "CAI-6848", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.34", "ticket": "CAI-6903", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.35", "ticket": "CAI-5875", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator signs in to Linear once for Claude and once for Codex on the M1.", "complexity": "standard", "gate": "none" },
-    { "task": "3.36", "ticket": "CAI-5872", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator allows a key and an Access token entry for the M1.", "complexity": "standard", "gate": "none" },
     { "task": "3.37", "ticket": "CAI-5311", "noPr": null, "dependsOn": [], "waitsFor": "The window log on the Windows host shows a new window. A day without one closes the ticket.", "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-5837", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-5838", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -709,7 +684,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "4.14", "ticket": "CAI-6243", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.15", "ticket": "CAI-6776", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.16", "ticket": "CAI-7028", "noPr": null, "dependsOn": ["4.7"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.17", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["6.27", "4.16"], "waitsFor": "Version 1.0.0 is released.", "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-6004", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "5.2", "ticket": "CAI-6214", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-6215", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -733,7 +707,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "5.21", "ticket": "CAI-7280", "noPr": null, "dependsOn": ["5.15", "5.14", "5.16", "5.18"], "complexity": "judgment", "gate": "none" },
     { "task": "5.22", "ticket": "CAI-7410", "noPr": null, "dependsOn": ["5.21"], "complexity": "judgment", "gate": "none" },
     { "task": "5.23", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["5.15", "5.17", "5.16", "5.18", "5.19", "5.20", "5.21", "5.22"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.24", "ticket": "CAI-7068", "noPr": null, "dependsOn": ["5.23", "6.27"], "complexity": "standard", "gate": "none" },
     { "task": "5.25", "ticket": "CAI-7638", "noPr": null, "dependsOn": ["5.23"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-5825", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-5692", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -766,7 +739,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "6.29", "ticket": "CAI-7031", "noPr": null, "dependsOn": ["6.20", "6.12"], "complexity": "judgment", "gate": "none" },
     { "task": "6.30", "ticket": "CAI-7032", "noPr": null, "dependsOn": ["6.20"], "complexity": "standard", "gate": "none" },
     { "task": "6.31", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["6.30"], "complexity": "standard", "gate": "none" },
-    { "task": "6.32", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["6.27"], "waitsFor": "It is moved from Known issues back into this project.", "complexity": "standard", "gate": "none" },
     { "task": "6.33", "ticket": "CAI-7535", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.34", "ticket": "CAI-7558", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5711", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -786,8 +758,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "7.15", "ticket": "CAI-5731", "noPr": null, "dependsOn": ["2.1", "2.2", "2.5", "3.18", "2.7", "2.11", "2.12", "2.13", "2.15", "3.28"], "complexity": "standard", "gate": "none" },
     { "task": "7.16", "ticket": "CAI-6685", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.17", "ticket": "CAI-6962", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "7.18", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["7.14"], "waitsFor": "A parent misses a second prompt after a connection loss, seen once.", "complexity": "standard", "gate": "none" },
-    { "task": "7.19", "ticket": "CAI-6706", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator misses such a finish, or the finished notice changes.", "complexity": "standard", "gate": "none" },
     { "task": "7.20", "ticket": "CAI-7264", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-5909", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-5642", "noPr": "SPIKE", "dependsOn": ["3.23"], "complexity": "standard", "gate": "none" },
@@ -796,7 +766,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "8.5", "ticket": "CAI-6924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.6", "ticket": "CAI-6908", "noPr": null, "dependsOn": ["8.5"], "complexity": "judgment", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-6923", "noPr": null, "dependsOn": ["8.6"], "complexity": "standard", "gate": "none" },
-    { "task": "8.8", "ticket": "CAI-6935", "noPr": null, "dependsOn": ["8.6"], "waitsFor": "An agent sends /mcp to another agent through an older way, or a second command gets a replacement.", "complexity": "standard", "gate": "none" },
     { "task": "8.9", "ticket": "CAI-7654", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.10", "ticket": "CAI-7655", "noPr": null, "dependsOn": ["8.9"], "complexity": "judgment", "gate": "none" },
     { "task": "8.11", "ticket": "CAI-7656", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -843,7 +812,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "11.23", "ticket": "CAI-3171", "noPr": null, "dependsOn": [], "waitsFor": "Two real lanes have run and ended on the Windows host under the new cleanup rule.", "complexity": "standard", "gate": "none" },
     { "task": "11.24", "ticket": "CAI-5477", "noPr": null, "dependsOn": ["5.14"], "complexity": "judgment", "gate": "none" },
     { "task": "11.25", "ticket": "CAI-6996", "noPr": null, "dependsOn": ["11.21"], "complexity": "standard", "gate": "none" },
-    { "task": "11.26", "ticket": "CAI-6701", "noPr": null, "dependsOn": [], "waitsFor": "A stop is refused after a rename, or the rename changes.", "complexity": "standard", "gate": "none" },
     { "task": "12.1", "ticket": "CAI-5750", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.2", "ticket": "CAI-5759", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.3", "ticket": "CAI-5766", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
