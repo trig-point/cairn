@@ -333,7 +333,7 @@ export class SwitchStarts {
       // A Gemini start takes its route from the conversation's own record.
       // A Codex start takes the machine's own route, as after a Herdr restart.
       const way = !claude ? {} : saved.expectedRoute === undefined ? { ownLogin: true as const } : { expectedRoute: saved.expectedRoute };
-      await this.sweep.resume({ type: "session.resume", kind: claude ? "claude" : record.agentKind === "codex" ? "codex" : "gemini", unasked: true, switchId: saved.id,
+      await this.sweep.resume({ type: "session.resume", kind: resumeKind(record.agentKind), unasked: true, switchId: saved.id,
         name: record.lastName!, paneId, terminalId,
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
@@ -460,6 +460,10 @@ export class SwitchStarts {
   private pause(progress: Progress): void {
     progress.until = this.sweep.now() + FIRST_PAUSE_MS * 2 ** Math.min(progress.failures ?? 0, 5);
   }
+}
+
+function resumeKind(agentKind: string): LocalResume["kind"] {
+  return agentKind === "claude" || agentKind === "codex" ? agentKind : "gemini";
 }
 
 function argvBypass(agentKind: string, argv: readonly string[]): boolean {

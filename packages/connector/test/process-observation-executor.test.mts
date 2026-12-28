@@ -259,6 +259,13 @@ function codexScreen({ box, asking }: Readonly<{ box?: string; asking?: true }>,
   return ["─".repeat(60), `\x1b[1m› \x1b[0m${line}`, "─".repeat(60), "  GPT-6-Luna low · /work"].join("\n");
 }
 
+/** The screen of an agent that is asked to leave by typing; a Claude's is scripted by its own reads. */
+function typedScreen({ agy, codex }: Readonly<{ agy?: Parameters<typeof agyScreen>[0] | undefined; codex?: Parameters<typeof codexScreen>[0] | undefined }>,
+  sent: readonly string[], keys: readonly string[]): string | undefined {
+  if (agy !== undefined) return agyScreen(agy, sent, keys);
+  return codex === undefined ? undefined : codexScreen(codex, sent);
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   /** Another Claude stands in the pane once the switch is saved. */
@@ -332,8 +339,8 @@ async function switchEndFixture(context: test.TestContext, options: {
       }
       // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
       if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
-      if (method === "pane.read" && options.agy !== undefined) return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys) } });
-      if (method === "pane.read" && options.codex !== undefined) return Promise.resolve({ read: { text: codexScreen(options.codex, sent) } });
+      const painted = method === "pane.read" ? typedScreen(options, sent, keys) : undefined;
+      if (painted !== undefined) return Promise.resolve({ read: { text: painted } });
       if (method === "pane.read") {
         clock.advance(2_000);
         if (keys.length >= 2) clock.advance(options.lookTakesMs ?? 0);
