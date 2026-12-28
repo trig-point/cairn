@@ -493,7 +493,8 @@ void test("findGeminiSession matches exact conversation IDs across Windows URI-s
 
 /** A launcher that starts the worker as a second process, as the `muse` script starts muse-bin. */
 const LAUNCHER = `import { spawn } from "node:child_process";
-spawn(process.execPath, [new URL("./worker.mjs", import.meta.url).pathname.replace(/^\\/([A-Za-z]:)/u, "$1")], { stdio: "inherit" });`;
+import { fileURLToPath } from "node:url";
+spawn(process.execPath, [fileURLToPath(new URL("./worker.mjs", import.meta.url))], { stdio: "inherit" });`;
 /** Answers with its own pid, then ignores both the end of its input and SIGTERM. */
 const WORKER = `process.on("SIGTERM", () => undefined);
 setInterval(() => undefined, 1000);
