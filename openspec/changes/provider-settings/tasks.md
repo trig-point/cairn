@@ -148,7 +148,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   The judge leaves Gemini for the Claude and Codex subscriptions (operator decision, Dec 22, 2026). The work is in `move-pr-review-service`, tasks 10.26 to 10.31.
 
-- [ ] 4.24 Later, agent-config: the prose checker and the auth check reach Gemini through the gateway (CAI-5269)
+- [x] 4.24 Later, agent-config: the prose checker and the auth check reach Gemini through the gateway (CAI-5269)
 
   The small callers alone. The Gemini seats stay out. Starts after 4.45, because its live run needs Gemini in the live gateway. Waits for the operator's answer on whether the few tool keys stay on the machines.
 
@@ -286,8 +286,6 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.59 Cairn records the usage of all AI accounts itself, and a setting copies it to a folder of the user's choice (CAI-7122)
 
-- [ ] 4.60 OPS (no PR): jetragon's WSL keeps opening new sessions under load (CAI-7147)
-
 - [x] 4.61 The Gemini balancer's own page works on the gateway machine, on by default (CAI-7184)
 
   Cairn ships the pinned page and turns it on with the next setup or update, without a restart. The gateway's end of a relay stream passes only model traffic: named Gemini paths, and for Claude only a tunnel to Anthropic. `cairn model-gateway open gemini` copies the management key, and `close gemini` turns the page off before an older Cairn is installed.
@@ -308,13 +306,13 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Enter at the gateway question of a new setup or a first install takes all three. A rerun or an update adds nothing, and a saved config that names no kinds still means Claude and Codex.
 
-- [ ] 4.66 Everything a gateway needs is packed from one list and unpacked complete on the new machine (CAI-7298)
+- [x] 4.66 Everything a gateway needs is packed from one list and unpacked complete on the new machine (CAI-7298)
 
   Functions the move program calls. Packing only reads stopped gateways into one stream; unpacking makes fresh volumes and private files, checks every one, and removes what it made after any failure.
 
 - [ ] 4.67 A gateway machine without the operator's record serves nobody, and the operator gets an alert (CAI-7299)
 
-- [ ] 4.68 While the gateways move, nothing writes to them (CAI-7300)
+- [x] 4.68 While the gateways move, nothing writes to them (CAI-7300)
 
 - [ ] 4.69 The move program carries the gateways across, and at most one machine can ever start them (CAI-7301)
 
@@ -322,7 +320,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.71 OPS (no PR): rehearse the gateways' move there and back on test machines, before the operator's own move (CAI-7303)
 
-- [ ] 4.72 SPIKE (no PR): the three gateways in a small Linux VM under Hyper-V on the UM870 (CAI-7275)
+- [x] 4.72 SPIKE (no PR): the three gateways in a small Linux VM under Hyper-V on the UM870 (CAI-7275)
 
 - [ ] 4.73 Move the model gateways to another fleet machine, on their own, without reinstalling the members (CAI-7285)
 
@@ -330,7 +328,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.74 While the gateways move, no new agent starts on them (CAI-7407)
 
-- [ ] 4.75 The host lists the agents that are busy before a gateway move, and those it stopped (CAI-7412)
+- [x] 4.75 The host lists the agents that are busy before a gateway move, and those it stopped (CAI-7412)
 
 - [ ] 4.76 While the gateways move, the gateway commands on the old and the new machine refuse before their first change (CAI-7417)
 
@@ -339,6 +337,26 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 - [ ] 4.78 Settings' provider rows are right on a computer without a gateway: own sign-in, and what a paid key needs (CAI-7507)
 
 - [ ] 4.79 Usage shows the limits of the computer's own Claude plan when no gateway is there (CAI-7508)
+
+- [ ] 4.80 Claude agents keep working when one pooled account reaches its limit: the gateway hides that account's limit warning while others have room (CAI-7562)
+
+- [ ] 4.81 `cairn model-gateway update` proves that Docker can give a new container a network before it stops TeamClaude (CAI-7173)
+
+- [ ] 4.82 An uninstall can leave the model gateways standing, with every sign-in in them (CAI-7537)
+
+- [ ] 4.83 A fresh install takes over the model gateways that an uninstall left standing, without a new sign-in (CAI-7538)
+
+- [ ] 4.84 The operator gets an alert when a machine offers itself as gateway without the record, or when an old gateway container runs (CAI-7600)
+
+- [ ] 4.85 A gateway machine that is only a member can be uninstalled and set up again without losing the gateways' sign-ins (CAI-7576)
+
+- [ ] 4.86 When the gateways leave WSL, the Gemini balancer stands where the Claude gateway has no network way to it (CAI-7267)
+
+- [ ] 4.87 Cairn itself alerts the operator when a model gateway stops answering, through the channel set in Settings, for any install (CAI-7197)
+
+- [ ] 4.88 TeamClaude's, codex-lb's and Gemini's own dashboards open from Cairn, on the phone too (CAI-7178)
+
+- [ ] 4.89 Settings has a button that restarts the gateway machine's Linux, for the moment when no agent answers (CAI-7177)
 
 ## 5. Muse lanes
 
@@ -358,11 +376,13 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Needed only when a machine's Muse sign-in runs out. Muse lanes start on every machine with the CLI (CAI-5667).
 
-- [ ] 5.6 SPIKE (no PR): Muse Code runs through an isolated CLIProxyAPI, first without an account, then with a Meta plan sign-in (CAI-7311)
+- [x] 5.6 SPIKE (no PR): Muse Code runs through an isolated CLIProxyAPI, first without an account, then with a Meta plan sign-in (CAI-7311)
 
-- [ ] 5.7 Muse's requests pass the gateway: Gemini's local port and both ends of the relay let Muse's three paths through, for Muse models only (CAI-7320)
+- [ ] 5.9 SPIKE (no PR): a way for Muse agents on the M1 to use the Mac's Muse sign-in, with no weaker keychain and no key file (CAI-7630)
 
-- [ ] 5.8 A Muse lane started by Cairn goes through the gateway without a Meta sign-in on the machine, and Muse never holds the gateway key (CAI-7321)
+- [ ] 5.10 OPS (no PR): Muse is installed and signed in on the UM870, and a Muse agent answers there (CAI-7631)
+
+- [ ] 5.11 The Usage page and the director's tool show how much of the Muse plan's five hours and week is used (CAI-7632)
 
 ## 6. Antigravity lanes
 
@@ -687,6 +707,8 @@ Their numbers are not used again.
 | 4.26 | The Claude port passes on listed targets only (CAI-6609). Claude reads any website through that port, so a list breaks lanes. 4.27 covers it. |
 | 3.3, 3.4 | One eligibility check and saved policy across upgrades. They need 3.2, which is not scheduled. |
 | 5.3, 5.4 | Managed Muse. It waits for CAI-2684 in the project "Muse Code harness". One active Muse account stays a requirement in the spec. |
+| 4.60 | It repaired the WSL of one machine (CAI-7147, canceled). |
+| 5.7, 5.8 | Muse through the gateway (CAI-7320, CAI-7321, canceled). Meta bills Muse by use there, as 5.6 showed. Muse runs in its own program with the machine's own sign-in, on the plan. |
 | 8.1 to 8.4 | A checklist per provider. Claude, Codex, Muse and Antigravity lanes already start on the fleet's machines (CAI-5662, CAI-5667), and the paid routes that these lists would check are not scheduled. |
 
 ## Related work elsewhere
@@ -758,14 +780,13 @@ Their numbers are not used again.
     { "task": "4.50", "ticket": "CAI-6839", "noPr": null, "dependsOn": ["4.47"], "complexity": "standard", "gate": "none" },
     { "task": "4.51", "ticket": "CAI-6980", "noPr": null, "dependsOn": ["4.50"], "complexity": "standard", "gate": "none" },
     { "task": "4.52", "ticket": "CAI-7051", "noPr": null, "dependsOn": ["4.45", "4.56"], "complexity": "standard", "gate": "none" },
-    { "task": "4.53", "ticket": "CAI-6989", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.53", "ticket": "CAI-6989", "noPr": null, "dependsOn": [], "waitsFor": "The Web V1 work is done.", "complexity": "standard", "gate": "none" },
     { "task": "4.54", "ticket": "CAI-6998", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.55", "ticket": "CAI-7020", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.56", "ticket": "CAI-7027", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
     { "task": "4.57", "ticket": "CAI-5323", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.58", "ticket": "CAI-7157", "noPr": null, "dependsOn": ["4.57"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.58", "ticket": "CAI-7157", "noPr": null, "dependsOn": ["4.57"], "waitsFor": "New WSL sessions fail again on the gateway machine although both connection buffers are 28672, or another Windows machine becomes the gateway.", "complexity": "judgment", "gate": "none" },
     { "task": "4.59", "ticket": "CAI-7122", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is finished.", "complexity": "judgment", "gate": "none" },
-    { "task": "4.60", "ticket": "CAI-7147", "noPr": "OPS", "dependsOn": [], "waitsFor": "The repair of jetragon's WSL is done.", "complexity": "judgment", "gate": "none" },
     { "task": "4.61", "ticket": "CAI-7184", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
     { "task": "4.62", "ticket": "CAI-7295", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.63", "ticket": "CAI-7296", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -782,16 +803,27 @@ Their numbers are not used again.
     { "task": "4.74", "ticket": "CAI-7407", "noPr": null, "dependsOn": ["4.68"], "complexity": "judgment", "gate": "none" },
     { "task": "4.75", "ticket": "CAI-7412", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
     { "task": "4.76", "ticket": "CAI-7417", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
-    { "task": "4.77", "ticket": "CAI-7430", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.77", "ticket": "CAI-7430", "noPr": null, "dependsOn": [], "waitsFor": "The Web V1 work is done.", "complexity": "judgment", "gate": "none" },
     { "task": "4.78", "ticket": "CAI-7507", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "4.79", "ticket": "CAI-7508", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.79", "ticket": "CAI-7508", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is out.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.80", "ticket": "CAI-7562", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.81", "ticket": "CAI-7173", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.82", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7539.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.83", "ticket": "CAI-7538", "noPr": null, "dependsOn": ["4.82"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.84", "ticket": "CAI-7600", "noPr": null, "dependsOn": ["4.67"], "complexity": "standard", "gate": "none" },
+    { "task": "4.85", "ticket": "CAI-7576", "noPr": null, "dependsOn": ["4.82", "4.83"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.86", "ticket": "CAI-7267", "noPr": null, "dependsOn": [], "waitsFor": "A Windows gateway machine runs its gateways outside WSL.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.87", "ticket": "CAI-7197", "noPr": null, "dependsOn": [], "waitsFor": "The Web V1 work is done.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.88", "ticket": "CAI-7178", "noPr": null, "dependsOn": [], "waitsFor": "The Web V1 work is done.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.89", "ticket": "CAI-7177", "noPr": null, "dependsOn": [], "waitsFor": "The Web V1 work is done.", "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
     { "task": "5.5", "ticket": "CAI-4382", "noPr": null, "dependsOn": [], "waitsFor": "A machine's Muse sign-in runs out.", "complexity": "judgment", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-7311", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The operator signs in to Meta.", "complexity": "standard", "gate": "none" },
-    { "task": "5.7", "ticket": "CAI-7320", "noPr": null, "dependsOn": ["5.6"], "complexity": "standard", "gate": "none" },
-    { "task": "5.8", "ticket": "CAI-7321", "noPr": null, "dependsOn": ["5.7"], "complexity": "standard", "gate": "none" },
+    { "task": "5.9", "ticket": "CAI-7630", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.10", "ticket": "CAI-7631", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.11", "ticket": "CAI-7632", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "6.2", "ticket": "CAI-4770", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
     { "task": "6.3", "ticket": "CAI-4673", "noPr": null, "dependsOn": ["6.2"], "waitsFor": "A Gemini lane on Windows fails because the service cannot find agy.", "complexity": "judgment", "gate": null },
@@ -859,8 +891,8 @@ Their numbers are not used again.
     { "task": "7.54", "ticket": "CAI-7034", "noPr": null, "dependsOn": ["7.51"], "complexity": "judgment", "gate": "none" },
     { "task": "7.55", "ticket": "CAI-7070", "noPr": null, "dependsOn": ["7.40"], "complexity": "judgment", "gate": "none" },
     { "task": "7.57", "ticket": "CAI-7139", "noPr": null, "dependsOn": ["7.41"], "complexity": "standard", "gate": "none" },
-    { "task": "7.58", "ticket": "CAI-7138", "noPr": "OPS", "dependsOn": ["7.55", "7.57"], "complexity": "standard", "gate": "none" },
-    { "task": "7.59", "ticket": "CAI-7129", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.58", "ticket": "CAI-7138", "noPr": "OPS", "dependsOn": ["7.55", "7.57"], "waitsFor": "The operator has a paid key for the run.", "complexity": "standard", "gate": "none" },
+    { "task": "7.59", "ticket": "CAI-7129", "noPr": null, "dependsOn": [], "waitsFor": "A Gemini start on Windows ends as unverified although agy runs in the pane.", "complexity": "standard", "gate": "none" },
     { "task": "7.60", "ticket": "CAI-7130", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.56", "ticket": "CAI-7099", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
