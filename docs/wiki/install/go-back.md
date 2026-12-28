@@ -119,20 +119,20 @@ Use the same window.
    panes.
 
    `Restore blocked by changes in <store>.` means that Cairn was used after this update.
-   Nothing was changed. Start the stopped tasks, stay on the new release, and get help:
+   Nothing was changed. If the new release works, stay on it and start the stopped tasks:
 
    ```powershell
    $tasks | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
    ```
 
-   If Cairn still does not answer, leave it that way. Your data stays intact, both live and in
-   `$backup`; do not delete either. For help, open an issue in Cairn's GitHub repository with the line
-   that the restore printed, and never attach files from those folders.
+   If it does not work, run the command that the restore printed, with `--replace-changed`. It goes back and
+   keeps each changed file beside the saved one. Read first
+   [what comes back with it](reference.md#rollback).
 
-4. Start the tasks.
+4. Start Cairn with the last line that the restore printed. If you stopped `cairn.herdr`, start it too:
 
    ```powershell
-   $go.expectedTasks | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
+   Start-ScheduledTask -TaskPath '\' -TaskName cairn.herdr
    ```
 
 5. Check that it worked. Run the three commands in
@@ -141,9 +141,12 @@ Use the same window.
 
 ## If the restore fails
 
-Cairn is still stopped. Run the restore of step 3 once more: a restore that stopped halfway goes on. If it
-fails again, start the tasks as in step 4, then run the three commands in
-[Do you need to go back?](#do-you-need-to-go-back) to see which release serves now.
+Cairn is still stopped. Do not start its tasks: its files may be half old and half new. Do what the restore's
+last lines say. Usually that is the same command again, and it goes on where it stopped.
+
+If it keeps failing, leave Cairn stopped. Nothing is lost: `$backup` and the host's own files are both there.
+Delete neither. For help, open an issue in Cairn's GitHub repository with the lines that the restore printed,
+and never attach files from those folders.
 
 ## What the watchdog says afterwards
 
