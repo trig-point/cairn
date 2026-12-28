@@ -15,6 +15,7 @@ const PROBE_TIMEOUT_MILLISECONDS = 5_000;
 const TEAMCLAUDE_PROBE_TARGET = "api.anthropic.com:443";
 const CODEX_LB_CATALOG_PATH = "/v1/models";
 export const GEMINI_CATALOG_PATH = "/v1beta/models";
+export const MUSE_CATALOG_PATH = "/muse-code/models";
 
 /** The CONNECT head read by TeamClaude's auth gate, with the key in the format it accepts. */
 export function teamClaudeConnectHead(target: string, key?: string, row?: string): string {

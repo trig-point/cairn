@@ -426,7 +426,7 @@ export const workflowChangeResultSchema = zod.object({
         "path": zod.string(),
         "change": zod.enum(["added", "changed", "deleted"]),
       }).strip()),
-      "state": zod.enum(["open", "withdrawn"]),
+      "state": zod.enum(["open", "withdrawn", "sent"]),
       "updatedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")),
     }).strip(),
   }).strict(), zod.object({
@@ -441,7 +441,7 @@ export const workflowChangeResultSchema = zod.object({
         "path": zod.string(),
         "change": zod.enum(["added", "changed", "deleted"]),
       }).strip()),
-      "state": zod.enum(["open", "withdrawn"]),
+      "state": zod.enum(["open", "withdrawn", "sent"]),
       "updatedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")),
     }).strip()),
   }).strict(), zod.object({

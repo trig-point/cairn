@@ -596,14 +596,17 @@ void test("one answer for a new Gemini start is what starts and what is reported
   const served = { ...gatewayFleet("gateway-a"), balancers: ["claude", "gemini"] } as const;
   const unserved = { ...gatewayFleet("gateway-a"), balancers: ["claude"] } as const;
   const unread = { ...gatewayFleet("gateway-a"), balancersUnavailable: true } as const;
-  const check = (member: Route | undefined, fleet: Fleet | undefined | "unanswered", expected: string) => {
+  const check = (member: Route | undefined, fleet: Fleet | undefined | "unanswered", expected: string, muse?: string | null) => {
     const follower = follow(directory, member, { now: () => CA_A_EXPIRED - 2_000 });
     if (fleet !== "unanswered") follower.acknowledged(fleet);
     const start = follower.newGeminiStart();
     assert.equal(start.route === "refused" ? start.reason : start.route, expected);
     const reported = start.route === "own-sign-in" ? { route: "none" } as const
       : start.route === "gateway" ? gateway : { route: "unusable", reason: start.reason } as const;
-    assert.deepEqual(follower.launchRoutes(table, () => gateway), { ...table, gemini: reported });
+    const { muse: museRoute, ...others } = follower.launchRoutes(table, () => gateway);
+    assert.deepEqual(others, { ...table, gemini: reported });
+    // Muse has no sign-in of its own, so it is refused wherever a gateway Gemini start would be.
+    if (muse !== undefined) assert.deepEqual(museRoute, muse === null ? undefined : { route: "unusable", reason: muse });
     // The wire takes a code; a sentence there drops the whole entry.
     const frame = parseConnectorFrame(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: "8504e5cf", daemonProtocolVersion: 20, geminiKind: true, launchRoutes: { gemini: reported } }));
@@ -613,18 +616,18 @@ void test("one answer for a new Gemini start is what starts and what is reported
   check(undefined, undefined, "choice-unknown");
   check(undefined, "unanswered", "choice-unknown");
   await writeRecord(recordPath, gatewayFleet("gateway-a"));
-  check(route, served, "gateway");
-  check(route, unserved, "own-sign-in");
+  check(route, served, "gateway", null);
+  check(route, unserved, "own-sign-in", "model-not-served");
   check(route, undefined, "choice-unknown");
   check(route, "unanswered", "choice-unknown");
   check(route, unread, "kinds-unreadable");
-  check(undefined, served, "route-missing");
+  check(undefined, served, "route-missing", "route-missing");
   await writeRecord(recordPath, { mode: "pending", gatewayNodeId: "gateway-a" });
-  check(route, served, "record-pending");
+  check(route, served, "record-pending", "record-pending");
   await writeFile(recordPath, "malformed");
-  check(route, served, "record-unreadable");
+  check(route, served, "record-unreadable", "record-unreadable");
   await writeRecord(recordPath, { mode: "own-logins" });
-  check(undefined, "unanswered", "own-sign-in");
+  check(undefined, "unanswered", "own-sign-in", "route-missing");
   check(undefined, undefined, "own-sign-in");
   check(undefined, { mode: "own-logins" }, "own-sign-in");
 }));
@@ -696,14 +699,14 @@ void test("while the gateways move every start through them is refused with the 
   const follower = follow(directory, clientRoute(join(directory, "ca.pem")), { recordedMove: () => recorded });
   const calls: string[] = [];
   const launch = follower.launchRoute((_account, kind) => { calls.push(kind); return accepted; });
-  const starts = () => Promise.all(([["codex", "work"], ["claude", "work"]] as const).map(async ([kind, account]) =>
+  const starts = () => Promise.all(([["codex", "work"], ["claude", "work"], ["muse", null]] as const).map(async ([kind, account]) =>
     refusalOf(await launch(account, kind, "pane-1", 1_000))));
   const moving = { code: "gateway-unreachable", reason: "Gateways are moving" };
   follower.hostMove(true);
-  assert.deepEqual(await starts(), [moving, moving]);
+  assert.deepEqual(await starts(), [moving, moving, moving]);
   follower.hostMove(false);
   recorded = true;
-  assert.deepEqual(await starts(), [moving, moving], "the machine's own record");
+  assert.deepEqual(await starts(), [moving, moving, moving], "the machine's own record");
   assert.deepEqual(calls, []);
   recorded = false;
   assert.equal((await starts()).some((refusal) => refusal?.reason === moving.reason), false);

@@ -192,6 +192,8 @@ export class LaunchRouteTable {
   private readonly revisionKey = randomBytes(32);
 
   public managedSelection(kind: SupportedAgentKind): { route: ManagedRoute; settings?: Readonly<Record<string, unknown>> } | undefined {
+    // Muse has no way in but the gateway.
+    if (kind === "muse") return undefined;
     const selected = this.routes[kind];
     if (selected.route === "unusable") return undefined;
     const target = selected.route === "configured" ? selected.target : undefined;
@@ -201,7 +203,7 @@ export class LaunchRouteTable {
     const label = selected.route === "configured" ? selected.target.label : "Own login";
     // A public revision must not expose settings secrets through a guessable hash.
     const revision = createHmac("sha256", this.revisionKey).update(JSON.stringify([kind, label, settings])).digest("hex");
-    const native = kind === "muse" || kind === "gemini" ? kind : undefined;
+    const native = kind === "gemini" ? kind : undefined;
     return { route: { label, revision, ...(native === undefined ? {} : { native }) }, ...(settings === undefined ? {} : { settings }) };
   }
 

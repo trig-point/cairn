@@ -40,8 +40,8 @@ import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-revie
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
-import { createWorkflowChangeRoute } from "./workflow-change-route.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
+import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
@@ -2272,7 +2272,10 @@ async function composeStartedSidecar(
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
-      workflowChanges: createWorkflowChangeRoute({ origin: askOrigin, changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics }),
+      workflowChanges: composeWorkflowChanges({
+        origin: askOrigin, changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics,
+        asks, machine: config.daemon.nodeId, stateDirectory: cairnStateDirectory, githubAccess,
+      }),
       githubAccess,
       githubApps: createGitHubAppRoutes(config, cairnStateDirectory, diagnostics),
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
@@ -3008,7 +3011,7 @@ function composedSpawnHandler(options: Readonly<{
   const managedRoute = (nodeId: string, kind: string) => {
     if (!isManagedKind(kind)) return undefined;
     const status = uplink?.launchRoutesFor(nodeId)?.[kind]?.route;
-    if (status === "unusable" || (kind === "muse" && status === "configured")) return undefined;
+    if (status === "unusable") return undefined;
     return uplink?.managedRoutesFor(nodeId)?.[kind];
   };
   const remotePort = new RemoteSpawnPort({
