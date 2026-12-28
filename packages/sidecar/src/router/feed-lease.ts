@@ -645,7 +645,8 @@ export class FeedLeaseRouterController {
     if (revoked?.aborted === true) {
       this.releaseLaneLeases(context);
     } else {
-      revoked?.addEventListener("abort", () => this.releaseLaneLeases(context), { once: true });
+      // One sign-in outlives many page connections, so a closed one stops listening.
+      revoked?.addEventListener("abort", () => this.releaseLaneLeases(context), { once: true, signal: this.connectionSignal(context) });
     }
   }
 
