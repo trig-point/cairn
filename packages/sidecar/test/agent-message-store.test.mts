@@ -26,21 +26,20 @@ function opened(context: TestContext) {
 
 /** Written out by hand: where each move may start, where it ends and whether the text is left. */
 const moves: Record<AgentMessageMove, readonly [AgentMessageState, AgentMessageState, boolean]> = {
-  attempt: ["held", "unconfirmed", true],
-  untyped: ["unconfirmed", "held", true],
-  unproven: ["unconfirmed", "unconfirmed", false],
-  proven: ["unconfirmed", "delivered", false],
-  disproven: ["unconfirmed", "given-up", false],
+  attempt: ["held", "trying", true],
+  untyped: ["trying", "held", true],
+  unproven: ["trying", "unconfirmed", false],
+  proven: ["trying", "delivered", false],
   posted: ["held", "delivered", false],
   abandon: ["held", "given-up", false],
 };
 /** How a saved message gets into each standing. `lost` is a try that ended unproven. */
 const standings: Record<string, readonly AgentMessageMove[]> = {
-  held: [], unconfirmed: ["attempt"], lost: ["attempt", "unproven"], delivered: ["posted"], "given-up": ["abandon"],
+  held: [], trying: ["attempt"], lost: ["attempt", "unproven"], delivered: ["posted"], "given-up": ["abandon"],
 };
 const allowed: Record<AgentMessageMove, readonly string[]> = {
-  attempt: ["held"], untyped: ["unconfirmed"], unproven: ["unconfirmed", "lost"], proven: ["unconfirmed", "lost"],
-  disproven: ["unconfirmed", "lost"], posted: ["held"], abandon: ["held"],
+  attempt: ["held"], untyped: ["trying"], unproven: ["trying", "lost"], proven: ["trying", "lost"],
+  posted: ["held"], abandon: ["held"],
 };
 
 void test("each move changes a message only from where it starts, and the state survives a restart", (context) => {

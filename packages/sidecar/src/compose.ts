@@ -2323,6 +2323,7 @@ async function composeStartedSidecar(
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId), diagnostics,
+    machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
   });
   let closePromise: Promise<void> | undefined;
   return {

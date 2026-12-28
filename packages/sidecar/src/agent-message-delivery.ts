@@ -7,7 +7,7 @@ import { AgentMessageStore, type AgentMessageState, type NewAgentMessage, type S
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { OCCUPIED_LINE_RETRY_MS, type SessionInputHandler } from "./input/index.ts";
-import { DELIVERY_NOT_PROVEN_TEXT } from "./input/prompt-attachment-refusal.ts";
+import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT } from "./input/prompt-attachment-refusal.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
 import type { QueuedReport, ReportAttemptListener, ReportOutcome } from "./router/report-prompts.ts";
 
@@ -33,7 +33,7 @@ export type MessageAgent = Readonly<{
   byParent?: boolean;
 }>;
 
-export type AgentMessageOutcome = Readonly<{ state: Exclude<AgentMessageState, "held"> | "pending" | "refused" | "differs"; reason?: string }>;
+export type AgentMessageOutcome = Readonly<{ state: Exclude<AgentMessageState, "held" | "trying"> | "pending" | "refused" | "differs"; reason?: string }>;
 
 type Options = Readonly<{
   store: AgentMessageStore;
@@ -41,6 +41,8 @@ type Options = Readonly<{
   leases: Pick<LeaseRegistry, "claim" | "release" | "onLeaseEvent">;
   holderOf: MachineAuthorityRegistry["holderOf"];
   holdsOperatorView: (ownerId: string) => boolean;
+  /** Every machine of the fleet, the host's own among them, connected or not. */
+  machines: () => readonly string[];
   input: Pick<SessionInputHandler, "handleClientMessage" | "occupiedLine">;
   diagnostics: (error: unknown) => void;
   now?: () => number;
@@ -53,15 +55,22 @@ type Lookup = Found | "wait" | "absent" | Readonly<{ gone: string }>;
 
 const agentOf = (record: Readonly<Record<string, unknown>>): MessageAgent => record as unknown as MessageAgent;
 
+/** One key for each agent, so every line for it waits in one row. */
+export const agentMessageTargetKey = ({ cairnAgentId, node, sessionId }: MessageAgent): string => cairnAgentId ?? `${node}:${sessionId}`;
+
 /** A file this program can't read leaves messages off; the host still starts. */
 export function openAgentMessages(path: string, options: Omit<Options, "store">): Readonly<{ delivery: AgentMessageDelivery; close(): void }> | undefined {
+  let store: AgentMessageStore | undefined;
+  let delivery: AgentMessageDelivery | undefined;
+  const close = () => { delivery?.close(); store?.close(); };
   try {
-    const store = new AgentMessageStore(path);
-    const delivery = new AgentMessageDelivery({ ...options, store });
+    store = new AgentMessageStore(path);
+    delivery = new AgentMessageDelivery({ ...options, store });
     delivery.start();
-    return { delivery, close: () => { delivery.close(); store.close(); } };
+    return { delivery, close };
   } catch (error: unknown) {
     options.diagnostics(error);
+    close();
     return undefined;
   }
 }
@@ -118,23 +127,16 @@ export class AgentMessageDelivery {
     const accepted = store.accept(message);
     if (accepted.kind === "differs") return { state: "differs" };
     if (accepted.kind === "full") return { state: "refused", reason: accepted.reason };
-    if (accepted.kind === "saved") {
-      return { state: accepted.state === "held" ? "pending" : accepted.state, ...(accepted.reason === undefined ? {} : { reason: accepted.reason }) };
+    if (accepted.kind === "held") {
+      // Behind a try that is already running, this one only waits its turn.
+      const busy = this.#tries.has(message.targetKey);
+      this.#pass();
+      if (!busy) await this.#tries.get(message.targetKey);
     }
-    // Behind a try that is already running, this one only waits its turn.
-    const busy = this.#tries.has(message.targetKey);
-    this.#pass();
-    if (!busy) await this.#tries.get(message.targetKey);
-    const answer = store.answered(message);
-    // A try that has not ended yet is one the sender hears of later.
-    const running = this.#tries.has(message.targetKey) && answer?.kind === "saved" && answer.state === "unconfirmed";
-    if (answer?.kind !== "saved") return { state: "unconfirmed", reason: NOT_CONFIRMED };
-    if (answer.state === "held" || running) {
-      store.toldPending(message.id);
-      return { state: "pending" };
-    }
-    store.told(message.id);
-    return { state: answer.state, ...(answer.reason === undefined ? {} : { reason: answer.reason }) };
+    const heard = store.hear(message);
+    if (heard === undefined) return { state: "unconfirmed", reason: NOT_CONFIRMED };
+    if (heard.kind === "differs") return { state: "differs" };
+    return { state: heard.state, ...(heard.reason === undefined ? {} : { reason: heard.reason }) };
   }
 
   public wake(): void {
@@ -165,7 +167,12 @@ export class AgentMessageDelivery {
 
   #purge(): void {
     if (this.#closing.signal.aborted) return;
-    this.#options.store.purge(this.#now() - MESSAGE_KEPT_MS);
+    try {
+      this.#options.store.purge(this.#now() - MESSAGE_KEPT_MS);
+    } catch (error: unknown) {
+      // Run from a timer, where a throw would end the host.
+      this.#options.diagnostics(error);
+    }
     this.#cancelPurge = this.#timer(() => { this.#purge(); }, 24 * 60 * 60_000);
   }
 
@@ -184,7 +191,7 @@ export class AgentMessageDelivery {
       const open = this.#options.store.open();
       for (const message of open) {
         if (message.state !== "held") {
-          // With no try running, one broke off on an error, and its agent's other messages wait behind it.
+          // Still `trying` with no try here: the write that should have ended it failed.
           if (!this.#tries.has(message.targetKey)) this.#unproven(message);
           busy.add(message.targetKey);
           continue;
@@ -226,7 +233,14 @@ export class AgentMessageDelivery {
       ? nodeId === target.node && agent.agentKind === target.agentKind && agent.sessionId === target.sessionId
       : agent.cairnAgentId === target.cairnAgentId && agent.cairnAgentIdStatus === "bound");
     const [match, another] = matches;
-    if (match === undefined) return feed.absenceProvenFor(target.node) ? "absent" : "wait";
+    if (match === undefined) {
+      if (target.cairnAgentId === undefined) return feed.absenceProvenFor(target.node) ? "absent" : "wait";
+      // A row whose ID could not be settled may be this agent.
+      const unsure = roster.some(({ message: agent }) => agent.cairnAgentIdStatus !== "bound" && (agent.sessionId === target.sessionId
+        || agent.cairnAgentId === target.cairnAgentId
+        || (agent.cairnAgentId === undefined && (agent.cairnAgentIdStatus === "unproven" || agent.cairnAgentIdStatus === "store-unreadable"))));
+      return !unsure && this.#options.machines().every(node => feed.absenceProvenFor(node)) ? "absent" : "wait";
+    }
     const { nodeId, message: agent } = match;
     if (another !== undefined || agent.sessionId === null) return "wait";
     if (agent.sessionId !== target.sessionId && target.byParent !== true) return { gone: "its conversation was cleared" };
@@ -265,10 +279,17 @@ export class AgentMessageDelivery {
     if (message.notice) return {};
     const sender = agentOf(message.sender);
     return { notice: {
-      id: `${message.id}:notice`, senderKey: "host", written: "notice", question: false, targetKey: `${sender.node}:${sender.sessionId}`,
+      id: `${message.id}:notice`, senderKey: "host", written: "notice", question: false, targetKey: agentMessageTargetKey(sender),
       text: `Message ${message.id.slice(0, 8)} to ${agentOf(message.target).name ?? "an agent"} was ${what}: ${reason}.`,
       sender: { node: sender.node, role: "automation" }, target: { ...sender, byParent: false },
     } };
+  }
+
+  /** How the lease may be claimed; undefined while somebody else holds it. An operator's web view gives way. */
+  #access(nodeId: string, sessionId: string): Readonly<{ takeover: boolean }> | undefined {
+    const holder = this.#options.holderOf(nodeId, sessionId);
+    if (holder === undefined) return { takeover: false };
+    return this.#options.holdsOperatorView(holder.ownerId) ? { takeover: true } : undefined;
   }
 
   /** True when the message ended, so the next one of its target can go. */
@@ -277,19 +298,23 @@ export class AgentMessageDelivery {
     const { nodeId, sessionId, occurrenceId } = found;
     const idleOnly = this.#idleOnly.has(message.id) || !["claude", "codex", "gemini"].includes(found.agentKind);
     if (idleOnly && found.working) return false;
-    const holder = this.#options.holderOf(nodeId, sessionId);
-    const operatorView = holder !== undefined && this.#options.holdsOperatorView(holder.ownerId);
-    if (holder !== undefined && !operatorView) return false;
+    if (this.#access(nodeId, sessionId) === undefined) return false;
     const where = `${nodeId}:${occurrenceId}:${sessionId}`;
     const looked = this.#looked.get(message.targetKey);
     if (looked !== undefined && looked.where === where && this.#now() < looked.until) return false;
     this.#looked.set(message.targetKey, { where, until: this.#now() + OCCUPIED_LINE_RETRY_MS });
     // Reading takes no lease, so waiting never takes the agent from anybody.
     if (await input.occupiedLine({ nodeId, sessionId, occurrenceId }, { whileWorking: true }) !== undefined) return false;
+    // What held before the read may not now. From here to the claim nothing is awaited.
+    const still = this.#find(message);
+    if (typeof still !== "object" || "gone" in still || still.nodeId !== nodeId || still.occurrenceId !== occurrenceId
+      || still.sessionId !== sessionId || still.terminalId !== found.terminalId || (idleOnly && still.working)) return false;
+    const access = this.#access(nodeId, sessionId);
+    if (access === undefined) return false;
     const requestId = randomUUID();
     const ownerId = `agent.message.${requestId}`;
     const key = { nodeId, sessionId };
-    const lease = leases.claim(key, ownerId, requestId, { takeover: operatorView });
+    const lease = leases.claim(key, ownerId, requestId, access);
     if (lease.type !== "lease.granted") return false;
     // The delivery way that checks the line also covers a resting agent.
     const way = idleOnly
@@ -310,7 +335,7 @@ export class AgentMessageDelivery {
         ownerId, late, undefined, this.#closing.signal, "automation", undefined, undefined,
         () => { nothingTyped = true; },
         { receiptOnly: true, expectedTerminalId: found.terminalId, senderLine: { answerNeeded: message.question },
-          sender: { kind: sender.role ?? "lane", ...(sender.name === undefined ? {} : { name: sender.name }), machine: sender.node,
+          sender: { kind: sender.role ?? "lane", ...(sender.name === undefined ? {} : { name: sender.name }), ...(message.notice ? {} : { machine: sender.node }),
             ...(sender.relation === undefined ? {} : { relation: sender.relation }) },
           ...way },
       );
@@ -319,8 +344,8 @@ export class AgentMessageDelivery {
         store.move(message.id, "proven");
         this.#settle(message, "written", occurrenceId);
       } else if (nothingTyped || NOTHING_TYPED.has(answer.code)) {
-        // A connector without queued delivery for this agent refuses before typing; it is typed at rest instead.
-        if (!idleOnly && answer.message.includes(DELIVERY_NOT_PROVEN_TEXT)) this.#idleOnly.add(message.id);
+        // A machine that can't queue for this agent refuses before typing; it is typed at rest instead.
+        if (!idleOnly && [DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT].some(text => answer.message.includes(text))) this.#idleOnly.add(message.id);
         store.move(message.id, "untyped");
         return false;
       } else {

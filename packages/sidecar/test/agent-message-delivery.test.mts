@@ -5,17 +5,18 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import {
-  AgentMessageDelivery, MESSAGE_ABSENT_MS, MESSAGE_KEPT_MS, MESSAGE_LIFE_MS, openAgentMessages,
+  AgentMessageDelivery, agentMessageTargetKey, MESSAGE_ABSENT_MS, MESSAGE_KEPT_MS, MESSAGE_LIFE_MS, openAgentMessages,
 } from "../src/agent-message-delivery.ts";
 import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
 import { OCCUPIED_LINE_RETRY_MS, SessionInputHandler } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { occupiedLineReason } from "../src/input/occupied-line.ts";
+import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT } from "../src/input/prompt-attachment-refusal.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { drainMicrotasks } from "./spawn-stages-harness.mts";
 
-type Agent = { node: string; occurrenceId: string; sessionId: string; cairnAgentId: string; name: string; kind: string; state: string };
-type Answer = "typed" | "untyped" | "unknown" | "not-proven" | "hangs" | "throws" | Promise<"unknown">;
+type Agent = { node: string; occurrenceId: string; sessionId: string; cairnAgentId: string; name: string; kind: string; state: string; identity?: string };
+type Answer = "typed" | "untyped" | "unknown" | "not-proven" | "setting" | "hangs" | "throws" | Promise<"unknown">;
 type Typed = { node: string; sessionId: string; prompt: string; delivery: string | undefined; terminal: string | undefined; answerNeeded: boolean | undefined; checked: boolean };
 
 /** A host with a stepped clock; `restart` keeps the file and the fleet, nothing else. */
@@ -23,7 +24,7 @@ function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-delivery-"));
   const path = join(folder, "messages.sqlite");
   const world = {
-    now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon"]), screen: undefined as string | undefined,
+    now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, screen: undefined as string | undefined,
     answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], targets: [] as unknown[],
   };
   let ticks: (() => void)[] = [];
@@ -43,7 +44,7 @@ function host(context: TestContext) {
       timer: (callback) => { ticks.push(callback); return () => { ticks = ticks.filter((each) => each !== callback); }; },
       feed: {
         getRoster: () => world.agents.filter((each) => world.connected.has(each.node)).map((each) => ({ nodeId: each.node, message: {
-          occurrenceId: each.occurrenceId, sessionId: each.sessionId, cairnAgentId: each.cairnAgentId, cairnAgentIdStatus: "bound",
+          occurrenceId: each.occurrenceId, sessionId: each.sessionId, cairnAgentId: each.cairnAgentId, cairnAgentIdStatus: each.identity ?? "bound",
           agentKind: each.kind, state: each.state, name: each.name } }) as never),
         rosterTargets: (node) => world.agents.filter((each) => each.node === node).map((each) => ({ occurrenceId: each.occurrenceId, terminalId: `t-${each.occurrenceId}` }) as never),
         absenceProvenFor: (node) => world.connected.has(node),
@@ -51,9 +52,10 @@ function host(context: TestContext) {
         subscribe: () => (() => undefined) as never,
       },
       leases: new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined }),
-      holderOf: () => undefined, holdsOperatorView: () => false,
+      holderOf: () => world.holder === undefined ? undefined : ({ ownerId: world.holder, epoch: 1 }) as never,
+      holdsOperatorView: (owner) => owner === "view", machines: () => ["m5", "jetragon", "um870"],
       input: {
-        occupiedLine: () => { world.reads += 1; return Promise.resolve(world.screen); },
+        occupiedLine: () => { world.reads += 1; world.duringRead(); return Promise.resolve(world.screen); },
         handleClientMessage: async (message, _owner, _late, _delivered, _signal, _origin, _takeover, _issued, notTyped, options) => {
           assert.ok(message.type === "session.prompt");
           world.typed.push({ node: message.nodeId, sessionId: message.sessionId, prompt: message.prompt, delivery: message.delivery,
@@ -61,10 +63,11 @@ function host(context: TestContext) {
           const answer = await (world.answers.shift() ?? "typed");
           if (answer === "throws") throw new Error("the port broke");
           if (answer === "hangs") return new Promise<never>(() => undefined);
-          if (answer === "untyped" || answer === "not-proven") notTyped?.(false);
+          if (answer === "untyped" || answer === "not-proven" || answer === "setting") notTyped?.(false);
           return (answer === "typed" ? { type: "prompt.delivered", requestId: message.requestId } as never
             : { type: "error", requestId: message.requestId, code: "internal",
-              message: answer === "not-proven" ? "Prompt not typed: this delivery way is not proven for this agent on this machine" : "failed" } as never);
+              message: answer === "not-proven" ? `Prompt not typed: ${DELIVERY_NOT_PROVEN_TEXT}`
+              : answer === "setting" ? `Prompt not typed: ${DELIVERY_SETTING_CHANGED_TEXT}` : "failed" } as never);
         },
       },
     });
@@ -310,6 +313,86 @@ void test("a waiting message's screen is read once in each wait, however often t
   assert.equal(world.reads, 1);
   await tick();
   assert.equal(world.reads, 2);
+});
+
+void test("a message whose try ended unproven is answered so, though the next one's try has begun", async (context) => {
+  const { world, agent, start } = host(context);
+  agent();
+  const { delivery } = start();
+  let answer = (_: "unknown") => undefined as void;
+  world.answers = [new Promise<"unknown">((resolve) => { answer = resolve; }), "hangs"];
+  const first = delivery.submit(message("a"));
+  await drainMicrotasks();
+  assert.deepEqual(await delivery.submit(message("b")), { state: "pending" });
+  answer("unknown");
+  assert.equal((await first).state, "unconfirmed");
+  assert.equal(world.typed.length, 2);
+});
+
+void test("a repeat during the try is pending, and the sender counts as told", async (context) => {
+  const { world, agent, start } = host(context);
+  agent();
+  const { delivery, store } = start();
+  world.answers = ["hangs"];
+  void delivery.submit(message("a"));
+  await drainMicrotasks();
+  assert.deepEqual(await delivery.submit(message("a")), { state: "pending" });
+  assert.deepEqual(store.open().map((each) => [each.state, each.toldPending]), [["trying", true]]);
+});
+
+void test("what changes while the screen is read stops the try", async (context) => {
+  for (const [name, kind, change] of [
+    ["a report takes the browser's view", "claude", (world) => { world.holder = "report"; }],
+    ["the agent starts to work", "muse", (world) => { world.agents[0]!.state = "running"; }],
+  ] as [string, string, (world: ReturnType<typeof host>["world"]) => void][]) {
+    await context.test(name, async (inner) => {
+      const { world, agent, start } = host(inner);
+      agent({ kind, state: "idle" });
+      const { delivery } = start();
+      world.holder = kind === "claude" ? "view" : undefined;
+      world.duringRead = () => { change(world); };
+      assert.deepEqual(await delivery.submit(message("a", {}, { agentKind: kind })), { state: "pending" });
+      assert.deepEqual(world.typed, []);
+    });
+  }
+});
+
+void test("an agent is absent only when every machine was read and no row may be it", async (context) => {
+  for (const [name, change] of [
+    ["moved to a machine that is not connected", (world) => { world.agents[0]!.node = "um870"; world.connected.delete("um870"); }],
+    ["listed with an unproven ID", (world) => { world.agents[0]!.identity = "unproven"; }],
+  ] as [string, (world: ReturnType<typeof host>["world"]) => void][]) {
+    await context.test(name, async (inner) => {
+      const { world, agent, start, tick } = host(inner);
+      agent();
+      const { delivery, store } = start();
+      world.screen = "draft";
+      await delivery.submit(message("a"));
+      change(world);
+      await tick();
+      await tick(MESSAGE_ABSENT_MS);
+      await tick();
+      assert.deepEqual(store.open().map((each) => each.id), ["a"]);
+    });
+  }
+});
+
+void test("a Gemini whose queue setting refuses gets the message once it rests", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  const gemini = agent({ kind: "gemini" });
+  const { delivery } = start();
+  world.answers = ["setting"];
+  await delivery.submit(message("a", {}, { agentKind: "gemini" }));
+  await tick();
+  assert.equal(world.typed.length, 1);
+  gemini.state = "idle";
+  await tick();
+  assert.deepEqual(world.typed.map((typed) => typed.delivery), ["queue", undefined]);
+});
+
+void test("notices to one agent share its row", () => {
+  const agent = { node: "m5", agentKind: "claude", sessionId: "s" };
+  assert.deepEqual([agentMessageTargetKey({ ...agent, cairnAgentId: "c" }), agentMessageTargetKey(agent)], ["c", "m5:s"]);
 });
 
 /** The real input handler, so the sender line and the screen reads are its own. */
