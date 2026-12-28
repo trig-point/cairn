@@ -447,7 +447,7 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     agentRoutes: connector.agentRoutes,
     claudeReader: claudePermissionModeReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
     claudeProcesses,
-    // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
+    // A second Codex app server here would be a new PowerShell start, so Codex session files are found by ID.
     codexServer: undefined,
     readProcessInfo: async (paneId) =>
       (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
