@@ -41,6 +41,7 @@ import { directorInboxDisposition } from "./director-inbox.ts";
 import { createWorkflowChangeRoute } from "./workflow-change-route.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
+import { PullRequestAgents } from "./pull-request-agents.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -2005,6 +2006,11 @@ async function composeStartedSidecar(
     stopping: lookupsStopping.signal, diagnostics };
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
   const lookUpCommit = createCommitLookUp(githubLookups);
+  const pullRequestAgents = new PullRequestAgents({
+    path: `${statePath}.pull-request-agents.sqlite`, hosted: configuredUplink !== undefined, feed: consumer, identities: senderIdentity,
+    fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
+    onError: error => diagnostics(error),
+  });
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
@@ -2013,6 +2019,7 @@ async function composeStartedSidecar(
     dispositions: {
       ...controller.createDispositionTable(inbox),
       "workflow-change.request": workflowChanges,
+      "pull-request-agent.request": pullRequestAgents.disposition,
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       ...updates.dispositions,
@@ -2262,6 +2269,7 @@ async function composeStartedSidecar(
   } catch (error: unknown) {
     inbox.close();
     workflowChanges.close();
+    pullRequestAgents.close();
     rulings.close();
     askRuns.close();
     updates.close();
@@ -2350,6 +2358,7 @@ async function composeStartedSidecar(
         acceptingUsage = false;
         inbox.close();
         workflowChanges.close();
+        pullRequestAgents.close();
         rulings.close();
         askRuns.close();
         updates.close();
