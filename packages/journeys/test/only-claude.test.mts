@@ -3,6 +3,7 @@ import test, { type TestContext } from "node:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { removeCodex, requireThrowawayGuest } from "../support/only-claude.mts";
 import { claudeSettings, claudeState, pointAgentsAtStandIn } from "../support/stand-in-model.mts";
 import { windowsHarnessDirectory } from "../support/install-windows-attempt.mts";
@@ -113,7 +114,7 @@ void test("Windows inventory leaves only Claude in a reset guest, and refuses th
     }
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, choice === "true" ? /^Later steps use: claude$/mu : /^Later steps use: both agents$/mu);
-    assert.deepEqual(codexSteps, [choice === "true" ? "Fixture: npm uninstall --global --prefix C:\\guest\\npm @openai/codex" : "Fixture: codex login"]);
+    assert.deepEqual(codexSteps, choice === "true" ? ["Fixture: npm uninstall --global --prefix C:\\guest\\npm @openai/codex"] : [`Fixture: codex install ${MANAGED_CODEX_VERSION}`, "Fixture: codex login"]);
     assert.deepEqual((await readdir(home)).filter(name => name === ".codex" || name === "codex.cmd").sort(), choice === "true" ? [] : [".codex", "codex.cmd"]);
     assert.match(await readFile(join(home, ".claude", "settings.json"), "utf8"), /ANTHROPIC_BASE_URL/u);
   }

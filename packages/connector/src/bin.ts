@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+import { reportCorpusTools } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
@@ -433,13 +435,15 @@ export async function buildConnector(
     keepaliveTimer?: UplinkTimer;
     stopReviewGateway?: () => void | Promise<void>;
     windowsGitHubReady?: () => boolean;
+    /** The running GitHub relay and lane access, which only exist once the listeners are up. */
+    githubRelayRoute?: () => Readonly<{ port: number; access: string }> | undefined;
     reviewAdmissionService?: (nodeId: string) => ReviewAdmissionService;
     verifyClaudeResume?: typeof verifyMemberClaudeResume;
     prepareClaudeResume?: typeof prepareMemberClaudeResume;
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
-  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady,
+  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute,
     reviewAdmissionService = installedReviewAdmissionService,
     verifyClaudeResume = verifyMemberClaudeResume,
     prepareClaudeResume = prepareMemberClaudeResume,
@@ -638,7 +642,14 @@ export async function buildConnector(
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
-  const connector = new FleetConnector({
+  const corpusTools = await reportCorpusTools(process.env, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic);
+  const laneCopies = await createLaneCopies({
+    stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
+    environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
+  });
+  const connector: FleetConnector = new FleetConnector({
+    corpusTools,
+    laneCopies,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
@@ -1157,6 +1168,10 @@ export function shutdownConnector(options: Readonly<{
   } };
 }
 
+function laneRelayRoute(port: number | undefined, access: string | undefined): Readonly<{ port: number; access: string }> | undefined {
+  return port === undefined || access === undefined ? undefined : { port, access };
+}
+
 async function runConnector(
   config: CairnConfig,
   nodeLockProvider?: ConnectorNodeLockProvider,
@@ -1196,12 +1211,13 @@ async function runConnector(
   },
     operationStoreClose: () => closeOperationStore(connector),
     relayClose: () => closeLocalListeners(), gatewayStop: () => modelGateway?.stop(), codexStop: () => codexAppServer.stop() });
+  let githubRelayRoute: Readonly<{ port: number; access: string }> | undefined;
   const connector = await buildConnector(config, (error) => {
     shutdown.arm(true);
     budget.attempt(() => writeLine(process.stderr, `${error.name}: ${error.message}`));
     announceStopped();
   }, undefined, nodeLockProvider, codexAppServer, process.env, modelGateway, budget,
-    { ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
+    { githubRelayRoute: () => githubRelayRoute, ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
       ...(windows ? { windowsGitHubReady: () => windowsGitHubReady } : {}) });
   let stopPipe: WindowsStopListener | undefined;
   const shutDown = (signal: string): void => {
@@ -1244,6 +1260,7 @@ async function runConnector(
       const closeOthers = closeLocalListeners;
       const relay = await startConnectorGitHubRelay(listenerConfig.paths.stateRoot, githubGit, writeDiagnostic);
       closeGitHubRelay = relay?.close;
+      githubRelayRoute = laneRelayRoute(relay?.port, githubGit?.access.lane);
       windowsGitHubReady = windows && relay?.ready === true && githubGit?.failureSignal.aborted === false;
       closeLocalListeners = async () => { await Promise.all([closeGitHubRelay?.(), closeOthers()]); };
     }

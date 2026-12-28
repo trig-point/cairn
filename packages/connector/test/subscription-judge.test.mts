@@ -182,15 +182,16 @@ void test("each judge setting builds its own judge, and the pooled Claude judge 
   assert.deepEqual(opened, []);
 });
 
-type Used = number | Partial<{ state: "active" | "refused"; five: number; weekly: number; stale: boolean }>;
+type Used = number | Partial<{ state: "active" | "refused"; five: number | null; weekly: number | null; stale: boolean; staleFive: boolean }>;
 const label = "Private Account Label";
 function provider(...accounts: Used[]): UsageProviderState {
   const observedAt = "2026-01-01T00:00:00.000Z";
   return { status: "fresh", observedAt, accounts: accounts.map(used => {
-    const { state = "active", five = 0, weekly = 0, stale = false } = typeof used === "number" ? { five: used } : used;
-    const window = (percentUsed: number) => ({ status: "available" as const, percentUsed, resetAt: null, measuredAt: null, stale });
+    const { state = "active", five = 0, weekly = 0, stale = false, staleFive = false } = typeof used === "number" ? { five: used } : used;
+    const window = (percentUsed: number | null, old = stale) => percentUsed === null ? { status: "unavailable" as const }
+      : { status: "available" as const, percentUsed, resetAt: null, measuredAt: null, stale: old };
     return { provider: "claude" as const, displayLabel: label, observedAt, accountState: state,
-      fiveHour: window(five), weekly: window(weekly) };
+      fiveHour: window(five, stale || staleFive), weekly: window(weekly) };
   }) };
 }
 const unmeasured: UsageProviderState = { status: "unconfigured" };
@@ -231,6 +232,18 @@ void test("a new round takes the judge whose best account has the most room", as
   ] as const) {
     const chosen = await chooser(context, reading(claude, codex)).choose();
     assert.deepEqual([chosen.judge.identity, chosen.choice], [expected, choice], name);
+  }
+});
+
+void test("an account with no five-hour window counts on its weekly figure", async context => {
+  for (const [name, codex, expected, room] of [
+    ["week only", provider({ five: null, weekly: 20 }), codexJudgeIdentity, 80],
+    ["both windows, the fuller one", provider({ five: 70, weekly: 20 }), nativeJudgeIdentity, 30],
+    ["week missing", provider({ five: 0, weekly: null }), nativeJudgeIdentity, null],
+    ["five hours stale", provider({ staleFive: true, weekly: 20 }), nativeJudgeIdentity, null],
+  ] as const) {
+    const chosen = await chooser(context, reading(provider(50), codex)).choose();
+    assert.deepEqual([chosen.judge.identity, chosen.choice], [expected, { claude: 50, codex: room }], name);
   }
 });
 

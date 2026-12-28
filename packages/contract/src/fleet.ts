@@ -158,7 +158,6 @@ export {
   type AgentNotBack,
   parseAgentSwitch,
   type AgentRestartsResult,
-  type AgentSettingsReadActionPayload,
   type AgentSettingsReadResult,
   type AgentPaidModelReadActionPayload,
   type AgentPaidModelReadResult,
@@ -304,6 +303,8 @@ export {
   type MarkedAgentKind,
   type StartLaunchProof,
   type ManagedStartSettlement,
+  type LaneCopyActionPayload,
+  type LaneCopyActionResult,
   type WorkspaceCreateActionPayload,
   type ClaudeResumeSelection,
   type WorkspaceCreateActionResult,
@@ -313,6 +314,7 @@ export {
   type FleetSettings,
   isFleetRelayUrl,
   isRefusalLastFolder,
+  MAX_CORPUS_REQUESTS_PER_MACHINE,
 } from "./fleet/uplink-wire.ts";
 export { ROLE_FAULT_PATH, parseRoleFaultReply, readRoleFaultTarget, roleFaultTarget, type RoleFaultReply, type RoleFaultReport } from "./fleet/role-fault.ts";
 export {
@@ -348,7 +350,9 @@ export {
   CODEX_VERSION_NONE,
   CODEX_VERSION_UNREADABLE,
   MANAGED_CODEX_VERSION,
+  MINIMUM_CLAUDE_VERSION,
   REVIEW_CODEX_FLOOR,
+  claudeVersionRefusalLine,
   cliVersionAtLeast,
   cliVersionParts,
   codexVersionRefusalLine,

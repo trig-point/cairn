@@ -5,6 +5,7 @@ import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
 import { judgeRun, pullRequestTokens, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
+import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
 import { canonicalReviewSeatId } from "./round/payload.ts";
 
@@ -77,7 +78,7 @@ const panelRoundsOf = `AND round.repo IN (SELECT value FROM json_each(?)) AND in
 
 /** Every round that counts, or only the panel rounds of the given repository spellings, read without its payload's review texts. */
 function readRounds(database: DatabaseSync, times: Times, spellings?: readonly string[]): ReportRound[] {
-  const display = repoDisplaySpellings(storedRepoCounts(database));
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
   const rows = database.prepare(`SELECT round_key, correlation_id, repo, target_ref, recorded_at, supersedes_round_key,
       json_extract(payload_json, '$.pr') AS pr, json_extract(payload_json, '$.roundVerdict') AS result
     FROM review_round round WHERE ${activeReviewRoundClause("round")} ${spellings === undefined ? "" : panelRoundsOf}`)
@@ -251,7 +252,7 @@ function readOpenFindings(database: DatabaseSync, rounds: readonly ReportRound[]
 /** The panel rounds of the asked pull requests' repositories, and each asked one's own, without the rounds a later record replaced, in the order they started. */
 function readAskedRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"]) {
   const spellings = new Map([...new Set(pullRequests.map(({ repository }) => repository))].map((repository) => [repository, selectRepo(database, repository)]));
-  const display = repoDisplaySpellings(storedRepoCounts(database));
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
   const keyOf = (repo: string | undefined, pr: number | null) => JSON.stringify([repo, pr]);
   const times = seatTimes(database);
   const rounds = readRounds(database, times, [...new Set([...spellings.values()].flat())])

@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { renderGuide, stageDownloadPage } from "./render-guide.mts";
+// CI names only this file in this folder, so the front page cases run through it.
+import "./publish-home.test.mts";
 
 const diagram = '```mermaid\nflowchart TD\n  Start["A & <B>"] --> End\n```';
 

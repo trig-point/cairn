@@ -1,13 +1,14 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { MINIMUM_CLAUDE_VERSION } from "@cairn/contract/fleet";
 import { requireSubscriptionJudgeRegistry } from "./judge-config.ts";
 import { subscriptionJudgeIdentity } from "./judge-identity-node.ts";
 import { captureOutput, captureProbe, childFailed, complete, isObject, nativeFile, parseUniqueObject, refused, requireNativeBinary,
   resolveNativeCommand, runSeatRound, ScoreRefusal, unavailable, type QualifiedRound, type SubscriptionWork } from "./judge-seat-launch.ts";
 import { JudgeSeatFailure, requireSubscriptionTime } from "./judge-seat-supervisor.ts";
 import { reviewLauncherFingerprint, verifyReviewLauncher } from "./review-launcher.ts";
-import { claudeReviewFloor, claudeSettings, permittedClaudePlugins, qualifyingLogin, reviewCliQualification, reviewMachinePolicy,
+import { claudeSettings, permittedClaudePlugins, qualifyingLogin, reviewCliQualification, reviewMachinePolicy,
   type ClaudeGatewayRoute } from "./seat-cli-profile.ts";
 import { verifyCredentialAncestors } from "./seat-credential.ts";
 import { type CliSeatCapture } from "./seat-cli-process.ts";
@@ -255,7 +256,7 @@ function requireClaudeVersion(text: string): void {
   const { version, cliVersion } = reviewCliQualification("claude", text);
   if (version === "qualified") return;
   const found = cliVersion !== undefined && text === `${cliVersion} (Claude Code)` ? cliVersion : "an unrecognized version";
-  throw new JudgeSeatFailure("transport_failed", `Subscription judge needs Claude Code ${claudeReviewFloor} or later, found ${found}`);
+  throw new JudgeSeatFailure("transport_failed", `Subscription judge needs Claude Code ${MINIMUM_CLAUDE_VERSION} or later, found ${found}`);
 }
 
 function withSubscriptionLauncher<Result>(work: SubscriptionWork, scores: number,

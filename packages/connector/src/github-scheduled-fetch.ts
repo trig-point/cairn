@@ -7,7 +7,7 @@ import {
   GIT_RELAY_AUTH_REFUSAL, GIT_RELAY_CHALLENGE, GIT_RELAY_PATH, gitRelayAccess, matchesGitRelayProof, scheduledGitTarget, schedulerRelayProof,
 } from "./github-git-relay.ts";
 import { findRelayGit, originRemote, originUrlKey, readGitRelayRoute, repairPrimaryGitRelayInclude } from "./github-lane-environment.ts";
-import { invokeRelayGit, relayGitEnvironment } from "./github-relay-git.ts";
+import { invokeRelayGit, RELAY_FETCH_ARGUMENTS, relayFetchSettings, relayGitEnvironment } from "./github-relay-git.ts";
 import { loadSpawnRelayKey } from "./spawn-relay-client.ts";
 
 class ScheduledFetchError extends Error {}
@@ -93,15 +93,7 @@ export async function scheduledGitFetch(target: string | undefined, cwd = proces
     return refuse("unexpected-origin", "Set origin to the approved HTTPS GitHub repository.");
   }
   const destination = relay + raw.slice(upstream.length);
-  const settings = [
-    [`url.${relay}.insteadOf`, upstream],
-    [`url.${destination}.insteadOf`, destination],
-    ["credential.helper", ""], ["credential.interactive", "false"],
-    [`http.${destination}.proxy`, ""], [`http.${destination}.followRedirects`, "false"],
-    [`http.${destination}.extraHeader`, ""],
-    ["protocol.allow", "never"], ["protocol.http.allow", "always"],
-    ["core.hooksPath", process.platform === "win32" ? "NUL" : "/dev/null"], ["core.fsmonitor", "false"],
-  ] as const;
+  const settings = relayFetchSettings(relay, destination);
   const routed = relayGitEnvironment(clean, settings);
   const effective = await checked(["remote", "get-url", "--all", originRemote], undefined, routed);
   const explicit = await checked(["ls-remote", "--get-url", destination], undefined, routed);
@@ -116,8 +108,7 @@ export async function scheduledGitFetch(target: string | undefined, cwd = proces
     [...settings, [`http.${destination}.extraHeader`, "Authorization: Cairn " + proof]]);
   // Fetch the checked URL directly to avoid origin-specific helpers and proxy settings.
   const result = await run([
-    "-c", "transfer.bundleURI=false", "-c", "fetch.bundleURI=",
-    "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance",
+    ...RELAY_FETCH_ARGUMENTS,
     destination, `+refs/heads/${branch}:refs/agent-config-sync/${branch}`,
   ], env).catch(() => refuse("git-unavailable", "Cannot run Git."));
   if (result.status !== 0) fetchFailure(result.stderr);
