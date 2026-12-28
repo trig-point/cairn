@@ -1056,6 +1056,27 @@ function composerSubmissionNotice(delivery: PromptDeliveryWay | undefined, succe
   return delivery === "queue" ? "Queued" : successNotice ?? null;
 }
 
+/** An image added while the box is out of sight opens its view, with the cursor in the box. */
+function useShowBoxForImage(boxHidden: boolean, onShowBox: () => void, formRef: React.RefObject<HTMLFormElement | null>): () => void {
+  const focusBox = useRef(false);
+  useEffect(() => {
+    if (boxHidden || !focusBox.current) return;
+    focusBox.current = false;
+    formRef.current?.querySelector("textarea")?.focus();
+  }, [boxHidden, formRef]);
+  return () => {
+    if (!boxHidden) return;
+    focusBox.current = true;
+    onShowBox();
+  };
+}
+
+/** A hidden box still shows the strip that clears a line left in the terminal. */
+function composerFormClass(form: string, boxHidden: boolean, inputLine: unknown): string {
+  if (!boxHidden) return form;
+  return `${form} ${inputLine === undefined ? "hidden!" : "[&>:not([data-input-line])]:hidden!"}`;
+}
+
 function PromptInput({
   pageRef,
   customCommands,
@@ -1093,7 +1114,6 @@ function PromptInput({
   boxHidden,
   onShowBox,
 }: PromptInputProps): React.JSX.Element {
-  const focusBox = useRef(false);
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(draft.notice ?? null);
   useEffect(() => {
     draft.notice = undefined;
@@ -1126,6 +1146,7 @@ function PromptInput({
   useEffect(() => {
     draft.text = prompt;
   }, [draft, prompt]);
+  const showBoxForImage = useShowBoxForImage(boxHidden, onShowBox, composerFormRef);
   const images = useComposerImages({
     draft,
     pageRef,
@@ -1139,20 +1160,11 @@ function PromptInput({
       draft.route = sendRoute;
     },
     onNotice: setSubmissionNotice,
-    onAdded: () => {
-      if (!boxHidden) return;
-      focusBox.current = true;
-      onShowBox();
-    },
+    onAdded: showBoxForImage,
     sendStore,
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
-  useEffect(() => {
-    if (boxHidden || !focusBox.current) return;
-    focusBox.current = false;
-    composerFormRef.current?.querySelector("textarea")?.focus();
-  }, [boxHidden]);
   const cancelRef = useContext(CancelWaitingContext);
   const { setInputLine } = images;
   useLayoutEffect(() => {
@@ -1292,7 +1304,7 @@ function PromptInput({
   // One tree in every range, so crossing a range boundary keeps the text box and its draft.
   return (
     <form
-      className={boxHidden ? `${composerClasses.form} ${images.inputLine === undefined ? "hidden!" : "[&>:not([data-input-line])]:hidden!"}` : composerClasses.form}
+      className={composerFormClass(composerClasses.form, boxHidden, images.inputLine)}
       ref={composerFormRef}
       aria-label="Message to the agent"
       data-composer-layout="row"
@@ -1555,6 +1567,19 @@ function offeredIf<Place>(request: unknown, place: Place): Place | null {
   return request === undefined ? null : place;
 }
 
+/** Where the message box shows. It takes rows from the terminal under the chat only, where nobody
+ * sees the pane, so that size is not sent to the agent on each change of view. */
+function useBoxPlace(hasChat: boolean, view: string, showPrompt: boolean): { boxHidden: boolean; boxShown: boolean } {
+  const boxHidden = hasChat && view === "terminal";
+  const takesRows = showPrompt && hasChat && view === "chat";
+  useLayoutEffect(() => takesRows ? beginLayoutMove() : undefined, [takesRows]);
+  return { boxHidden, boxShown: showPrompt && !boxHidden };
+}
+
+function headerStop(boxHidden: boolean, visible: boolean, pendingCount: number, press: (() => boolean) | undefined): { pending: boolean; press: typeof press } | undefined {
+  return boxHidden && visible ? { pending: pendingCount > 0, press } : undefined;
+}
+
 export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const cancelWaitingRef = useRef<((sends: readonly CanceledSend[]) => void) | undefined>(undefined);
   const {
@@ -1593,11 +1618,9 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const pageRef = useRef<HTMLDivElement>(null);
   const regionRef = useRef<HTMLDivElement>(null);
   const paneBoxRef = useRef<HTMLDivElement>(null);
-  const chatShown = (terminal.chat ?? null) !== null && viewState.view === "chat";
-  const boxHidden = (terminal.chat ?? null) !== null && viewState.view === "terminal";
-  // The box takes rows from the terminal in the chat view only, where nobody sees the pane, so its
-  // size is not sent to the agent on each change of view.
-  useLayoutEffect(() => chatShown && showPrompt ? beginLayoutMove() : undefined, [chatShown, showPrompt]);
+  const hasChat = (terminal.chat ?? null) !== null;
+  const chatShown = hasChat && viewState.view === "chat";
+  const { boxHidden, boxShown } = useBoxPlace(hasChat, viewState.view, showPrompt);
   const pageStyle = usePaneHeightHold(regionRef, paneBoxRef, chatShown, pageRef);
   const composerDraft = useComposerDraft(agent);
   const killState: KillState = props.killState ?? "idle";
@@ -1627,7 +1650,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
         : null,
   };
 
-  const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt: showPrompt && !boxHidden });
+  const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt: boxShown });
 
   const answerDraft = useAnswerDraft(agent, question, answerRecord);
   const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
@@ -1746,7 +1769,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                   takeoverAvailable,
                 }).inputDisabled}
                 noticeTarget={noticeTarget}
-                stop={boxHidden && stopIsVisible ? { pending: keyboardPendingCount > 0, press: onStop } : undefined}
+                stop={headerStop(boxHidden, stopIsVisible, keyboardPendingCount, onStop)}
               />
             </>}
             agent={props.agent ?? undefined}

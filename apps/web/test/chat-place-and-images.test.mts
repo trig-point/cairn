@@ -686,27 +686,30 @@ void test("pasting and dropping on either agent view adds unsent images, and the
       assert.equal(await page.getByRole("tab", { name: "Chat" }).getAttribute("aria-selected"), "true", label);
       assert.equal(await box.count(), 1, label);
     };
+    const onTerminal = async (view: string, step: () => Promise<unknown>): Promise<void> => {
+      if (view === "terminal") await step();
+    };
     for (const view of ["terminal", "chat"] as const) {
       const tab = page.getByRole("tab", { name: view === "terminal" ? "Terminal" : "Chat" });
       await tab.click();
       assert.equal(await dispatch(`[data-view-tab='${view}']`, "paste", "tab.png"), true);
-      if (view === "terminal") await chatTookIt("paste on the tab");
+      await onTerminal(view, () => chatTookIt("paste on the tab"));
       await page.getByRole("button", { name: "Remove tab.png" }).click();
-      if (view === "terminal") await tab.click();
+      await onTerminal(view, () => tab.click());
       const pasteTarget = view === "terminal" ? "[data-terminal-view] [tabindex='0']" : "body";
       const focused = page.locator(pasteTarget);
       if (view === "terminal") await focused.focus();
       else await page.getByText("Fixture chat").click();
       for (const type of ["paste", "drop"] as const) {
         const name = `${view}-${type}.png`;
-        if (view === "terminal") {
+        await onTerminal(view, async () => {
           await tab.click();
           await focused.focus();
-        }
+        });
         const target = type === "paste" ? pasteTarget : `[data-${view}-view]`;
         assert.equal(await dispatch(target, type, name), true, `${view} ${type} is handled`);
         await page.getByRole("img", { name, exact: true }).waitFor();
-        if (view === "terminal") await chatTookIt(`${view} ${type}`);
+        await onTerminal(view, () => chatTookIt(`${view} ${type}`));
       }
       if (view === "chat") assert.equal(await focused.evaluate((element) => document.activeElement === element), true);
     }
