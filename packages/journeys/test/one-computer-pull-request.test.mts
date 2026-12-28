@@ -131,7 +131,7 @@ void test("a repository whose name or id is not the expected one stops the run b
 void test("a key that is not the test repository's stops the run with one line that does not repeat it", async context => {
   const github = await standInGitHub(context);
   const run: Runner = () => Promise.reject(new Error("gh: Bad credentials (HTTP 401)"));
-  await assertStoppedFirst({ ...github, run }, agent(github), undefined && { id: 0, key: "" },
+  await assertStoppedFirst({ ...github, run }, agent(github), undefined,
     /^Error: CAIRN_ONE_COMPUTER_GITHUB_KEY could not read trig-point\/first-day-test$/u);
 });
 
