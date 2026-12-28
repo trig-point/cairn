@@ -45,6 +45,7 @@ import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
 import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
+import { runWorkflowChangeCommand, WORKFLOW_CHANGE_USAGE } from "./workflow-change-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
 import { SETUP_USAGE, runSetupCommand } from "./setup-command.ts";
 import { repointStaleMcpRegistrations } from "./setup-mcp.ts";
@@ -81,6 +82,7 @@ const USAGE = [
   USAGE_COMMAND_HELP,
   ASK_USAGE,
   DIRECTOR_USAGE,
+  WORKFLOW_CHANGE_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
@@ -403,6 +405,11 @@ async function runCli(): Promise<number> {
         warn: line => { process.stderr.write(`${line}\n`); },
       });
     }
+    case "workflow-change": return runWorkflowChangeCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
     case "review-panel": return reviewPanel(argumentList.slice(1));
     case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
