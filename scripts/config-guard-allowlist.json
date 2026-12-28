@@ -6,6 +6,7 @@
   ["packages/connector/test/codex-lb-accounts\u002etest\u002emts", [{"className": "hostname", "values": ["auth\u002eopenai\u002ecom","auth\u002eopenai\u002ecom\u002eexample\u002einvalid"], "reason": "The fake codex-lb returns OpenAI's device link, and one case checks that a look-alike is not shown"}]],
   ["apps/web/test/usage-account-state\u002etest\u002emts", [{"className": "hostname", "values": ["accounts\u002egoogle\u002ecom","auth\u002eopenai\u002ecom","claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The page cases check the links they show against the vendors' sign-in addresses written by hand"}]],
   ["packages/connector/test/gateway-key-scripts\u002etest\u002emts", [{"className": "hostname", "values": ["claude\u002eai","console\u002eanthropic\u002ecom"], "reason": "The fake TeamClaude returns Anthropic's sign-in link"}]],
+  ["packages/cli/src/gateway-network-check\u002ets", [{"className": "hostname", "values": ["api\u002eanthropic\u002ecom"], "reason": "The provider address a new container must reach before an update; TeamClaude fixes it, so it is not a setting"}, {"className": "hostname", "values": ["socket\u002eon", "1\u003a\u003a"], "reason": "The probe script calls a socket method, and the publish argument's loopback address with no host port reads as an address"}]],
   ["packages/cli/src/model-gateway-update\u002ets", [{"className": "hostname", "values": ["reply\u002eok", "body\u002eok", "body\u002eaccounts", "body\u002edrain", "process\u002eexit", "process\u002estdout\u002ewrite", "account\u002ename", "account\u002estatus", "account\u002edisabled", "AbortSignal\u002etimeout", "JSON\u002estringify", "Array\u002eisArray"], "reason": "The script run inside the TeamClaude container reads object properties"}]],
   ["LICENSE", [{"className": "hostname", "values": ["fsf\u002eorg", "www\u002egnu\u002eorg"], "reason": "The canonical GNU AGPL-3.0 license text links to the Free Software Foundation and GNU license directory"}]],
   ["scripts/hide-windows-ci-runner\u002emts", [{"className": "hostname", "values": ["conhost\u002eexe", "IO\u002ePath", "action\u002eCommand"], "reason": "The runner action names a Windows executable, a .NET type, and a task XML field"}]],
@@ -92,6 +93,8 @@
     ]
   ],
   ["docs/wiki/install/protect-default-branch.md", [{"className": "hostname", "values": ["docs\u002egithub\u002ecom"], "reason": "The branch protection guide links to GitHub's code owners and ruleset documentation."}]],
+  ["packages/journeys/support/install-windows-agents.mts", [{"className": "hostname", "values": ["claude\u002eai", "install\u002eps1"], "reason": "A Windows guest installs Claude Code with the command its public setup page recommends."}]],
+  ["packages/journeys/support/managed-codex.mts", [{"className": "hostname", "values": ["chatgpt\u002ecom", "install\u002eps1"], "reason": "A Windows guest installs Codex with the command its public documentation gives."}]],
   ["packages/journeys/support/install-macos-host-guest.mts", [{"className": "hostname", "values": ["claude\u002eai", "install\u002esh"], "reason": "A guest installs Claude Code with the command its public setup page recommends."}]],
   ["docs/wiki/install/macos.md", [{"className": "hostname", "values": ["github\u002ecom", "api\u002egithub\u002ecom", "install\u002esh"], "reason": "The install guide links to the Cairn release that holds the installer files, and its download command asks GitHub which files the latest release has."}]],
   ["docs/wiki/install/windows.md", [{"className": "hostname", "values": ["github\u002ecom", "www\u002edocker\u002ecom", "docs\u002edocker\u002ecom"], "reason": "The install guide links to the Cairn release, Docker Desktop, and Docker's Ubuntu installation instructions."}]],
@@ -1307,7 +1310,8 @@
         ],
         "reason": "The Windows fixture names its launcher and the public CA file\u002e"
       },
-      { "className": "hostname", "values": ["claude\u002eai"], "reason": "Controlled TeamClaude OAuth fixtures use the fixed vendor authorization endpoint." }
+      { "className": "hostname", "values": ["claude\u002eai"], "reason": "Controlled TeamClaude OAuth fixtures use the fixed vendor authorization endpoint." },
+      { "className": "hostname", "values": ["api\u002eanthropic\u002ecom", "gateway\u002eexample"], "reason": "The update cases write the provider's address in the refusal by hand, and name a made-up SSH gateway." }
     ]
   ],
   [

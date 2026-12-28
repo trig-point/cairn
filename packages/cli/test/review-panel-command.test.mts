@@ -21,7 +21,7 @@ import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/r
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { openSeatLogins } from "../src/review-panel/seat-login.ts";
+import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
@@ -68,16 +68,23 @@ function approvalFixture(
 
 function requestSandbox(context: TestContext) {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-request-")));
-  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME };
+  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME, home: process.env.HOME, codex: process.env.CODEX_HOME };
   process.env.XDG_STATE_HOME = scratch;
   process.env.XDG_CONFIG_HOME = scratch;
+  // A Claude seat with no sign-in on record is not set up, so the stand-ins get one, not this machine's.
+  process.env.HOME = join(scratch, "signed-in-home");
+  mkdirSync(join(process.env.HOME, ".claude"), { recursive: true });
+  writeFileSync(join(process.env.HOME, ".claude", ".credentials.json"), "{}", { mode: 0o600 });
   process.env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
   delete process.env.CRITIC_BILLING;
+  delete process.env.CODEX_HOME;
   context.after(() => {
+    if (prior.codex !== undefined) process.env.CODEX_HOME = prior.codex;
     if (prior.state === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior.state;
     if (prior.billing !== undefined) process.env.CRITIC_BILLING = prior.billing;
     if (prior.config === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prior.config;
     if (prior.path === undefined) delete process.env.PATH; else process.env.PATH = prior.path;
+    if (prior.home === undefined) delete process.env.HOME; else process.env.HOME = prior.home;
     rmSync(scratch, { recursive: true, force: true });
   });
   const prompt = join(scratch, "focus.md");
@@ -388,6 +395,9 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   const fits = await run("patch-fit", fitting);
   assert.deepEqual([fits.sizes, fits.seats], [null, 2]);
   assert.ok(fits.requests > 0, "the gateway seat started");
+  // Codex is installed and nobody ever signed in to it, so its patch limit refuses nothing.
+  const neverSignedIn = await run("patch-never-signed-in", far, "codex-gpt-6.2-sol,qwen3.8");
+  assert.deepEqual([neverSignedIn.sizes, neverSignedIn.seats], [null, 2]);
 
   // Codex holds this prompt and conventions, with its longer focus, does not.
   process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
@@ -669,6 +679,11 @@ void test("writes a complete failed census under private run and sidecar parents
     if (priorState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = priorState;
     if (priorBilling === undefined) delete process.env.CRITIC_BILLING; else process.env.CRITIC_BILLING = priorBilling;
   });
+  // Both reviewers are set up, so the missing checkout is what each of them reports.
+  const setUp = ["MUSE_AUTH_PATH", "CAIRN_REVIEW_GATEWAY_BASE_URL"].map(name => [name, process.env[name]] as const);
+  process.env.MUSE_AUTH_PATH = join(scratch, "muse-auth");
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "";
+  context.after(() => { for (const [name, value] of setUp) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
   const directory = await admissionFixture(context);
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
   const root = resolveReviewRunsRoot();
@@ -2696,6 +2711,117 @@ void test("a record failure through the seat gate keeps its words after the refu
   assert.equal(round.reason(panel.signal), "Launch refused for seat gemini-4-neon: outcome record failed");
   assert.deepEqual(exit.stopped({ status: "harness_error", reason: exit.reason() }, panel.signal),
     { status: "harness_error", reason: "Launch refused for seat gemini-4-neon: outcome record failed" });
+});
+
+/** An empty home and the settings that point at it, so that nothing this machine has set up is seen. */
+function emptyMachine(context: TestContext, scratch: string) {
+  const names = ["HOME", "CODEX_HOME", "XDG_DATA_HOME", "MUSE_AUTH_PATH", "CLAUDE_CONFIG_DIR", "YO_PROXY_URL", "YO_PROXY_SECRET",
+    "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE"];
+  const prior = names.map(name => [name, process.env[name]] as const);
+  context.after(() => { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+  for (const name of names) delete process.env[name];
+  process.env.HOME = join(scratch, "home");
+  mkdirSync(process.env.HOME, { recursive: true });
+}
+
+void test("a reviewer never set up here is named and raises no bar, and with none at all the round fails", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  emptyMachine(context, scratch);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "repo");
+  const bin = join(scratch, "bin");
+  emptyCommitCheckout(repo);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), poolClaude.replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
+  mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
+  process.env.PATH = [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
+  const round = async (id: string, base = "fixture") => {
+    const output: string[] = [];
+    await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", base],
+      line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    const envelope = JSON.parse(output[0]!) as PanelEnvelope;
+    const absent = envelope.seats.filter(seat => seat.notSetUp);
+    assert.ok(absent.every(seat => seat.voteWeight === 0 && seat.outcome.status === "unavailable"));
+    return { status: envelope.panelStatus, verdicts: envelope.verdictSeatCount,
+      counted: envelope.seats.filter(seat => !seat.notSetUp).map(seat => seat.id), absent: absent.length, seats: envelope.seats.length };
+  };
+  const claude = await round("only-claude");
+  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 2, ["sonnet", "conventions"]]);
+  assert.equal(claude.absent, claude.seats - 2);
+  // A round that cannot verify its base still says why each of these seats was never asked.
+  assert.equal((await round("missing-base", "missing")).absent, claude.absent);
+  rmSync(join(bin, "claude"));
+  rmSync(join(process.env.HOME!, ".claude"), { recursive: true });
+  process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
+  const none = await round("no-reviewer");
+  assert.deepEqual([none.status, none.verdicts, none.counted], ["failed", 0, []]);
+});
+
+void test("only a reviewer that is plainly not set up is called so", posix, context => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-not-set-up-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const own: SeatLogin = { kind: "own" };
+  const gemini: SeatLogin = { kind: "own", gemini: {} as NonNullable<CairnConfig["connector"]> };
+  const unreadable: SeatLogin = { kind: "unreadable", reason: "fixture" };
+  type Row = { name: string; kind: "codex" | "sonnet" | "muse" | "neon" | "gemini" | "gateway"; absent: boolean; login?: SeatLogin;
+    programs?: string[]; files?: Record<string, string>; env?: NodeJS.ProcessEnv; codexCommand?: string; says?: RegExp };
+  const pool: SeatLogin = { kind: "pool", connector: {} as NonNullable<CairnConfig["connector"]> };
+  const rows: Row[] = [
+    { name: "codex is not installed", kind: "codex", absent: true, says: /not installed/u },
+    { name: "codex was never signed in", kind: "codex", absent: true, programs: ["codex"], says: /Nobody has signed in/u },
+    { name: "a named codex command was never signed in", kind: "codex", absent: true, codexCommand: "/opt/codex", says: /Nobody has signed in/u },
+    { name: "codex was signed out", kind: "codex", absent: false, programs: ["codex"], files: { ".codex/auth.lock": "" } },
+    { name: "a signed-out codex is off this PATH", kind: "codex", absent: false, files: { ".codex/auth.lock": "" } },
+    { name: "codex has sessions and no login", kind: "codex", absent: false, programs: ["codex"], files: { ".codex/sessions/one": "" } },
+    { name: "a signed-in codex is off this PATH", kind: "codex", absent: false, files: { ".codex/auth.json": "{}" } },
+    { name: "codex has a configured folder", kind: "codex", absent: false, env: { CODEX_HOME: join(scratch, "nowhere") } },
+    { name: "claude was never signed in", kind: "sonnet", absent: true, programs: ["claude"], files: { ".claude.json": '{"userID":"x"}' } },
+    { name: "only the onboarding flag Cairn writes", kind: "sonnet", absent: true, programs: ["claude"],
+      files: { ".claude.json": '{"hasCompletedOnboarding":true}' } },
+    { name: "claude was signed out", kind: "sonnet", absent: false, programs: ["claude"], files: { ".claude/projects/one": "" } },
+    { name: "a signed-out claude is off this PATH", kind: "sonnet", absent: false, files: { ".claude/projects/one": "" } },
+    { name: "claude has a signed-in account", kind: "sonnet", absent: false, files: { ".claude.json": '{"oauthAccount":{}}' } },
+    { name: "claude's account file cannot be parsed", kind: "sonnet", absent: false, programs: ["claude"], files: { ".claude.json": "{" } },
+    { name: "a pool claude needs no login here", kind: "sonnet", absent: false, programs: ["claude"], login: pool },
+    { name: "a pool claude is off this PATH", kind: "sonnet", absent: false, login: pool },
+    { name: "claude has a configured folder", kind: "sonnet", absent: false, env: { CLAUDE_CONFIG_DIR: scratch } },
+    { name: "muse has a named auth file", kind: "muse", absent: false, env: { MUSE_AUTH_PATH: join(scratch, "auth") } },
+    { name: "muse has only its data folder", kind: "muse", absent: false, files: { ".local/share/muse/one": "" } },
+    { name: "a Gemini route sets up a gemini seat", kind: "gemini", absent: false, login: gemini },
+    { name: "a proxy address alone", kind: "gateway", absent: false, env: { YO_PROXY_URL: "" } },
+    { name: "a proxy secret alone", kind: "gateway", absent: false, env: { YO_PROXY_SECRET: "fixture" } },
+    { name: "muse is not installed", kind: "muse", absent: true },
+    { name: "muse is below its floor", kind: "muse", absent: false, programs: ["muse"],
+      files: { "bin/.muse-version": "1.0.0\n", ".config/muse/settings.json": "{}" } },
+    { name: "the config has no Gemini gateway", kind: "neon", absent: true, programs: ["agy"] },
+    { name: "agy is not installed", kind: "neon", absent: false, login: gemini },
+    { name: "the Gemini gateway and agy are there", kind: "neon", absent: false, programs: ["agy"], login: gemini },
+    { name: "the config cannot be read", kind: "neon", absent: false, login: unreadable },
+    { name: "the config cannot be read for codex", kind: "codex", absent: false, login: unreadable },
+    { name: "no gateway setting", kind: "gateway", absent: true },
+    { name: "the config cannot be read for a gateway", kind: "gateway", absent: false,
+      login: readSeatLogin([{ kind: "gateway" }], { unreadable: "fixture" }) },
+    { name: "the config has a review gateway and the environment has nothing", kind: "gateway", absent: false,
+      login: readSeatLogin([{ kind: "gateway" }], { connector: { yoAdapter: {} } as NonNullable<CairnConfig["connector"]> }) },
+    { name: "a gateway set up and down", kind: "gateway", absent: false,
+      env: { CAIRN_REVIEW_GATEWAY_BASE_URL: "http://127.0.0.1:9/v1", CAIRN_REVIEW_GATEWAY_HEADER_FILE: join(scratch, "header") } },
+    { name: "the owner was asked for a route it could not prepare", kind: "gateway", absent: false, env: { CAIRN_REVIEW_GATEWAY_BASE_URL: "" } },
+    { name: "one bad gateway setting", kind: "gateway", absent: false, env: { CAIRN_REVIEW_GATEWAY_BASE_URL: "not a url" } },
+  ];
+  for (const [index, row] of rows.entries()) {
+    const home = join(scratch, String(index));
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    for (const program of row.programs ?? []) writeFileSync(join(bin, program), "", { mode: 0o700 });
+    for (const [file, body] of Object.entries(row.files ?? {})) {
+      mkdirSync(dirname(join(home, file)), { recursive: true });
+      writeFileSync(join(home, file), body);
+    }
+    const env = { PATH: bin, ...row.env };
+    const reason = seatNotSetUp({ kind: row.kind }, row.login ?? own, row.codexCommand, env, home);
+    assert.equal(reason !== undefined, row.absent, row.name);
+    if (row.says) assert.match(reason!, row.says, row.name);
+  }
 });
 
 void test("no seat opens a gateway route while this machine's connector says the gateways move", posix, async context => {

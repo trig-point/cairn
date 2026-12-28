@@ -61,6 +61,8 @@ import type { StuckStartsClient } from "../../shared/fleet/stuck-starts.ts";
 
 export interface PageStoryOptions {
   readonly fleetSource?: FleetSource;
+  /** A verified Access sign-in, which the operator's pages ask for. */
+  readonly accessSession?: boolean;
   readonly fleetHealth?: FleetHealthReader;
   readonly usage?: UsageReader | undefined;
   readonly trackedWork?: TrackedWorkReader;
@@ -168,7 +170,7 @@ export function createPageStory(
     context: { auth: { token: "fixture-token" } },
   });
   const source = options.fleetSource ?? new FixtureFleetSource(scenario, options.snapshot);
-  const auth = { token: "fixture-token", forgetToken: () => undefined };
+  const auth = { token: "fixture-token", forgetToken: () => undefined, accessSession: options.accessSession === true };
   const leaseTransport: LeaseTransportContextValue = options.leaseTransport ?? {
     store: new LeaseStateStore(),
     claimLease: () => false,

@@ -1,4 +1,4 @@
-import { REVIEW_CODEX_FLOOR, harnessVersionIn, type ReviewCredentials } from "@cairn/contract/fleet";
+import { MINIMUM_CLAUDE_VERSION, REVIEW_CODEX_FLOOR, harnessVersionIn, type ReviewCredentials } from "@cairn/contract/fleet";
 import { spawnSync } from "node:child_process";
 import { runReviewPreparation, runSeatCli, type CliSeatCapture, type SeatProcessGate } from "./seat-cli-process.ts";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -53,13 +53,11 @@ function meetsVersionFloor(version: string, floor: string): boolean {
   return version === floor;
 }
 
-export const claudeReviewFloor = "2.1.330";
-
 export function reviewCliQualification(binary: Exclude<Binary, "muse">, version: string, login = ""): Qualification {
   const cliVersion = harnessVersionIn(version);
   const qualified = cliVersion !== undefined && (binary === "codex"
     ? version === `codex-cli ${cliVersion}` && meetsVersionFloor(cliVersion, REVIEW_CODEX_FLOOR)
-    : version === `${cliVersion} (Claude Code)` && meetsVersionFloor(cliVersion, claudeReviewFloor));
+    : version === `${cliVersion} (Claude Code)` && meetsVersionFloor(cliVersion, MINIMUM_CLAUDE_VERSION));
   return {
     version: qualified ? "qualified" : "unsupported",
     ...(cliVersion === undefined ? {} : { cliVersion }),

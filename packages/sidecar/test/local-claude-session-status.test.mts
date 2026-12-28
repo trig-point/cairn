@@ -12,7 +12,8 @@ import type {
   RawAgentSnapshot,
 } from "@cairn/contract/fleet";
 
-import { LocalMetadataFeedSource, claudeSessionStatusCapability } from "../src/compose.ts";
+import { hearingEffortKeys, LocalMetadataFeedSource, claudeSessionStatusCapability } from "../src/compose.ts";
+import type { DaemonInputPort } from "../src/input/index.ts";
 import { FeedConsumer, type AgentFeedMessage } from "../src/feed/index.ts";
 import { waitForTestCondition } from "./helpers.mts";
 
@@ -147,4 +148,23 @@ void test("the sidecar's own machine marks its Gemini lane on the gateway, and n
   publish?.({ event: "agent.list", agents: lanes });
 
   assert.deepEqual(listed.map((agent) => agent.gemini_route), ["gateway", undefined]);
+});
+
+void test("an effort key delivered to the host's own pane is told to the host's readings", async () => {
+  class Port {
+    readonly sent: string[] = [];
+    sendKeys(nodeId: string, paneId: string): Promise<void> {
+      this.sent.push(`${nodeId}/${paneId}`);
+      return Promise.resolve();
+    }
+  }
+  const heard: string[] = [];
+  const inner = new Port();
+  const port = hearingEffortKeys("host", { effortKeySent: (paneId) => heard.push(paneId) }, inner as unknown as DaemonInputPort);
+  const admission = {} as Parameters<DaemonInputPort["sendKeys"]>[3];
+  await port.sendKeys("host", "pane-a", ["shift+up"], admission);
+  await port.sendKeys("member", "pane-b", ["shift+up"], admission);
+  await port.sendKeys("host", "pane-c", ["enter"], admission);
+  assert.deepEqual(heard, ["pane-a"]);
+  assert.equal(inner.sent.length, 3);
 });

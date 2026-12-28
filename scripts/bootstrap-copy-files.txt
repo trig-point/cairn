@@ -11,6 +11,7 @@ packages/contract/src/cairn-folders.ts
 packages/contract/src/config-values.ts
 packages/contract/src/fleet/join-details.ts
 packages/contract/src/install-receipt.ts
+packages/contract/src/managed-cli.ts
 packages/host-service/src/agent-cli-lookup.ts
 packages/host-service/src/command-policy.ts
 packages/host-service/src/docker-backend.ts

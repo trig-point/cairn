@@ -18,3 +18,9 @@
 - 2026-12-28 | 5.1, 5.2, 5.3, 5.4 | added | operator | The same: the lane commands.
 - 2026-12-28 | 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7 | added | operator | The same: status on the page and connections.
 - 2026-12-28 | 1.3, 2.1, 2.2, 2.3, 2.4, 2.5a, 2.6 | dependency | missed | The plan said in words that nothing starts before Web V1; the rows now say it too, and CAI-7063 is merged.
+- 2026-12-28 | 4.17, 4.18, 4.19, 4.20, 6.8, 6.9 | added | missed | Open tickets of the project that no plan had a row for.
+- 2026-12-28 | 1.2, 1.3, 1.3a, 1.4, 1.5, 1.5a, 1.5b, 2.1, 2.1a, 2.2, 2.2a, 2.3, 2.4, 2.4a, 2.5a, 2.5, 2.6, 3.1a, 3.1, 3.1b, 3.2, 6.7, 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.10, 4.11, 4.12, 4.14, 4.15, 4.16, 4.17, 4.18, 4.19, 4.20, 5.1, 5.2, 5.3, 5.4, 6.3, 6.4, 6.5, 6.8, 6.9 | removed | operator | Waits for an event, for the operator to ask again or for version 1.0.0: only in Known issues now, order kept as blocked-by relations.
+- 2026-12-28 | 6.3 | added | operator | Lost page connections: the host has to say which page ended and who closed it.
+- 2026-12-28 | 6.6 | removed | moved | Past Gemini conversations are work of the provider plan.
+- 2026-12-28 | 9.2, 10.1, 10.2 | added | moved | Their tickets are in this project; the rows stood in the plan of the lanes.
+- 2026-12-28 | 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11 | added | operator | Agents that stand still: the operator asked for a fixed script that finds and cures the usual reasons.

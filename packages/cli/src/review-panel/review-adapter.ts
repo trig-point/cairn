@@ -308,10 +308,11 @@ function parseSeat(value: unknown, seatIndex: number, typedRefusals: boolean) {
   if (!isRecord(value)) reject("malformed-seat-entry", `${path} must be an object`, { field: path, seatIndex });
   const seat = own(value, "id") && nonBlank(value.id) ? value.id : path;
   const fields = ["id", "displayName", "model", "metered", "startedAt", "durationMs", "durationSource", "timedOut", "outcome", "score"];
-  const extra = extraFields(value, [...fields, "voteWeight"])[0];
+  const extra = extraFields(value, [...fields, "voteWeight", "notSetUp"])[0];
   if (extra !== undefined) reject("unknown-seat-field", `seat '${seat}' contains unknown field '${extra}'`, { field: `${path}.${extra}`, seat });
   requireFields(value, fields, path, "missing-seat-field", name => `seat '${seat}' must declare '${name}' as an own property`, seat);
   if (own(value, "voteWeight") && value.voteWeight !== 0) reject("invalid-seat-field", `seat '${seat}' field 'voteWeight' must be 0`, { field: `${path}.voteWeight`, seat });
+  if (own(value, "notSetUp") && value.notSetUp !== true) reject("invalid-seat-field", `seat '${seat}' field 'notSetUp' must be true`, { field: `${path}.notSetUp`, seat });
   const measured = value.durationSource === "measured";
   validateFields(value, [
     ...["id", "displayName", "model"].map(name => [name, nonBlank, `seat '${seat}' field '${name}' must be a non-empty string`] as const),
