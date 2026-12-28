@@ -108,4 +108,23 @@
 - 2026-12-27 | 4.79 | added | operator | Usage should show a computer's own Claude plan limits.
 - 2026-12-27 | 4.67 | dependency | other | It waits for nothing any more: all it named is on main.
 - 2026-12-27 | 4.69 | dependency | other | It now waits only for the two that are still open.
-- 2026-12-27 | 4.80 | added | split | The alerts and the old-container check of 4.67 became their own task.
+- 2026-12-27 | 4.80 | added | operator | He wants agents to keep working when one Claude account is full.
+- 2026-12-27 | 4.81 | added | missed | An update took the Claude gateway down because Docker had no network for a new container.
+- 2026-12-27 | 4.82 | added | operator | Uninstalling must not have to delete the gateways.
+- 2026-12-27 | 4.83 | added | split | Taking the gateways over again is a pull request of its own.
+- 2026-12-27 | 4.84 | added | split | The alerts are a pull request of their own.
+- 2026-12-27 | 4.85 | added | split | A gateway machine that is only a member comes after the host.
+- 2026-12-27 | 4.86 | added | missed | The ticket had no row.
+- 2026-12-27 | 4.87 | added | missed | The ticket had no row.
+- 2026-12-27 | 4.88 | added | missed | The ticket had no row.
+- 2026-12-27 | 4.89 | added | missed | The ticket had no row.
+- 2026-12-27 | 5.9 | added | operator | He wants Muse as a full member of the fleet.
+- 2026-12-27 | 5.11 | added | operator | He wants Muse as a full member of the fleet.
+- 2026-12-27 | 4.60 | removed | other | The ticket was canceled.
+- 2026-12-27 | 5.7 | removed | other | Meta bills Muse by use through a gateway.
+- 2026-12-27 | 5.8 | removed | other | Meta bills Muse by use through a gateway.
+- 2026-12-27 | 4.69, 4.73 | dependency | split | They wait for the alert task too.
+- 2026-12-27 | 5.9 | removed | operator | Muse goes through the balancer like Gemini.
+- 2026-12-27 | 5.11 | removed | operator | Muse goes through the balancer like Gemini.
+- 2026-12-27 | 5.12 | added | operator | Muse goes through the balancer like Gemini.
+- 2026-12-27 | 5.13 | added | operator | Muse goes through the balancer like Gemini.

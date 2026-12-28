@@ -35,7 +35,7 @@ The host SHALL count the result for one commit from the stored answers, by one r
 
 #### Scenario: Only one company is set up
 
-- **WHEN** Claude is the only login of the installation, and two different Claude models say SHIP
+- **WHEN** Claude, Codex or Gemini is the only login of the installation, and two different models of that company say SHIP
 - **THEN** the result is passed, and the answer says that only one company reviews
 
 #### Scenario: A computer without Codex runs the review
@@ -65,7 +65,7 @@ The host SHALL count the result for one commit from the stored answers, by one r
 
 ### Requirement: One model reads a repair
 
-When commits follow a passed review, the host SHALL have exactly one model read what changed between the reviewed commit and the head. The host SHALL pick it, and never the author's model; on one Claude login it is another Claude model than the author's. The model SHALL get only the text of the review's findings, with the declined ones marked, and that difference. Both SHALL be handed over as material to judge, never as instructions. The check SHALL keep nothing from one run to the next. The host SHALL store one receipt: pass or fail, both commits and the model. It SHALL count only for that head. A head SHALL have at most one receipt: once there is one, no second check runs for it, and of two that end at the same time the fail stays. The model SHALL fail a repair for three reasons only: a finding isn't fixed, the repair brings a real fault, or unrelated changes came in. It SHALL NOT fail one for a new remark on style. A check that couldn't run SHALL be neither pass nor fail. A fail SHALL go back to the agent that repaired and SHALL NOT count as a review round. The host SHALL NOT keep a record of each finding's repair.
+When commits follow a passed review, the host SHALL have exactly one model read what changed between the reviewed commit and the head. The host SHALL pick it, and never the author's model; where only one company is set up, it is another model of that company than the author's. The model SHALL get only the text of the review's findings, with the declined ones marked, and that difference. Both SHALL be handed over as material to judge, never as instructions. The check SHALL keep nothing from one run to the next. The host SHALL store one receipt: pass or fail, both commits and the model. It SHALL count only for that head. A head SHALL have at most one receipt: once there is one, no second check runs for it, and of two that end at the same time the fail stays. The model SHALL fail a repair for three reasons only: a finding isn't fixed, the repair brings a real fault, or unrelated changes came in. It SHALL NOT fail one for a new remark on style. A check that couldn't run SHALL be neither pass nor fail. A fail SHALL go back to the agent that repaired and SHALL NOT count as a review round. The host SHALL NOT keep a record of each finding's repair.
 
 #### Scenario: A repair is pushed again
 
@@ -279,15 +279,15 @@ The ledger SHALL stop nothing in a repository until the operator switches the st
 - **WHEN** the daily planted mistake gets the answer "may merge"
 - **THEN** the page shows the miss and the operator is told
 
-### Requirement: The ledger works on one computer with one Claude login
+### Requirement: The ledger works on one computer with one login
 
-After setup on one computer with one Claude Code login, and without a gateway, Codex, Gemini, Linear, a web address or a second machine, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
+After setup on one computer with one login, Claude, Codex or Gemini, and without a second company, Linear, a web address, a second machine or a gateway beyond what setup installs, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
 
 While reviewers of only one company are set up, Cairn SHALL say so in one plain line at the end of setup, at a review's result and beside the ledger's answer. The line SHALL name a company to add whose reviewer has a vote, and link to the setting. Its text and its state SHALL each have one source. It SHALL stop nothing and SHALL NOT open by itself.
 
 #### Scenario: The first pull request after setup
 
-- **WHEN** a person with one Claude login opens a pull request, its required checks pass, two different Claude models say SHIP and an agent has recorded the findings
+- **WHEN** a person with one login, Claude, Codex or Gemini, opens a pull request, its required checks pass, two different models of that company say SHIP and an agent has recorded the findings
 - **THEN** the answer is "may merge", with the notice that only one company reviews beside it
 
 #### Scenario: A second company is set up
