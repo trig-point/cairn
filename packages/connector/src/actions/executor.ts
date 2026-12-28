@@ -514,6 +514,8 @@ export type ActionExecutorOptions = Readonly<{
   gatewayKeys?: GatewayKeyActions;
   /** This machine's own record: true while the gateways move, when it refuses to change them however late the request. */
   gatewaysMoving?: () => Promise<boolean | "unread">;
+  /** Another machine carries the gateways, so no store of this one is read or changed. */
+  gatewaysClosed?: () => boolean;
   /** The gateway machine's codex-lb accounts; offered only where this machine runs that gateway. */
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
@@ -1244,6 +1246,7 @@ export class ActionExecutor {
   private readonly geminiHome: string | undefined;
   private readonly gatewayKeys: GatewayKeyActions | undefined;
   private readonly gatewaysMoving: ActionExecutorOptions["gatewaysMoving"];
+  private readonly gatewaysClosed: ActionExecutorOptions["gatewaysClosed"];
   private readonly providerAccounts: BalancerAccounts | undefined;
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
   private readonly providerKeys: BalancerKeys | undefined;
@@ -1327,6 +1330,7 @@ export class ActionExecutor {
     this.geminiHome = options.geminiHome;
     this.gatewayKeys = options.gatewayKeys;
     this.gatewaysMoving = options.gatewaysMoving;
+    this.gatewaysClosed = options.gatewaysClosed;
     this.providerAccounts = options.providerAccounts;
     this.providerEndpoints = options.providerEndpoints;
     this.providerKeys = options.providerKeys;
@@ -1911,6 +1915,7 @@ export class ActionExecutor {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     const store = stores[request.balancer];
     if (store === undefined) return { status: "unavailable", reason: "not-configured" };
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await store.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
@@ -1925,6 +1930,7 @@ export class ActionExecutor {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-in-gateway" };
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await port.list(signal);
     if (request.op === "usage") return await accounts.gemini!.usage(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
@@ -1939,6 +1945,7 @@ export class ActionExecutor {
     endpoints: GatewayEndpointsPort, request: ProviderEndpointsRequest, entry: PendingAction,
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await endpoints.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     return await endpoints.write(request, signal);
@@ -1951,7 +1958,7 @@ export class ActionExecutor {
   ): Promise<ActionResult> {
     const keys = this.gatewayKeys;
     const deadline = { remainingMs: () => entry.deadline.remainingMs() - GATEWAY_KEY_REPLY_RESERVE_MS, replyExpired: () => entry.settled };
-    if (keys === undefined) {
+    if (keys === undefined || request.action !== "gateway.key.store" && this.gatewaysClosed?.() === true) {
       throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys");
     }
     // Storing writes this machine's own key file, not a gateway.
@@ -4468,7 +4475,8 @@ export class ActionExecutor {
           || this.admit(entry).kind !== "ok";
         const line = "The host no longer waits for this.";
         if (givenUp()) return line;
-        if (this.startAttempts?.launchMayBeWritten(payload.attemptId) === true) return "An agent may have started there.";
+        const startId = payload.op === "remove" ? payload.startId ?? payload.attemptId : payload.attemptId;
+        if (this.startAttempts?.launchMayBeWritten(startId) === true) return "An agent may have started there.";
         const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
         if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
         const standing = listed.panes.some(value => {
@@ -6308,7 +6316,7 @@ export class ActionExecutor {
 
   /** An unreadable or slow session never holds up a resume: the saved values apply. */
   private async sessionChange(entry: PendingAction, { kind, sessionId }: ResumeTarget, sinceMs: number | undefined): Promise<SessionSettings> {
-    if (this.sessionSettings === undefined || (kind !== "claude" && kind !== "codex")) return {};
+    if (this.sessionSettings === undefined || kind === "gemini") return {};
     const limit = new AbortController();
     const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs() / 2));
     const signal = AbortSignal.any([entry.abort.signal, limit.signal]);
@@ -6390,8 +6398,8 @@ export class ActionExecutor {
     return { cairnAgentId, kind: "role", agentRole };
   }
 
-  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string }>): AgentStartEnvironment {
-    return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
+  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string; kind?: string }>): AgentStartEnvironment {
+    return agentStartEnvironment({ name: payload.name, kind: payload.kind, agentRole: entry.startRole });
   }
 
   private startedRole(entry: PendingAction, payload: Readonly<{ name: string }>): Pick<SavedLaunchSettings, "startedRole"> {
@@ -7911,7 +7919,7 @@ export class ActionExecutor {
       // A paid key is brought back only for the agent's own terminal, so a paid start always records one.
       ...(attempt !== undefined ? { attemptTerminalId: attempt.terminalId }
         : entry.paidKey === undefined ? {} : { attemptTerminalId: await this.readPaneTerminalId(entry, request.payload.paneId) }),
-      ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
+      ...(kind !== "claude" && kind !== "codex" && kind !== "muse" && kind !== "gemini" ? {} : { settings: {
         permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
         ...this.startedRole(entry, request.payload),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }),

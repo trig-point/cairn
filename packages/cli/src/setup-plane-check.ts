@@ -9,6 +9,7 @@ import { SETUP_PROBE_DIRECTORY, USAGE_REQUEST_DEADLINE_MS, type AgentFeedStatusM
 import type { GeminiUsage } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { GEMINI_ROUTE_UNUSABLE_FAILURE } from "@cairn/sidecar";
 import { readProtectedText } from "./admission-files.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -23,7 +24,7 @@ import { GATEWAY_LOGIN_COMMAND, GEMINI_ACCOUNT_POLL_MILLISECONDS } from "./model
 
 const UNREPORTED = "Installed agent presence is unreported.";
 
-type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[]; gatewayServesGemini: boolean };
+type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[] };
 
 type Runtime = {
   loadEndpoint?: typeof loadSetupHostEndpoint;
@@ -53,8 +54,7 @@ async function loadSetupHostEndpoint(environment: NodeJS.ProcessEnv, machine: st
   const credentialPath = hostPlaneCredentialPath(parsed.data);
   const credentialText = await readProtectedText(credentialPath);
   if (credentialText === undefined) throw new Error("Host fleet credential is unreadable.");
-  const gatewayServesGemini = parsed.data.modelRelay?.balancers.includes("gemini") === true;
-  return { ...hostPlaneEndpoint(parsed.data, configPath, credentialPath, credentialText), expectedMachines, gatewayServesGemini };
+  return { ...hostPlaneEndpoint(parsed.data, configPath, credentialPath, credentialText), expectedMachines };
 }
 
 async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnection, machine: string, signal: AbortSignal): Promise<Map<string, AgentFeedStatusMessage>> {
@@ -76,15 +76,13 @@ async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnect
   return statuses;
 }
 
-const GEMINI_NOT_SET_UP = "Gemini is not set up on the gateway.";
-
 const ADD_GEMINI_ACCOUNT = `On the gateway machine, run: ${GATEWAY_LOGIN_COMMAND} gemini`;
 const GEMINI_NO_ACCOUNT = `Gemini skipped: no account or key. ${ADD_GEMINI_ACCOUNT}`;
 const GEMINI_ACCOUNT_UNREAD = "Gemini account unknown; checking it anyway.";
 /** The host answers from a cache and says "reading" until its first read of the gateway lands. */
 const GEMINI_READ_ATTEMPTS = 15;
 
-type GeminiGateway = "not-served" | "no-account" | "account" | "unread";
+type GeminiGateway = "no-account" | "account" | "unread";
 
 function accountIn(usage: GeminiUsage | undefined): GeminiGateway | "reading" {
   if (usage === undefined || usage.status === "not-installed") return "unread";
@@ -116,7 +114,8 @@ type InstalledInventory =
   | { kinds: SetupFinalAgent[]; notice: string | undefined }
   | { kind: SetupFinalAgent | "unknown"; reason: string };
 
-function installedKinds(status: AgentFeedStatusMessage, gemini: GeminiGateway): InstalledInventory {
+/** `gemini` is absent where a new Gemini agent does not start on the gateway. */
+function installedKinds(status: AgentFeedStatusMessage, gemini: GeminiGateway | undefined): InstalledInventory {
   if (status.agentCliPresence === undefined) return { kind: "unknown", reason: UNREPORTED };
   const kinds: SetupFinalAgent[] = [];
   for (const kind of ["claude", "codex"] as const) {
@@ -124,18 +123,22 @@ function installedKinds(status: AgentFeedStatusMessage, gemini: GeminiGateway): 
   }
   let notice: string | undefined;
   if (status.agentCliPresence.gemini === "present") {
-    if (gemini === "account" || gemini === "unread") kinds.push("gemini");
-    if (gemini === "not-served") notice = GEMINI_NOT_SET_UP;
     if (gemini === "no-account") notice = GEMINI_NO_ACCOUNT;
+    else kinds.push("gemini");
     if (gemini === "unread") notice = GEMINI_ACCOUNT_UNREAD;
   }
   if (kinds.length === 0) {
     if (notice === undefined) return { kind: "unknown", reason: "No installed agent kinds are reported." };
-    return { kind: "gemini", reason: gemini === "no-account"
-      ? `The Gemini gateway has no account or key, and no other agent is installed. ${ADD_GEMINI_ACCOUNT}`
-      : "Gemini is not set up on the gateway, and no other agent is installed." };
+    return { kind: "gemini", reason: `The Gemini gateway has no account or key, and no other agent is installed. ${ADD_GEMINI_ACCOUNT}` };
   }
   return { kinds, notice };
+}
+
+/** The machine reports what its next Gemini start does, so nothing is started to find out. */
+async function readInventory(status: AgentFeedStatusMessage, readGateway: () => Promise<GeminiGateway>): Promise<InstalledInventory> {
+  if (status.status !== "feed-available") throw new Error("Machine feed is unavailable.");
+  const onGateway = status.agentCliPresence?.gemini === "present" && status.launchRoutes?.gemini?.route === "configured";
+  return installedKinds(status, onGateway ? await readGateway() : undefined);
 }
 
 function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonNullable<SetupPlaneReport["failure"]> {
@@ -149,7 +152,7 @@ function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonN
 }
 
 /** Before any agent starts: the machine runs the named build and has every named kind. */
-function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInventory, expect: SetupCheckExpectation, noAccount: boolean, visit: (kind: SetupFinalAgent) => void): void {
+function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInventory, expect: SetupCheckExpectation, visit: (kind: SetupFinalAgent) => void): void {
   if (expect.build !== undefined && status.build !== expect.build) {
     if (status.build === undefined || !/^[a-f0-9]{40}$/u.test(status.build)) throw new SetupCheckFailure("uncertain", "build-unreported", "The machine's build is unreported.");
     throw new SetupCheckFailure("uncertain", "build-mismatch", `The machine reports build ${status.build}.`);
@@ -162,9 +165,8 @@ function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInv
     // The person removing it or a changed PATH reads the same as a build that lost it.
     if (presence === "missing") throw new SetupCheckFailure("uncertain", "kind-missing", `${expected} is missing.`);
     if (presence === undefined) throw new SetupCheckFailure("uncertain", "kind-unconfirmed", UNREPORTED);
-    // Only Gemini can be present and still left out: by its gateway's account, or by no gateway.
-    if (noAccount) throw new SetupCheckFailure("outside", "no-account", why ?? GEMINI_NO_ACCOUNT);
-    throw new SetupCheckFailure("uncertain", "kind-unconfirmed", why ?? GEMINI_NOT_SET_UP);
+    // Only Gemini can be present and still left out here: its gateway has no account.
+    throw new SetupCheckFailure("outside", "no-account", why ?? GEMINI_NO_ACCOUNT);
   }
 }
 
@@ -224,6 +226,27 @@ function startFailure(machine: string, kind: SetupFinalAgent | "unknown", name: 
       : { fault: "uncertain", code: fallbackCode(signal, error instanceof PlaneConnectionError, "check-failed") }) };
 }
 
+/** Why Gemini cannot start there yet, when the machine refused it for that; a Gemini that started and failed has none. */
+function geminiNotReady(result: Awaited<ReturnType<typeof checkPlaneAgent>>): string | undefined {
+  const refusal = result.cleanup === "not-needed" ? result.evidence.find(message => message.type === "error") : undefined;
+  if (refusal?.daemonCode === "gemini-signed-out" || refusal?.daemonCode === GEMINI_ROUTE_UNUSABLE_FAILURE) return refusal.message;
+  return undefined;
+}
+
+function addNotice(report: SetupPlaneReport, line: string): void {
+  report.notices = [...new Set([...report.notices ?? [], line])];
+}
+
+/** Beside another agent, a Gemini that nobody named and that cannot start yet is one line and leaves the machine's list. */
+function leaveGeminiOut(report: SetupPlaneReport, target: SetupPlaneReport["machines"][number], result: Awaited<ReturnType<typeof checkPlaneAgent>>, expect: SetupCheckExpectation): boolean {
+  const named = expect.kinds?.includes("gemini") === true;
+  const line = result.kind === "gemini" && target.kinds.length > 1 && !named ? geminiNotReady(result) : undefined;
+  if (line === undefined) return false;
+  target.kinds = target.kinds.filter(installed => installed !== "gemini");
+  addNotice(report, line);
+  return true;
+}
+
 /** The machines to check: the named one, or every reported one once none expected is missing. */
 function targetStatuses(statuses: Map<string, AgentFeedStatusMessage>, only: string | undefined, expected: readonly string[], visit: (node: string) => void): Iterable<[string, AgentFeedStatusMessage]> {
   if (only !== undefined) {
@@ -251,20 +274,18 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
     const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, expected[0]!);
     const open = runtime.openPlane ?? openPlaneConnection;
     const statuses = await readFleetSnapshot(endpoint, open, expected[0]!, signal);
-    let gemini: GeminiGateway | undefined = endpoint.gatewayServesGemini ? undefined : "not-served";
+    let gateway: Promise<GeminiGateway> | undefined;
+    const readGateway = () => gateway ??= readGeminiGateway(environment, signal, runtime);
     for (const [nodeId, status] of targetStatuses(statuses, only, [...expected, ...endpoint.expectedMachines ?? []], node => { machine = node; })) {
       machine = nodeId;
-      if (status.status !== "feed-available") throw new Error("Machine feed is unavailable.");
-      // Read once, and only when a machine has Gemini to check.
-      if (status.agentCliPresence?.gemini === "present") gemini ??= await readGeminiGateway(environment, signal, runtime);
-      const inventory = installedKinds(status, gemini ?? "not-served");
-      requireExpected(status, inventory, expect, gemini === "no-account", missing => { kind = missing; });
+      const inventory = await readInventory(status, readGateway);
+      requireExpected(status, inventory, expect, missing => { kind = missing; });
       if ("reason" in inventory) { kind = inventory.kind; throw new Error(inventory.reason); }
-      if (inventory.notice !== undefined) report.notices = [...new Set([...report.notices ?? [], inventory.notice])];
+      if (inventory.notice !== undefined) addNotice(report, inventory.notice);
       report.machines.push({ nodeId, kinds: inventory.kinds });
     }
     for (const target of report.machines) {
-      for (const agentKind of target.kinds) {
+      for (const agentKind of [...target.kinds]) {
         machine = target.nodeId; kind = agentKind;
         signal.throwIfAborted();
         const nonce = randomUUID();
@@ -275,6 +296,7 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
           loadEndpoint: () => Promise.resolve(endpoint), openPlane: open, signal, nonce: () => nonce,
           ...pauseOptions(runtime.pause),
         });
+        if (leaveGeminiOut(report, target, result, expect)) { name = undefined; continue; }
         report.results.push(withProof(result, plan, machine === expected.at(-1)));
         if (!result.ok) {
           report.failure = agentFailure(result);

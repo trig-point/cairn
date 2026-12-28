@@ -93,6 +93,22 @@ void test("a read cut off after it found a change returns that change and report
   assert.deepEqual([found, cut.length], [{ effort: "max" }, 1]);
 });
 
+void test("a muse read cut off after it found a change returns that change and reports the cut", async context => {
+  const { directory } = await home(context);
+  const id = "01a2ba9b-b6cf-7682-b4fe-ded777171e6e";
+  const folder = join(directory, "sessions", "2026", "12", "27", id);
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "session.jsonl"),
+    `${JSON.stringify({ payload_type: "runtime.reasoning_effort_reconfigure", recorded_at: 1, payload: { record: { effective: "none" } } })}\n`);
+  const reader = createSessionSettingsReader({ claudeHome: directory, codexHome: directory, codexServer: undefined, museHome: directory });
+  const limit = new AbortController();
+  const cut: unknown[] = [];
+  const found = await readSessionSettingsWithin(async target => await reader({ ...target,
+    onFound: settings => { target.onFound?.(settings); limit.abort(); } }),
+  { kind: "muse", sessionId: id }, limit.signal, reason => cut.push(reason));
+  assert.deepEqual([found, cut.length], [{ effort: "auto" }, 1]);
+});
+
 void test("a Codex session's model and effort come from the rollout's newest settings record", async context => {
   const { directory } = await home(context);
   const path = join(directory, "sessions", `rollout-${THREAD}.jsonl`);
@@ -199,4 +215,26 @@ void test("a command's proof is the one later entry whose own output says it wor
   assert.equal(await after([command("mcp", "reconnect cairn-corpus"), { ...output("Reconnected to cairn-corpus"), parentUuid: "another" }]), undefined);
   // Another server's reconnect, typed by the operator in the same seconds, proves nothing.
   assert.equal(await after([command("mcp", "reconnect other"), output("Reconnected to cairn-corpus")]), undefined);
+});
+
+void test("a muse session's changes since this launch are read, and a session with no file is refused", async context => {
+  const { directory } = await home(context);
+  const id = "01a2ba9b-b6cf-7682-b4fe-ded777171e6e";
+  const folder = join(directory, "sessions", "2026", "12", "27", id);
+  await mkdir(folder, { recursive: true });
+  const reader = createSessionSettingsReader({ claudeHome: directory, codexHome: directory, codexServer: undefined, museHome: directory });
+  const record = (type: string, atMs: number, facts: Record<string, unknown>) =>
+    `${JSON.stringify({ payload_type: type, recorded_at: atMs * 1_000, payload: { record: facts } })}\n`;
+  await writeFile(join(folder, "session.jsonl"), [
+    record("runtime.session.metadata", 10, { model_id: "muse-spark-1.3" }),
+    record("runtime.reasoning_effort_reconfigure", 30, { effective: "none" }),
+  ].join(""));
+  assert.deepEqual(await reader({ kind: "muse", sessionId: id }), { model: "muse-spark-1.3", effort: "auto" });
+  assert.deepEqual(await reader({ kind: "muse", sessionId: id, sinceMs: 20 }), { effort: "auto" }, "the model is older than the launch");
+  // A record inside a frame, with no time of its own, is as old as the frame.
+  await writeFile(join(folder, "session.jsonl"), `${JSON.stringify({ recorded_at: 10_000, children: [
+    { record_json: JSON.stringify({ payload_type: "runtime.session.metadata", payload: { record: { model_id: "muse-spark-1.3" } } }) }] })}\n`);
+  assert.deepEqual(await reader({ kind: "muse", sessionId: id, sinceMs: 20 }), {});
+  assert.deepEqual(await reader({ kind: "muse", sessionId: id, sinceMs: 5 }), { model: "muse-spark-1.3" });
+  await assert.rejects(reader({ kind: "muse", sessionId: "00000000-0000-4000-8000-000000000000" }), /No muse session file/u);
 });

@@ -436,6 +436,7 @@ export type FleetConnectorOptions = Readonly<{
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
   gatewaysMoving?: ActionExecutorOptions["gatewaysMoving"];
+  gatewaysClosed?: ActionExecutorOptions["gatewaysClosed"];
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
   providerKeys?: BalancerKeys;
@@ -564,10 +565,11 @@ function heldToSafeLink(accounts: BalancerAccounts, uplinkUrl: string): Balancer
   return accounts.gemini === undefined || isSecretSafeLink(uplinkUrl) ? accounts : { ...accounts, gemini: refusingSignIn(accounts.gemini) };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysMoving" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysClosed" | "gatewaysMoving" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
     ...(options.gatewaysMoving === undefined ? {} : { gatewaysMoving: options.gatewaysMoving }),
+    ...(options.gatewaysClosed === undefined ? {} : { gatewaysClosed: options.gatewaysClosed }),
     ...(options.providerAccounts === undefined ? {} : { providerAccounts: heldToSafeLink(options.providerAccounts, options.uplinkUrl) }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
     // A key travels only where it cannot be read on the way.

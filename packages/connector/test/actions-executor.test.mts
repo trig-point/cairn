@@ -346,7 +346,7 @@ function actionWorld(
     windowsPrivacy?: ActionExecutorOptions["windowsPrivacy"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
-    accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving">;
+    accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving" | "gatewaysClosed">;
     platform?: NodeJS.Platform;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
@@ -7544,6 +7544,39 @@ void test("a marked session command shows the rows ahead of a busy agent", async
   assert.doesNotMatch(checks.join(), /draft/u);
 });
 
+function asking(world: ActionWorld, signal: AbortSignal) {
+  return async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
+    const before = replies(world.link).length;
+    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
+    await until(() => replies(world.link).length > before, signal);
+    return replies(world.link)[before];
+  };
+}
+
+void test("a machine that doesn't carry the gateways reads and changes no store of them, and still stores its own key", async (context) => {
+  const reached: string[] = [];
+  const port = (name: string, result: unknown) => () => { reached.push(name); return Promise.resolve(result as never); };
+  const world = actionWorld(new FakeDaemonClient(), { accounts: {
+    gatewaysClosed: () => true,
+    providerAccounts: { codex: { list: port("list", {}), write: port("write", {}), signIn: port("sign-in", {}) },
+      gemini: { list: port("google-list", {}), usage: port("usage", {}), write: port("google-write", {}), signIn: port("google-sign-in", {}) } },
+    providerEndpoints: { list: port("endpoints-list", {}), write: port("endpoints-write", {}) },
+    providerKeys: { codex: { list: port("keys-list", {}), add: port("keys-add", {}), remove: port("keys-remove", {}) } },
+    gatewayKeys: { stop: () => Promise.resolve(), serves: () => true, keyReport: () => ({ state: "missing" }), issue: port("issue", { kind: "ok", value: "made-up" }),
+      store: port("store", "a".repeat(64)), reconcile: port("reconcile", { kind: "ok", value: {} }) },
+  } });
+  const ask = asking(world, context.signal);
+  // The host reads each reply with this parser, and closes the connection on one it can't read.
+  const read = (reply: unknown) => parseConnectorFrame(JSON.stringify(reply));
+  for (const [action, payload] of [["balancer.accounts", { balancer: "codex", op: "list" }], ["balancer.accounts", { balancer: "gemini", op: "usage" }],
+    ["balancer.gatewayEndpoints", { balancer: "endpoints", op: "list" }], ["balancer.providerKeys", { balancer: "codex", op: "list" }]] as const) {
+    assert.partialDeepStrictEqual(read(await ask(action, payload)), { outcome: "ok", result: { status: "unavailable", reason: "container-stopped" } });
+  }
+  assert.partialDeepStrictEqual(read(await ask("gateway.key.issue", { nodeId: "alpha" })), { outcome: "refused" });
+  assert.partialDeepStrictEqual(await ask("gateway.key.store", { key: "made-up-key" }), { outcome: "ok" });
+  assert.deepEqual(reached, ["store"]);
+});
+
 void test("agent.prompt delivery sends bracketed paste, measured keys, and checks pre-type, pre-key, and post-key screens across all six ways", async () => {
   const RULE = "─".repeat(60);
   const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-home-"));
@@ -8365,12 +8398,7 @@ void test("the old gateway machine refuses every change by its own record, howev
       store: port("store", "a".repeat(64)), reconcile: port("reconcile", { kind: "ok", value: {} }) },
   } });
   const handle = "a".repeat(43);
-  const ask = async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
-    const before = replies(world.link).length;
-    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
-    await until(() => replies(world.link).length > before, context.signal);
-    return replies(world.link)[before];
-  };
+  const ask = asking(world, context.signal);
   for (const [action, payload] of [["balancer.accounts", { balancer: "codex", op: "add" }], ["balancer.accounts", { balancer: "codex", op: "remove", handle }],
     ["balancer.gatewayEndpoints", { balancer: "endpoints", op: "off", name: "local", revision: handle }],
     ["balancer.providerKeys", { balancer: "codex", op: "remove", name: "work" }]] as const) {
@@ -8391,12 +8419,17 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
   const copy = { root: "/copies/a", startFolder: "/copies/a/sub", mainCheckout: "/main", branch: "agent/a" };
   const laneCopies = {
     make: () => Promise.resolve({ kind: "copy", copy }),
+    others: () => [],
     remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
+      removals += 1;
+      if (removalFails) throw new Error("locked");
       const kept = await inUse(copy.root);
-      return kept === undefined ? { removed: true } : { removed: false, kept };
+      return kept === undefined ? { removed: true } : { removed: false, kept, root: copy.root };
     },
   } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
   const trusted: string[] = [];
+  let removals = 0;
+  let removalFails = false;
   const ask = async (payload: unknown, panes: unknown) => {
     const client = new FakeDaemonClient();
     client.enqueue("pane.list", { result: { panes } });
@@ -8413,10 +8446,14 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
   const remove = { op: "remove", attemptId: "start-1" };
   assert.deepEqual(await ask(remove, []), { kind: "removed" });
   assert.deepEqual(await ask(remove, [{ pane_id: "p", cwd: "/elsewhere", foreground_cwd: copy.startFolder }]),
-    { kind: "kept", line: "A terminal is still open there." });
+    { kind: "kept", line: "A terminal is still open there.", folder: copy.root });
   const make = { op: "make", attemptId: "start-1", lane: "a", ticket: "ABC-1", kind: "codex", workingDirectory: "/main/sub" };
+  const before = removals;
   assert.deepEqual(await ask(make, []), { kind: "refused", line: "Codex trust for the copy could not be written." });
-  assert.deepEqual(trusted, [copy.startFolder]);
+  assert.equal(removals, before + 1);
+  removalFails = true;
+  assert.deepEqual(await ask(make, []), { kind: "refused", line: `Codex trust for the copy could not be written. Own copy may remain: ${copy.root}` });
+  assert.deepEqual(trusted, [copy.startFolder, copy.startFolder]);
   verdict = "stale-fence";
   assert.equal(await ask(remove, []), undefined);
 });
@@ -8455,16 +8492,17 @@ void test("a failed lane copy removal says so, and nothing goes once the host wa
 
 void test("a lane copy stays where an agent may have started", async () => {
   const laneCopies = {
-    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => ({ removed: false, kept: await inUse("/copies/a") }),
+    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => ({ removed: false, kept: await inUse("/copies/a"), root: "/copies/a" }),
   } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
   const client = new FakeDaemonClient();
   client.enqueue("pane.list", { result: { panes: [] } });
   const world = actionWorld(client, { workspaceTrust: { laneCopies }, isAdmittedLink: () => true,
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
-    startAttempts: { launchMayBeWritten: () => true } as unknown as NonNullable<ActionExecutorOptions["startAttempts"]> });
-  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-1"), world.link);
+    // The copy's own ID names no launch; only the start's ID does.
+    startAttempts: { launchMayBeWritten: (id: string) => id === "start-1" } as unknown as NonNullable<ActionExecutorOptions["startAttempts"]> });
+  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "copy-of-start-1", startId: "start-1" }, "copy-1"), world.link);
   await flushActionWork();
-  assert.deepEqual(successfulResult(world.link), { kind: "kept", line: "An agent may have started there." });
+  assert.deepEqual(successfulResult(world.link), { kind: "kept", line: "An agent may have started there.", folder: "/copies/a" });
 });
 
 void test("after the last look a lane copy call is never answered as refused", async () => {

@@ -169,6 +169,24 @@ void test("the host publishes the last answer's model and effort over the start 
     [{ value: "gpt-6.3-astra", source: "unconfirmed" }, { value: "low", source: "unconfirmed" }]);
 });
 
+void test("a muse row Cairn started shows what Muse changed to, and no effort Muse no longer has", () => {
+  const store = new LaunchRecordStore();
+  store.record(NODE_ID, PANE_ID, { agentName: AGENT_NAME, harness: "muse", model: "muse-spark-1.3", effort: "low" });
+  const published = (live?: RawAgentSnapshot["live_launch"]) => {
+    // Through the wire parser, which drops whatever it does not know.
+    const event = parseRawFeedEvent({ event: "agent.list", agents: [snapshot({ agent: "muse", ...(live === undefined ? {} : { live_launch: live }) })] });
+    assert.ok(event.event === "agent.list");
+    const message = mapRawAgentSnapshot(event.agents[0]!, "occurrence-1", undefined, undefined, undefined, contextWith(store));
+    return [message?.effort, message?.modelObservation, message?.effortObservation];
+  };
+
+  assert.deepEqual(published(), ["low", { value: "muse-spark-1.3", source: "at-start" }, { value: "low", source: "at-start" }]);
+  assert.deepEqual(published({ model: "muse-wonder-full-1.0", effort: "xhigh" }),
+    ["low", { value: "muse-wonder-full-1.0", source: "live" }, { value: "xhigh", source: "live" }]);
+  assert.deepEqual(published({ model: "muse-spark-1.3", effortUnnamed: true }),
+    ["unknown", { value: "muse-spark-1.3", source: "live" }, undefined]);
+});
+
 void test("the start role crosses the feed wire into agent.state", () => {
   const event = parseRawFeedEvent({ event: "agent.list", agents: [snapshot({ started_role: "lane" })] });
   assert.ok(event.event === "agent.list");
