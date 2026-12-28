@@ -23,7 +23,7 @@ const workflowRun = (id: number, state: "completed" | "queued" = "completed", at
 /** `runs` and `jobs` are pages. `then` is what a second full read answers. */
 type Commit = Readonly<{ contexts?: readonly unknown[][]; runs?: readonly unknown[][]; merge?: readonly unknown[]; mergeMore?: boolean;
   jobs?: readonly number[][]; total?: number; refuse?: "runs" | "jobs"; cursor?: string; mergeable?: string; queue?: boolean;
-  errors?: readonly Fields[]; head?: string; then?: Commit }>;
+  errors?: readonly Fields[]; head?: string; then?: Commit; endless?: boolean }>;
 
 function source(first: Commit): ReadinessSource {
   let reads = 0;
@@ -31,9 +31,9 @@ function source(first: Commit): ReadinessSource {
   return {
     query: ({ variables }) => {
       if (variables.after === null && reads++ > 0) commit = first.then ?? first;
-      const { contexts = [[]], merge = [], mergeMore = false, mergeable = "MERGEABLE", queue = false, errors = [], head = "abc", cursor } = commit;
+      const { contexts = [[]], merge = [], mergeMore = false, mergeable = "MERGEABLE", queue = false, errors = [], head = "abc", cursor, endless = false } = commit;
       const page = variables.after === null ? 0 : Number(variables.after);
-      const pageInfo = { hasNextPage: cursor !== undefined || page + 1 < contexts.length, endCursor: cursor ?? String(page + 1) };
+      const pageInfo = { hasNextPage: endless || cursor !== undefined || page + 1 < contexts.length, endCursor: cursor ?? String(page + 1) };
       const rollup = { contexts: { pageInfo, nodes: contexts[page] ?? [] } };
       const pullRequest = { headRefOid: head, mergeable, isMergeQueueEnabled: queue,
         potentialMergeCommit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: mergeMore }, nodes: merge } } },
@@ -83,6 +83,7 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?])[] = [
   ["an app's own check that failed and ran again", { contexts: [[check("ci-result", "FAILURE", undefined, 5, 1), check("ci-result", "SUCCESS", undefined, 5, 2)]] }, "passed", required(["ci-result", 5])],
   ["a run list on two pages", { contexts: [[OLD_PASS]], runs: [[workflowRun(7, "completed", 1, 7)], [workflowRun(1)]] }, "passed"],
   ["a run list that repeats a run", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)], [workflowRun(1)]], total: 2 }, "not-read"],
+  ["a run list that repeats a run and then reaches its total", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)], [workflowRun(1)], [workflowRun(7, "completed", 1, 7)]], total: 2 }, "not-read"],
   ["a cursor that repeats", { contexts: [[OLD_PASS]], cursor: "1" }, "not-read"],
   ["a runs read GitHub refuses", { contexts: [[OLD_PASS]], refuse: "runs" }, "not-read"],
   ["a jobs read GitHub refuses", { contexts: [[check("ci-result", "SUCCESS", [1, 2])]], runs: [[workflowRun(1, "completed", 2)]], refuse: "jobs" }, "not-read"],
@@ -117,4 +118,13 @@ void test("CAI-7437: a list that moved while it was read is read once more", asy
   const answer = await readReadinessChecks({ ...moving, rest: (path) => ++reads === 1 ? Promise.resolve({ body: { total_count: 2, workflow_runs: [] } }) : moving.rest(path) },
     { owner: "trig-point", name: "cairn", number: 1, head: "abc" }, CI, OWN);
   assert.equal(answer.answer, "passed");
+});
+
+void test("CAI-7437: a paged read that never ends is not read", async () => {
+  const contexts = await judge({ contexts: [[OLD_PASS]], endless: true });
+  let pages = 0;
+  const runs = await readReadinessChecks({ ...source({ contexts: [[OLD_PASS]] }),
+    rest: () => Promise.resolve({ body: { total_count: 1_000_000, workflow_runs: [workflowRun(++pages)] } }) },
+    { owner: "trig-point", name: "cairn", number: 1, head: "abc" }, CI, OWN);
+  assert.deepEqual([contexts, runs].map((answer) => "checks" in answer ? answer.checks[0]!.reason : answer.answer), ["too-many-pages", "runs:too-many-pages"]);
 });

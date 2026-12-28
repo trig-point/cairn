@@ -16,6 +16,8 @@ export type CommitAddress = Readonly<{ owner: string; name: string; number: numb
 type Fields = Readonly<Record<string, unknown>>;
 const fields = (value: unknown): Fields | undefined => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
 const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
+/** No paged read goes further: past this many pages of 100 the answer is "not read". */
+const MAX_PAGES = 20;
 
 const CONTEXTS = `pageInfo { hasNextPage endCursor } nodes { __typename
   ... on CheckRun { databaseId name status conclusion checkSuite { app { databaseId } workflowRun { databaseId runAttempt event workflow { databaseId } } } }
@@ -71,7 +73,7 @@ function runRef(id: unknown, attempt: unknown, workflow: unknown, event: unknown
 async function readList(source: ReadinessSource, path: string, key: string, again = true): Promise<readonly Fields[] | UnreadCommit> {
   const items = new Map<number, Fields>();
   let total: number | undefined;
-  for (let page = 1; ; page++) {
+  for (let page = 1; page <= MAX_PAGES; page++) {
     const reply = await source.rest(`${path}&per_page=100&page=${page}`);
     if ("failure" in reply) return reply;
     const body = fields(reply.body);
@@ -88,6 +90,7 @@ async function readList(source: ReadinessSource, path: string, key: string, agai
     if (!moved && items.size === total) return [...items.values()];
     if (moved || rows.length === 0 || items.size > total) return again ? readList(source, path, key, false) : { failure: "incomplete" };
   }
+  return { failure: "too-many-pages" };
 }
 
 async function readWorkflowRuns(source: ReadinessSource, { owner, name, head }: CommitAddress): Promise<CommitFacts["workflowRuns"]> {
@@ -136,7 +139,9 @@ async function readHead(source: ReadinessSource, { owner, name, number, head }: 
   let pull: Fields | undefined;
   let after: string | null = null;
   const cursors = new Set<string>();
+  let pages = 0;
   do {
+    if (++pages > MAX_PAGES) return { failure: "too-many-pages" };
     const reply = await source.query({ query: QUERY, variables: { owner, name, number, after } });
     if ("failure" in reply) return { failure: reply.failure };
     // A private repository's key is given the counts and refused each single check.
