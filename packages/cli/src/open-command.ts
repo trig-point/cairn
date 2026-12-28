@@ -1,4 +1,4 @@
-import { LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND } from "@cairn/contract";
 import { loadConfig } from "@cairn/contract/config";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -68,7 +68,7 @@ async function open(context: Context): Promise<number> {
     context.print("Opened Cairn in your browser.");
     return 0;
   }
-  context.print(`Open ${reply.origin} on this computer and enter the code within 60 seconds.`);
+  context.print(`Open ${reply.origin} on this computer and enter the code within ${LOCAL_SIGN_IN_CODE_MS / 1_000} seconds.`);
   context.print(context.browser.highlight(reply.code));
   return 0;
 }

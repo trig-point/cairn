@@ -266,7 +266,8 @@ export class AgentProfileRoutes {
 
     const identity = await verifier?.verify(request.headers);
     const operator = identity?.kind === "identity" ? identity.operatorAccess : undefined;
-    if (operator === undefined || !isLiveOperator({ operatorAccess: operator }) || request.headers.authorization !== undefined) {
+    // A local sign-in is not enough to review a profile, as at /control.
+    if (verifier?.acceptsPassphrase === true || operator === undefined || !isLiveOperator({ operatorAccess: operator }) || request.headers.authorization !== undefined) {
       json(response, 403, { error: "Operator sign-in required." });
       return;
     }

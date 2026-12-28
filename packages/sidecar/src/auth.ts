@@ -18,6 +18,8 @@ export type UpgradeAuthConfig = Readonly<{
   /** Absent on a sidecar that is not behind Access, which then authenticates by token alone. */
   accessVerifier?: AccessAssertionVerifier | undefined;
   localSignIns?: LocalSignIns | undefined;
+  /** The only origin a local sign-in is taken from. */
+  localOrigin?: string | undefined;
 }>;
 
 export type UpgradeAuthDecision =
@@ -95,6 +97,7 @@ export async function authorizeUpgrade(
   const signIns = protocols.filter((protocol) => protocol.startsWith(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX));
   if (signIns.length > 0) {
     if (signIns.length > 1 || credentialProtocols.length > 0) return rejection(400, "One Cairn credential at a time");
+    if (origin !== config.localOrigin) return rejection(403, "Origin is not allowed");
     const token = signIns[0]!.slice(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX.length);
     const signIn = config.localSignIns?.find(token);
     if (signIn === undefined) return rejection(403, "Signed out");

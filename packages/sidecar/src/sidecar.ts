@@ -332,8 +332,11 @@ export async function startSidecar(
       server.on("upgrade", upgrade);
       try {
         await listen(server, port, other);
-        if (closing) server.close();
-        else second = server;
+        if (closing) {
+          server.close();
+          return "The host is stopping";
+        }
+        second = server;
       } catch (error: unknown) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "EADDRINUSE") return "Another program answers on this port at localhost";
@@ -582,6 +585,7 @@ async function handleUpgrade(
     authToken: config.authToken.isConfigured() ? config.authToken : undefined,
     accessVerifier,
     localSignIns,
+    localOrigin,
   }, request.rawHeaders);
   // Checked again: close may have started while the Access check was in flight.
   if (closing()) {

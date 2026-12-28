@@ -189,7 +189,7 @@ from the member. Keep the reusable credential out of messages and shared files. 
 
 ## Cloudflare checks
 
-Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnames work. On `/healthz`, `"accessVerification":"local"` means this host signs browsers in itself, with `cairn open`. `"off"` means the sidecar isn't checking the browser's Access sign-in. A redirect or an authentication response means you need to sign in through the browser. If verification stays off, check the team domain and audience tag again, and check the exact-email policy in the dashboard.
+Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnames work. On `/healthz`, `"accessVerification":"local"` means this host signs browsers in itself, with `cairn open`; on a Cloudflare install it means `sidecar.access` is missing. `"off"` means the sidecar isn't checking the browser's Access sign-in. A redirect or an authentication response means you need to sign in through the browser. If verification stays off or local, check the team domain and audience tag again, and check the exact-email policy in the dashboard.
 
 ## Fleet and service checks
 

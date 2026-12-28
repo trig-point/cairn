@@ -14,3 +14,4 @@ export const LOCAL_SIGN_IN_CAPABILITY = "local-sign-in";
 
 /** The one name shown for a local sign-in. */
 export const LOCAL_OPERATOR_NAME = "local operator";
+export const LOCAL_SIGN_IN_CODE_MS = 60_000;

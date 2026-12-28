@@ -5,19 +5,21 @@ import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { WebSocket } from "ws";
 import {
   LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX,
   LINEAR_TEAM_KEYS_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
-  PROVIDER_ACCOUNTS_PATH,
+  PROVIDER_ACCOUNTS_PATH, LOCAL_SIGN_IN_CODE_MS,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { AgentProfileRoutes } from "../src/agent-profile.ts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { createOperatorList } from "../src/operator-list.ts";
-import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_IDLE_MS, LOCAL_SIGN_IN_SAVE_RETRY_MS, LOCAL_SIGN_IN_USE_SAVE_MS } from "../src/local-sign-in.ts";
+import { LOCAL_SIGN_IN_IDLE_MS, LOCAL_SIGN_IN_SAVE_RETRY_MS, LOCAL_SIGN_IN_USE_SAVE_MS } from "../src/local-sign-in.ts";
+import { openLocalSignIns } from "../src/local-sign-in.ts";
 import { closeWhenEnded, type SidecarConnection, type SidecarHandle } from "../src/sidecar.ts";
-import { ALLOWED_ORIGIN, closeTestSidecar, openWebSocket, rawUpgrade, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
+import { ALLOWED_ORIGIN, closeTestSidecar, rawUpgrade, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 
 const CHANGE = "/test/change";
 
@@ -104,7 +106,9 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
 }
 
 async function openPage(handle: SidecarHandle, token: string) {
-  const socket = await openWebSocket(handle, [SIDECAR_AUTH_SUBPROTOCOL, `${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${token}`]);
+  const socket = new WebSocket(`ws://127.0.0.1:${String(handle.address.port)}/ws`,
+    [SIDECAR_AUTH_SUBPROTOCOL, `${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${token}`], { origin: `http://localhost:${String(handle.address.port)}` });
+  await withTestDeadline(new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); }), "the page connects");
   const closed = new Promise<number>(resolve => socket.once("close", code => resolve(code)));
   const hello = await withTestDeadline(runClientHello(socket, {
     requestId: "page-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [LOCAL_SIGN_IN_CAPABILITY], timeoutMilliseconds: 1_000,
@@ -138,6 +142,7 @@ void test("ending a sign-in closes its open page at once and leaves the others",
   assert.equal(world.connections[0]!.browserSocket, true, "a signed-in page was not counted as a page");
   const upgrade = (origin: string) => rawUpgrade(world.handle, { headers: [`Origin: ${origin}`, `Sec-WebSocket-Protocol: ${SIDECAR_AUTH_SUBPROTOCOL}, ${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${mine}`] });
   assert.match(await upgrade(world.local), /^HTTP\/1\.1 101/u, "the page's localhost origin was refused");
+  assert.match(await upgrade(ALLOWED_ORIGIN), /^HTTP\/1\.1 403/u, "a sign-in was taken from another configured origin");
   assert.equal((await world.check(mine, "POST", LOCAL_SIGN_IN_END_PATH)).status, 200);
   assert.equal(await withTestDeadline(page.closed, "the page is closed"), 1008);
   assert.equal(world.connections[0]!.revoked?.aborted, true, "waiting writes were not stopped");
@@ -366,4 +371,47 @@ void test("the agent profile cannot be reviewed on a host that signs browsers in
   const request = { url: "/cairn/profile/control?action=review&value=x", method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` }, socket: { remoteAddress: "127.0.0.1" } };
   assert.ok(profile.handleHttp(request as never, response as never, { acceptsPassphrase: true, verify: () => Promise.resolve({ kind: "absent" }) }));
   assert.match(await withTestDeadline(answered.promise, "the profile answers"), /requires Access/u);
+});
+
+void test("a sign-in that fails to save twice costs none of the others", async context => {
+  const world = await host(context, { storage: true });
+  const kept = await world.signIn();
+  const code = (await world.mint()).body.code!;
+  world.broken.write = true;
+  assert.equal((await world.redeem(code)).status, 503);
+  const retried = world.diagnostics.length;
+  world.advance(LOCAL_SIGN_IN_SAVE_RETRY_MS);
+  await waitForTestCondition(() => world.diagnostics.length >= retried + 2, "the retry fails too");
+  assert.equal(await fileHolds(world.path), 1);
+  assert.equal((await world.check(kept)).status, 200);
+});
+
+void test("no code is given while the host says why not, even once localhost is claimed", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-sign-in-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const signIns = await openLocalSignIns({ path: join(directory, "local-sign-ins.json"), authToken: new SecretValue(VALID_TOKEN),
+    origin: () => "http://localhost:1", claim: () => Promise.resolve("The host is stopping") });
+  context.after(() => signIns.close());
+  const answered = Promise.withResolvers<[number, string]>();
+  let status = 0;
+  const response = { writeHead: (code: number) => { status = code; return response; }, setHeader: () => undefined, end: (body: string) => { answered.resolve([status, body]); }, destroyed: false, headersSent: false };
+  const request = { url: LOCAL_SIGN_IN_CODE_PATH, method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` }, headersDistinct: { host: ["127.0.0.1:1"] }, socket: { remoteAddress: "127.0.0.1", localPort: 1 } };
+  assert.ok(signIns.handleHttp(request as never, response as never));
+  const [refused, body] = await withTestDeadline(answered.promise, "the code route answers");
+  assert.equal(refused, 409, body);
+});
+
+void test("the profile's own pages refuse a local sign-in", async () => {
+  const config = { sidecar: { authToken: new SecretValue(VALID_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] },
+    tunnel: { browserHostname: new URL(ALLOWED_ORIGIN).hostname } } as unknown as CairnConfig;
+  const profile = new AgentProfileRoutes(config, { readProposal: () => Promise.resolve({}) } as never);
+  const answered = Promise.withResolvers<[number, string]>();
+  let status = 0;
+  const response = { writeHead: (code: number) => { status = code; return response; }, setHeader: () => undefined, end: (body: string) => { answered.resolve([status, body]); }, destroyed: false, headersSent: false };
+  const request = { url: "/cairn/profile/proposal?digest=x", method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } };
+  const operatorAccess = { email: "local operator", expiresAt: Date.now() + 60_000 };
+  assert.ok(profile.handleHttp(request as never, response as never, { acceptsPassphrase: true, verify: () => Promise.resolve({ kind: "identity", email: operatorAccess.email, operatorAccess }) }));
+  const [refused, body] = await withTestDeadline(answered.promise, "the profile answers");
+  assert.equal(refused, 403, body);
+  assert.match(body, /Operator sign-in required/u);
 });

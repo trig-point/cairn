@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
+import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
 import type { SecretValue } from "@cairn/contract/config";
 import type { AccessAssertionVerifier, VerifiedOperatorAccess } from "./access/index.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
@@ -9,7 +9,6 @@ import { writeOwnerOnlyFile } from "./credential-vault.ts";
 import { directLoopbackRequest } from "./lane-count-http.ts";
 import { bearerMatches, readSettingsJson, replySettings } from "./settings-http.ts";
 
-export const LOCAL_SIGN_IN_CODE_MS = 60_000;
 export const LOCAL_SIGN_IN_IDLE_MS = 30 * 24 * 60 * 60 * 1_000;
 /** A use is written down this often at most; a crash loses no more than this of the 30 days. */
 export const LOCAL_SIGN_IN_USE_SAVE_MS = 60 * 60 * 1_000;
@@ -31,8 +30,6 @@ export type LocalSignIns = Readonly<{
   find(token: string): LocalSignIn | undefined;
   /** A person's action moves the end time; a poll or a keepalive must not call this. */
   use(token: string): void;
-  /** Refused from the first call; true once the file no longer holds it either. */
-  end(token: string): Promise<boolean>;
   close(): Promise<void>;
   verifier: AccessAssertionVerifier;
   handleHttp(request: IncomingMessage, response: ServerResponse): boolean;
@@ -79,17 +76,16 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   const timer = options.timer ?? unrefTimer;
   const codes = new Map<string, number>();
   const live = new Map<string, { record: Stored; savedUsedAt: number; ended: AbortController; signIn: LocalSignIn }>();
-  // Every hash the file may hold: a write that failed may still have landed.
-  const held = new Set<string>();
+  // Ended here, but the file may still hold them.
+  const unsaved = new Set<string>();
   let { unreadable, readFailed, signIns: found } = await readStored(options.path);
   if (unreadable !== undefined) report(unreadable);
   let writing = Promise.resolve();
   let cancelRetry: (() => void) | undefined;
   let closed = false;
-  // The file is behind what is live here.
-  let owed = false;
 
-  const write = async (): Promise<void> => {
+  /** `added` becomes live only once the file holds it. */
+  const write = async (added?: Stored): Promise<void> => {
     // A file that could not be read may hold good sign-ins, so it is read before it is replaced.
     if (readFailed === true) {
       const again = await readStored(options.path);
@@ -97,26 +93,27 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       readFailed = undefined;
       load(again.signIns);
     }
+    const ends = [...unsaved];
     const records = [...live.values()].map(entry => entry.record);
-    for (const record of records) held.add(record.tokenHash);
+    if (added !== undefined) records.push(added);
     try {
       await (options.write ?? writeOwnerOnlyFile)(options.path, `${JSON.stringify({ version: 1, signIns: records })}\n`);
     } catch (error: unknown) {
-      if ([...held].every(hash => live.has(hash))) throw error;
-      // The file still holds an ended sign-in. Without the file none comes back, and the retry rewrites the live ones.
-      await (options.remove ?? (path => rm(path, { force: true })))(options.path);
-      held.clear();
+      // Without the file no ended sign-in comes back, and the retry writes the live ones again.
+      if (unsaved.size > 0) {
+        await (options.remove ?? (path => rm(path, { force: true })))(options.path);
+        unsaved.clear();
+      }
       throw error;
     }
-    held.clear();
-    for (const record of records) held.add(record.tokenHash);
+    for (const hash of ends) unsaved.delete(hash);
     unreadable = undefined;
+    if (added !== undefined) add(added);
   };
   /** The one writer. Rejects when the file was not replaced, and then tries again by itself. */
-  const save = (): Promise<void> => {
-    const saved = writing.then(write);
-    writing = saved.then(() => { owed = false; cancelRetry?.(); cancelRetry = undefined; }, (error: unknown) => {
-      owed = true;
+  const save = (added?: Stored): Promise<void> => {
+    const saved = writing.then(() => write(added));
+    writing = saved.then(() => { cancelRetry?.(); cancelRetry = undefined; }, (error: unknown) => {
       report(`The sign-in file could not be written: ${String(error)}`);
       if (!closed) cancelRetry ??= timer(() => { cancelRetry = undefined; void save().catch(reported); }, LOCAL_SIGN_IN_SAVE_RETRY_MS);
     });
@@ -124,7 +121,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   };
   // save() has already said why.
   const reported = (error: unknown): void => { report(`A sign-in change is not saved yet: ${String(error)}`); };
-  const add = (record: Stored): LocalSignIn => {
+  const add = (record: Stored): void => {
     const ended = new AbortController();
     const operatorAccess: VerifiedOperatorAccess = {
       email: LOCAL_OPERATOR_NAME,
@@ -142,11 +139,9 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       ended.signal.addEventListener("abort", stop, { once: true });
     };
     arm();
-    return signIn;
   };
   function load(records: readonly Stored[]): void {
     for (const record of records) {
-      held.add(record.tokenHash);
       // A clock that was set back must not stretch the 30 days.
       add({ ...record, usedAt: Math.min(record.usedAt, now()) });
     }
@@ -156,11 +151,14 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
 
   const drop = async (tokenHash: string): Promise<boolean> => {
     const entry = live.get(tokenHash);
-    live.delete(tokenHash);
-    entry?.ended.abort();
-    if (!held.has(tokenHash)) return true;
+    if (entry !== undefined) {
+      live.delete(tokenHash);
+      unsaved.add(tokenHash);
+      entry.ended.abort();
+    }
+    if (!unsaved.has(tokenHash)) return true;
     await save().catch(reported);
-    return !held.has(tokenHash);
+    return !unsaved.has(tokenHash);
   };
   const find = (token: string): LocalSignIn | undefined => {
     const entry = live.get(digest(token));
@@ -186,16 +184,8 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     codes.delete(digest(code));
     if (expires === undefined || now() >= expires) return undefined;
     const token = secret();
-    const tokenHash = digest(token);
-    add({ ownerId: `local-${randomUUID()}`, tokenHash, createdAt: now(), usedAt: now() });
-    try {
-      await save();
-    } catch (error: unknown) {
-      // The page gets no secret, so the sign-in must not stay live or be saved later.
-      live.get(tokenHash)?.ended.abort();
-      live.delete(tokenHash);
-      throw error;
-    }
+    const createdAt = now();
+    await save({ ownerId: `local-${randomUUID()}`, tokenHash: digest(token), createdAt, usedAt: createdAt });
     return token;
   };
   const header = (request: IncomingMessage): string => {
@@ -210,7 +200,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     if (!authorized) return replySettings(response, 403, { error: "Sign-in code refused" });
     const reason = await options.claim();
     const origin = options.origin();
-    if (origin === undefined) return replySettings(response, 409, { error: reason ?? "Sign-in is unavailable" });
+    if (reason !== undefined || origin === undefined) return replySettings(response, 409, { error: reason ?? "Sign-in is unavailable" });
     for (const [hash, expires] of codes) if (now() >= expires) codes.delete(hash);
     const code = secret();
     codes.set(digest(code), now() + LOCAL_SIGN_IN_CODE_MS);
@@ -228,8 +218,8 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     }
     if (path === LOCAL_SIGN_IN_END_PATH && request.method === "POST") {
       const tokenHash = digest(header(request));
-      // Also for one that is ended here and still stands in the file.
-      if (find(header(request)) !== undefined || (!live.has(tokenHash) && held.has(tokenHash))) {
+      // Also for one that is ended here and not saved yet.
+      if (find(header(request)) !== undefined || unsaved.has(tokenHash)) {
         return await drop(tokenHash) ? replySettings(response, 200, {})
           : replySettings(response, 503, { error: "Signed out here, but not saved yet" });
       }
@@ -242,12 +232,12 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   return {
     find,
     use,
-    end: token => drop(digest(token)),
     async close() {
+      await writing;
+      const behind = cancelRetry !== undefined || unsaved.size > 0;
       closed = true;
       cancelRetry?.();
-      await writing;
-      if (owed) await save().catch(reported);
+      if (behind) await save().catch(reported);
     },
     verifier: {
       acceptsPassphrase: true,
