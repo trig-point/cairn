@@ -223,3 +223,48 @@ void test("a refused Gemini switch says why on the row, and one whose answer was
   assert.equal(restartNotice(store.get(target)), "A question is waiting");
   assert.equal(awaitsRow({ ...store.get(target)!, errorCode: "answer-lost" }), true);
 });
+
+void test("a restart for the role says so on the wire and is judged done by the start role, whatever the mode", () => {
+  const store = new RestartStateStore();
+  const fixture = bridgeFixture(store);
+  fixture.hello(PROTOCOL_VERSION_MIN);
+  store.begin(target, "default", "claude", "scratch-lane", { nodeId: target.nodeId, sessionId: SESSION_ID }, "orchestrator");
+  assert.equal(fixture.bridge.sendRestart(target, 2, "default", true), true);
+  const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as { requestId: string; forRole?: true };
+  assert.equal(sent.forRole, true);
+  fixture.deliver({ type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode: "bypass",
+    outcome: "switching", sessionId: SESSION_ID, switchId: "switch-1" });
+  // The machine read bypass where the page had not.
+  assert.deepEqual(store.settleSwitch(target, row({ startedRole: "orchestrator" })), { nodeId: target.nodeId, sessionId: SESSION_ID });
+});
+
+void test("a restart for the role waits until the row shows it, and without the role it is not restarted", () => {
+  const store = new RestartStateStore();
+  store.begin(target, "default", "claude", "scratch-lane", { nodeId: target.nodeId, sessionId: SESSION_ID }, "orchestrator");
+  store.markSending(target, "restart-1");
+  store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "default",
+    outcome: "switching", sessionId: SESSION_ID, switchId: "switch-1" });
+  // The list from before the switch.
+  assert.equal(store.settleSwitch(target, row({ startedRole: "lane" })), undefined);
+  assert.equal(store.get(target)?.status, "switching");
+  assert.equal(store.settleSwitch(target, row({ agentSwitch: saved("waiting"), startedRole: "lane" })), undefined);
+  // Resumed by hand, or failed: the conversation is back without the role.
+  assert.equal(store.settleSwitch(target, row({ startedRole: "lane" })), undefined);
+  assert.equal(restartNotice(store.get(target)), "Not restarted");
+});
+
+void test("a restart for the role whose switch no row has shown takes a new click, and one that was shown does not", () => {
+  const store = new RestartStateStore();
+  const begin = () => store.begin(target, "default", "claude", "scratch-lane", { nodeId: target.nodeId, sessionId: SESSION_ID }, "orchestrator");
+  const answerSwitching = () => {
+    store.markSending(target, "restart-1");
+    store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "default",
+      outcome: "switching", sessionId: SESSION_ID, switchId: "switch-1" });
+  };
+  begin();
+  answerSwitching();
+  assert.equal(begin(), true);
+  answerSwitching();
+  store.settleSwitch(target, row({ agentSwitch: saved("waiting") }));
+  assert.equal(begin(), false);
+});

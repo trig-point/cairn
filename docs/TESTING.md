@@ -45,7 +45,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 ### What the result jobs wait for
 
-`ci-result` is the job to require before merging. It needs `route`, `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests` and `checks`. A skipped job passes only when `route` gave it a reason (`docs-only` or `not-affected`); `checks` may also skip when Fast CI is on. It does not wait for `storybook`, `coverage`, `windows` or `macos`, with one exception: when a PR touches a test listed in `ci/nightly-only.json`, `ci-result` also waits for the first Windows shard (up to 155 minutes) and fails unless that shard's Install, build and touched-test steps all pass. The other five shards do not affect it.
+`ci-result` is the job to require before merging. It needs `route`, `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests` and `checks`. A skipped job passes only when `route` gave it a reason (`docs-only` or `not-affected`); `checks` may also skip when Fast CI is on. It does not wait for `storybook`, `coverage`, `windows` or `macos`, with one exception: when a PR touches a test listed in `ci/nightly-only.json`, `ci-result` also waits for the first Windows shard (up to 155 minutes) and fails unless that shard's Install, build and touched-test steps all pass. The other six shards do not affect it.
 
 `platform-result` needs `route`, `windows` and `macos`. It fails when `route` failed, and when a platform listed in `requiredPlatforms` in `ci/targets.json` did not pass or skip for `platform-not-touched`. That list is empty today, so `platform-result` currently checks only `route`. A failed `windows` or `macos` job still shows as its own red check.
 
@@ -95,7 +95,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 | `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the config guard, the install guide command test and the secret scan |
 | `coverage` | A ready PR whose `route` passed | The PR is a draft |
 | `windows` | The PR changes a Windows path (below) or a listed nightly-only test | No Windows path is touched |
-| `macos` | The PR changes a macOS path (below). It runs in three shards | No macOS path is touched |
+| `macos` | The PR changes a macOS path (below). It runs in five shards | No macOS path is touched |
 
 The `checks` job runs ESLint, the dependency baselines, the cross-package import fence, a committed-secret scan, strict TypeScript and the root script tests (`pnpm test:scripts`, which runs `scripts/**/*.test.mts`). ESLint covers only the changed files and their package, except when a change touches `eslint.config.mjs`, `eslint-rules/`, the lockfile, a `tsconfig`, a `package.json`, anything under `scripts/`, `ci/` or `.github/workflows/` (other than `scripts/lane-allowlist.json`), or any change that makes `route` select every package, in which case it lints the whole repository.
 
@@ -109,7 +109,7 @@ Any one of these paths starts it:
 - `.github/workflows/ci.yml`, `scripts/ci-runner.mts`, `scripts/run-package-tests.mts`, `scripts/test-process-guard.mts`, `test-support/home-variables.mts`, `scripts/windows-hide-allowances.json`, `ci/nightly-only.json`, `packages/cli/test/member-legacy-snapshots.test.mts` or `packages/corpus-core/eval/judge-seats.test.ts`;
 - a listed nightly-only test, or a source file it imports (see below).
 
-The job runs six shards. Each plans its packages with `turbo --affected`, unless the PR changed `ci.yml` or `ci/nightly-only.json`, which runs the full workspace. Each node:test and Vitest file runs in one shard; a shard with none of a suite's files passes and prints `CAIRN_TEST_SHARD_EMPTY`. Shard 1 also runs any touched nightly-only tests. The Windows PR job runs no typecheck.
+The job runs seven shards. Each plans its packages with `turbo --affected`, unless the PR changed `ci.yml` or `ci/nightly-only.json`, which runs the full workspace. Each node:test and Vitest file runs in one shard; a shard with none of a suite's files passes and prints `CAIRN_TEST_SHARD_EMPTY`. Shard 1 also runs any touched nightly-only tests. The Windows PR job runs no typecheck.
 
 ### Paths that start the macOS job
 
@@ -122,7 +122,7 @@ Any one of these paths starts it:
 - `packages/critic-harness/test/judge-subscription-seat.test.mts`;
 - `packages/cli/test/corpus-launch-mux.test.mts`.
 
-The macOS job runs three shards, and each runs a third of a package's test files. Only the first shard typechecks every package. The job tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the merge commit's parent to read the changed files and fails when it cannot. When no changed package has a test task, the test step passes with a warning that no tests ran.
+The macOS job runs five shards, and each runs a fifth of a package's test files. Only the first shard typechecks every package. The job tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the merge commit's parent to read the changed files and fails when it cannot. When no changed package has a test task, the test step passes with a warning that no tests ran.
 
 ### Docs-only and ignored paths
 
@@ -137,7 +137,7 @@ The macOS job runs three shards, and each runs a third of a package's test files
 | | Every ready PR | Nightly only |
 |---|---|---|
 | Linux package tests | Affected packages and their dependents; all packages on main's run | Nothing extra |
-| Windows package tests | Affected packages in six shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
+| Windows package tests | Affected packages in seven shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
 | macOS package tests | Changed packages only, when a macOS path is touched, 7 minutes per package in an 8 minute step | Every package, 10 minutes per package; `@cairn/cli` runs in two parts, one after the other, with 10 minutes each, and is red when a test file finished in no part or in both |
 | Journeys | Mocked-networking browser journeys and the supervisor and hosted-install unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
 | Repository checks | ESLint on changed files, dependency baselines, strict TypeScript, secret scan, root script tests | Full type-aware ESLint, config guard, dependency and unused-code baselines, strict TypeScript, test reference scan, repository guardrails (the `guard-checks` job, which does not fail the run) |

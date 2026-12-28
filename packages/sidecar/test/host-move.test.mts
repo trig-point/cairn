@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { before, type TestContext } from "node:test";
 import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_PLAN_VALID_MILLISECONDS, movePlanDigest, readMoveYes, writeHostMove, type HostMove } from "@cairn/contract/host-move";
+import { LOCAL_SIGN_IN_PATH } from "@cairn/contract";
 import { MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveViewSchema, moveYesRefusalSchema, type MovePlan } from "@cairn/contract/host-move-view";
 import { resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
@@ -59,7 +60,9 @@ async function host(context: TestContext, { withAccess = true, onTime, report }:
     return { status: response.status, body: await response.json() as unknown };
   };
   return {
+    own: `http://localhost:${String(sidecar.address.port)}`,
     environment, folder, recordPath, offer: (move: HostMove) => writeHostMove(move, environment),
+    askSignIn: (headers: Record<string, string>) => send(LOCAL_SIGN_IN_PATH, headers),
     look: async (headers?: Record<string, string>) => send(MOVE_VIEW_API_PATH, headers ?? { "cf-access-jwt-assertion": await signIn(OPERATOR) }),
     pull: async (digest: string, headers?: Record<string, string>) => send(MOVE_YES_API_PATH, headers ?? { "cf-access-jwt-assertion": await signIn(OPERATOR) }, { digest }),
   };
@@ -75,14 +78,27 @@ void test("only the operator's valid Access sign-in on the public page gives a y
     { name: "an expired sign-in", headers: { "cf-access-jwt-assertion": await signIn(OPERATOR, -60) } },
     { name: "somebody else's sign-in", headers: { "cf-access-jwt-assertion": await signIn("other@cairn.invalid") } },
     { name: "another page", headers: { origin: UNTRUSTED_ORIGIN, "cf-access-jwt-assertion": operator } },
+    { name: "another page on this computer", headers: { origin: "own", "cf-access-jwt-assertion": operator } },
   ];
   for (const { name, headers, withAccess = true } of rows) {
     const machine = await host(context, { withAccess });
     await machine.offer(waiting);
-    assert.equal((await machine.pull(movePlanDigest(plan), headers)).status, 403, name);
-    if (name !== "another page") assert.deepEqual(await machine.look(headers), { status: 403, body: { error: "Operator sign-in required" } }, `${name}: no plan either`);
+    // With Access the host's own address is no page that saves.
+    const sent = headers["origin"] === "own" ? { ...headers, origin: machine.own } : headers;
+    assert.equal((await machine.pull(movePlanDigest(plan), sent)).status, 403, name);
+    if (!name.startsWith("another page")) assert.deepEqual(await machine.look(headers), { status: 403, body: { error: "Operator sign-in required" } }, `${name}: no plan either`);
     assert.equal(await readMoveYes(machine.environment), undefined, name);
   }
+});
+
+void test("a host without local sign-in says how it signs people in too", async (context) => {
+  const withAccess = await host(context);
+  assert.deepEqual(await withAccess.askSignIn({ "cf-access-jwt-assertion": await signIn(OPERATOR) }), { status: 200, body: { mode: "access", person: true } });
+  for (const headers of [{}, { authorization: `Bearer ${VALID_TOKEN}` }, { "cf-access-jwt-assertion": await signIn("other@cairn.invalid") }]) {
+    assert.deepEqual(await withAccess.askSignIn(headers as Record<string, string>), { status: 200, body: { mode: "access", person: false } });
+  }
+  const without = await host(context, { withAccess: false });
+  assert.deepEqual(await without.askSignIn({}), { status: 200, body: { mode: "passphrase", person: false } });
 });
 
 void test("a sign-in that ends before the yes is saved gives none", async (context) => {
