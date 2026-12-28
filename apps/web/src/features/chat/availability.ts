@@ -39,12 +39,6 @@ export function chatAvailability(
       reason: `Chat unavailable: ${machine} did not report which agent runs in this pane.`,
     };
   }
-  if (agent.agentKind === "muse") {
-    return {
-      kind: "unavailable",
-      reason: "Chat unavailable: muse conversations are not served yet. Use Terminal.",
-    };
-  }
   if (agent.sessionId === null && agent.agentKind !== "codex") {
     return {
       kind: "unavailable",
