@@ -2577,7 +2577,7 @@ export const agentFeedStatusSchema = zod.object({
   }).strip().optional(),
   "updateCommand": zod.string().min(1).optional(),
   "updateBuild": zod.string().min(1).optional(),
-  "updateBlocked": zod.enum(["mac-password", "no-terminal", "updating"]).optional(),
+  "updateBlocked": zod.enum(["mac-password", "moving", "no-terminal", "updating"]).optional(),
   "hostUpdate": zod.object({
     "build": zod.string().min(1),
     "updateFirst": zod.array(zod.string().min(1)).optional(),
