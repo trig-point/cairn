@@ -1310,6 +1310,17 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
   assert.equal(typed().length, 2, typed().join("\n---\n"));
 });
 
+void test("a lane's message to its parent goes through the composed host and is typed with the lane's name", async (context) => {
+  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true });
+  rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: "lane-message", parent: true, question: false,
+    text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
+  await waitFor(() => replyTo(rig.lane.messages, "lane-message", "agent.message.result") !== undefined, "the host answers");
+  assert.partialDeepStrictEqual(replyTo(rig.lane.messages, "lane-message", "agent.message.result"),
+    { outcome: "delivered", target: { name: "lane-target", machine: LANE_NODE_ID } });
+  const typed = rig.world.actionRequests.flatMap((request) => (request.action === "agent.prompt" ? [request.payload.text] : []));
+  assert.match(typed.join(""), /^\[cairn-sender: [^\n]*name=completing-lane[^\n]*\]\nhello$/u);
+});
+
 void test("a DONE written after turn end gets a full close window from its receipt", async (context) => {
   const rig = await autoCloseWorld(context, { holdReply: request => request.action === "agent.prompt" });
   laneReport(rig.lane, "00005925", doneReport);

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PromptSender, ServerMessage } from "@cairn/contract";
+import type { fleetParentRefToWire, PromptSender, ServerMessage } from "@cairn/contract";
 import { readCompletionReport } from "@cairn/contract/fleet";
 
 import { NOTHING_TYPED } from "./agent-command.ts";
@@ -20,6 +20,8 @@ export const MESSAGE_KEPT_MS = 30 * 24 * 60 * 60_000;
 const NOT_CONFIRMED = "it may or may not have been typed";
 
 /** Where a message goes, or came from, as its row keeps it. */
+type WireRef = ReturnType<typeof fleetParentRefToWire>;
+
 export type MessageAgent = Readonly<{
   node: string;
   agentKind: string;
@@ -31,7 +33,12 @@ export type MessageAgent = Readonly<{
   relation?: PromptSender["relation"];
   /** Set for --parent: the message follows the agent into a new conversation. */
   byParent?: boolean;
+  /** The sender's parent when it sent, kept for when the sender is no longer listed. */
+  parentRef?: WireRef;
 }>;
+
+/** `wait` says the fleet can't be read now; `refused` ends the message. */
+export type MayWrite = "yes" | "wait" | Readonly<{ refused: string }>;
 
 export type AgentMessageOutcome = Readonly<{ state: Exclude<AgentMessageState, "held" | "trying"> | "pending" | "refused" | "differs"; reason?: string }>;
 
@@ -44,6 +51,8 @@ type Options = Readonly<{
   /** Every machine of the fleet, the host's own among them, connected or not. */
   machines: () => readonly string[];
   input: Pick<SessionInputHandler, "handleClientMessage" | "occupiedLine">;
+  /** Asked again before typing: the fleet may have changed since the message was saved. */
+  mayWrite?: (message: SavedAgentMessage, target?: Readonly<{ nodeId: string; occurrenceId: string }>) => MayWrite;
   diagnostics: (error: unknown) => void;
   now?: () => number;
   timer?: (callback: () => void, delayMs: number) => () => void;
@@ -59,7 +68,8 @@ const agentOf = (record: Readonly<Record<string, unknown>>): MessageAgent => rec
 export const agentMessageTargetKey = ({ cairnAgentId, node, sessionId }: MessageAgent): string => cairnAgentId ?? `${node}:${sessionId}`;
 
 /** A file this program can't read leaves messages off; the host still starts. */
-export function openAgentMessages(path: string, options: Omit<Options, "store">): Readonly<{ delivery: AgentMessageDelivery; close(): void }> | undefined {
+export function openAgentMessages(path: string, options: Omit<Options, "store">):
+  Readonly<{ store: AgentMessageStore; delivery: AgentMessageDelivery; close(): void }> | undefined {
   let store: AgentMessageStore | undefined;
   let delivery: AgentMessageDelivery | undefined;
   const close = () => { delivery?.close(); store?.close(); };
@@ -67,7 +77,7 @@ export function openAgentMessages(path: string, options: Omit<Options, "store">)
     store = new AgentMessageStore(path);
     delivery = new AgentMessageDelivery({ ...options, store });
     delivery.start();
-    return { delivery, close };
+    return { store, delivery, close };
   } catch (error: unknown) {
     options.diagnostics(error);
     close();
@@ -206,7 +216,8 @@ export class AgentMessageDelivery {
           continue;
         }
         const found = this.#find(message);
-        if (this.#expire(message, found) || busy.has(message.targetKey)) continue;
+        // Asked even while the target is away, so a sender whose parent changed hears of the new one.
+        if (this.#givenUpUnfound(message, found) || this.#expire(message, found) || busy.has(message.targetKey)) continue;
         busy.add(message.targetKey);
         if (typeof found === "object" && !("gone" in found)) this.#start(message, found);
       }
@@ -219,6 +230,14 @@ export class AgentMessageDelivery {
     } catch (error: unknown) {
       this.#options.diagnostics(error);
     }
+  }
+
+  #givenUpUnfound(message: SavedAgentMessage, found: Lookup): boolean {
+    return typeof found !== "object" && !this.#stillAllowed(message) && !this.#holdsText(message);
+  }
+
+  #holdsText({ id }: SavedAgentMessage): boolean {
+    return this.#options.store.open().some(other => other.id === id);
   }
 
   #start(message: SavedAgentMessage, found: Found): void {
@@ -347,6 +366,7 @@ export class AgentMessageDelivery {
     if (await input.occupiedLine({ nodeId, sessionId, occurrenceId }, { whileWorking: true, atRest: idleOnly }) !== undefined) return false;
     const access = this.#readyAfterRead(message, found, idleOnly);
     if (access === undefined) return false;
+    if (!this.#stillAllowed(message, found)) return !this.#holdsText(message);
     const requestId = randomUUID();
     const ownerId = `agent.message.${requestId}`;
     const key = { nodeId, sessionId };
@@ -380,13 +400,22 @@ export class AgentMessageDelivery {
         { receiptOnly: true, expectedTerminalId: found.terminalId, senderLine: { answerNeeded: message.question },
           sender: { kind: sender.role ?? "lane", ...(sender.name === undefined ? {} : { name: sender.name }), ...(message.notice ? {} : { machine: sender.node }),
             ...(sender.relation === undefined ? {} : { relation: sender.relation }) },
-          ...(idleOnly ? { canDispatch: rests } : {}), ...way },
+          canDispatch: () => (!idleOnly || rests()) && (message.notice || (this.#options.mayWrite?.(message, found) ?? "yes") === "yes"),
+          ...way },
       );
       if (this.#closing.signal.aborted) return false;
       return this.#conclude(message, found, idleOnly, answer, nothingTyped);
     } finally {
       leases.release(key, ownerId, lease.epoch, requestId);
     }
+  }
+
+  /** True when the message may be typed now; a "no" gives it up with a word to its sender. */
+  #stillAllowed(message: SavedAgentMessage, found?: Found): boolean {
+    const answer = message.notice ? "yes" : this.#options.mayWrite?.(message, found) ?? "yes";
+    if (typeof answer === "object" && this.#options.store.move(message.id, "abandon",
+      { reason: answer.refused, ...this.#notice(message, "not delivered", answer.refused) })) this.#settle(message, "not-written");
+    return answer === "yes";
   }
 
   #dated(message: SavedAgentMessage): string {
