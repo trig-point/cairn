@@ -129,6 +129,7 @@ import {
   sendKeysForStartingAgent,
   namedSend,
   sendPromptForAgent,
+  cancelWaitingForAgent,
   clearLineForAgent,
   sendPromptForStartingAgent,
 } from "./agentSend.ts";
@@ -338,6 +339,7 @@ function createAgentSurfaceProps({
     sends: sends ?? [],
     sendStore: sendTransport.store,
     onClearLine: clearLineForAgent(agent, machineFeed, leaseState, sendTransport),
+    onCancelWaiting: cancelWaitingForAgent(agent, leaseState, sendTransport),
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
     onSendPrompt: (prompt, attachments) => {
       return namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>

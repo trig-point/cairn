@@ -37,7 +37,9 @@ import {
   createTrustSeeder,
   requireConnectorConfig,
   closeOperationStore,
+  canonicalApprovalOptions,
 } from "../src/bin.ts";
+import { corpusApprovalHello } from "../src/connector.ts";
 import type { createCodexJudge } from "../src/subscription-judge.ts";
 import { createGeminiAcpClient } from "../src/agent-session-clients.ts";
 import { readAgyAcpHelp, prepareGeminiAcpFolder } from "../src/gemini-acp-folder.ts";
@@ -2750,6 +2752,33 @@ void test("agy's help counts only when the call ended cleanly", { timeout: CONNE
   };
   assert.equal(await help("process.exit(0);"), "Usage of acp");
   await assert.rejects(help("process.exit(3);"), { code: 3 });
+});
+
+void test("the approval switch is offered and built on every host system", async () => {
+  const config = {
+    connector: { uplink: { url: "ws://127.0.0.1:1/connect" }, corpusApprovalAccess: { teamDomain: ["a-team", "example", "test"].join("."), audienceTag: "tag" } },
+    sidecar: {},
+  } as unknown as Parameters<typeof canonicalApprovalOptions>[0];
+  const options = await canonicalApprovalOptions(config, true, "node-a", {}, undefined, () => undefined);
+  assert.ok(options.corpusApproval !== undefined && options.corpusApprovalVerifier !== undefined);
+  assert.deepEqual(corpusApprovalHello(true, options as unknown as Parameters<typeof corpusApprovalHello>[1]), { corpusPublishApprovalAccess: true });
+});
+
+void test("on a Windows host the built approval service is given a rights check", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "cairn-approval-host-")));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const config = {
+    connector: { uplink: { url: "ws://127.0.0.1:1/connect" }, corpusApprovalAccess: { teamDomain: ["a-team", "example", "test"].join("."), audienceTag: "tag" } },
+    sidecar: {},
+  } as unknown as Parameters<typeof canonicalApprovalOptions>[0];
+  const build = () => canonicalApprovalOptions(config, true, "node-a", { HOME: home, USERPROFILE: home }, undefined, () => undefined);
+  await build();
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  context.after(() => { Object.defineProperty(process, "platform", platform); });
+  const { corpusApproval } = await build();
+  const reading = await corpusApproval!.read({ accessIdentity: "person" }, () => undefined);
+  assert.notEqual(reading.outcome, "unsupported");
 });
 
 void test("the connector's gateway parts read this machine's own record for whether the gateways move", async (context) => {

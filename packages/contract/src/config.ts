@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { accountConfigFolder, accountStateFolder, cairnFolder, CONFIG_DIRECTORY_NAME, CONFIG_HOME_FALLBACK_SEGMENTS, STATE_HOME_FALLBACK_SEGMENTS, WINDOWS_PNPM_SHIM_FOLDER_NAME, windowsDataFolder } from "./cairn-folders.ts";
+import { accountCacheFolder, accountConfigFolder, accountStateFolder, cairnFolder, CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CONFIG_HOME_FALLBACK_SEGMENTS, corpusWriteLockPath, CORPUS_STAGING_FOLDER_PREFIX, SESSION_CLAIM_LOCK_FOLDER_NAME, SESSION_MOVE_JOURNAL_FOLDER_NAME, SESSION_MOVE_STAGING_FOLDER_NAME, STATE_HOME_FALLBACK_SEGMENTS, WINDOWS_PNPM_SHIM_FOLDER_NAME, windowsDataFolder } from "./cairn-folders.ts";
 import {
   configSchema,
   configSchemaForHome,
@@ -122,7 +122,7 @@ export function resolveNotificationLockPath(accountHome: string = userInfo().hom
 
 /** Cairn reads the user-owned file `${XDG_CONFIG_HOME:-$HOME/.config}/cairn/config.json`. */
 export const CONFIG_FILE_NAME = "config.json";
-export { accountConfigFolder, accountStateFolder, cairnFolder, CONFIG_DIRECTORY_NAME, STATE_HOME_FALLBACK_SEGMENTS, WINDOWS_PNPM_SHIM_FOLDER_NAME, windowsDataFolder };
+export { accountCacheFolder, accountConfigFolder, accountStateFolder, cairnFolder, CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, corpusWriteLockPath, STATE_HOME_FALLBACK_SEGMENTS, WINDOWS_PNPM_SHIM_FOLDER_NAME, windowsDataFolder, SESSION_CLAIM_LOCK_FOLDER_NAME, SESSION_MOVE_JOURNAL_FOLDER_NAME, SESSION_MOVE_STAGING_FOLDER_NAME, CORPUS_STAGING_FOLDER_PREFIX };
 export const DOCKER_DESKTOP_HOST = "host.docker.internal";
 
 /**

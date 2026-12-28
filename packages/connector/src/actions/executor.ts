@@ -1,7 +1,8 @@
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
+import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import type { ClaudeQueue } from "../transcript/claude/waiting.ts";
 import {
   MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import { isProcessAlive } from "../claude-session-status.ts";
@@ -743,6 +744,8 @@ const TEXT_PROMPT_WRITE_RESERVE_MS = 750;
 const TEXT_PROMPT_VERIFY_LIMIT_MS = 850;
 // Claude redraws its composer within a few hundred ms of a resize, so a guarded prompt re-reads at this pace.
 const COMPOSER_REREAD_INTERVAL_MS = 100;
+/** A record still silent after this is not going to answer, and the agent's whole order waits meanwhile. */
+const CANCEL_RECORD_WAIT_MS = 2_000;
 /** Maximum time the input-line check may delay an operator's message. */
 const INPUT_LINE_CHECK_MS = 750;
 const CLEAR_LINE_MAX_REREADS = 10;
@@ -756,6 +759,33 @@ type PaneScreen = Readonly<{ rows: number | undefined; agent: boolean }>;
 type ResizeMark = Readonly<{ running: number; latestStart: number }>;
 // Running holds the start number of each resize still in flight; each settle calls every listener.
 type PaneResizes = { running: Set<number>; latestStart: number; listeners: Set<() => void> };
+
+class CancelHeld extends Error {
+  public readonly outcome: CancelOutcome;
+  public readonly line: InputLineRows;
+  public constructor(outcome: CancelOutcome, line: InputLineRows) {
+    super("Cancel held");
+    this.outcome = outcome;
+    this.line = line;
+  }
+}
+
+class NothingToLeave extends Error {
+  public readonly line: InputLineRows;
+  public constructor(line: InputLineRows) {
+    super("No typed history on screen");
+    this.line = line;
+  }
+}
+
+/** Another take-back reached the record before the line could be cleared. */
+class MoreCameBack extends Error {
+  public readonly rows: readonly string[];
+  public constructor(rows: readonly string[]) {
+    super("More came back");
+    this.rows = rows;
+  }
+}
 
 /** Ends a clear before its next key: what stands in the line is not what the key was for. */
 class InputLineStands extends Error {
@@ -775,6 +805,34 @@ function gotShorter(before: readonly string[], after: readonly string[]): boolea
   const compact = (rows: readonly string[]): string => rows.join("").replace(/\s+/gu, "");
   const [previous, next] = [compact(before), compact(after)];
   return after.length > 0 && previous.includes(next) && (next.length < previous.length || after.length < before.length);
+}
+
+/** What the page is told waits: nothing when it cannot be offered back, which differs from an empty list. */
+function waitingSends(waiting: readonly (string | undefined)[] | undefined): string[] | undefined {
+  if (waiting === undefined || waiting.length > MAX_WAITING_SENDS) return undefined;
+  return waiting.every((id) => id !== undefined) ? [...waiting] : undefined;
+}
+
+function cancelAnswer(cancel: CancelOutcome, inputLine: InputLineRows): AcceptedActionResult {
+  return { accepted: true, cancel, inputLine };
+}
+
+/** What a reading says stands in the line; a screen without one is said to be unread, never empty. */
+function lineOf(reading: InputLineReading | undefined): InputLineRows {
+  if (reading?.state === "text") return inputLineRows(reading.rows);
+  return reading?.state === "empty" ? { rows: [] } : { unread: true };
+}
+
+/**
+ * Why no key may be pressed. "already-received" only when the record shows the agent took one, and
+ * "canceled" again for sends an earlier press already took back.
+ */
+function heldFromCancel(queue: ClaudeQueue | undefined, sendIds: readonly string[]): CancelOutcome | undefined {
+  if (queue === undefined) return "unknown";
+  if (queue.waiting.some(({ sendId }) => sendId === undefined || !sendIds.includes(sendId))) return "refused";
+  if (sendIds.every((id) => queue.waiting.some(({ sendId }) => sendId === id))) return undefined;
+  if (sendIds.every((id) => queue.popped.some(({ sendId }) => sendId === id))) return "canceled";
+  return sendIds.some((id) => queue.taken.includes(id)) ? "already-received" : "unknown";
 }
 
 /** The kind of a dropped failure, never its message: that can carry what was typed. */
@@ -1672,6 +1730,9 @@ export class ActionExecutor {
     if (payload.clearLine !== undefined) {
       return await this.executeClearLine(entry, payload);
     }
+    if (payload.cancelWaiting !== undefined) {
+      return await this.executeCancelWaiting(entry, payload);
+    }
     await this.requestDaemon(
       entry,
       "pane.send_keys",
@@ -2017,7 +2078,10 @@ export class ActionExecutor {
       );
       throw new ActionRefusalError("internal", "the transcript page does not fit the reply frame");
     }
-    return fitted.result;
+    const waiting = waitingSends(page.waiting);
+    const whole = { ...fitted.result, ...(waiting === undefined ? {} : { waiting }) };
+    // The list only drives a button; it is never a reason to refuse the page.
+    return frameBytes(whole) <= transcripts.replyFrameBytes ? whole : fitted.result;
   }
 
   private async executeTranscriptItemRead(entry: PendingAction): Promise<TranscriptItemReadResult> {
@@ -2359,7 +2423,8 @@ export class ActionExecutor {
    * The operator's Clear line: Ctrl+U once per read, only while the text he was shown gets shorter.
    * Never another key. Once a key is out, anything unexpected settles as unknown.
    */
-  private async executeClearLine(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<AcceptedActionResult> {
+  private async executeClearLine(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"],
+    beforeFirstKey?: (rows: readonly string[]) => Promise<void>): Promise<AcceptedActionResult> {
     const { paneId, expectedTerminalId: terminalId, clearLine } = payload;
     if (clearLine === undefined || terminalId === undefined || payload.keys.length !== 1 || payload.keys[0] !== "ctrl+u") {
       throw new ActionRefusalError("invalid-payload", "Not sent");
@@ -2377,6 +2442,7 @@ export class ActionExecutor {
             if (line.state === "unclear") throw new ActionRefusalError("prompt-composer-unconfirmed", "Input line unreadable");
             const rows = line.state === "text" ? line.rows : [];
             if (rows.length === 0 || !sameRows(rows, shown)) throw new InputLineStands(rows);
+            if (!pressed) await beforeFirstKey?.(rows);
           },
         });
         pressed = true;
@@ -2391,6 +2457,146 @@ export class ActionExecutor {
       // Anything else would say nothing was typed, which stops being true with the first key.
       if (pressed) throw new Error("Clear line stopped after a key", { cause: error });
       throw error;
+    }
+  }
+
+  /**
+   * The operator's Cancel. No key unless everything waiting is what they asked to take back and the input
+   * line is empty. "canceled" only when the record's `popAll` names each send and nothing else, and only
+   * then is the line cleared: anything else taken back stays there for them to see.
+   */
+  private async executeCancelWaiting(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<AcceptedActionResult> {
+    const { paneId, expectedTerminalId: terminalId, cancelWaiting } = payload;
+    if (cancelWaiting === undefined || terminalId === undefined || cancelWaiting.sendIds.length === 0 || payload.keys.length !== 1 || payload.keys[0] !== "up") {
+      throw new ActionRefusalError("invalid-payload", "Not sent");
+    }
+    const { sessionId, sendIds } = cancelWaiting;
+    const registry = this.transcripts?.registry;
+    const reader = registry === undefined ? undefined : this.transcriptReaderFor(registry, "claude");
+    if (reader?.readQueue === undefined) throw new ActionRefusalError("unsupported-action", "Cancel unavailable");
+    const target = { paneId, sessionId, terminalId };
+    const held = heldFromCancel(await reader.readQueue(sessionId), sendIds);
+    if (held !== undefined) return cancelAnswer(held, await this.currentLine(entry, target));
+    let pressedAt = 0;
+    try {
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["up"] }, "ok", undefined, {
+        writeWithConnect: true,
+        beforeWrite: async () => {
+          await this.requireClearTarget(entry, target);
+          const line = await this.inputLineOf(entry, paneId);
+          if (line.state === "unclear") throw new CancelHeld("refused", lineOf(line));
+          if (line.state !== "empty") throw new InputLineStands(line.state === "text" ? line.rows : []);
+          // The first reading is old by now; something else may have joined the queue since.
+          const since = heldFromCancel(await reader.readQueue!(sessionId), sendIds);
+          if (since !== undefined) throw new CancelHeld(since, lineOf(line));
+          pressedAt = Date.now();
+        },
+      });
+    } catch (error: unknown) {
+      if (error instanceof InputLineStands) return cancelAnswer("refused", inputLineRows(error.rows));
+      if (error instanceof CancelHeld) return cancelAnswer(error.outcome, error.line);
+      throw error;
+    }
+    return await this.settleCancel(entry, { ...target, sendIds, pressedAt }, () => reader.readQueue!(sessionId));
+  }
+
+  /** Waits for the record to say what the key took, then clears the line only if it took what was asked. */
+  private async settleCancel(
+    entry: PendingAction,
+    { paneId, sessionId, terminalId, sendIds, pressedAt }: Readonly<{ paneId: string; sessionId: string; terminalId: string; sendIds: readonly string[]; pressedAt: number }>,
+    readQueue: () => Promise<ClaudeQueue | undefined>,
+  ): Promise<AcceptedActionResult> {
+    let popped: ClaudeQueue["popped"] = [];
+    let settled = false;
+    let taken = false;
+    const askedAtMs = this.clock();
+    do {
+      await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      const queue = await readQueue();
+      popped = queue?.popped.filter(({ at }) => at >= pressedAt) ?? [];
+      taken = queue !== undefined && sendIds.some((id) => queue.taken.includes(id));
+      // Claude writes one popAll line per message, so the first one is not the whole answer.
+      settled = sendIds.every((id) => popped.some(({ sendId }) => sendId === id) || queue?.taken.includes(id) === true);
+    } while (!settled && this.clock() - askedAtMs < CANCEL_RECORD_WAIT_MS && this.hasTimeToClear(entry));
+    if (popped.length === 0) {
+      if (!taken) return cancelAnswer("unknown", await this.currentLine(entry, { paneId, sessionId, terminalId }));
+      // Up with nothing waiting opens the typed history, which Down leaves again.
+      return cancelAnswer("already-received", await this.leaveHistory(entry, { paneId, sessionId, terminalId }));
+    }
+    const exact = popped.length === sendIds.length && popped.every(({ sendId }) => sendId !== undefined && sendIds.includes(sendId));
+    const more = async (rows: readonly string[]): Promise<void> => {
+      const queue = await readQueue();
+      // A queue that cannot be read may hold the very take-back that would be cleared away.
+      if (queue === undefined || queue.popped.filter(({ at }) => at >= pressedAt).length > popped.length) {
+        throw new MoreCameBack(rows);
+      }
+    };
+    return await this.clearTakenBack(entry, { paneId, sessionId, terminalId }, exact ? "canceled" : "partly", more);
+  }
+
+  /** Down needs what Up needed: the same agent and terminal, and a line read as text. Otherwise nothing is pressed. */
+  private async leaveHistory(entry: PendingAction, target: ClaudeOccupant & Readonly<{ paneId: string; terminalId: string }>): Promise<InputLineRows> {
+    let shown: readonly string[] = [];
+    try {
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: target.paneId, keys: ["down"] }, "ok", undefined, {
+        writeWithConnect: true,
+        beforeWrite: async () => {
+          await this.requireClearTarget(entry, target);
+          const line = await this.inputLineOf(entry, target.paneId);
+          if (line.state !== "text") throw new NothingToLeave(lineOf(line));
+          shown = line.rows;
+        },
+      });
+      const rows = await this.inputLineAfterPress(entry, target.paneId, shown);
+      await this.requireClearTarget(entry, target);
+      return inputLineRows(rows);
+    } catch (error: unknown) {
+      if (error instanceof NothingToLeave) return error.line;
+      this.onDiagnostic("The typed history could not be left after Cancel", error);
+      return { unread: true };
+    }
+  }
+
+  /** The line is cleared only when exactly what was asked came back; from here every failure still answers for it. */
+  private async clearTakenBack(
+    entry: PendingAction,
+    { paneId, sessionId, terminalId }: Readonly<{ paneId: string; sessionId: string; terminalId: string }>,
+    outcome: "canceled" | "partly",
+    beforeFirstKey: (rows: readonly string[]) => Promise<void>,
+  ): Promise<AcceptedActionResult> {
+    try {
+      const reading = await this.readingAfterTakeBack(entry, paneId);
+      if (reading.state !== "text") return cancelAnswer(outcome, lineOf(reading));
+      const { rows } = reading;
+      if (outcome === "partly") return cancelAnswer(outcome, inputLineRows(rows));
+      const cleared = await this.executeClearLine(entry, { paneId, expectedTerminalId: terminalId, keys: ["ctrl+u"], clearLine: { sessionId, rows } },
+        beforeFirstKey);
+      return cancelAnswer(outcome, cleared.inputLine!);
+    } catch (error: unknown) {
+      if (error instanceof MoreCameBack) return cancelAnswer("partly", inputLineRows(error.rows));
+      // The agent no longer holds these, so the page must still put them back.
+      this.onDiagnostic("Cancel took the messages back but could not finish clearing the line", error);
+      return cancelAnswer(outcome, await this.currentLine(entry, { paneId, sessionId, terminalId }));
+    }
+  }
+
+  /** The line as it stands now on the same agent; unread when that cannot be told. */
+  private async currentLine(entry: PendingAction, target: ClaudeOccupant & Readonly<{ paneId: string; terminalId: string }>): Promise<InputLineRows> {
+    try {
+      await this.requireClearTarget(entry, target);
+      return lineOf(await this.inputLineOf(entry, target.paneId));
+    } catch (error: unknown) {
+      this.onDiagnostic("The input line could not be read after Cancel", error);
+      return { unread: true };
+    }
+  }
+
+  /** Claude records the take-back before its box shows the text, so a box without it is read again while time lasts. */
+  private async readingAfterTakeBack(entry: PendingAction, paneId: string): Promise<InputLineReading> {
+    for (let reads = 1; ; reads += 1) {
+      const line = await this.inputLineOf(entry, paneId);
+      if (line.state === "text" || reads >= CLEAR_LINE_MAX_REREADS || !this.hasTimeToClear(entry)) return line;
+      await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
     }
   }
 
