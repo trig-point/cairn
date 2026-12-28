@@ -12,14 +12,15 @@ export interface MenuPane {
   readonly read: () => Promise<string>;
   readonly open: () => Promise<void>;
   readonly press: (key: MenuKey) => Promise<void>;
-  /** Waits one redraw; false once there is no time for another. */
-  readonly pause: () => Promise<boolean>;
+  /** Waits one redraw; false once there is no time for another. Only closing may use the reserve. */
+  readonly pause: (closing: boolean) => Promise<boolean>;
 }
 
-/** `refused` chose nothing and left no menu standing. */
-type MenuOutcome = "switched" | "refused" | "unknown";
+/** `refused` chose nothing and left no menu standing; `open` could not say that the menu is gone. */
+export type MenuOutcome = "switched" | "refused" | "unknown" | "open";
 
-type Row = Readonly<{ name: string; detail: string; cursor: boolean }>;
+/** `text` is the whole row with one space between words; `whole` is false where it cannot be read. */
+type Row = Readonly<{ name: string; text: string; cursor: boolean; whole: boolean }>;
 /** `choose` is the key the footer itself names for this session only. */
 type Menu =
   | Readonly<{ screen: "models"; rows: readonly Row[] }>
@@ -31,12 +32,27 @@ const ROW = /^\s*([❯›])?\s*\d+\.\s+(.+)$/u;
 const MAX_MOVES = 30;
 const MAX_REREADS = 10;
 
-function rowsOf(screen: string): readonly Row[] {
-  return screen.split("\n").flatMap((line) => {
+const MARKS = /\s*(?:✔|\((?:current|recommended|default)\))/gu;
+/** Claude writes a row's name, then the model with its version, then what it is for. */
+const CLAUDE_ROW = /^(?:Default\b|([A-Z]\w*) \1 \d+(?:\.\d+)* ·)/u;
+
+function rowsOf(kind: MenuKind, screen: string): readonly Row[] {
+  const rows: { cursor: boolean; lines: string[] }[] = [];
+  let open = false;
+  for (const line of screen.split("\n")) {
     const match = ROW.exec(line);
-    if (match === null) return [];
-    const [label = "", ...detail] = match[2]!.split(/\s{2,}/u);
-    return [{ name: label.replace(/\s*(?:✔|\((?:current|recommended|default)\))/gu, "").trim(), detail: detail.join(" "), cursor: match[1] !== undefined }];
+    if (match !== null) rows.push({ cursor: match[1] !== undefined, lines: [match[2]!] });
+    // A wrapped row goes on, indented, until a blank line.
+    else if (open && /^\s{4,}\S/u.test(line)) rows.at(-1)!.lines.push(line.trim());
+    open = match !== null || (open && line.trim() !== "" && /^\s{4,}\S/u.test(line));
+  }
+  return rows.map(({ cursor, lines }) => {
+    const columns = lines[0]!.split(/\s{2,}/u);
+    const name = columns[0]!.replace(MARKS, "").trim();
+    const text = lines.join(" ").replace(MARKS, "").replace(/\s+/gu, " ").trim();
+    // A Codex name is a column of its own: without the gap after it, a longer name reads the same.
+    const whole = kind === "claude" ? CLAUDE_ROW.test(text) : columns.length > 1 && !/[-…]$/u.test(name);
+    return { name, text, cursor, whole };
   });
 }
 
@@ -52,28 +68,29 @@ function readModelMenu(kind: MenuKind, screen: string): Menu | undefined {
   const tail = body.replace(/\s+/gu, " ");
   if (kind === "claude") {
     if (lines[from]!.trim() === "Switch model?") {
-      return tail.endsWith("enter to confirm · esc to cancel") ? { screen: "confirm", rows: rowsOf(body) } : undefined;
+      return tail.endsWith("enter to confirm · esc to cancel") ? { screen: "confirm", rows: rowsOf(kind, body) } : undefined;
     }
-    return tail.endsWith("s to use this session only · enter to save · esc to cancel") ? { screen: "models", rows: rowsOf(body) } : undefined;
+    return tail.endsWith("s to use this session only · enter to save · esc to cancel") ? { screen: "models", rows: rowsOf(kind, body) } : undefined;
   }
   if (lines[from]!.includes("Reasoning Level")) {
     if (tail.endsWith("enter default · s session · esc back")) return { screen: "levels", choose: "s" };
     return tail.endsWith("enter session · esc back") ? { screen: "levels", choose: "enter" } : undefined;
   }
-  return tail.endsWith("enter select · esc back") ? { screen: "models", rows: rowsOf(body) } : undefined;
+  return tail.endsWith("enter select · esc back") ? { screen: "models", rows: rowsOf(kind, body) } : undefined;
 }
 
 const spelled = (name: string): string => name.toLowerCase().replaceAll(" ", "-");
 
-function matches(row: Row, target: ModelMenuName): boolean {
-  if (spelled(row.name) !== spelled(target.name)) return false;
-  return target.version === undefined || row.detail.split(" · ")[0] === `${target.name} ${target.version}`;
+function matches(kind: MenuKind, row: Row, target: ModelMenuName): boolean {
+  if (kind === "codex") return spelled(row.name) === spelled(target.name);
+  const { name, version } = target;
+  return version === undefined ? row.text.startsWith(`${name} `) : row.text.startsWith(`${name} ${name} ${version} ·`);
 }
 
 /** The cursor stands on the first answer, and it names the picked model. */
 function confirms([yes]: readonly Row[], target: ModelMenuName): boolean {
   const named = `yes, switch to ${target.name} ${target.version ?? ""}`.trim().toLowerCase();
-  return yes?.cursor === true && `${yes.name.toLowerCase()} `.startsWith(`${named} `);
+  return yes?.cursor === true && `${yes.text.toLowerCase()} `.startsWith(`${named} `);
 }
 
 /** The lines an agent prints for a switch of this session alone. */
@@ -85,61 +102,93 @@ function proofs(kind: MenuKind, screen: string, target: ModelMenuName): number {
     .length;
 }
 
-async function readUntil(pane: MenuPane, done: (screen: string) => boolean): Promise<string> {
+async function readUntil(pane: MenuPane, done: (screen: string) => boolean, closing = false): Promise<string> {
   let screen = await pane.read();
-  for (let reads = 1; reads < MAX_REREADS && !done(screen) && await pane.pause(); reads += 1) screen = await pane.read();
+  for (let reads = 1; reads < MAX_REREADS && !done(screen) && await pane.pause(closing); reads += 1) screen = await pane.read();
   return screen;
 }
 
-/** Escape while a known menu stands, so no key lands on anything else. True once none does. */
-async function closeMenu(kind: MenuKind, pane: MenuPane): Promise<boolean> {
-  let screen = await pane.read();
-  for (let presses = 0; presses < 2 && readModelMenu(kind, screen) !== undefined; presses += 1) {
+/**
+ * Escape while a known menu stands, so no key lands on anything else. True once none does.
+ * `late` waits for a menu that no read has shown yet, which may still be on its way.
+ */
+async function closeMenu(kind: MenuKind, pane: MenuPane, late: boolean): Promise<boolean> {
+  let screen = late ? await readUntil(pane, (next) => readModelMenu(kind, next) !== undefined, true) : await pane.read();
+  for (let presses = 0; presses < 3 && readModelMenu(kind, screen) !== undefined; presses += 1) {
     const before = screen;
     await pane.press("escape");
-    screen = await readUntil(pane, (next) => next !== before);
+    screen = await readUntil(pane, (next) => next !== before, true);
   }
   return readModelMenu(kind, screen) === undefined;
 }
 
-/** Picks one model for this session through the agent's own menu, reading the screen before every key. */
-export async function switchThroughMenu(kind: MenuKind, target: ModelMenuName, pane: MenuPane): Promise<MenuOutcome> {
-  const proofsBefore = proofs(kind, await pane.read(), target);
+/**
+ * Picks one model for this session through the agent's own menu, reading the screen before every key.
+ * Once `/model` is typed, every way out closes the menu or says that it may still stand.
+ */
+export async function switchThroughMenu(kind: MenuKind, target: ModelMenuName, pane: MenuPane, typed: () => boolean,
+  onStopped: (error: unknown) => void): Promise<MenuOutcome> {
+  let seen = false;
+  let outcome: MenuOutcome;
+  try {
+    outcome = await pickInMenu(kind, target, pane, () => { seen = true; });
+  } catch (error: unknown) {
+    // Nothing was typed before the menu opened, so only that failure may say so.
+    if (!typed()) throw error;
+    onStopped(error);
+    outcome = "unknown";
+  }
+  if (outcome === "switched") return outcome;
+  try {
+    return await closeMenu(kind, pane, !seen) ? outcome : "open";
+  } catch (error: unknown) {
+    onStopped(error);
+    return "open";
+  }
+}
+
+async function pickInMenu(kind: MenuKind, target: ModelMenuName, pane: MenuPane, sawMenu: () => void): Promise<MenuOutcome> {
   await pane.open();
-  const giveUp = async (outcome: MenuOutcome): Promise<MenuOutcome> => await closeMenu(kind, pane) ? outcome : "unknown";
   let screen = await readUntil(pane, (next) => readModelMenu(kind, next) !== undefined);
   let menu = readModelMenu(kind, screen);
-  if (menu?.screen !== "models") return giveUp("unknown");
+  if (menu !== undefined) sawMenu();
+  if (menu?.screen !== "models") return "unknown";
+  // Counted with the menu up, since an earlier line can scroll off behind it.
+  const proofsBefore = proofs(kind, screen, target);
   // A list that scrolls hides rows: it is walked down to its end or back round, then up.
   let seeking: "down" | "up" = "down";
   const visited = new Set<string>();
+  // A row that could not be read may have been the picked one, so nothing is then called missing.
+  let unread = false;
+  const missing = (): MenuOutcome => unread ? "unknown" : "refused";
   for (let moves = 0, stuck = false; ; moves += 1) {
+    unread ||= menu.rows.some((row) => !row.whole);
     const at = menu.rows.findIndex((row) => row.cursor);
-    if (at === -1) return giveUp("unknown");
-    const wanted = menu.rows.findIndex((row) => matches(row, target));
+    if (at === -1) return "unknown";
+    const wanted = menu.rows.findIndex((row) => matches(kind, row, target));
     if (wanted === at) break;
     const here = menu.rows[at]!.name;
     if (wanted === -1 && (stuck || visited.has(here))) {
-      if (seeking === "up") return giveUp("refused");
+      if (seeking === "up") return missing();
       seeking = "up";
       visited.clear();
     }
-    if (moves >= MAX_MOVES) return giveUp("refused");
+    if (moves >= MAX_MOVES) return missing();
     visited.add(here);
     const before = screen;
     await pane.press(wanted === -1 ? seeking : wanted < at ? "up" : "down");
     screen = await readUntil(pane, (next) => next !== before);
     menu = readModelMenu(kind, screen);
-    if (menu?.screen !== "models") return giveUp("unknown");
+    if (menu?.screen !== "models") return "unknown";
     stuck = screen === before;
     // A key that moved nothing toward a row in sight will not move on a repeat.
-    if (stuck && wanted !== -1) return giveUp("unknown");
+    if (stuck && wanted !== -1) return "unknown";
   }
   if (kind === "codex") {
     await pane.press("enter");
     screen = await readUntil(pane, (next) => readModelMenu(kind, next)?.screen === "levels");
     const levels = readModelMenu(kind, screen);
-    if (levels?.screen !== "levels") return giveUp("unknown");
+    if (levels?.screen !== "levels") return "unknown";
     await pane.press(levels.choose);
   } else {
     await pane.press("s");
@@ -147,12 +196,12 @@ export async function switchThroughMenu(kind: MenuKind, target: ModelMenuName, p
     const asked = readModelMenu(kind, screen);
     if (asked?.screen === "confirm") {
       // The row's number answers it, so Enter, which saves a default in the menu, is never pressed.
-      if (!confirms(asked.rows, target)) return giveUp("unknown");
+      if (!confirms(asked.rows, target)) return "unknown";
       await pane.press("1");
     }
   }
   screen = await readUntil(pane, (next) => proofs(kind, next, target) > proofsBefore);
-  return proofs(kind, screen, target) > proofsBefore ? "switched" : giveUp("unknown");
+  return proofs(kind, screen, target) > proofsBefore ? "switched" : "unknown";
 }
 
 /** The model a new session starts with, as the computer's own settings name it; null for none. */

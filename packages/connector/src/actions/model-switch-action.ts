@@ -1,7 +1,7 @@
-import { modelMenuName } from "@cairn/contract";
+import { modelMenuName, PAID_MODEL_PREFIX } from "@cairn/contract";
 import type { PromptActionResult } from "@cairn/contract/fleet";
 
-import { switchThroughMenu, type MenuKey, type MenuKind, type readDefaultModel } from "../model-switch.ts";
+import { switchThroughMenu, type MenuKey, type MenuKind } from "../model-switch.ts";
 import { classifyPaneAgent, type DeliveryScreenReading } from "./claude-prompt-input.ts";
 
 /** What the switch needs of the executor, bound to one pane and one action. */
@@ -14,10 +14,15 @@ interface ModelSwitchPane {
   readonly claudeGuard: () => Promise<void>;
   readonly prompt: (text: string, beforeWrite: () => Promise<void>) => Promise<void>;
   readonly write: (method: "pane.send_keys" | "pane.send_text", params: Readonly<{ keys: readonly string[] } | { text: string }>) => Promise<void>;
-  readonly pause: () => Promise<boolean>;
+  readonly pause: (closing: boolean) => Promise<boolean>;
+  /** False once only the time kept for closing the menu is left. */
+  readonly mayChoose: () => boolean;
+  /** The arguments of the agent's process. */
+  readonly argv: () => Promise<readonly string[]>;
   readonly refuseDraft: (rows: readonly string[]) => never;
   readonly refuse: (code: "unsupported-action" | "not-found" | "busy" | "prompt-composer-unconfirmed", why: string) => never;
-  readonly defaultModel: typeof readDefaultModel;
+  /** Undefined where the agent runs with a home of its own that is not read. */
+  readonly defaultModel: (kind: MenuKind) => Promise<string | null | undefined>;
   readonly onDiagnostic: (message: string, error: unknown) => void;
 }
 
@@ -48,33 +53,40 @@ async function refuseUnlessCodexIdleAndEmpty({ sessionId, terminalId }: Target, 
 export async function switchModel(request: Target, pane: ModelSwitchPane): Promise<PromptActionResult> {
   const refuse = (why: string): never => pane.refuse("unsupported-action", why);
   const kind = menuKind(await pane.agent()) ?? refuse("Not supported");
-  const target = modelMenuName(kind, request.model) ?? refuse("Not in the model menu");
-  const before = await pane.defaultModel(kind);
-  let opened = false;
+  const notInMenu = { accepted: true, sessionCommand: "not-in-menu" } as const;
+  const target = modelMenuName(kind, request.model);
+  if (target === undefined) return notInMenu;
+  // A paid key is reached only under its own model names, which the menu does not have.
+  if (kind === "codex" && (await pane.argv()).some((argument) => PAID_MODEL_PREFIX.test(argument.replace(/^(?:--model=|model=)?["']?/u, "")))) {
+    refuse("Not supported");
+  }
+  const readDefault = async (): Promise<string | null | undefined> => await pane.defaultModel(kind).catch((error: unknown) => {
+    pane.onDiagnostic("Could not read the default model", error);
+    return undefined;
+  });
+  const before = await readDefault();
+  let typed = false;
   const outcome = await switchThroughMenu(kind, target, {
     read: pane.read,
     open: async () => {
       await pane.prompt("/model", async () => {
         if (kind === "claude") await pane.claudeGuard();
         else await refuseUnlessCodexIdleAndEmpty(request, pane);
+        // From here the command may reach the pane even where no reply comes back.
+        typed = true;
       });
-      opened = true;
     },
-    press: async (key: MenuKey) => key === "s" || key === "1"
-      ? await pane.write("pane.send_text", { text: key })
-      : await pane.write("pane.send_keys", { keys: [key] }),
+    press: async (key: MenuKey) => {
+      if (key !== "escape" && !pane.mayChoose()) throw new Error("No time left to pick a model");
+      if (key === "s" || key === "1") await pane.write("pane.send_text", { text: key });
+      else await pane.write("pane.send_keys", { keys: [key] });
+    },
     pause: pane.pause,
-  }).catch((error: unknown) => {
-    // Nothing was typed before the menu opened, so only that failure may say so.
-    if (!opened) throw error;
-    pane.onDiagnostic("Model switch stopped after a key", error);
-    return "unknown" as const;
-  });
-  const changed = await pane.defaultModel(kind).then((after) => after !== before, (error: unknown) => {
-    pane.onDiagnostic("Could not read the default model after a switch", error);
-    return false;
-  });
-  if (changed) return { accepted: true, sessionCommand: "default-changed" };
-  if (outcome === "refused") refuse("Not in the model menu");
-  return { accepted: true, sessionCommand: outcome === "switched" ? "delivered" : "unknown" };
+  }, () => typed, (error) => pane.onDiagnostic("Model switch stopped after a key", error));
+  const after = before === undefined ? undefined : await readDefault();
+  if (after !== undefined && after !== before) return { accepted: true, sessionCommand: "default-changed" };
+  if (outcome === "open") return { accepted: true, sessionCommand: "menu-open" };
+  if (outcome === "refused") return notInMenu;
+  if (outcome === "unknown") return { accepted: true, sessionCommand: "unknown" };
+  return { accepted: true, sessionCommand: after === undefined ? "default-unchecked" : "delivered" };
 }

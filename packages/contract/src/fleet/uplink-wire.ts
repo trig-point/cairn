@@ -1,4 +1,5 @@
 import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
+import { MODEL_SWITCH_NOTICES, type ModelSwitchNotice } from "../agent-model-switch.ts";
 import {
   PROMPT_DELIVERY_WAYS,
   type PromptDeliveryWay,
@@ -1628,7 +1629,7 @@ export type PromptActionResult = AcceptedActionResult & Readonly<{
   submission?: PromptSubmission;
   /** Where the transcript ended before a `requireIdleEmpty` prompt was typed. */
   transcriptMark?: number;
-  sessionCommand?: "delivered" | "menu-open" | "unknown" | "default-changed";
+  sessionCommand?: "delivered" | "menu-open" | "unknown" | ModelSwitchNotice;
 }>;
 
 export type DirectoryListActionResult = Readonly<{
@@ -4592,7 +4593,7 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
   const submission = result.submission;
   const mark = typeof result.transcriptMark === "number" ? { transcriptMark: result.transcriptMark } : {};
   const command = result.sessionCommand;
-  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" || command === "default-changed" ? { sessionCommand: command } as const : {};
+  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" || (typeof command === "string" && Object.hasOwn(MODEL_SWITCH_NOTICES, command)) ? { sessionCommand: command as "delivered" | ModelSwitchNotice } : {};
   if (submission === undefined) {
     return { accepted, ...attachmentPaths, ...mark, ...commandReceipt };
   }

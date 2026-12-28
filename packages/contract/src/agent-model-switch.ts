@@ -21,8 +21,17 @@ export type ModelMenuName = Readonly<{ name: string; version?: string }>;
 
 const CLAUDE_MENU_NAMES: Readonly<Record<string, string>> = { opus: "Opus", fable: "Fable", sonnet: "Sonnet", haiku: "Haiku" };
 
-/** Said when the switch happened and the computer's default model moved with it. */
-export const MODEL_DEFAULT_CHANGED = "Default model changed";
+/** Longer than a key or a prompt takes, and shorter than the page waits for the answer. */
+export const MODEL_SWITCH_DEADLINE_MILLISECONDS = 20_000;
+
+/** The receipts of a switch that a person needs in these words; they pass to the page unchanged. */
+export const MODEL_SWITCH_NOTICES = {
+  "default-changed": "Default model changed",
+  "default-unchecked": "Default model not checked",
+  "not-in-menu": "Not in the model menu",
+} as const;
+
+export type ModelSwitchNotice = keyof typeof MODEL_SWITCH_NOTICES;
 
 /** The menu row that stands for a model of the machine's start list, or undefined where none can. */
 export function modelMenuName(kind: SupportedAgentKind, model: string): ModelMenuName | undefined {

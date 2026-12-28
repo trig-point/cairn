@@ -169,9 +169,11 @@ void test("an effort key delivered to the host's own pane is told to the host's 
   await port.sendKeys("host", "pane-a", ["shift+up"], admission);
   await port.sendKeys("member", "pane-b", ["shift+up"], admission);
   await port.sendKeys("host", "pane-c", ["enter"], admission);
-  await port.submitPrompt("host", "pane-d", "/session-model opus", admission);
-  await port.submitPrompt("host", "pane-e", "/compact", admission);
-  await port.submitPrompt("member", "pane-f", "/session-model opus", admission);
+  const command = { requireIdleEmpty: { claudeSessionId: "session-a", sessionCommand: true as const } };
+  for (const [nodeId, paneId, text] of [["host", "pane-d", "/session-model opus"], ["host", "pane-e", "/compact"],
+    ["member", "pane-f", "/session-model opus"]] as const) {
+    await port.submitPrompt(nodeId, paneId, text, admission, undefined, undefined, command);
+  }
   assert.deepEqual(heard, ["pane-a", "model pane-d"]);
   assert.equal(inner.sent.length, 3);
 });

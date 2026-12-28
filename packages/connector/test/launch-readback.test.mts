@@ -733,7 +733,8 @@ void test("the first answer after a switch settles the model, whatever model it 
   const keyed = session.reads();
   await session.write(prompted(1_200), answered("running", "xhigh"));
   assert.equal((await session.readsReach(keyed + 1)).live_launch?.switching, undefined);
-  session.readback.modelSwitched("wM4:pC4");
+  const sessionId = resumedOrchestrator().agent_session!.value;
+  session.readback.modelSwitched("wM4:pC4", sessionId, 2_000);
   const before = session.reads();
   await session.write(prompted(1_500), answered("running", "xhigh"));
   assert.equal((await session.readsReach(before + 2)).live_launch?.switching, true);
@@ -748,10 +749,13 @@ void test("a Codex switch holds until an answer to a turn asked after it", () =>
     readCodexAsked: () => asked, now: () => 2_000 });
   const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list",
     agents: [resumedOrchestrator({ agent: "codex" })] }))[0]!;
-  row();
-  readback.modelSwitched("wM4:pC4");
+  const sessionId = row().agent_session!.value;
+  readback.modelSwitched("wM4:pC4", sessionId, 2_000);
   assert.equal(row().live_launch?.switching, true);
   asked = 3_000;
+  assert.equal(row().live_launch?.switching, undefined);
+  // A new conversation in the pane starts without the mark.
+  readback.modelSwitched("wM4:pC4", "an earlier conversation", 4_000);
   assert.equal(row().live_launch?.switching, undefined);
 });
 

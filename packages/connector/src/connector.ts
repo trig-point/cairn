@@ -835,7 +835,7 @@ export class FleetConnector {
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           onEffortKey: (paneId) => options.launchReadback?.effortKeySent(paneId),
-          onModelSwitch: (paneId) => options.launchReadback?.modelSwitched(paneId),
+          onModelSwitch: (paneId, sessionId, at) => options.launchReadback?.modelSwitched(paneId, sessionId, at),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,

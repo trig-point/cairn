@@ -85,6 +85,8 @@ const LAUNCH_SOURCE_TEXT = {
 export function launchSourceText(
   row: SourcedRow & Readonly<{ launchSource?: string }>,
 ): string | undefined {
+  // While one of the two is changing, neither source describes the row.
+  if (row.modelSource === "unconfirmed" || row.effortSource === "unconfirmed") return "changing";
   const launch = recordedLaunch(row);
   const shown = [[launch.model, row.modelSource], [launch.effort, row.effortSource]]
     .filter(([value]) => launchDisplayText(value) !== LAUNCH_PLACEHOLDER);

@@ -1708,10 +1708,8 @@ export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, n
   const session = JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId]);
   return (
     <>
-      {modelSwitch === undefined ? null : (
-        <AgentModelControl key={`model ${session}`} send={modelSwitch.send} models={modelSwitch.models}
-          disabled={!canSend || !idle || asking || agent.questionId !== null} noticeTarget={noticeTarget} />
-      )}
+      <AgentModelControl key={`model ${session}`} offer={modelSwitch}
+        disabled={!canSend || !idle || asking || agent.questionId !== null} noticeTarget={noticeTarget} />
       {agent.agentKind !== "claude" ? null : (
         <AgentCommandControls
           key={session}

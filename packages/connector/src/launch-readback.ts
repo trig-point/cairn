@@ -505,8 +505,8 @@ export class LaunchReadback {
   readonly #cache = new Map<string, CacheEntry>();
   /** When Cairn sent an effort key no answer has followed, by terminal, or by pane until a list shows it. */
   readonly #effortKeys = new Map<string, number>();
-  /** When a model was picked from the page that no answer has followed, kept the same way. */
-  readonly #modelSwitches = new Map<string, number>();
+  /** When a model was picked that no answer has followed, and for which session, kept the same way. */
+  readonly #modelSwitches = new Map<string, Readonly<{ sessionId: string; at: number }>>();
   // A moved pane gets a new ID and keeps its terminal.
   #terminals: ReadonlyMap<string, string> = new Map();
 
@@ -518,8 +518,8 @@ export class LaunchReadback {
     this.#effortKeys.set(this.#terminals.get(paneId) ?? paneId, (this.#options.now ?? Date.now)());
   }
 
-  public modelSwitched(paneId: string): void {
-    this.#modelSwitches.set(this.#terminals.get(paneId) ?? paneId, (this.#options.now ?? Date.now)());
+  public modelSwitched(paneId: string, sessionId: string, at: number): void {
+    this.#modelSwitches.set(this.#terminals.get(paneId) ?? paneId, { sessionId, at });
   }
 
   public apply(event: RawFeedEvent): RawFeedEvent {
@@ -533,12 +533,13 @@ export class LaunchReadback {
         const sent = marks.get(paneId);
         if (sent === undefined) continue;
         marks.delete(paneId);
-        marks.set(terminalId, sent);
+        (marks as Map<string, typeof sent>).set(terminalId, sent);
       }
     }
     const agents = event.agents.map((snapshot) => {
       const agentKind = supportedKind(snapshot.agent);
       if (agentKind === undefined) {
+        this.#modelSwitches.delete(snapshot.terminal_id);
         return snapshot;
       }
       const key = occupantKey(snapshot, agentKind);
@@ -552,8 +553,12 @@ export class LaunchReadback {
         cwd: snapshot.cwd ?? undefined,
       };
       const switched = this.#modelSwitches.get(snapshot.terminal_id);
+      // A new conversation, another agent or another kind starts without the mark.
+      if (switched !== undefined && target.sessionId !== undefined && target.sessionId !== switched.sessionId) {
+        this.#modelSwitches.delete(snapshot.terminal_id);
+      }
       // A Codex session's records are followed by the live mode reader, which says when its newest answer was asked.
-      if (switched !== undefined && agentKind === "codex" && (this.#options.readCodexAsked?.(target.sessionId) ?? 0) > switched) {
+      if (switched !== undefined && agentKind === "codex" && (this.#options.readCodexAsked?.(target.sessionId) ?? 0) > switched.at) {
         this.#modelSwitches.delete(snapshot.terminal_id);
       }
       const marks = {
@@ -637,7 +642,7 @@ export class LaunchReadback {
       if (recorded.answeredSince === true && this.#effortKeys.get(target.terminalId) === since) this.#effortKeys.delete(target.terminalId);
       const switched = this.#modelSwitches.get(target.terminalId);
       // The first answer after the switch settles it, whatever model it names.
-      if (switched !== undefined && (await this.#options.readSessionLaunch?.(session, switched))?.answeredSince === true
+      if (switched !== undefined && (await this.#options.readSessionLaunch?.(session, switched.at))?.answeredSince === true
         && this.#modelSwitches.get(target.terminalId) === switched) this.#modelSwitches.delete(target.terminalId);
       return recorded;
     } catch (error: unknown) {

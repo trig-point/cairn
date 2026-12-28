@@ -50,6 +50,8 @@ class GuardDaemon implements ActionDaemonRequestClient {
   public readonly calls: DaemonCall[] = [];
   public agentFailure: Error | undefined;
   public afterPrompt: (() => void | Promise<void>) | undefined;
+  /** Runs for each key sent to the pane. */
+  public onKey: ((key: string) => void) | undefined;
   public recoveryDeadlines: number[] = [];
   public promptFailure: Error | undefined;
   public promptWritesWithConnect: boolean | undefined;
@@ -102,6 +104,13 @@ class GuardDaemon implements ActionDaemonRequestClient {
       return Promise.resolve(this.afterPrompt?.()).then(() => {
         if (this.promptFailure !== undefined) throw this.promptFailure;
         return { type: "agent_prompted", agent: this.agent() };
+      });
+    }
+    if (method === "pane.get") return Promise.resolve({ type: "pane_info", pane: { terminal_id: "term_fixture" } });
+    if (method === "pane.send_keys" || method === "pane.send_text") {
+      return Promise.resolve().then(() => {
+        this.onKey?.(method === "pane.send_text" ? String(params.text) : String((params.keys as readonly string[])[0]));
+        return { type: "ok" };
       });
     }
     return Promise.resolve({ type: "ok" });
@@ -710,6 +719,50 @@ void test("a model switch opens Codex's menu only over its empty input line", ha
     await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, sessionCommand: "/session-model gpt-6-sol" });
     assert.equal(daemon.calls.some(({ method }) => method === "agent.prompt"), opened, name);
   }
+});
+
+const MODEL_MENU = readFileSync(new URL("fixtures/model-menu/claude-model-menu.txt", import.meta.url), "utf8");
+const SWITCH_OPTIONS = { ...SESSION_COMMAND_OPTIONS, sessionCommand: "/session-model haiku", budgetMs: 20_000 };
+
+/** A Claude pane whose menu opens on the prompt; `keys` records what reached it. */
+function switching(after: readonly string[] = []): { daemon: GuardDaemon; keys: string[] } {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "idle";
+  daemon.afterPrompt = () => { daemon.screens = [...after]; daemon.screen = MODEL_MENU; };
+  const keys: string[] = [];
+  daemon.onKey = (key) => { keys.push(key); };
+  return { daemon, keys };
+}
+
+const receipt = (reply: ConnectorActionReplyFrame): unknown => reply.outcome === "ok" ? reply.result : reply;
+
+void test("a menu that draws late and ignores its keys is closed with Escape and said to stand", hang, async () => {
+  const idle = fixture("idle-suggestion-ansi");
+  const { daemon, keys } = switching([idle, idle, idle]);
+  assert.deepEqual(receipt(await sendPrompt(daemon, false, SWITCH_OPTIONS)), { accepted: true, sessionCommand: "menu-open" });
+  assert.deepEqual(keys, ["down", "escape", "escape", "escape"]);
+});
+
+// Which reply is lost, and the keys that then reach the pane.
+for (const [lost, keys] of [["/model", ["escape"]], ["down", ["down", "escape"]]] as const) {
+  void test(`a lost reply after ${lost} still closes the menu, with Escape only`, hang, async () => {
+    const pane = switching();
+    if (lost === "/model") pane.daemon.promptFailure = new Error("reply lost");
+    pane.daemon.onKey = (key) => {
+      pane.keys.push(key);
+      if (key === lost) throw new Error("reply lost");
+      pane.daemon.screen = fixture("idle-suggestion-ansi");
+    };
+    assert.deepEqual(receipt(await sendPrompt(pane.daemon, false, SWITCH_OPTIONS)), { accepted: true, sessionCommand: "unknown" });
+    assert.deepEqual(pane.keys, keys);
+  });
+}
+
+void test("with only the closing reserve left a switch presses nothing but Escape", hang, async () => {
+  const { daemon, keys } = switching();
+  daemon.onKey = (key) => { keys.push(key); daemon.screen = fixture("idle-suggestion-ansi"); };
+  assert.deepEqual(receipt(await sendPrompt(daemon, false, { ...SWITCH_OPTIONS, budgetMs: 4_500 })), { accepted: true, sessionCommand: "unknown" });
+  assert.deepEqual(keys, ["escape"]);
 });
 
 void test("a model switch opens no menu over a working agent", hang, async () => {
