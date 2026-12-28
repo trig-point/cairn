@@ -256,7 +256,9 @@ function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: t
 function codexScreen({ box, asking }: Readonly<{ box?: string; asking?: true }>, sent: readonly string[]): string {
   if (asking === true) return "  Allow command?\n› 1. Yes, proceed\n  Press enter to confirm or esc to cancel";
   const line = sent[0] ?? box ?? "\x1b[2mAsk Codex to do anything\x1b[0m";
-  return ["─".repeat(60), `\x1b[1m› \x1b[0m${line}`, "─".repeat(60), "  GPT-6-Luna low · /work"].join("\n");
+  // A typed command opens its menu above the box.
+  const menu = line === "/exit" ? ["› /exit  exit Codex"] : [];
+  return [...menu, "─".repeat(60), `\x1b[1m› \x1b[0m${line}`, "─".repeat(60), "  GPT-6-Luna low · /work"].join("\n");
 }
 
 /** The screen of an agent that is asked to leave by typing; a Claude's is scripted by its own reads. */
