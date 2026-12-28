@@ -30,6 +30,7 @@ export function ticketVerdicts<Held extends Holder>({ item, evidence, keel, pres
   const ownReadAt = Date.parse(newestConfirmed(evidence.membership)!.readAt);
   const tasks = new Map(keel.tasks.map((task) => [task.task, task]));
   const isCurrent = (ticket: TicketName): boolean => {
+    if (ticket.doubled) return false;
     const key = askedAs(ticket);
     if (key === null) return true;
     if (ticket.key !== null && own.has(ticket.key)) return true;

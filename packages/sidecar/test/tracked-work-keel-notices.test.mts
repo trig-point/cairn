@@ -1282,6 +1282,22 @@ void test("CAI-5281: ready tickets and those outside the plan share one message,
     for (const hours of [7, 8]) board.hour(hours, { members: [{ ...member("CAI-2"), identifier: "WEB-4", previousIdentifiers: ["CAI-2"] }], keel: ["CAI-2"] });
     assert.deepEqual([board.heard(), before.length, waits()], [[], 1, before]);
   });
+  await context.test("a question under the new key of a ticket no project holds stops the ready message", (inner) => {
+    const board = readyBoard(inner, { reads: { members: [], keel: ["OLD-9"] } });
+    board.store.saveOutsideTickets("linear", new Map([["OLD-9", { failure: null, answer: { readAt: at(READY), ticket: { issueId: "id-NEW-9", key: "NEW-9",
+      url: `${LINEAR}/issue/NEW-9`, statusName: "Todo", category: "unstarted", blockedBy: [], descriptionWait: null } } }]]));
+    const hour = (hours: number) => {
+      commit(board.store, { connectionId: "linear", externalId: "id-NEW-9" }, { role: "open-links" }, { outcome: "read", snapshot: { links: [] } }, READY + hours * HOUR);
+      board.hour(hours);
+    };
+    board.run.reads.policy = { ...LASTING, staleAfterMs: null };
+    board.run.reads.asks = [{ ticket: "NEW-9", settledAt: null }];
+    for (const hours of [0, 6, 7]) hour(hours);
+    assert.equal(board.run.sent.length, 0);
+    board.run.reads.asks = [];
+    hour(8);
+    assert.equal(board.run.sent.length, 1);
+  });
   await context.test("the hour after a ready ticket, across a restart", (inner) => {
     const board = readyBoard(inner);
     board.hour(0.5, { members: [member("CAI-2"), member("CAI-4")], keel: ["CAI-2", "CAI-4"] });

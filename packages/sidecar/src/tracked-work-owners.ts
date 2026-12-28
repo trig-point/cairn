@@ -6,11 +6,12 @@ import {
   type AgentStateMessage,
   type FleetGroupableAgent,
 } from "@cairn/contract";
-import type { ExternalRef } from "@cairn/contract/tracked-work";
+import type { ExternalRef, TrackedItem } from "@cairn/contract/tracked-work";
 import { railEntrySchema, type NamedOrchestrator, type NotReportingMachine, type NotReportingReason, type RowState } from "@cairn/contract/tracked-work-page";
 import type { FeedConsumer } from "./feed/consumer.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import { confirmedMembers, type AssignmentClaim } from "./tracked-work-attention.ts";
+import { newestReads } from "./tracked-work-plan-reading.ts";
 import { refKey, type ItemEvidence } from "./tracked-work-state.ts";
 
 /**
@@ -109,7 +110,7 @@ export function fleetReader(
 export type TicketIndex = ((key: string) => ExternalRef | undefined) & Readonly<{ keyOf?: (issueRef: ExternalRef) => string | undefined }>;
 
 /** Keys every present member across the tracked projects, a present key before an earlier one; the same issue in two projects is one match. */
-export function ticketIndex(items: readonly Readonly<{ evidence: ItemEvidence }>[]): TicketIndex {
+export function ticketIndex(items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[]): TicketIndex {
   const issues = new Map<string, Map<string, ExternalRef>>();
   const earlier = new Map<string, Map<string, ExternalRef>>();
   const keys = new Map<string, string>();
@@ -122,11 +123,13 @@ export function ticketIndex(items: readonly Readonly<{ evidence: ItemEvidence }>
       for (const name of previousIdentifiers) record(earlier, name, issueRef);
     }
   }
+  // The list of a project given up is never read again, so a counted read's key goes before it.
+  const newest = newestReads(items);
   const issueOf = (key: string) => {
     const [issue, ...others] = [...((issues.get(key.toUpperCase()) ?? earlier.get(key.toUpperCase()))?.values() ?? [])];
     return others.length > 0 ? undefined : issue;
   };
-  return Object.assign(issueOf, { keyOf: (issueRef: ExternalRef) => keys.get(refKey(issueRef)) });
+  return Object.assign(issueOf, { keyOf: (issueRef: ExternalRef) => newest.get(refKey(issueRef))?.member.identifier ?? keys.get(refKey(issueRef)) });
 }
 
 /**

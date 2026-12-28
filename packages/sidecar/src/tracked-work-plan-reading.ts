@@ -53,9 +53,9 @@ export type TicketNaming = Readonly<{
 }>;
 
 /** A ticket as a reader holds it: a plan's task, or a member standing without one. */
-export type TicketName = Readonly<{ name: string | null; key: string | null }>;
+export type TicketName = Readonly<{ name: string | null; key: string | null; doubled?: true }>;
 /** What outside answers are filed under, and what a name without a key is still shown and asked by. */
-export const askedAs = ({ name, key }: TicketName): string | null => key ?? name?.toUpperCase() ?? null;
+export const askedAs = ({ name, key, doubled }: TicketName): string | null => doubled ? null : key ?? name?.toUpperCase() ?? null;
 /** A tracked member's own name. */
 export const ownName = (identifier: string): TicketName => ({ name: identifier, key: identifier.toUpperCase() });
 
@@ -73,7 +73,10 @@ export function resolvePlan(snapshot: StoredSnapshot<"keel">, naming: TicketNami
     const issue = named?.kind === "issue" ? named.issueRef : null;
     return { ...task, name: ticket, issue, key: issue === null ? null : (own.get(refKey(issue)) ?? naming.memberKeyOf(issue) ?? ticket!).toUpperCase() };
   });
-  return { ...snapshot, tasks, unknown } as unknown as ResolvedPlan;
+  // Two tasks of one ticket judge neither. The plan still names it, so `issue` stays.
+  const twice = new Set([...Map.groupBy(tasks.filter(({ issue }) => issue !== null), ({ issue }) => refKey(issue!))].flatMap(([ref, same]) => same.length > 1 ? [ref] : []));
+  const judged = tasks.map((task): ResolvedTask => task.issue !== null && twice.has(refKey(task.issue)) ? { ...task, key: null, doubled: true } : task);
+  return { ...snapshot, tasks: judged, unknown } as unknown as ResolvedPlan;
 }
 
 /**
@@ -93,6 +96,7 @@ export function planNaming(item: TrackedItem, entries: readonly PlanEntry[], nam
   return {
     plans,
     isNamed: (issueRef: ExternalRef): boolean => plans.some((plan) => plan.names(issueRef)),
+    isDoubled: (issueRef: ExternalRef): boolean => plans.some(({ resolved: read }) => read?.tasks.some(({ doubled, issue }) => doubled && refKey(issue!) === refKey(issueRef)) === true),
     mayBeNamed: plans.some(({ unread, resolved: read }) => unread !== null || (read?.unknown.length ?? 0) > 0),
   };
 }
@@ -122,14 +126,11 @@ export function ticketNaming(entries: readonly TicketEntry[], connectionId: stri
       for (const name of member.previousIdentifiers ?? []) record(earlier, name, member.issueRef);
     }
   }
-  // An answer also tells the key the issue has now, which nothing may have asked for.
-  const answeredAs = new Map<string, ExternalRef>();
   for (const [asked, { answer }] of outside) {
     if (!answer?.ticket) continue;
     const issueRef = { connectionId, externalId: answer.ticket.issueId };
     known(issueRef, asked);
     known(issueRef, answer.ticket.key);
-    answeredAs.set(answer.ticket.key.toUpperCase(), issueRef);
   }
   const named = (name: string): Named => {
     const key = name.toUpperCase();
@@ -137,8 +138,6 @@ export function ticketNaming(entries: readonly TicketEntry[], connectionId: stri
     if (issueRef !== undefined) return another === undefined ? { kind: "issue", issueRef } : { kind: "not-known" };
     const entry = outside.get(key);
     const answer = entry?.answer;
-    const current = answeredAs.get(key);
-    if (entry === undefined && current !== undefined) return { kind: "issue", issueRef: current };
     if (answer == null || entry!.failure !== null) return { kind: "not-known" };
     const finished = answer.ticket !== null && isFinished(answer.ticket.category);
     if (!finished && tooOld(answer.readAt, now, staleAfterMs)) return { kind: "not-known" };

@@ -5,7 +5,7 @@ import type { NoticeReceipts, NoticeTarget, ReportOutcome, ReportPrompts } from 
 import { deriveAttention, type AssignmentClaim } from "./tracked-work-attention.ts";
 import { claimsFromRoster, findOrchestrator, ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type OrchestratorReading } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, neglectWindows, outsideKeel, type ConnectionPolicy, type OutsideKeel, type OutsideKeelMember } from "./tracked-work-page.ts";
-import { planResolver, type ResolvePlan } from "./tracked-work-plan-reading.ts";
+import { planResolver, ticketNaming, type ResolvePlan } from "./tracked-work-plan-reading.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import type { ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
@@ -386,13 +386,15 @@ export class KeelNotices {
     const answer = asks === null ? null : this.#read("ready tickets", () => ready.answer(item, policy.staleAfterMs));
     if (asks === null || answer === null) return [];
     const members = presentMembers(evidence.membership);
+    const { connectionId } = item.projectRef;
+    const naming = asks.length === 0 ? undefined : ticketNaming(this.#connectionItems({ item, evidence }, pass), connectionId,
+      this.#options.store.outsideTickets(connectionId), { now: evaluatedAt, staleAfterMs: policy.staleAfterMs, hasTeam: () => true });
     return answer.waits.flatMap(({ issueRef, planKey, since }) => {
       const member = members.get(refKey(issueRef));
       // While a ticket moves to another team, the plan can still name its old key.
       const key = member?.identifier ?? planKey;
-      // A question may have been asked under an earlier key.
-      const names = new Set([key, planKey, ...member?.previousIdentifiers ?? []].map((name) => name.toUpperCase()));
-      const settled = asks.filter(({ ticket }) => names.has(ticket.toUpperCase())).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
+      // A question may have been asked under any name of the ticket.
+      const settled = asks.filter(({ ticket }) => naming!.isNameOf(issueRef, ticket) || ticket.toUpperCase() === planKey.toUpperCase()).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
       const owedFrom = Math.max(Date.parse(since), ...settled) + KEEL_NOTICE_FIRST_AFTER_MS;
       if (evaluatedAt < owedFrom || (member === undefined && this.#toldElsewhere(item, issueRef)) || hasMergedPullRequest(store, issueRef)) return [];
       const fresh: KeelNoticeRow = { kind: "ready", issueId: issueRef.externalId, outsideSince: since, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null };
@@ -410,7 +412,7 @@ export class KeelNotices {
   }
 
   /** The connection's tracked projects, read once per pass until a membership read is stored. */
-  #connectionItems({ item: owner, evidence }: KeelNoticeInput, pass: KeelNoticePass) {
+  #connectionItems({ item: owner, evidence }: Pick<KeelNoticeInput, "item" | "evidence">, pass: KeelNoticePass) {
     const { connectionId } = owner.projectRef;
     const { store } = this.#options;
     const stamp = store.membershipStamp();
@@ -555,7 +557,7 @@ export class KeelNotices {
     const { store } = this.#options;
     const stamp = store.membershipStamp();
     if (pass.claims?.stamp !== stamp) {
-      const issueOf = ticketIndex(store.listItems().map((item) => ({ evidence: loadItemEvidence(store, item) })));
+      const issueOf = ticketIndex(store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) })));
       pass.claims = { stamp, claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf) };
     }
     return pass.claims.claims;

@@ -248,6 +248,25 @@ void test("an unknown name in another plan changes nothing about a ticket that i
   });
 });
 
+void test("a ticket started under its new key is not offered to start by an older answer under its old one", (context) => {
+  const run = host(context, {}, ["OLD-1"]);
+  const answer = (category: "unstarted" | "started", minutes: number) => ({ failure: null, answer: { readAt: at(run.now - minutes * MINUTE),
+    ticket: { issueId: "id-X", key: "NEW-1", url: `${LINEAR}/cai/issue/NEW-1`, statusName: category, category, blockedBy: [], descriptionWait: null } } });
+  run.store.saveOutsideTickets("linear", new Map([["OLD-1", answer("unstarted", 5)], ["NEW-1", answer("started", 0)]]));
+  assert.deepEqual(run.load().inputs.map(({ ticket }) => "value" in ticket && ticket.value.category), ["started"]);
+});
+
+void test("a ticket that two tasks name is not offered to start", (context) => {
+  const run = host(context);
+  run.renamed = { "CAI-1": "WEB-4" };
+  run.poll(PROJECT, undefined, []);
+  run.commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: ["CAI-1", "WEB-4"].map((ticket, index) =>
+    ({ task: `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard" })) } });
+  run.outside("CAI-1", "unstarted", false, { issueId: "id-CAI-1", key: "WEB-4" });
+  run.links("CAI-1");
+  assert.equal(nameOf(run.facts("WEB-4")), "plan-not-read");
+});
+
 void test("a finished ticket outside the plan stays listed while a session of it may still be open", (context) => {
   const run = host(context, { "CAI-1": "unstarted", "CAI-4": "completed" });
   run.merged("CAI-4", 4, "merged");

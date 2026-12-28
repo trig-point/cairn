@@ -113,8 +113,8 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
   const byIdentifier = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
   const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
   const taskOf = new Map(tasks.flatMap(({ task, key }) => key === null ? [] : [[key, task] as const]));
-  // Two tasks may name one issue, so a dependency on any of them counts.
-  const tasksOfIssue = Map.groupBy(tasks.filter(({ issue }) => issue !== null), ({ issue }) => refKey(issue!));
+  const taskOfIssue = new Map(tasks.flatMap(({ task, issue, doubled }) => issue === null || doubled ? [] : [[refKey(issue), task] as const]));
+  const doubledRefs = new Set(tasks.flatMap(({ issue, doubled }) => doubled ? [refKey(issue!)] : []));
   // A plan name nobody has asked Linear for yet may still be the one a blocker carries.
   const unresolved = new Map(tasks.flatMap(({ task, name, issue }) => name === null || issue !== null ? [] : [[name.toUpperCase(), task] as const]));
   const dependsOn = (later: string, earlier: string) => earlierTasks(tasks, later).some(({ task }) => task === earlier);
@@ -128,22 +128,21 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
       // The newest read that knows the blocker decides whether it is open and what key it has now.
       const own = ownReadAt >= linkReadAt ? byRef.get(refKey(link.issueRef)) : undefined;
       const state = input.blockerState(own ?? link, own === undefined ? linkReadAt : ownReadAt);
-      const named = tasksOfIssue.get(refKey(link.issueRef))?.map((entry) => entry.task);
-      const blockers = named ?? [unresolved.get(state.identifier.toUpperCase()) ?? unresolved.get(link.identifier.toUpperCase())].flatMap((entry) => entry ?? []);
-      const [blocker] = blockers;
-      if (blocker === undefined || !state.open || blockers.some((earlier) => dependsOn(task, earlier))) return [];
+      const blocker = taskOfIssue.get(refKey(link.issueRef)) ?? unresolved.get(state.identifier.toUpperCase()) ?? unresolved.get(link.identifier.toUpperCase());
+      if (blocker === undefined || !state.open || dependsOn(task, blocker)) return [];
       return [{ code: "dependency-disagrees", task, ticket: member.identifier, blocker: state.identifier, planHasReverse: dependsOn(blocker, task) }];
     });
   };
   const notes = tasks.flatMap((task): KeelNote[] => {
     if (task.name === null) return task.checked || task.noPr !== null || task.waitsFor !== undefined ? [] : [{ code: "task-without-ticket", task: task.task }];
+    if (task.doubled) return [];
     const member = task.key === null ? undefined : byIdentifier.get(task.key);
     const held = task.key === null ? undefined : resolved?.get(task.key);
     if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.name }] : dependencyNotes(task.task, held.member, held.membership);
     const stateNote: KeelNote[] = stateDisagrees(task, member) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
     return [...stateNote, ...dependencyNotes(task.task, member, input.membership)];
   });
-  const unkeeled = present.filter(({ identifier, category }) => !taskOf.has(identifier.toUpperCase())
+  const unkeeled = present.filter(({ identifier, category, issueRef }) => !taskOf.has(identifier.toUpperCase()) && !doubledRefs.has(refKey(issueRef))
     && namedElsewhere?.has(identifier.toUpperCase()) !== true && category !== "triage" && category !== "completed" && category !== "canceled");
   return [...notes, ...unkeeled.map((member): KeelNote => ({ code: "ticket-not-in-keel", issueRef: member.issueRef }))];
 }

@@ -44,7 +44,7 @@ import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardCommits, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
 import type { ListedProject } from "./tracked-work-drivers.ts";
 import { linearUuid, requestKey, sameLinearProject } from "./tracked-work-keys.ts";
-import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
+import { decodeOutsideEntries, encodeOutsideEntries, oneAnswerPerIssue, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
 
 export type TrackedWorkDatabase = Pick<DatabaseSync, "exec" | "close" | "isTransaction"> & {
@@ -523,6 +523,11 @@ export class TrackedWorkStore {
 
   /** What Linear answered about the connection's plan tickets that no tracked project holds. */
   public outsideTickets(connectionId: string): OutsideEntries {
+    return oneAnswerPerIssue(this.outsideTicketsAsStored(connectionId));
+  }
+
+  /** Only for asking Linear and storing its answers. Whoever judges or names a ticket takes `outsideTickets`. */
+  public outsideTicketsAsStored(connectionId: string): OutsideEntries {
     const row = this.#database.prepare("SELECT entries FROM outside_tickets WHERE connection_id = ?").get(connectionId);
     return row === undefined ? new Map() : decodeOutsideEntries(text(row.entries));
   }

@@ -1154,7 +1154,7 @@ export class TrackedWorkRefresher {
     const teamKeys = this.#teamKeys;
     if (teamKeys === undefined) return;
     const { named, outside } = plannedTickets(this.#keelItems(this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId)));
-    const stored = this.#store.outsideTickets(connectionId);
+    const stored = this.#store.outsideTicketsAsStored(connectionId);
     const startedAt = this.#now().toISOString();
     const wanted = dueOutsideKeys(outside, stored, (readAt) => this.#aged(readAt, OUTSIDE_TICKET_MS, Math.min(driver.refreshIntervalMs, OUTSIDE_TICKET_MS)));
     // No key can be asked before the connection's first team list arrives, so wait for the read the pass started.

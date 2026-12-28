@@ -240,7 +240,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     // A plan decides nothing about work that began, so only a ticket nobody started waits for the unknown name.
     const category = found?.member.category ?? keys.flatMap((name) => categories.get(name) ?? [])[0];
     const isNotBegun = category === undefined || NOT_STARTED.has(category) || category === "triage";
-    if (isNotBegun && holding.length === 0 && naming.mayBeNamed) return { doubt: "ticket-not-read" };
+    if (isNotBegun && (naming.isDoubled(issueRef) || holding.length === 0 && naming.mayBeNamed)) return { doubt: "ticket-not-read" };
     const [readAt = plan.readAt] = holding.map((read) => read.readAt).sort();
     return { value: holding.length === 0 && plan.none ? null : holding.map(({ tasks }) => tasks.get(ref)!), readAt };
   }

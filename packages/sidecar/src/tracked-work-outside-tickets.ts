@@ -34,6 +34,25 @@ export const readsOutsideTickets = <Driver extends object>(driver: Driver): driv
 
 export const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
 
+/**
+ * One answer for each issue: the one whose read began last, with its own failure, under every key that was answered
+ * with the issue and under the key it has now. A key that says something else keeps it.
+ */
+export function oneAnswerPerIssue(entries: OutsideEntries): OutsideEntries {
+  const latest = new Map<string, OutsideEntry>();
+  for (const entry of entries.values()) {
+    const { ticket, readAt } = entry.answer ?? {};
+    if (ticket && Date.parse(readAt!) > Date.parse(latest.get(ticket.issueId)?.answer!.readAt ?? "1970-01-01T00:00:00Z")) latest.set(ticket.issueId, entry);
+  }
+  const merged = new Map([...entries].map(([key, entry]) => [key, latest.get(entry.answer?.ticket?.issueId ?? "") ?? entry]));
+  for (const [issueId, entry] of latest) {
+    const key = entry.answer!.ticket!.key.toUpperCase();
+    const there = merged.get(key);
+    if (there === undefined || there.answer === null || there.answer.ticket?.issueId === issueId) merged.set(key, entry);
+  }
+  return merged;
+}
+
 /** The issue behind a plan's uppercase key, by Linear's id, under the key it has now. */
 export function outsideMemberOf(entries: OutsideEntries, connectionId: string, key: string): Readonly<{ issueRef: ExternalRef; identifier: string }> | undefined {
   const ticket = entries.get(key)?.answer?.ticket;

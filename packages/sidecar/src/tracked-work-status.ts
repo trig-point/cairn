@@ -150,6 +150,7 @@ export function planHolds(input: FreshInput, reading: PlanReading | null, blocke
   const earlierOf = ({ task, name: ticket, key: matched, title }: ResolvedTask): EarlierTask[] => {
     if (ticket === null) return [{ task, ticket, key: taskKey(task), name: `task ${task} (${Array.from(title).slice(0, TASK_TITLE_SHOWN).join("")})` }];
     const key = matched ?? ticket.toUpperCase();
+    if (byTask.get(task)!.doubled) return [{ task, ticket, key: refKey(byTask.get(task)!.issue!), name: ticket }];
     const holder = matched === null || members.has(matched) ? undefined : tracked.get(matched);
     if (holder !== undefined && (!isCurrent(holder.item) || !blockerState(holder.member, -Infinity).open)) return [];
     const issueRef = (matched === null ? undefined : members.get(matched) ?? holder?.member)?.issueRef;
@@ -159,20 +160,21 @@ export function planHolds(input: FreshInput, reading: PlanReading | null, blocke
   const openBefore = (from: ResolvedTask): EarlierTask[] => {
     const queue = new Set(from.dependsOn);
     for (const task of queue) if (planned.get(task)?.state === "finished") for (const before of byTask.get(task)!.dependsOn) queue.add(before);
-    return [...queue].filter((task) => planned.get(task)?.state === "open").flatMap((task) => earlierOf(byTask.get(task)!));
+    // A ticket two tasks name is judged by neither, so what comes after it waits for it.
+    return [...queue].filter((task) => planned.get(task)?.state === "open" || byTask.get(task)!.doubled).flatMap((task) => earlierOf(byTask.get(task)!));
   };
   const waiting = snapshot.tasks.filter(({ task }) => states.get(task) === "waiting").map((entry) => ({ entry, earlier: openBefore(entry) }));
   return {
     readyTask,
-    // Two tasks may name one ticket, so what holds either of them holds it.
-    events: snapshot.tasks.reduce((events, { key, waitsFor }) => {
+    events: new Map(snapshot.tasks.flatMap(({ key, waitsFor, doubled, issue }): [string, string][] => {
+      if (doubled) return [[refKey(issue!), "two tasks name this ticket"]];
       const member = key === null ? undefined : members.get(key);
-      return member === undefined || waitsFor === undefined || events.has(refKey(member.issueRef)) ? events : events.set(refKey(member.issueRef), waitsFor);
-    }, new Map<string, string>()),
-    tickets: waiting.reduce((held, { entry: { key }, earlier }) => {
+      return member === undefined || waitsFor === undefined ? [] : [[refKey(member.issueRef), waitsFor]];
+    })),
+    tickets: new Map(waiting.flatMap(({ entry: { key }, earlier }): [string, EarlierTask[]][] => {
       const member = key === null ? undefined : members.get(key);
-      return member === undefined || earlier.length === 0 ? held : held.set(refKey(member.issueRef), [...held.get(refKey(member.issueRef)) ?? [], ...earlier]);
-    }, new Map<string, EarlierTask[]>()),
+      return member === undefined || earlier.length === 0 ? [] : [[refKey(member.issueRef), earlier]];
+    })),
     tasks: waiting.flatMap(({ entry: { task, name, waitsFor }, earlier }) => (name === null ? [{ key: taskKey(task), earlier, event: waitsFor }] : [])),
   };
 }

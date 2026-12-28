@@ -231,7 +231,10 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
     const verdict = verdictOf(task, task);
     return verdict.kind === "ready" ? true : verdict.kind === "held" ? false : null;
   };
-  const inPlan = readinessByIssue(resolved.tasks, memberOf, readyOf, holdOf);
+  const inPlan = new Map(resolved.tasks.flatMap((task): [string, Readiness][] => {
+    const member = memberOf(task);
+    return member === undefined ? [] : [[refKey(member.issueRef), { issueRef: member.issueRef, planKey: askedAs(task)!, ready: readyOf(task), inPlan: { task, hold: holdOf(task) } }]];
+  }));
   const unknown = naming.mayBeNamed || resolved.tasks.some((task) => task.name !== null && memberOf(task) === undefined && readyOf(task) === null);
   // A name on two issues leaves an own ticket in the plan and also without a plan that names it; it is one ticket.
   const rowless = unplannedRows.filter(({ issueRef }) => !inPlan.has(refKey(issueRef)));
@@ -239,26 +242,6 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   return { plan: unknown ? "readiness-not-confirmed" : "yes", readiness: [...inPlan.values(), ...rowless,
     ...rows.filter(({ issueRef }) => !judged.has(refKey(issueRef))).map(leftOver)] };
 }
-
-/** Two tasks may name one ticket, by an old key and the new one: any hold holds it, and any doubt keeps it from ready. */
-function readinessByIssue(tasks: readonly ResolvedTask[], memberOf: (task: ResolvedTask) => Readonly<{ issueRef: ExternalRef }> | undefined,
-  readyOf: (task: ResolvedTask) => boolean | null, holdOf: (task: ResolvedTask) => TaskHold | null): ReadonlyMap<string, Readiness> {
-  const found = new Map<string, Readiness>();
-  for (const task of tasks) {
-    const member = memberOf(task);
-    if (member === undefined) continue;
-    const ref = refKey(member.issueRef);
-    const earlier = found.get(ref);
-    const ready = readyOf(task);
-    const hold = holdOf(task);
-    found.set(ref, earlier === undefined ? { issueRef: member.issueRef, planKey: askedAs(task)!, ready, inPlan: { task, hold } }
-      : { ...earlier, ready: bothReady(earlier.ready, ready), inPlan: earlier.inPlan!.hold === null ? { task, hold } : earlier.inPlan! });
-  }
-  return found;
-}
-
-const bothReady = (left: boolean | null, right: boolean | null): boolean | null =>
-  left === false || right === false ? false : left === null || right === null ? null : true;
 
 type RowlessInput = Pick<Parameters<typeof ticketVerdicts>[0], "item" | "evidence" | "present" | "outside" | "blockerState" | "holderIsCurrent">
   & Readonly<{ newest: ReadonlyMap<string, NewestRead> }>;

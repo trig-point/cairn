@@ -259,12 +259,13 @@ export function planTaskStates(snapshot: ResolvedPlan, present: readonly Present
   const listed = new Set((present ?? []).map(({ identifier }) => identifier.toUpperCase()));
   // The planner matches by key. A name without one issue keeps its name for the outside answers, but must match no member.
   const plan = planKeelTasks(snapshot.tasks.map((task) => ({ ...task,
-    ticket: task.key ?? (task.name !== null && listed.has(task.name.toUpperCase()) ? `?${task.name}` : task.name) })), present, elsewhere);
+    ticket: task.key ?? (task.name !== null && (task.doubled === true || listed.has(task.name.toUpperCase())) ? `?${task.name}` : task.name) })), present, elsewhere);
   const planned = new Map(plan.tasks.map((entry) => [entry.task, entry]));
   const ready = new Set(plan.ready);
   const started = new Set([...(present ?? []), ...elsewhere].filter(({ category }) => category === "started").map(({ identifier }) => identifier.toUpperCase()));
   // A key the host never asks for belongs to a project on the board, so that project's read must settle it.
   const gaps = new Map(snapshot.tasks.flatMap((entry): [string, UnreadTicket & { ticket: string }][] => {
+    if (entry.doubled) return [[entry.task, { ticket: entry.name!, state: "not-read", notRead: "named-twice" }]];
     const key = askedAs(entry);
     if (key === null || planned.get(entry.task)!.state !== "unknown") return [];
     return [[entry.task, { ticket: entry.name!, ...placed.outside.has(key) ? unread(key) : { state: "not-read", notRead: "project-not-read" } as const }]];
@@ -1080,7 +1081,8 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
 /** Open members whose identifier no keel task names as a ticket, in membership order: the board's "outside the keel" set. */
 function membersOutsideKeel(tasks: readonly ResolvedTask[], present: readonly PresentMember[], namedElsewhere?: () => ReadonlySet<string> | undefined): PresentMember[] {
   const byIdentifier = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
-  const mapped = new Set(tasks.flatMap(({ key }) => {
+  const mapped = new Set(tasks.flatMap(({ key, doubled, issue }) => {
+    if (doubled) return [refKey(issue!)];
     const member = key === null ? undefined : byIdentifier.get(key);
     return member === undefined ? [] : [refKey(member.issueRef)];
   }));
@@ -1269,6 +1271,9 @@ export type SliceInput = Readonly<{
   reviews?: Observation<"reviews">;
   /** The stored status read of any pull request: a merge it saw outranks an older merge read. */
   prStatusOf?: (prRef: ExternalRef) => Observation<"pr-status">;
+  /** Every tracked item and Linear's answers, so that the list resolves the plan as the page does. */
+  items?: PageInput["items"];
+  outsideTickets?: PageInput["outsideTickets"];
 }>;
 /** A slice's rows from the cursor on; `slice(take)` formats the first `take` and writes a cursor after the last row. */
 export type SliceDraft = Readonly<{ available: number; slice: (take: number) => TrackedWorkSlice }>;
@@ -1277,12 +1282,13 @@ export type SliceDraft = Readonly<{ available: number; slice: (take: number) => 
  * One slice of a list. The cursor binds the project, director scope, list, revision and last row emitted, so a cursor
  * for another view, a changed list or a moved row is answered `stale` rather than skipping or repeating rows.
  */
-export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, prStatusOf }: SliceInput): SliceDraft {
+export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, prStatusOf, items = [], outsideTickets }: SliceInput): SliceDraft {
   const readAt = new Date(evaluatedAt).toISOString();
   const fixed = (result: TrackedWorkSlice["result"]): SliceDraft => ({ available: 0, slice: () => ({ request, readAt, result }) });
   // As on the page, a named director has no items yet.
   if (found === undefined || request.directors.scope === "director") return fixed({ kind: "missing" });
-  const selection = selectProject(found.item, found.evidence, planResolver([found])(found.item), undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf));
+  const selection = selectProject(found.item, found.evidence, planResolver(items.length === 0 ? [found] : items, outsideTickets)(found.item), undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf),
+    undefined, undefined, undefined, undefined, newestReads(railOrder(items), found.item.itemId));
   const rows = listRows(selection, request.list, selection.taskMapping);
   if (revisionOf(selection, rows) !== request.revision) return fixed({ kind: "stale" });
   const binding = (index: number) => digest([found.item.itemId, request.directors, request.list, request.revision, rows[index]!.key]);

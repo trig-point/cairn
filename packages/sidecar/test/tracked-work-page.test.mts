@@ -586,6 +586,18 @@ void test("a finished row shows no round for a pull request the status read saw 
   assert.equal(rounds({ ...input, prStatusOf: () => prStatus("merged") })[1], undefined);
 });
 
+void test("a list is not stale when its summary resolved the plan with Linear's answers", () => {
+  const own = member("CAI-8", "done");
+  const found = { item: keeled, evidence: crossKeel(["OLD-8"], evidence([own], [["CAI-8", ["trig-point/cairn#8"]]])) };
+  const outsideTickets = () => new Map([["OLD-8", { failure: null, answer: { readAt: iso(0), ticket: { issueId: own.issueRef.externalId, key: "CAI-8",
+    url: "https://localhost/issue/CAI-8", statusName: "Done", category: "completed" as const } } }]]);
+  const input = { ...crossInput([found], keeled.itemId), outsideTickets };
+  const listed = pickedSummary(input).pullRequests!.list;
+  const request = { ...input.request, project: keeled.itemId, list: "pull-requests" as const, revision: listed.revision };
+  const { result } = buildTrackedWorkSlice({ request, evaluatedAt: T0, found, items: input.items, outsideTickets }).slice(1);
+  assert.equal(result.kind, "pull-requests");
+});
+
 void test("a list opened after its summary is not stale when the clock moved and the last review read failed", () => {
   const stored = lastReadFailed(reviews(lastRound(2)));
   const summary = buildTrackedWorkSummary(reviewInput(stored));
@@ -1160,7 +1172,7 @@ void test("CAI-7389: an unread row gives the reason of the ticket that could not
 });
 
 const readinessRows = (items: Parameters<typeof page>[0]) => readinessOf(keeled, items[0]!.evidence, [], boardOf(items), new Map(),
-  { now: T0, staleAfterMs: null, holderIsCurrent: () => true }).readiness.filter(({ unplanned }) => !unplanned).map(({ planKey, ready }) => [planKey, ready]);
+  { now: T0, staleAfterMs: null, hasTeam: () => true, holderIsCurrent: () => true }).readiness.filter(({ unplanned }) => !unplanned).map(({ planKey, ready }) => [planKey, ready]);
 
 void test("CAI-7389: the rows and their ready count agree with readinessOf, also beside a lane answer", () => {
   const members = [member("CAI-1", "todo"), member("CAI-2", "todo", [blockedByLink("CAI-9")]), member("CAI-3", "todo"), member("CAI-9", "todo")];

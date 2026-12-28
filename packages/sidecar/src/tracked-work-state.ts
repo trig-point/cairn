@@ -293,7 +293,8 @@ declare const resolved: unique symbol;
  * A task's ticket as the plan writes it (`name`, for texts and the outside answers filed under it), the issue it stands
  * for, and `key`, the only one of them to match with. A name without one issue has no key.
  */
-export type ResolvedTask = Omit<StoredSnapshot<"keel">["tasks"][number], "ticket"> & Readonly<{ name: string | null; issue: ExternalRef | null; key: string | null }>;
+export type ResolvedTask = Omit<StoredSnapshot<"keel">["tasks"][number], "ticket"> & Readonly<{ name: string | null; issue: ExternalRef | null; key: string | null; doubled?: true }>;
+/** `doubled`: another task of the plan is the same ticket. `issue` stays, so the plan still names it; no `key`, so nothing matches it. */
 /** Has no `ticket` field, so a reader that decides by the plan's own name does not compile. Only `resolvePlan` makes one. */
 export type ResolvedPlan = Omit<StoredSnapshot<"keel">, "tasks"> & Readonly<{ [resolved]: true; tasks: readonly ResolvedTask[]; unknown: readonly string[] }>;
 

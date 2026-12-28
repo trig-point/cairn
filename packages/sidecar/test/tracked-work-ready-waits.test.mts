@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
-import type { ExternalRef, RefreshScope, WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { ExternalRef, RefreshScope, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
 import { decodeTrackedWorkPage, decodeTrackedWorkSummary, type NotReportingReason } from "@cairn/contract/tracked-work-page";
 import type { AttributedAgentStateMessage } from "../src/feed/types.ts";
 import { TrackerDriverRegistry, type TrackerDriver } from "../src/tracked-work-drivers.ts";
@@ -1024,17 +1024,71 @@ void test("a plan key of a renamed team leaves tickets without a row in doubt un
   });
 });
 
-void test("two tasks that name one ticket, by its old key and its new one, hold it when either does", async (context) => {
-  const held = { ticket: "OLD-1", waitsFor: "A release." };
-  for (const [name, tasks] of [["the holding task first", [held, { ticket: "CAI-1" }]], ["the holding task last", [{ ticket: "CAI-1" }, held]]] as const) await context.test(name, (inner) => {
+/** Linear's answers, each under the name asked, for one issue: `minutes` after NOW its read began. */
+const answersFor = (run: ReturnType<typeof host>, issueId: string, entries: Readonly<Record<string, readonly [key: string, category: WorkflowCategory, minutes: number]>>) =>
+  run.store.saveOutsideTickets("linear", new Map(Object.entries(entries).map(([asked, [key, category, minutes]]) => [asked, { failure: null,
+    answer: { readAt: at(NOW + minutes * MINUTE), ticket: { issueId, key, url: `${LINEAR}/cai/issue/${key}`, statusName: category, category, blockedBy: [], descriptionWait: null } } }])));
+const railStatus = (run: ReturnType<typeof host>, project: string) => {
+  const route = routesOf(run)["tracked-work.page.get"];
+  assert.ok(route.kind === "handler");
+  const replies: string[] = [];
+  void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project }) } as never, { operatorAuthenticated: true, send: (reply: { page: string }) => replies.push(reply.page) } as never);
+  const decoded = decodeTrackedWorkPage(replies[0] ?? "");
+  return decoded.ok ? decoded.value.rail.find(({ itemId }) => itemId === project)?.status : assert.fail();
+};
+const orderOf = (run: ReturnType<typeof host>, itemId: string) => {
+  const evidenceOf = (item: TrackedItem) => loadItemEvidence(run.store, item);
+  const item = run.store.item(itemId)!;
+  return readyOrderOf(item, evidenceOf(item), { items: run.store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: run.state.now, fleet: undefined,
+    policyFor: () => ({ derive: { refreshIntervalMs: { project: MINUTE, membership: MINUTE }, reviewStates: new Map() }, staleAfterMs: STALE_MS }),
+    outsideTickets: (connectionId) => run.store.outsideTickets(connectionId) }, { waits: [], cannotTell: [], switchedOff: [], judged: "yes" });
+};
+
+void test("two tasks that name one ticket judge neither, and nothing after them is ready", async (context) => {
+  const held: Task = { task: "1.1", ticket: "OLD-1", waitsFor: "A release." };
+  const free: Task = { task: "1.2", ticket: "CAI-1" };
+  const after: Task = { task: "1.3", ticket: "CAI-2", dependsOn: ["1.2"] };
+  for (const [name, tasks] of [["the holding task first", [held, free, after]], ["the holding task last", [free, held, after]]] as const) await context.test(name, (inner) => {
     const run = host(inner);
     const itemId = run.register("board");
-    run.membership("board", { "CAI-1": "unstarted" }, {}, { "CAI-1": { previousIdentifiers: ["OLD-1"] } });
+    // A started ticket makes the project one that has begun, so its status says what holds it; this one has its own blocker.
+    run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-9": "started" }, {}, { "CAI-1": { previousIdentifiers: ["OLD-1"] },
+      "CAI-9": { blockedBy: [{ issueRef: issue("CAI-404"), identifier: "CAI-404", category: "unstarted", stateName: "Todo" }] } });
     run.keel("board", tasks);
     run.links("CAI-1");
+    run.links("CAI-2");
     run.pass();
-    assert.deepEqual([run.answer(itemId).waits, run.answer(itemId).cannotTell], [[], []]);
+    const detail = pageDetail(run, itemId);
+    // As for any task that cannot be read, no order is stored.
+    assert.deepEqual([run.answer(itemId).waits, run.answer(itemId).cannotTell, detail.nextStep, orderOf(run, itemId)], [[], [], null, "not-judged"]);
+    assert.deepEqual(detail.keel?.tasks.map(({ task, state, notRead }) => [task, state, notRead]).sort(), [["1.1", "not-read", "named-twice"], ["1.2", "not-read", "named-twice"], ["1.3", "waiting", undefined]]);
+    assert.deepEqual([detail.keelNotes.notInKeel, railStatus(run, itemId)], [[issue("CAI-9")], { word: "blocked", reason: "Waits for CAI-404" }]);
   });
+});
+
+void test("a hold under the key the ticket has now, which Linear was not asked for, still counts", (context) => {
+  const run = host(context);
+  const itemId = run.register("board");
+  run.membership("board", {});
+  run.keel("board", [{ ticket: "OLD-1" }, { ticket: "NEW-1", waitsFor: "A release." }]);
+  answersFor(run, "uuid-9", { "OLD-1": ["NEW-1", "unstarted", 0] });
+  run.pass();
+  assert.deepEqual([pageDetail(run, itemId).nextStep, orderOf(run, itemId), run.answer(itemId).waits], [null, "not-judged", []]);
+});
+
+void test("a ticket another plan names under its new key, reopened since, blocks what comes after it", (context) => {
+  const run = host(context);
+  const itemId = run.register("board");
+  run.register("other");
+  run.membership("board", { "CAI-2": "unstarted" });
+  run.membership("other", {});
+  run.links("CAI-2");
+  run.keel("board", [{ ticket: "OLD-1" }, { ticket: "CAI-2", dependsOn: ["1.1"] }]);
+  run.keel("other", [{ ticket: "NEW-7" }]);
+  answersFor(run, "uuid-9", { "OLD-1": ["NEW-7", "completed", 0], "NEW-7": ["NEW-7", "unstarted", 1] });
+  run.later(2);
+  run.pass();
+  assert.deepEqual([run.answer(itemId).waits, pageDetail(run, itemId).nextStep?.identifier === "CAI-2"], [[], false]);
 });
 
 void test("a plan's old key stands for the project's own ticket on the page and in the waits", async (context) => {
