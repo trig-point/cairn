@@ -2,7 +2,7 @@ import type { ChatTranscriptHold, TranscriptItem } from "../chat/index.ts";
 import type { AgentRow, SessionAgentRow } from "../../shared/fleet/model.ts";
 import type { LeaseState } from "../lease/index.ts";
 import type { SendTransportContextValue } from "../send/index.ts";
-import { inputEpoch } from "./sendKeysForAgent.ts";
+import { inputEpoch } from "../lease/index.ts";
 
 export type CommandReply = Awaited<ReturnType<NonNullable<SendTransportContextValue["sendSessionCommand"]>>>;
 type SessionCommand = "/compact" | "/clear";

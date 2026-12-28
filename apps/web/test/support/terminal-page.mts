@@ -27,6 +27,8 @@ declare global {
       reconnect: () => void;
       machine: (fields: Partial<MachineFeed>) => void;
       agentFleet: (fields: Partial<MachineFeed>, listed?: boolean, returned?: boolean) => void;
+      /** Changes agents' rows by session, then opens one of them. */
+      agentRows: (rows: Record<string, Record<string, unknown>>, open?: string) => void;
       agentRoute: () => string;
       /** A lease frame for the invoice-retry agent, as the host sends it. */
       lease: (message: Record<string, unknown>) => void;
@@ -111,6 +113,11 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
         });
         // The live transport makes this call when it takes in a listing.
         sendTransport.keyboardStore.forgetDepartedStops(source.snapshot(), "orbit");
+      },
+      agentRows: (rows, open) => {
+        source.push({ ...initialAgents, agents: initialAgents.agents.map((row) => ({ ...row, ...rows[row.sessionId ?? ""] })) });
+        initialAgents = source.snapshot();
+        if (open !== undefined) history.push(open);
       },
       ask: (questionId) => {
         const snapshot = createFixtureSnapshot("allLive");
