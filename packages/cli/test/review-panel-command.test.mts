@@ -1,3 +1,4 @@
+import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
@@ -707,6 +708,30 @@ void test("writes a complete failed census under private run and sidecar parents
   if (process.platform !== "win32") {
     for (const path of [root, sidecarRoot]) assert.equal(statSync(path).mode & 0o777, 0o700);
   }
+});
+
+void test("a host that never answers the risk question holds up no command", posix, async context => {
+  const { args, scratch } = requestSandbox(context);
+  emptyCommitCheckout(scratch);
+  const head = readFileSync(join(scratch, ".git", "HEAD"), "utf8").trim();
+  mkdirSync(join(scratch, ".git", "refs", "remotes", "origin"), { recursive: true });
+  writeFileSync(join(scratch, ".git", "refs", "remotes", "origin", "main"), `${head}\n`);
+  writeFileSync(join(scratch, ".git", "config"), `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git\n`);
+  const directory = await admissionFixture(context);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const asked: { question: unknown; signal: AbortSignal }[] = [];
+  const output: string[] = [];
+  await runReviewPanelCommand(args("risk-unanswered").map(value => value === "fixture" ? "origin" : value), line => output.push(line), {
+    openAdmission: () => ReviewAdmission.open(directory, fixtureHost()),
+    askRisk: (question, signal) => {
+      asked.push({ question, signal });
+      return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)));
+    },
+  });
+  assert.deepEqual(asked.map(call => [call.question, call.signal.aborted]), [[{ repo: "owner/repo", commit: head, base: "main" }, true]], stderr.join(""));
+  assert.doesNotMatch(stderr.join(""), /risk question/u);
+  assert.equal(output.length, 1);
 });
 
 async function rulesRound(context: TestContext, rules: string | undefined) {

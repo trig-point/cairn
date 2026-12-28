@@ -15,7 +15,7 @@ import {
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
 import { storeApproachCheck } from "../review-request.ts";
-import { askRiskQuestion } from "./risk-question.ts";
+import { askRiskQuestion, type RiskAsk } from "./risk-question.ts";
 import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
@@ -114,9 +114,10 @@ function requestedBilling(): Billing["requested"] | undefined {
 }
 
 async function billingFor(options: PanelOptions, git: ReturnType<typeof reviewGit> | undefined, routes: ApiRoutes,
-  override: Billing["requested"] | undefined, museBound: boolean): Promise<Billing> {
+  override: Billing["requested"] | undefined, museBound: boolean, originRead: (url: string) => void): Promise<Billing> {
   let remote = "";
   try { remote = await git?.("remote", "get-url", "origin") ?? ""; } catch { /* A checkout can have no origin. */ }
+  originRead(remote);
   const parsedRemote = URL.parse(remote);
   const workOrg = process.env.CAIRN_WORK_GITHUB_ORG?.trim().toLowerCase();
   const workRemote = workOrg
@@ -227,7 +228,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
 type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
   artifactRoot?: string; commits?: Commits; profile?: string;
   /** Stores an approach check and returns why it could not. */
-  storeApproach?: typeof storeApproachCheck };
+  storeApproach?: typeof storeApproachCheck; askRisk?: RiskAsk };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void };
 
 function failure(error: unknown): ReviewRequestResult {
@@ -427,7 +428,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     patchRefusal: (signal: AbortSignal) => patchRefusal(options, prompt, commits, profile, seatSetup, signal, exclusion),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
       runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { seatSetup, login, exclusion, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { seatSetup, login, exclusion, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -603,7 +604,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
     login: SeatLogin; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
-    evidenceDirectory: string | undefined; exclusion: PatchExclusion | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>;
+    evidenceDirectory: string | undefined; exclusion: PatchExclusion | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
@@ -634,6 +635,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     try { admission.assertCalibrationRunning(runId); }
     catch (error) { abort.abort(roundStop("Calibration check failed", { error })); }
   }, 250).unref() : undefined;
+  const riskQuestion = new AbortController();
   try {
     let snapshot: Checkout | null = null;
     let baseCommit: string | undefined;
@@ -655,11 +657,15 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const context = snapshot && baseCommit && !moved && (!requiresCleanTree || snapshot.treeClean)
       ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }), ...(exclusion && { exclusion }) } : null;
     if (context) recorded = { ...manifest, baseCommit: context.baseRef };
-    // Not awaited: the seats start as before.
-    if (context && git && !calibration) void askRiskQuestion(git, { head: context.head, remote: options.baseRemote, base: options.targetBranch }, signal);
     const { seatTools, rules } = await execution.seatSetup(context?.repo);
+    let originUrl = "";
     const billed = await sharedStep("Review origin", abort,
-      () => billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null));
+      () => billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null, url => { originUrl = url; }));
+    // Not awaited: the seats start as before. With files left out the panel doesn't review the whole commit.
+    if (context && !exclusion && !calibration) {
+      void askRiskQuestion({ head: context.head, remote: options.baseRemote, base: options.targetBranch, originUrl },
+        AbortSignal.any([signal, riskQuestion.signal]), execution.askRisk);
+    }
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };
     const sidecarErrors: Array<PanelEnvelope["sidecarErrors"][number]> = [];
     // Only gateway seats await the list, so a slow gateway delays no other seat.
@@ -734,6 +740,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const stopped = stoppedLine(roundStopReason(signal));
     return { result: { ...failed, stderr: [stopped, failed.stderr].filter(Boolean).join("\n") }, finalize };
   } finally {
+    // An unanswered question must not hold the command open.
+    riskQuestion.abort();
     clearInterval(interval);
     clearInterval(calibrationWatcher);
   }

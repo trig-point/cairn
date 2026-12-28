@@ -81,12 +81,7 @@ function startRiskAnswer(input: unknown, result: ReviewHistoryResult, service: R
   report: ReviewRiskOptions["report"]): void {
   const round = roundInput.safeParse(input);
   if (!round.success || result.outcome !== "tool-result" || result.result.isError === true) return;
-  const content = result.result.content[0];
-  const text = content !== undefined && "text" in content && typeof content.text === "string" ? content.text : "";
-  void service.then((risk) => {
-    const stored = (JSON.parse(text) as { roundKey?: unknown }).roundKey;
-    if (typeof stored === "string") risk.recorded(round.data, stored);
-  }).catch((cause: unknown) => report("Risk answer was not started", cause));
+  void service.then((risk) => risk.recorded(round.data)).catch((cause: unknown) => report("Risk answer was not started", cause));
 }
 
 function checkedPreview(result: ReviewHistoryResult, { requestId, operation, largeReply }:
@@ -174,6 +169,9 @@ export function createReviewHistoryHost(
           writer.close();
         }
       }),
+    }).catch((cause: unknown) => {
+      risk = undefined;
+      throw cause;
     });
   };
   const answerRisk = async (store: typeof import("@cairn/review-store"), input: unknown) => riskAccess === undefined

@@ -26,10 +26,9 @@ export type ReviewRiskOptions = Readonly<{
 
 type Question = Readonly<{
   key: RiskAnswerKey;
+  base: string;
   pr: number | undefined;
   askedBy: StoredRiskAnswer["askedBy"];
-  /** Absent when a panel asks before its round exists: the time of the calculation. */
-  roundKey?: string;
 }>;
 
 function timer(milliseconds: number) {
@@ -57,8 +56,8 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
   const running = new Set<string>();
   const closing = new AbortController();
 
-  const keyOf = (repository: string, commit: string, base: string): RiskAnswerKey =>
-    ({ repository: repository.toLowerCase(), commit, base, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version });
+  const keyOf = (repository: string, commit: string): RiskAnswerKey =>
+    ({ repository: repository.toLowerCase(), commit, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version });
 
   function github(repository: string, signal: AbortSignal) {
     const owner = repository.split("/")[0]!;
@@ -75,22 +74,30 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
     };
   }
 
-  async function calculate({ key, pr, askedBy, roundKey: recorded }: Question): Promise<void> {
+  async function calculate(question: Question): Promise<void> {
+    const { key } = question;
     const limit = (options.deadline ?? timer)(BUDGET_MS);
-    const signal = AbortSignal.any([limit.signal, closing.signal]);
+    const done = new AbortController();
+    const signal = AbortSignal.any([limit.signal, closing.signal, done.signal]);
     try {
-      if (options.read((reader) => reader.readRiskAnswer(key))?.level) return;
-      const at = recorded === undefined ? now().toISOString() : options.read((reader) => reader.earliestRoundTime(recorded));
+      const stored = options.read((reader) => reader.readRiskAnswer(key));
+      if (stored?.level) return;
+      // An unread row is tried again with its own cut-off, so later rounds never count. The caller names none.
+      const at = stored ? stored.cutOff ?? undefined
+        : options.read((reader) => reader.earliestRoundTime(key.commit)) ?? now().toISOString();
+      const base = stored?.base ?? question.base;
+      const pr = stored?.pr ?? question.pr;
+      const askedBy = stored?.askedBy ?? question.askedBy;
       const history: RoundHistory = { readTransaction: (run) => options.read((reader) => reader.readTransaction(run)) };
       const answer = at === undefined ? undefined : await assessReview(
-        { repository: key.repository, pr, base: key.base || undefined, headSha: key.commit, at },
+        { repository: key.repository, pr, base: base || undefined, headSha: key.commit, at },
         github(key.repository, signal), history);
       if (closing.signal.aborted) return;
       const level = answer === undefined || answer.level === "could-not-decide" ? null : answer.level;
       const input = answer === undefined ? "cut-off"
         : answer.reasons.find((reason) => reason.startsWith("unread-") || (reason.startsWith("map-") && reason !== "map-changed"));
       options.write({
-        ...key, mergeBase: answer?.mergeBaseSha ?? null, pr: answer?.pr ?? pr ?? null, cutOff: at ?? null, askedBy,
+        ...key, base, mergeBase: answer?.mergeBaseSha ?? null, pr: answer?.pr ?? pr ?? null, cutOff: at ?? null, askedBy,
         answeredAt: now().toISOString(), level,
         answer: {
           reasons: answer?.reasons ?? [], ...(answer?.score === undefined ? {} : { score: answer.score }),
@@ -98,6 +105,8 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
         },
       });
     } finally {
+      // A failed request leaves others running.
+      done.abort();
       limit.clear();
     }
   }
@@ -120,7 +129,8 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
   // Started on the next turn, so the caller's reply is sent first.
   function start(question: Question): void {
     const id = JSON.stringify(question.key);
-    if (closing.signal.aborted || running.has(id) || waiting.size >= MAX_WAITING) return;
+    if (closing.signal.aborted || running.has(id) || waiting.has(id)) return;
+    if (waiting.size >= MAX_WAITING) return options.report("Risk answer was dropped, too many are waiting", question.key.commit);
     waiting.set(id, question);
     setImmediate(pump);
   }
@@ -130,9 +140,9 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
     ask(input: RiskReadInput): Record<string, unknown> {
       const commit = fullCommit(input.commit);
       if (commit === undefined) return { state: "could-not-decide", input: "no commit", note: NOTE };
-      const key = keyOf(input.repo, commit, input.base ?? "");
+      const key = keyOf(input.repo, commit);
       const stored = options.read((reader) => reader.readRiskAnswer(key));
-      if (!stored?.level) start({ key, pr: input.pr, askedBy: "panel-start" });
+      if (!stored?.level) start({ key, base: input.base ?? "", pr: input.pr, askedBy: "panel-start" });
       if (stored === undefined) return { state: "calculating", note: NOTE };
       return {
         state: stored.level === null ? "could-not-decide" : "answered", ...(stored.level === null ? {} : { level: stored.level }),
@@ -140,11 +150,11 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       };
     },
     /** A round was recorded; the review-bot sweep's rounds are no panel and start nothing. */
-    recorded(round: Pick<ReviewRoundInput, "repo" | "correlationId" | "targetRef" | "pr">, roundKey: string): void {
+    recorded(round: Pick<ReviewRoundInput, "repo" | "correlationId" | "targetRef" | "pr">): void {
       if (round.correlationId.startsWith("backfill:")) return;
       const commit = fullCommit(round.targetRef);
       if (commit === undefined) return options.report("Risk answer: unread, no commit", round.targetRef);
-      start({ key: keyOf(round.repo, commit, ""), pr: round.pr, askedBy: "recording", roundKey });
+      start({ key: keyOf(round.repo, commit), base: "", pr: round.pr, askedBy: "recording" });
     },
     close(): void {
       closing.abort(new Error("The connector is closing"));

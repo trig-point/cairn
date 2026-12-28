@@ -24,7 +24,7 @@ function setup(context: TestContext) {
   database.exec(`BEGIN; ${ddl}; COMMIT`);
   database.close();
   provisionReviewReceipts({ databasePath, environment: {} });
-  const github = { away: false, held: false, asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
+  const github = { away: false, held: false, workflows: false, asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
   const answer = (url: string): unknown => {
@@ -46,7 +46,8 @@ function setup(context: TestContext) {
       return Promise.resolve({ kind: "available", token: "fake", expiresAt: null });
     },
     report: (message) => reports.push(message),
-    now: () => new Date("2026-12-01T00:00:00.000Z"),
+    // After every round a case records, so a cut-off taken from the clock would count them.
+    now: () => new Date(Date.now() + 3_600_000),
     deadline: (milliseconds) => {
       const controller = new AbortController();
       limits.push({ milliseconds, expire: () => controller.abort(new Error("time")) });
@@ -55,16 +56,26 @@ function setup(context: TestContext) {
     fetch: (input, init) => {
       github.asked.push({ url: (input as string), signal: init!.signal! });
       if (github.held) return new Promise(() => {});
+      // Two workflow files are read at once: one request never answers, the other fails.
+      if (github.workflows && (input as string).includes("/git/")) {
+        if ((input as string).includes("/blobs/held")) return new Promise(() => {});
+        if ((input as string).includes("/blobs/")) return Promise.resolve(new Response("", { status: 502 }));
+        return Promise.resolve(Response.json({ truncated: false, tree: ["held", "failed"].map(sha =>
+          ({ path: `.github/workflows/${sha}.yml`, mode: "100644", type: "blob", sha })) }));
+      }
       return Promise.resolve(github.away ? new Response("", { status: 502 }) : Response.json(answer((input as string))));
     },
   });
   context.after(() => route.close!());
-  const serve = async (operation: ReviewHistoryOperation) => {
+  const send = async (operation: ReviewHistoryOperation) => {
     const leg = (node: string) => ({ nodeId: node, role: "control" as const, current: true, protocolVersion: REVIEW_HISTORY_PROTOCOL_VERSION });
     const relayed = prepareReviewHistoryRelay({ ...hostReviewRequest("request", nodeId, { name: "review_report", arguments: { date: "" } }), operation },
       "forwarded", nodeId, leg("caller"), leg(nodeId));
     assert.equal(relayed.outcome, "forward");
-    const reply = await route.serve!((relayed).frame, () => true);
+    return route.serve!((relayed).frame, () => true);
+  };
+  const serve = async (operation: ReviewHistoryOperation) => {
+    const reply = await send(operation);
     assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true, JSON.stringify(reply));
     return JSON.parse((reply.result.content[0] as unknown as { text: string }).text) as Record<string, unknown>;
   };
@@ -81,7 +92,7 @@ function setup(context: TestContext) {
     const reading = new DatabaseSync(databasePath, { readOnly: true });
     try {
       if (!reading.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'review_risk_answer'").get()) return [];
-      return reading.prepare("SELECT commit_sha, base, level, cut_off, asked_by, answer_json FROM review_risk_answer ORDER BY commit_sha, base")
+      return reading.prepare("SELECT commit_sha, base, level, cut_off, asked_by, answer_json FROM review_risk_answer ORDER BY commit_sha")
         .all() as { commit_sha: string; base: string; level: string | null; cut_off: string; asked_by: string; answer_json: string }[];
     } finally {
       reading.close();
@@ -90,18 +101,18 @@ function setup(context: TestContext) {
   const until = async (done: () => boolean) => {
     while (!done()) await new Promise(setImmediate);
   };
-  return { databasePath, github, limits, reports, route, ask, record, rows, until };
+  return { send, databasePath, github, limits, reports, route, ask, record, rows, until };
 }
 
-void test("the same commit asked twice keeps one answer, and another base or rules version its own", async (context) => {
+void test("one commit has one answer, whoever asks and with whatever base, and another rules version its own", async (context) => {
   const host = setup(context);
   assert.deepEqual(await host.ask({ commit: commit("a") }), { state: "calculating", note });
   await host.until(() => host.rows().length === 1);
-  const again = await host.ask({ commit: commit("a") });
+  const again = await host.ask({ commit: commit("a"), base: "release" });
   assert.deepEqual([again.state, again.level, again.scoreVersion, again.rulesVersion, again.note], ["answered", "quick", 1, 1, note]);
-  await host.ask({ commit: commit("a"), base: "release" });
-  await host.until(() => host.rows().length === 2);
-  assert.deepEqual(host.rows().map((row) => row.base), ["main", "release"]);
+  await host.record(commit("a"));
+  await new Promise(setImmediate);
+  assert.deepEqual(host.rows().map((row) => [row.base, row.asked_by]), [["main", "panel-start"]]);
 
   const writer = openReviewRoundWriter({ databasePath: host.databasePath, environment: {} });
   const reader = openReviewHistory({ databasePath: host.databasePath, environment: {} });
@@ -109,8 +120,8 @@ void test("the same commit asked twice keeps one answer, and another base or rul
     writer.close();
     reader.close();
   });
-  const key = { repository: "owner/repo", commit: commit("a"), base: "main", scoreVersion: 1, rulesVersion: 1 };
-  const other: StoredRiskAnswer = { ...key, rulesVersion: 2, mergeBase: null, pr: null, cutOff: null, askedBy: "recording",
+  const key = { repository: "owner/repo", commit: commit("a"), scoreVersion: 1, rulesVersion: 1 };
+  const other: StoredRiskAnswer = { ...key, base: "", rulesVersion: 2, mergeBase: null, pr: null, cutOff: null, askedBy: "recording",
     answeredAt: "2026-12-02T00:00:00.000Z", level: "full", answer: { reasons: [], causes: [] } };
   writer.recordRiskAnswer(other);
   writer.recordRiskAnswer({ ...other, rulesVersion: 1 });
@@ -146,17 +157,38 @@ void test("an input that is no commit is named, and nothing is calculated", asyn
   assert.deepEqual([host.github.asked.length, host.rows().length], [0, 0]);
 });
 
-void test("the history is cut off at the first seat's start, or at the earliest record of the corrected chain", async (context) => {
+void test("a commit is cut off at its earliest stored round, also when its calculation was never made", async (context) => {
   const host = setup(context);
   await host.record(commit("a"), {}, { startedAt: "2026-11-02T03:04:05.000Z", durationMs: 1, durationSource: "measured", timedOut: false });
   await host.until(() => host.rows().length === 1);
-  const first = await host.record(commit("b"));
-  await host.record(commit("d"), { supersedesRoundKey: first.roundKey });
-  await host.until(() => host.rows().length === 3);
+  const unasked = await host.record(commit("b"), { correlationId: "backfill:owner/repo#1:codex" });
+  await host.ask({ commit: commit("b") });
+  await host.until(() => host.rows().length === 2);
   const reader = openReviewHistory({ databasePath: host.databasePath, environment: {} });
   context.after(() => reader.close());
-  const recordedAt = reader.readRound(String(first.roundKey))!.round.recorded_at;
-  assert.deepEqual(host.rows().map((row) => row.cut_off), ["2026-11-02T03:04:05.000Z", recordedAt, recordedAt]);
+  const recordedAt = reader.readRound(String(unasked.roundKey))!.round.recorded_at;
+  assert.deepEqual(host.rows().map((row) => row.cut_off), ["2026-11-02T03:04:05.000Z", recordedAt]);
+});
+
+void test("an unread answer tried again keeps its cut-off, asker and history", async (context) => {
+  const score = async (later: boolean) => {
+    const host = setup(context);
+    host.github.away = true;
+    await host.record(commit("a"));
+    await host.until(() => host.rows().length === 1);
+    const [first] = host.rows();
+    if (later) {
+      await host.record(commit("b"), { pr: 2 });
+      await host.until(() => host.rows().length === 2);
+    }
+    host.github.away = false;
+    await host.ask({ commit: commit("a"), pr: 1 });
+    await host.until(() => host.rows()[0]!.level !== null);
+    const [again] = host.rows();
+    assert.deepEqual([again!.cut_off, again!.asked_by, again!.base], [first!.cut_off, "recording", ""]);
+    return (JSON.parse(again!.answer_json) as { score: number }).score;
+  };
+  assert.equal(await score(true), await score(false));
 });
 
 void test("a calculation that waits for GitHub holds up no record", async (context) => {
@@ -198,4 +230,51 @@ void test("a revision 5 store with the answer table opens for reading and writin
   openReviewHistory({ databasePath: host.databasePath, environment: {} }).close();
   openReviewRoundWriter({ databasePath: host.databasePath, environment: {} }).close();
   assert.equal((await host.record(commit("b"))).ok, true);
+});
+
+void test("a failed GitHub request ends the calculation's other requests", async (context) => {
+  const host = setup(context);
+  host.github.workflows = true;
+  await host.ask({ commit: commit("a") });
+  await host.until(() => host.rows().length === 1);
+  assert.ok(host.github.asked.find((request) => request.url.includes("/blobs/held"))!.signal.aborted);
+});
+
+void test("a base is sent to GitHub as a path, and one that would leave it is refused", async (context) => {
+  const host = setup(context);
+  const refused = await host.send({ name: "review_risk_read", arguments: { repo: "Owner/Repo", commit: commit("a"), base: "release/../../x" } });
+  assert.match(JSON.stringify(refused), /BAD_INPUT/u);
+  await host.ask({ commit: commit("a"), base: "release/1 0" });
+  await host.until(() => host.rows().length === 1);
+  assert.ok(host.github.asked.some((request) => request.url.includes(`/compare/release/1%200...${commit("a")}`)));
+});
+
+void test("a recorded round starts one calculation and a refused record none", async (context) => {
+  const host = setup(context);
+  const refused = await host.send({ name: "review_record", operationId: "refused", arguments: {
+    repo: "Owner/Repo", correlationId: "refused", targetRef: commit("b"), changedFiles: [], findings: [], supersedesRoundKey: "no-such-round",
+    census: [{ seatId: "codex", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }] } });
+  assert.ok(refused.outcome === "tool-result" && refused.result.isError === true, JSON.stringify(refused));
+  await host.record(commit("a"));
+  await host.until(() => host.rows().length === 1);
+  assert.equal(host.limits.length, 1);
+});
+
+void test("a question past a hundred waiting ones is reported", async (context) => {
+  const host = setup(context);
+  host.github.held = true;
+  for (let index = 0; index < 103; index += 1) await host.ask({ commit: index.toString(16).padStart(40, "0") });
+  assert.ok(host.reports.includes("Risk answer was dropped, too many are waiting"));
+});
+
+void test("a panel's unread answer keeps its own cut-off after the round is recorded, in one row", async (context) => {
+  const host = setup(context);
+  host.github.away = true;
+  await host.ask({ commit: commit("a") });
+  await host.until(() => host.rows().length === 1);
+  const [first] = host.rows();
+  host.github.away = false;
+  await host.record(commit("a"));
+  await host.until(() => host.rows()[0]!.level !== null);
+  assert.deepEqual(host.rows().map((row) => [row.cut_off, row.asked_by, row.base]), [[first!.cut_off, "panel-start", "main"]]);
 });

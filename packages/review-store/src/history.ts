@@ -242,7 +242,7 @@ export function readJudgePreflight(options: JudgeHistoryOptions, callerNodeId: s
 export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHistory & ReviewToolReads & ReviewScorecardRead & {
   readLegacyPreviewBaseline(): ReturnType<typeof readLegacyPreviewBaseline>;
   readRiskAnswer(key: RiskAnswerKey): StoredRiskAnswer | undefined;
-  earliestRoundTime(roundKey: string): string | undefined;
+  earliestRoundTime(commit: string): string | undefined;
 } {
   let database: DatabaseSync | undefined;
   try {
@@ -273,7 +273,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
       readTransaction,
       readRiskAnswer: (key) => readWithin(opened, () => readRiskAnswerWithin(opened, key)),
-      earliestRoundTime: (roundKey) => readWithin(opened, () => earliestRoundTime(opened, roundKey)),
+      earliestRoundTime: (commit) => readWithin(opened, () => earliestRoundTime(opened, commit)),
       close: () => {
         if (!opened.isOpen) return;
         if (opened.isTransaction) throw new ReviewHistoryError("invalid-use", "Cannot close an active review history transaction");
