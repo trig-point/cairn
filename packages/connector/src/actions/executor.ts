@@ -5533,7 +5533,7 @@ export class ActionExecutor {
     requireSavedOwnLogin(local, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
-    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini, unstartedPane && local === undefined)
+    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini, unstartedPane)
       : { kind: "claude" as const, sessionId: held.sessionId };
     // After the Claude workspace check above, which compares what was sent with what was verified.
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
@@ -7761,7 +7761,7 @@ export class ActionExecutor {
   }
 
   private async resumeTarget(entry: PendingAction, verifiedCodex: boolean,
-    route?: Extract<LaunchRouteOutcome, { accepted: true }>, picked = false): Promise<ResumeTarget | undefined> {
+    route?: Extract<LaunchRouteOutcome, { accepted: true }>, unstartedPane = false): Promise<ResumeTarget | undefined> {
     const request = entry.request;
     if (request.action !== "agent.start" || request.payload.resumeSessionId === undefined) {
       return undefined;
@@ -7773,7 +7773,8 @@ export class ActionExecutor {
     if ((kind !== "claude" && kind !== "codex" && kind !== "muse" && kind !== "gemini") || workingDirectory === undefined) {
       throw new ActionRefusalError("invalid-payload", "a resume needs a Claude Code, Codex, muse or gemini kind and a working directory");
     }
-    if (kind === "gemini" && picked) await this.refuseMaybeOpenGemini(entry, workingDirectory);
+    // In a pane nothing was started in, and not one of this connector's own resumes: a person picked it.
+    if (kind === "gemini" && unstartedPane && !this.localResumes.has(request.requestId)) await this.refuseMaybeOpenGemini(entry, workingDirectory);
     let found: boolean;
     try {
       const gatewayRoute = route?.childEnv === undefined ? undefined : route;

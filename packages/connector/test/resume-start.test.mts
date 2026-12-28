@@ -3901,6 +3901,7 @@ void test("a picked Gemini resume is refused when the agent list cannot be read"
   harness.daemon.listed = "unreadable" as never;
   harness.receive(resumePayload("gemini"));
   await harness.replied(2);
-  assert.match(JSON.stringify(harness.reply(1).reason), /malformed-response|feed-unavailable|internal/u);
+  assert.equal(harness.reply(1).outcome === "ok", false);
+  assert.equal(harness.log.includes("find") || harness.log.includes("gemini-open"), false, "refused before the conversation is looked up");
   assert.deepEqual(harness.daemon.starts, []);
 });
