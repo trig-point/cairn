@@ -1225,7 +1225,7 @@
   },
   "packages/connector/src/yo-adapter/adapter.ts": {
     "count": 1,
-    "reason": "requiresYoLogin: catch without a binding."
+    "reason": "readErrorBody: catch without a binding."
   },
   "packages/connector/src/yo-adapter/login-alert.ts": {
     "count": 1,

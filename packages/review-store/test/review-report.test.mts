@@ -288,6 +288,15 @@ void test("GLM 5.3 and 5.4 are counted apart under their one seat ID, a failure 
   assert.match(markdown, /\| glm-gw \(glm-5\.4\) \| glm-5\.4 \| gateway budget \|.* 1 of 1 assessed \|/u);
 });
 
+void test("a GLM run without a model name makes the tokens of each GLM row a lower bound", (context) => {
+  const { add, report } = store(context);
+  const start = noon("2026-12-22");
+  add({ seats: [{ id: "glm-gw", start, model: "glm-5.4", usage: spent("gateway-budget", 20, 0, 5) }] });
+  add({ seats: [{ id: "glm-gw", start, status: "unavailable", reason: "Seat route unavailable" }] });
+  const named = report().day.tokens.seats.find((entry) => entry.model === "glm-5.4");
+  assert.deepEqual(named, { seat: "glm-gw (glm-5.4)", model: "glm-5.4", sums: [sum("gateway budget", 20, 0, 5, 1, 0, true)] });
+});
+
 void test("subscription tokens stay apart from paid ones and the busiest pull request is proposed", (context) => {
   const { add, report } = store(context);
   const seats = [
