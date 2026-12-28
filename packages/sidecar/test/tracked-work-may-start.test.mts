@@ -406,10 +406,11 @@ void test("a slow read of the lifted ticket's reasons leaves time to name the bl
   const never = Promise.withResolvers<void>();
   run.github.wait = never.promise;
   const asked = run.ask("CAI-2");
-  for (const reads of [1, 2]) {
-    while (run.plansAsked.length < reads) await new Promise((resolve) => setImmediate(resolve));
-    run.fireShortest();
-  }
+  while (run.plansAsked.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  run.fireShortest();
+  // Turns of the event loop, so the read of the lifted reasons returns before the whole answer's time ends.
+  for (let turn = 0; turn < 100; turn++) await new Promise((resolve) => setImmediate(resolve));
+  run.fireTimers();
   assert.deepEqual(await asked, { kind: "waits-for-blocker", blockers: ["CAI-5"] });
   never.resolve();
 });
