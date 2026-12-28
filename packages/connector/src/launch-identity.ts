@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MUSE_UNCHECKED_REFUSALS } from "@cairn/contract/fleet";
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 
@@ -355,6 +356,8 @@ export type ResumeIdentityRequest = Readonly<{
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
   listLaunches(): Promise<readonly ListedLaunch[]>;
+  /** Present on macOS, where Herdr lists no Muse conversation; undefined is a reading that failed. */
+  museHeld?(conversation: string): Promise<boolean | undefined>;
   paneTerminalId(): Promise<string>;
   assertRunnable(): void;
   refuse(code: LaunchIdentityRefusalCode, message: string): Error;
@@ -395,6 +398,13 @@ function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMo
   };
 }
 
+async function assertMuseFree(request: ResumeIdentityRequest, live: () => Error): Promise<void> {
+  if (request.kind !== "muse" || request.museHeld === undefined) return;
+  const held = await request.museHeld(request.sessionId);
+  if (held === true) throw live();
+  if (held === undefined) throw request.refuse("session-live", MUSE_UNCHECKED_REFUSALS.resume);
+}
+
 /**
  * The identity of a resume. A conversation already running is refused. One with a record keeps its
  * Cairn agent ID and the record moves to this launch; any other conversation records the minted ID.
@@ -417,6 +427,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   if (launches.some((launch) => launch.tuple !== undefined && sameTuple(launch.tuple, tuple))) {
     throw live();
   }
+  await assertMuseFree(request, live);
   const plain = (result: LaunchIdentity["result"]): LaunchIdentity => {
     assertPriorLaunch(request.priorLaunch, undefined, live);
     verifyPin(undefined);

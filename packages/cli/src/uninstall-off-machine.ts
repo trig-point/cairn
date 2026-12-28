@@ -5,6 +5,7 @@ import { BACKUP_GITHUB_SSH_HOST, type CairnConfig } from "@cairn/contract/config
 import { parseGithubRepository } from "./backup/git.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { validIntent } from "./setup/cloudflare-tunnel-files.ts";
+import { appNames } from "./setup/cloudflare-resources.ts";
 import { contains, directoryNames, entryAt } from "./uninstall-files.ts";
 
 /** A kept snapshot key is named for either role, without scheduling its deletion. */
@@ -91,10 +92,10 @@ export async function offMachineNotices(inputs: OffMachineInputs): Promise<{ lin
   for (const hostname of [tunnel?.browserHostname, tunnel?.uplinkHostname, tunnel?.relayHostname, tunnel?.webhookHostname]) {
     if (hostname !== undefined) cloudflare.push(`Delete this yourself: Cloudflare DNS record ${hostname}, in the zone's DNS > Records.`);
   }
-  if (tunnel?.browserHostname !== undefined) cloudflare.push(`Delete this yourself: Cloudflare Access application Cairn (${tunnel.browserHostname}), in Zero Trust > Access > Applications.`);
+  if (tunnel?.browserHostname !== undefined) cloudflare.push(`Delete this yourself: Cloudflare Access application ${appNames({ browserHostname: tunnel.browserHostname }).join(" or ")}, in Zero Trust > Access > Applications.`);
   else if ([...tunnels.values()].some(({ unavailableFrom }) => unavailableFrom === undefined)) {
     cloudflare.push("Delete this yourself: Cloudflare DNS records pointing to the tunnel, in the zone's DNS > Records.",
-      "Delete this yourself: Cloudflare Access application named Cairn (<browser hostname>), in Zero Trust > Access > Applications.");
+      `Delete this yourself: Cloudflare Access application named ${appNames({ browserHostname: "<browser hostname>" }).join(" or ")}, in Zero Trust > Access > Applications.`);
   }
   lines.push(...await credentialsLine(inputs));
   if (fromSetup) lines.push("Left the Cloudflare Zero Trust organization and its One-time PIN login: setup adds them only to an account that has none, and uninstall keeps them.");
