@@ -978,6 +978,11 @@ function savedStart(store: DurableRevocationStore, statePath: string, diagnostic
   return store.startId;
 }
 
+// A host without an uplink has no lanes, so the board shows nobody's name.
+function agentsForBoard(agents: PullRequestAgents, uplink: unknown): PullRequestAgents | undefined {
+  return uplink === undefined ? undefined : agents;
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -2067,8 +2072,7 @@ async function composeStartedSidecar(
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
   });
-  // A host without an uplink has no lanes, so the board shows nobody's name.
-  if (configuredUplink !== undefined) boardAgents.current = pullRequestAgents;
+  boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });

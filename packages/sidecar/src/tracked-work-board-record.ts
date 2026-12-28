@@ -51,6 +51,7 @@ const boardPullRequests = (agents: readonly unknown[]) => agents.map((stored) =>
   const read = boardPullRequestSchema.safeParse(stored);
   return read.success ? read.data : { pullRequest: "?", state: "not-known", agents: [] };
 });
+const pullRequestsOf = ({ agents }: StoredAnswer) => agents === undefined ? {} : { pullRequests: boardPullRequests(agents) };
 /** What an answer is about: a ticket by its issue, or a whole project that could not be judged. */
 export type BoardSubject = Readonly<{ kind: "ticket" | "project"; ref: ExternalRef }>;
 /** `ticketKey` is null for a project. `projects` are the tracked projects that hold the ticket, or the project itself. */
@@ -211,12 +212,7 @@ export function writePass(database: Database, { atMs, recorded, rulesVersion, se
     if (open !== undefined && isRead(open) && sameAnswer(open.answer, finding.answer)) {
       const more = finding.projects.filter((project) => !open.projects.some((held) => isDeepStrictEqual(held, project)));
       if (more.length > 0) database.prepare("UPDATE board_entries SET projects = ? WHERE entry_id = ?").run(JSON.stringify([...open.projects, ...more]), open.entryId);
-      // Who works on it may change while the answer stays, and the row shows who works on it now.
-      if (!isDeepStrictEqual(open.answer.agents, finding.answer.agents)) {
-        // The cause has its own column.
-        const stored = JSON.stringify({ ...open.answer, agents: finding.answer.agents, cause: undefined });
-        database.prepare("UPDATE board_entries SET answer = ? WHERE entry_id = ?").run(stored, open.entryId);
-      }
+      refreshAgents(database, open, finding.answer.agents);
       continue;
     }
     end(finding.subject, finding.firstSeenMs, open === undefined || isRead(open) ? "another-answer" : "damaged");
@@ -258,6 +254,14 @@ function recordOrder(database: Database, { project, continues, order }: NonNulla
   const last = database.prepare("SELECT setting, ready FROM board_orders WHERE connection_id = ? AND external_id = ? ORDER BY order_id DESC LIMIT 1").get(...names);
   if (continues && last?.setting === setting && last.ready === ready) return;
   database.prepare("INSERT INTO board_orders (connection_id, external_id, at_ms, setting, ready) VALUES (?, ?, ?, ?, ?)").run(...names, atMs, setting, ready);
+}
+
+/** Who works on it may change while the answer stays, and the row shows who works on it now. */
+function refreshAgents(database: Database, { entryId, answer }: BoardEntry, agents: StoredAnswer["agents"]): void {
+  if (isDeepStrictEqual(answer.agents, agents)) return;
+  // The cause has its own column.
+  const stored = JSON.stringify({ ...answer, agents, cause: undefined });
+  database.prepare("UPDATE board_entries SET answer = ? WHERE entry_id = ?").run(stored, entryId);
 }
 
 function insertEntry(database: Database, { subject, ticketKey, projects, answer, firstSeenMs }: BoardFinding, rulesVersion: number, setting: number, countedMs: number): void {
@@ -420,7 +424,7 @@ export function readBoardList(database: Database, { nowMs, projects, unreadable,
           ticket: ticketKey, kind: answer.kind, since: new Date(firstSeenMs).toISOString(),
           ...answer.kind === "stop" ? { name: answer.type, action: answer.action } : { name: answer.step, action: null },
           ...laterCommitsOf(answer),
-          ...answer.agents === undefined ? {} : { pullRequests: boardPullRequests(answer.agents) },
+          ...pullRequestsOf(answer),
         })),
       }),
     }),
