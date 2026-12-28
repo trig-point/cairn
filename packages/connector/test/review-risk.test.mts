@@ -6,9 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
 import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryOperation } from "@cairn/contract/fleet";
-import { checkReviewHistory, createReviewHistory, openReviewHistory, openReviewRoundWriter } from "@cairn/review-store";
+import { checkReviewHistory, createReviewHistory, openReviewHistory, ReviewHistoryError, openReviewRoundWriter } from "@cairn/review-store";
 import { RISK_RULES, type StoredRiskAnswer } from "@cairn/review-store/risk";
-import { translateHistoryBusy } from "../../review-store/src/history-path.ts";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
 import { KEPT } from "../src/review-risk.ts";
 
@@ -393,7 +392,7 @@ void test("only a failure that can pass is tried again, the longest waiting firs
   settled.forEach((cause, index) => unread(index + 1, cause));
   const passing = ["Error: GitHub answered 502", "Error: GitHub answered 429", "Error: GitHub answered 403 (rate limit)",
     "Error: No GitHub token for owner: unavailable", "Error: Risk calculation ran out of time", "TypeError: fetch failed",
-    String(translateHistoryBusy(Object.assign(new Error("SQLITE_BUSY"), { errcode: 5 }))), "TypeError: terminated", "changed"];
+    String(new ReviewHistoryError("busy", "Review history lock is busy")), "TypeError: terminated", "changed"];
   for (let index = 0; index < 26; index += 1) unread(index + 10, passing[index % passing.length]!, index === 0 ? true : undefined);
   await host.send({ name: "review_report", arguments: { date: "2026-12-22" } });
   await host.until(() => host.rows().filter((row) => row.level !== null).length === 25);
