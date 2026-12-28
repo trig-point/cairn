@@ -942,7 +942,8 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
     pause: (ms) => { clock += ms; return Promise.resolve(); },
     now: () => clock,
   };
-  return { io, scripts, children, events, refusedByInstall, started: () => scripts.find((entry) => entry.script.includes("CAIRN_RUNNER_START")) };
+  return { io, scripts, children, events, refusedByInstall, started: () => scripts.find((entry) => entry.script.includes("CAIRN_RUNNER_START")),
+    required: () => scripts.findLast((entry) => entry.env.CAIRN_RUNNER_TASKS !== undefined)?.env.CAIRN_RUNNER_TASKS?.split(",") };
 }
 /** A task as Task Scheduler's export shows it; the Enabled line is the only part a stop can change. */
 const taskDefinitions = (name: string, enabled: boolean) => {
@@ -1002,7 +1003,7 @@ void test("exit 5 records coded resume issues and checks the healthy target with
   assert.equal(await runGo(paths, steps), 5);
   assert.equal(receiptOf(paths).outcome, "RESUME-UNCONFIRMED");
   assert.deepEqual(receiptOf(paths).herdrResumeIssues, [issue]);
-  assert.equal(fake.started()?.env.CAIRN_RUNNER_TASKS?.split(",").includes("cairn.herdr"), true);
+  assert.equal(fake.required()?.includes("cairn.herdr"), true);
   assert.ok(stepsIn(paths.receipts.run).includes("herdr-resume-check"));
 });
 
@@ -1166,7 +1167,7 @@ void test("the runner never stops or starts Herdr during deploy", async (context
     assert.deepEqual(fake.events, [`stop ${cairnTasks}`, "host-state save", "install --role", `start ${cairnTasks}`], track);
     assert.deepEqual(fake.children[0], ["bin.js", "host-state", "save", backup], track);
     assert.deepEqual(fake.children[1], ["bin.js", "install", "--role", "host", "--herdr", "herdr", "--overwrite", ...(track === "herdr" ? ["--restart-herdr"] : [])], track);
-    assert.equal(fake.started()?.env.CAIRN_RUNNER_TASKS?.split(",").includes("cairn.herdr"), true, "cairn.herdr stays required Running on both tracks");
+    assert.equal(fake.required()?.includes("cairn.herdr"), true, "cairn.herdr stays required Running on both tracks");
     const written = stepsIn(paths.receipts.run);
     assert.deepEqual(written.slice(written.indexOf("crossing"), written.indexOf("crossing") + 3), ["crossing", "stop-tasks", "store-backup"], track);
     assert.equal(written.includes("herdr-stop"), false, track);
@@ -1286,7 +1287,7 @@ void test("a service that Windows started since the go is stopped too, and start
     wire(steps, releaseDir, fake.io);
     await runGo(paths, steps);
     assert.equal(receiptOf(paths).outcome, unhealthy === undefined ? "DONE" : "ROLLED-BACK");
-    const all = "cairn.connector,cairn.relay,cairn.sidecar,cairn.tunnel";
+    const all = "cairn.relay,cairn.sidecar,cairn.tunnel,cairn.connector";
     assert.deepEqual(fake.events.filter((event) => event.startsWith("start ")), unhealthy === undefined ? [`start ${all}`] : [`start ${all}`, `start ${all}`]);
     if (unhealthy !== undefined) assert.equal(fake.events.filter((event) => event.startsWith("stop ")).at(-1), `stop ${all}`);
   }
