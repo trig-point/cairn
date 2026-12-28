@@ -67,7 +67,7 @@ async function host(context: TestContext) {
     refreshIntervalMs: 3_600_000,
     fetchRequest: (_url, request) => {
       state.reads += 1;
-      state.sent = (JSON.parse(String(request?.body)) as { variables: Record<string, string> }).variables;
+      state.sent = (JSON.parse(request?.body as string) as { variables: Record<string, string> }).variables;
       state.duringRead();
       return Promise.resolve(Response.json(state.reply));
     },
