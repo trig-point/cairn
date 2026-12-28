@@ -2,11 +2,15 @@ import { accessSync, constants } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
+import { recordRiskAnswerWithin, type StoredRiskAnswer } from "./risk/answers.ts";
 import { inspectReviewHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
 import type { ReceiptedReviewOperation, ReceiptedReviewResult, ReviewOperationIdentity } from "./receipts.ts";
-import { AmbiguousRepoError, repoSpellingForWrite, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
+import { AmbiguousRepoError, repoLinkOf, repoSpellingForWrite, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
+import type { RepoLinks } from "./repo-key.ts";
+import { changeRepositoryLinkWithin, readRepoLinks } from "./repository-links.ts";
+import type { RepositoryLinkChange, RepositoryLinkResult } from "./repository-links.ts";
 import { projectValidatedReviewRound, validateReviewRound, validateReviewRoundInput } from "./round/projection.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { roundKey } from "./round/payload.ts";
@@ -25,7 +29,10 @@ import { verifyWriterSchema } from "./writer-schema.ts";
 export interface ReviewRoundWriter {
   recordClusterDisposition(input: ClusterDispositionInput, timestamp: string): ClusterDispositionResult;
   reactivateLegacyBatch(targetBatchId: number, timestamp: string): LegacyReactivationResult;
+  /** Safe to repeat, so it takes no receipt. */
+  changeRepositoryLink(change: RepositoryLinkChange): RepositoryLinkResult;
   readonly databasePath: string;
+  recordRiskAnswer(answer: StoredRiskAnswer): void;
   recordRound(round: ReviewRoundInput, timestamp: string): ReviewRecordResult;
   /** Reuse the authenticated caller node and operation ID to retry the same parsed JSON input. */
   writeWithReceipt(identity: ReviewOperationIdentity, request: ReceiptedReviewOperation): ReceiptedReviewResult;
@@ -72,8 +79,8 @@ function withWriteLock<Result>(database: DatabaseSync, checkIdentity: () => void
   }
 }
 
-function clusterLabels(database: DatabaseSync, repo: string, stored: readonly string[]) {
-  const resolution = resolveRepoSpellings(repo, stored);
+function clusterLabels(database: DatabaseSync, repo: string, stored: readonly string[], links: RepoLinks) {
+  const resolution = resolveRepoSpellings(repo, stored, links);
   const spellings = resolution.ok ? resolution.spellings :
     stored.filter((spelling) => spelling.trim().toLowerCase() === repo.trim().toLowerCase());
   const rows = database.prepare(`SELECT cluster_key, identity_key_version, family_label
@@ -124,19 +131,50 @@ function keptNeonVotes(database: DatabaseSync, round: ReviewRoundInput): ReviewR
   return neonVotes === undefined ? round : { ...round, neonVotes };
 }
 
+/** The stored rounds with this label and target under any name of a linked repository. */
+function linkedRoundKeys(database: DatabaseSync, repo: string, label: string, target: string,
+  stored: readonly string[], links: RepoLinks): { round_key: string; repo: string }[] {
+  const resolution = resolveRepoSpellings(repo, stored, links);
+  if (!resolution.ok || repoLinkOf(repo, stored, links) === undefined) return [];
+  return database.prepare(`SELECT round_key, repo FROM review_round WHERE correlation_id = ? AND target_ref = ?
+    AND repo IN (SELECT value FROM json_each(?)) ORDER BY recorded_at, round_key`)
+    .all(label, target, JSON.stringify(resolution.spellings)) as { round_key: string; repo: string }[];
+}
+
+/** A correction may name its parent by another name of the repository than the parent is stored under. */
+function storedParent(database: DatabaseSync, round: ReviewRoundInput, stored: readonly string[], links: RepoLinks): ReviewRoundInput {
+  const target = round.supersedesRoundKey;
+  if (target === undefined || database.prepare("SELECT 1 FROM review_round WHERE round_key = ?").get(target) !== undefined) return round;
+  let parts: unknown;
+  try { parts = JSON.parse(target); }
+  catch (cause) {
+    if (cause instanceof SyntaxError) return round;
+    throw cause;
+  }
+  if (!Array.isArray(parts) || parts.length !== 3 || !parts.every((part) => typeof part === "string")) return round;
+  const [repo, label, ref] = parts as [string, string, string];
+  const [found] = linkedRoundKeys(database, repo, label, ref, stored, links);
+  return found === undefined ? round : { ...round, supersedesRoundKey: found.round_key };
+}
+
 function recordWithin(database: DatabaseSync, input: ReviewRoundInput, timestamp: string): ReviewRecordResult {
-  const round = keptNeonVotes(database, input);
   const counts = storedRepoCounts(database);
+  const links = readRepoLinks(database);
+  const round = keptNeonVotes(database, storedParent(database, input, [...counts.keys()], links));
   const existingPayload = database.prepare("SELECT payload_json FROM review_round WHERE round_key = ?");
   let repo: string;
   try {
-    repo = existingPayload.get(roundKey(round)) === undefined ? repoSpellingForWrite(round.repo, counts) : round.repo;
+    if (existingPayload.get(roundKey(round)) !== undefined) repo = round.repo;
+    else {
+      const [sent] = linkedRoundKeys(database, round.repo, round.correlationId, round.targetRef, [...counts.keys()], links);
+      repo = sent?.repo ?? repoSpellingForWrite(round.repo, counts, links);
+    }
   } catch (cause) {
     if (!(cause instanceof AmbiguousRepoError)) throw cause;
     return { ok: false, code: "AMBIGUOUS_REPO", problems: [cause.message] };
   }
   const projection = projectValidatedReviewRound(round, {
-    timestamp, repo, clusterLabels: clusterLabels(database, repo, [...new Set([...counts.keys(), repo])]),
+    timestamp, repo, clusterLabels: clusterLabels(database, repo, [...new Set([...counts.keys(), repo])], links),
   });
   if (!projection.ok) return projection;
 
@@ -278,6 +316,10 @@ export function openReviewRoundWriter(options: WriterOptions): ReviewRoundWriter
   const { database, checkIdentity, path } = openWritableHistory(options);
   return {
     databasePath: path,
+    recordRiskAnswer: (answer) => withWriteLock(database, checkIdentity, () => {
+      verifyWriterSchema(database);
+      recordRiskAnswerWithin(database, answer);
+    }),
     recordRound: (input, timestamp) => {
       if (!database.isOpen) throw new ReviewHistoryError("invalid-use", "Review writer is closed");
       const validated = validateReviewRound(input, timestamp, input?.repo);
@@ -294,6 +336,10 @@ export function openReviewRoundWriter(options: WriterOptions): ReviewRoundWriter
     reactivateLegacyBatch: (targetBatchId, timestamp) => withWriteLock(database, checkIdentity, () => {
       verifyWriterSchema(database, "legacy");
       return reactivateLegacyWithin(database, targetBatchId, timestamp);
+    }),
+    changeRepositoryLink: (change) => withWriteLock(database, checkIdentity, () => {
+      verifyWriterSchema(database);
+      return changeRepositoryLinkWithin(database, change);
     }),
     writeWithReceipt: (identity, request) => withWriteLock(database, checkIdentity, () => writeReceipted(database, identity, request)),
     writeJudge(callerNodeId, request) {

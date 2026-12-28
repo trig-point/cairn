@@ -5,11 +5,13 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { SYSTEM_TOOL_CLOCK } from "../src/herdr-signing/mac-tools.ts";
 import { test, type TestContext } from "node:test";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { ensureSetupProbeDirectory, runSetupPlaneProbe, setupProbeDirectoryStep } from "../src/setup-final-check.ts";
 import { createSetupFinalRuntime } from "../src/setup-final-runtime.ts";
-import { parseSetupPlaneReport, readInterruptedSetupPlaneOutput, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, parseSetupPlaneReport, readInterruptedSetupPlaneOutput, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
 import type { SetupContext } from "../src/setup-runner.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
@@ -26,6 +28,7 @@ await test("probe directory check retains the missing-home reason", async () => 
     { state: "unknown", reason: "Home directory missing." });
 });
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { waitFor } from "./support/processes.mts";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import type { ConfigEnvironment } from "@cairn/contract/config";
@@ -56,8 +59,8 @@ async function fixture(testContext: TestContext) {
 }
 
 await test("the probe passes only on a good, saved report, and names the failure otherwise", TEST, async context => {
-  for (const [outcome, line] of [["pass", "Check output: EVIDENCE"], ["machine-failure", "host codex gone: Still running"],
-    ["write-failure", "host unknown start: Check output not saved: Cannot keep evidence"]] as const) {
+  for (const [outcome, line] of [["pass", "Check output: EVIDENCE"], ["machine-failure", "host codex gone: Still running (uncertain, check-failed)"],
+    ["write-failure", "host unknown start: Check output not saved: Cannot keep evidence (uncertain, check-failed)"]] as const) {
     const world = await fixture(context);
     if (outcome === "machine-failure") world.runtime.plane = () => Promise.resolve({ ...report(), ok: false, failure: { machine: "host", kind: "codex", stage: "gone", reason: "Still running" } });
     if (outcome === "write-failure") world.runtime.save = () => Promise.reject(new Error("Cannot keep evidence"));
@@ -68,13 +71,13 @@ await test("the probe passes only on a good, saved report, and names the failure
   }
 });
 
-await test("the probe prints one line when Gemini is not set up on the gateway", TEST, async context => {
+await test("the probe prints a notice of the check once", TEST, async context => {
   const world = await fixture(context);
-  const noticed: SetupPlaneReport = { ...report(), notices: ["Gemini is not set up on the gateway."] };
+  const noticed: SetupPlaneReport = { ...report(), notices: ["Gemini is not signed in on host; run agy and sign in"] };
   world.runtime.plane = () => Promise.resolve(noticed);
   const passed = await runSetupPlaneProbe(world.context, world.options, new AbortController().signal);
   assert.deepEqual(passed, noticed);
-  assert.equal(world.lines.filter(line => line === "Gemini is not set up on the gateway.").length, 1, world.lines.join("\n"));
+  assert.equal(world.lines.filter(line => line === "Gemini is not signed in on host; run agy and sign in").length, 1, world.lines.join("\n"));
   assert.throws(() => parseSetupPlaneReport({ ...report(), notices: [""] }, ["host"]), /Invalid final check output/u);
 });
 
@@ -86,7 +89,8 @@ await test("readProgress accepts a Gemini progress line on interruption", TEST, 
   assert.equal(interrupted.ok, false);
   assert.deepEqual(interrupted.failure, {
     machine: "host", kind: "gemini", stage: "start",
-    reason: "Agent setup-check-0123456789abcdef0123 may still be running: cleanup unconfirmed.",
+    reason: "Agent setup-check-0123456789abcdef0123 may still be running: cleanup unconfirmed.", fault: "uncertain",
+    code: "interrupted", name: "setup-check-0123456789abcdef0123",
   });
 });
 
@@ -222,11 +226,33 @@ await test("Windows final runtime opts into EOF cancellation", TEST, async conte
   const member: SetupPlaneReport = { ...report(), machines: [{ nodeId: "member", kinds: ["codex"] }],
     results: [{ machine: "member", kind: "codex", ok: true, stage: "gone", cleanup: "gone", evidence: [{}] }] };
   await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
-  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--only','member','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(member))});`);
+  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import assert from 'node:assert/strict'; assert.deepEqual(process.argv.slice(2), ['--machine','host','--host','host','--only','member','--expect-kinds','codex','--build','${"a".repeat(40)}','--cancel-via-stdin']); console.log(${JSON.stringify(JSON.stringify(member))});`);
   const environment = { ...world.context.environment, SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) };
   const runtime = createSetupFinalRuntime({ ...world.context, platform: "win32", environment });
-  const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, progress: false, machine: "member" }, new AbortController().signal);
+  const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, progress: false, machine: "member",
+    expect: { kinds: ["codex"], build: "a".repeat(40) } }, new AbortController().signal);
   assert.deepEqual(passed, member, world.lines.join("\n"));
+});
+
+await test("a check the time limit ends says time-limit, not interrupted", TEST, async context => {
+  const world = await fixture(context);
+  await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
+  const marker = join(world.root, "started");
+  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import { writeFileSync } from 'node:fs';
+console.log(JSON.stringify({ version: 1, progress: { machine: 'host', kind: 'codex', name: 'setup-check-0123456789abcdef0123' } }));
+writeFileSync(${JSON.stringify(marker)}, '');
+process.stdin.on('end', () => process.exit(1)); process.stdin.resume();`);
+  const environment = { ...world.context.environment, ...(process.platform === "win32" ? { SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) } : {}) };
+  let fire: (() => void) | undefined;
+  const clock = { set: (callback: () => void, milliseconds: number) => {
+    if (milliseconds !== SETUP_FINAL_CHECK_TIMEOUT_MS) return SYSTEM_TOOL_CLOCK.set(callback, milliseconds);
+    fire = callback;
+    return undefined;
+  }, clear: (handle: unknown) => { if (handle !== undefined) SYSTEM_TOOL_CLOCK.clear(handle); } };
+  const running = createSetupFinalRuntime({ ...world.context, platform: process.platform, environment }, { clock }).plane(new AbortController().signal);
+  await waitFor(() => Promise.resolve(fire !== undefined && existsSync(marker) ? true : undefined), "the check helper to start");
+  fire!();
+  assert.equal((await running).failure?.code, "time-limit");
 });
 
 const SETUP_USER = "S-1-5-21-1-2-3-1001";

@@ -41,7 +41,7 @@ import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { entriesByIssue, outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
 import { openBlockers } from "./tracked-work-readiness.ts";
-import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
+import { membersToRead, confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import type { ReadyOrder } from "./tracked-work-board-record.ts";
 import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWaitsCount, type OrderInput, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { asNewestRead, countedFor, newestReads, NOT_STARTED, askedAs, planNames, planResolver, type ResolvedPlan, type ResolvedTask, type ResolvePlan, type NewestRead, type TicketName } from "./tracked-work-plan-reading.ts";
@@ -928,9 +928,29 @@ function causesElsewhere({ item: own }: Selection, input: PageInput): NonNullabl
   });
 }
 
+/** The project's open pull requests whose checks were decided without their workflow runs, over the status read's own tickets. */
+function unreadChecksOf({ item, evidence }: Derived, input: PageInput): { role: "checks"; subject: ExternalRef; failure: string }[] {
+  const outsideOf = (connectionId: string): OutsideEntries => input.outsideTickets?.(connectionId) ?? new Map();
+  const answersOf = (connectionId: string) => outsideCategories(outsideOf(connectionId), input.evaluatedAt, input.policyFor(connectionId).staleAfterMs);
+  const outside: ExternalRef[] = [];
+  const ready = readyTickets(input.items, answersOf, (other, planKey) => {
+    const found = other.itemId === item.itemId ? outsideMemberOf(outsideOf(item.projectRef.connectionId), item.projectRef.connectionId, planKey) : undefined;
+    if (found !== undefined) outside.push(found.issueRef);
+  }, outsideOf);
+  const own = membersToRead(evidence.membership[0] ?? { outcome: "unread" }, ready);
+  const pulls = new Map([...own, ...outside].flatMap((issueRef) => {
+    const links = input.openTicketReads?.(issueRef).links;
+    return links !== undefined && "latest" in links ? (links.confirmed?.snapshot?.links ?? []).map(({ prRef }) => [refKey(prRef), prRef] as const) : [];
+  }));
+  return [...pulls.values()].flatMap((subject) => {
+    const status = input.prStatusOf === undefined ? undefined : confirmedPrStatus(input.prStatusOf(subject))?.snapshot;
+    return status?.state !== "open" || status.checksUnread === undefined ? [] : [{ role: "checks" as const, subject, failure: status.checksUnread }];
+  });
+}
+
 /** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
 function failedReadsOf(selection: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
-  const reads = failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts));
+  const reads = [...failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts)), ...unreadChecksOf(derived, input)];
   const { item, byRef } = selection;
   const causes = causesElsewhere(selection, input);
   if (reads.length + causes.length === 0) return {};

@@ -177,6 +177,7 @@ An ask can carry one command. Its page shows a card with the **Machine**, the **
 characters is boxed with its code, such as `U+18AA`. Read the card, then select **Run**.
 
 - The command runs in a plain terminal of its own, which closes by itself when the command ends.
+  It runs in zsh, or in Windows PowerShell on Windows, whatever your own shell is.
   While it runs, the ask's page shows that terminal in the card, so you can read it and type a password
   there. **Open terminal** shows it on its own page, and **Close** stops it. **Run** is greyed out
   until the run ends.
@@ -321,6 +322,8 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
 `waitsFor` is not counted as ready. It exits non-zero with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
+It also refuses a section with an open task whose name is a date or a catch-all such as `Later` or
+`The rest`, and names the line: put each ticket into the section of the work it is part of.
 
 ### Keel log
 
@@ -368,6 +371,28 @@ To read a day's report yourself:
 cairn review-report              # yesterday
 cairn review-report 2026-12-23
 ```
+
+## After a repository is renamed
+
+Right after you rename a repository on GitHub, record the rename so its reviews stay one history:
+
+```sh
+cairn repository renamed old-owner/old-name new-owner/new-name
+```
+
+Do it before you change a name in your configuration and before the old name is used again. The host
+asks GitHub for both names with its access for the new owner, and records nothing unless both give
+the same repository. The director has the same as the MCP tool `repository_renamed`. It needs a
+review data host (`reviewHistory.dataHostNodeId`).
+
+Reviews are then found under every recorded name, and reports show the present one. A new review is
+filed under the name it was given. No stored review changes. Whoever takes the old name later shares
+the history of reviews that are written by name. Tracked work and the architecture pages do not yet
+follow the link, so wait before renaming a repository they use.
+
+`cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
+other names stay one history. Reviews keep the name they were written under, and a saved correction
+stays.
 
 ## Managed lanes
 

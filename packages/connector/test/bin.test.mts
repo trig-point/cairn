@@ -1432,6 +1432,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   assert.deepEqual(await parts(), whole("gateway-b", 3));
   connector.start();
   assert.deepEqual((await uplink.waitFor(hello.promise)).roles, [{ role: "gateways", number: 3, machine: "gateway-b" }]);
+  assert.equal(((await hello.promise).corpusTools as { codex?: string } | undefined)?.codex, "missing");
   greet!(choice("gateway-a", 4, caA));
   await uplink.until(() => !existsSync(join(stateRoot, "fleet-gateway-change.json")) && readFileSync(join(stateRoot, "fleet-mode.json"), "utf8").includes("gateway-a"));
   assert.deepEqual(await parts(), whole("gateway-a", 4));

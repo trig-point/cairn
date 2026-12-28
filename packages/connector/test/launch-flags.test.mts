@@ -22,7 +22,7 @@ import { shellCommandLine } from "@cairn/host-service";
 import { nativeArgumentProblem } from "@cairn/host-service/windows-powershell";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS } from "../src/durable-write.ts";
 import { parseLaunchArgv } from "../src/launch-readback.ts";
-import { geminiTrustFlags } from "../src/actions/launch-flags.ts";
+import { geminiTrustFlags, setupCheckToolFlags } from "../src/actions/launch-flags.ts";
 
 const accepted = (flags: readonly string[]) => ({ accepted: true, flags });
 
@@ -341,3 +341,14 @@ void test("codexHiddenSkillFlags uses TOML literal strings that pass Windows Pow
     "skills.config=[{name='alpha-skill',enabled=false}]",
   ]);
 });
+
+for (const [kind, flags] of [
+  ["claude", ["--allowedTools=mcp__cairn-corpus__index_status"]],
+  ["codex", ["-c", "mcp_servers.cairn-corpus.tools.index_status.approval_mode='approve'"]],
+  ["gemini", []],
+] as const) {
+  void test(`a check's ${kind} agent is allowed the one tool the check asks for, and no other agent is`, () => {
+    assert.deepEqual(setupCheckToolFlags(kind, `setup-check-${"0".repeat(20)}`), flags);
+    assert.deepEqual(setupCheckToolFlags(kind, "setup-check-mine"), []);
+  });
+}

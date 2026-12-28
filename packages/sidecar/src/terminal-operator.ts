@@ -29,7 +29,9 @@ export type TerminalOperatorOptions = Readonly<{
 
 export type Failure = Readonly<{ code: ErrorMessage["code"]; message: string }>
 type Terminal = TerminalOpenedMessage["terminal"];
-type OpenRequest = Readonly<{ id: string; nodeId: string; workingDirectory: string; requestId: string; label?: string | undefined }>;
+type OpenRequest = Readonly<{ id: string; nodeId: string; workingDirectory: string; requestId: string; label?: string | undefined;
+  /** For one typed command, so it opens in a shell that has a line for it, or not at all. */
+  forCommand?: true | undefined }>;
 
 export const SIGN_IN: Failure = { code: "unauthorized", message: "Operator sign-in required" };
 export const UNREADABLE: Failure = { code: "internal", message: "Terminal record unreadable" };
@@ -47,6 +49,12 @@ export const notSentText = (settlement: object): string =>
 const wireRow = ({ id, nodeId, folder, label, openedAt, state, paneId, terminalId }: TerminalRow): Terminal => ({
   id, nodeId, folder, label, openedAt, state, ...(paneId === null ? {} : { paneId, terminalId }),
 });
+
+/** The list also finds a terminal that still has the person's own shell, and no command may go there. */
+function commandShellFailure({ forCommand }: OpenRequest, outcome: string): Failure | undefined {
+  if (forCommand !== true || outcome === "ok") return undefined;
+  return { code: "internal", message: outcome === "refused" ? "The shell did not start" : "Terminal open not confirmed" };
+}
 
 /** A write goes out only while the operator is live and the record still names this terminal. */
 export const recordedGrant = (record: Pick<TerminalRecord, "rows">,
@@ -102,7 +110,7 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     // Herdr may still be creating the pane when the reply is given up on, so the row outlives that deadline.
     record.insertPending({ id, nodeId, folder: folder.absolutePath, label, openDeadline: nowMs() + 2 * openDeadlineMs });
     const outcome = authority.dispatch(nodeId, callerOf(nodeId, context), "terminal.open",
-      { id, workingDirectory: folder.absolutePath },
+      { id, workingDirectory: folder.absolutePath, ...(request.forCommand === true ? { forCommand: true } : {}) },
       { deadline: deadline(), mutation: true, operatorGrant: () => live(context) });
     const unsent = (message: string): Failure => {
       record.discardPending(id);
@@ -118,6 +126,8 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
       if (settlement.outcome === "refused") record.endOpen(id);
       await protection.reconcile(nodeId);
     }
+    const failure = commandShellFailure(request, settlement.outcome);
+    if (failure !== undefined) return failure;
     const row = find(id);
     return row?.state === "open" ? wireRow(row) : { code: "delivery-unconfirmed", message: "Terminal open not confirmed" };
   };

@@ -398,7 +398,7 @@ void test("review history validates direction, wire size and mutation IDs", () =
 void test("history keeps the established review identities and leaves research on its existing route", () => {
   const expectedTools = [
     "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
-    "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report",
+    "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report", "review_risk_read",
     "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
   ];
   assert.deepEqual([...REVIEW_HISTORY_MCP_TOOLS].sort(), expectedTools);
@@ -411,6 +411,15 @@ void test("history keeps the established review identities and leaves research o
 
 void test("the host's own review read is refused from a connector and from a command, and reaches the data host only from the sidecar", () => {
   const operation = { name: "host_reviews", arguments: { pullRequests: [{ repository: "owner/repo", number: 7 }] } };
+  const text = JSON.stringify(operation);
+  assert.deepEqual([parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation })), parseReviewRequest(text), parseLocalReviewHistoryOperation(text)],
+    [undefined, undefined, undefined]);
+  const serve = { ...reviewRequest, type: "connector.review-history.serve", callerNodeId: "host", operation };
+  assert.deepEqual(parseReviewHistorySidecarFrame(JSON.stringify(serve)), serve);
+});
+
+void test("the host's rename link is refused from a connector and from a command, and reaches the data host only from the sidecar", () => {
+  const operation = { name: "host_repository_link", arguments: { action: "forget", name: "owner/old" } };
   const text = JSON.stringify(operation);
   assert.deepEqual([parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation })), parseReviewRequest(text), parseLocalReviewHistoryOperation(text)],
     [undefined, undefined, undefined]);
@@ -2573,6 +2582,14 @@ void test("an expected terminal id survives parsing on every frame that carries 
   }
   const observe = { type: "connector.observe.open", observationId: "o", sessionId: "s", paneId: "p", expectedTerminalId: "term-a" };
   assert.deepEqual(parseSidecarFrame(JSON.stringify(observe)), observe);
+});
+
+void test("terminal.open carries that it is for a command only when the host says so", () => {
+  const parsed = (payload: Record<string, unknown>) => (parseSidecarFrame(JSON.stringify({ type: "connector.action.request", requestId: "r", nodeId: "n",
+    budgetMs: 1_000, fence: 1, daemonGeneration: 1, action: "terminal.open", payload })) as { payload: unknown }).payload;
+  const plain = { id: "one", workingDirectory: "/work" };
+  assert.deepEqual(parsed({ ...plain, forCommand: true }), { ...plain, forCommand: true });
+  for (const forCommand of [undefined, false, "yes"]) assert.deepEqual(parsed({ ...plain, forCommand }), plain, String(forCommand));
 });
 
 void test("terminal.run refuses a control character, a long command and a malformed nonce or result", () => {
