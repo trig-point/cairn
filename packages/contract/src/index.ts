@@ -65,7 +65,7 @@ export {
   CORPUS_SYNC_RECORD_LIMIT_BYTES, corpusSyncJobSchema, parseCorpusSyncRecord, equalCorpusSyncFileIdentity, type CorpusSyncJob,
 } from "./corpus-sync.ts";
 export {
-  CORPUS_MCP_TOOL_NAMES, CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, INSTALLED_CORPUS_MCP_SERVER_NAMES,
+  CORPUS_MCP_TOOL_NAMES, CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, INSTALLED_CORPUS_MCP_SERVER_NAMES,
   typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusReadToolName, type TypedCorpusDocument,
   SETUP_CHECK_CORPUS_TOOL,
   corpusToolsReportSchema,
@@ -236,6 +236,7 @@ export { architectureModelSchema } from "./architecture/model-check.ts";
 export { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, repositoryLayoutSaveSchema, repositoryOnboardingReleaseSchema, repositoryOnboardingStartSchema, requestRepositoryList, requestRepositoryMap, releaseRepositoryOnboarding, saveRepositoryLayout, startRepositoryOnboarding, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryOnboardingStart, type RepositoryRow } from "./repository-maps.ts";
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export * from "./workflow-change.ts";
+export * from "./pull-request-agent.ts";
 export * from "./workflow-change-send.ts";
 export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
