@@ -231,6 +231,7 @@ import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
 import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
+import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
@@ -1865,8 +1866,15 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
+  const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
+    holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId), diagnostics,
+    machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+  });
   const inboxAttempts = new ReportAttemptSource(diagnostics);
-  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], reservations, leases, input: inputHandler, port: killPort,
+  // A message between agents counts as its lane's report, however the host delivers it.
+  const { messageSources, messageWaiting } = laneMessages(agentMessages, inboxAttempts);
+  laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources, reservations, leases, input: inputHandler, port: killPort,
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer });
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
     options.fenceReadinessClock, options.fenceReadinessTimer);
@@ -1946,7 +1954,8 @@ async function composeStartedSidecar(
       ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
-  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources: [inboxAttempts], timer: options.fenceReadinessTimer });
+  const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
+    messageWaiting, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
   const askOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
   const currentReviewAdmission = (nodeId: string) => {
@@ -2028,7 +2037,7 @@ async function composeStartedSidecar(
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
-  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
@@ -2323,6 +2332,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    agentMessages?.close();
     inbox.close();
     workflowChanges.close();
     pullRequestAgents.close();
@@ -2333,6 +2343,8 @@ async function composeStartedSidecar(
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
+    // A map read under way needs the names in Tracked work's store.
+    await repositoryMaps?.stop();
     await trackedWork.stop();
     await uplink?.close();
     router.close();
@@ -2412,6 +2424,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
+        agentMessages?.close();
         startupAsks.current?.close();
         failedSwitchAsks.current?.close();
         reportPrompts.close();
@@ -2432,6 +2445,8 @@ async function composeStartedSidecar(
         await provenBuilds?.stop();
         stopActionsPoll();
         await sidecar.close().finally(async () => {
+          // A map read under way needs the names in Tracked work's store.
+          await repositoryMaps?.stop();
           await trackedWork.stop();
           gatewayKeys?.stop();
           removeGatewayKeyReadiness();
@@ -2820,6 +2835,7 @@ function composeLaneReservations(options: Readonly<{
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
   const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: mapSourceFor(options.github), diagnostics: options.diagnostics,
+    repositoryNames: () => options.github?.names(),
     accessReady: async owner => (await options.github?.accessDecision(owner))?.kind === "allowed" });
   return {
     reservations,

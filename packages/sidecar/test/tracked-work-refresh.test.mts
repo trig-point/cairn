@@ -4030,6 +4030,17 @@ async function startedWith(store: TrackedWorkStore, reviews: ReturnType<typeof l
   await refresher.stop();
 }
 
+void test("the maps are told of each stored review answer, with its links already readable", async () => {
+  const store = openStore();
+  const seen: string[] = [];
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map()), now: () => NOW, schedule: steppedSchedule().schedule,
+    readReviewHistory: linkedReviews([RENAMED_LINK]).read, diagnostics: () => {}, onReviewsStored: () => seen.push(storedRepositoryNames(store).present("trig-point/cairn")) });
+  await refresher.start();
+  await nextTick();
+  await refresher.stop();
+  assert.deepEqual(seen, ["new-owner/engine"]);
+});
+
 void test("a failed read at start is not stored, so the last answer stands", async () => {
   const store = openStore();
   storeReviews(store, [RENAMED_LINK]);

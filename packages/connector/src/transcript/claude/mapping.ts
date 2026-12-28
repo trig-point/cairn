@@ -64,7 +64,8 @@ import {
   type ClaudeRawRecord,
   type ReadClaudeSessionAfterResult,
 } from "./file-reader.ts";
-import { ClaudeQueueTracker, unwrapPastes, type ClaudeQueue } from "./waiting.ts";
+import { ClaudeQueueTracker, unwrapPastes } from "./waiting.ts";
+import type { WaitingQueue } from "../waiting.ts";
 import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
 import { ClaudeToolResults, type ClaudeToolResultsFileSystem } from "./tool-results.ts";
 
@@ -576,7 +577,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
   }
 
   /** What the session's queue holds now, following the file from where it was last read; undefined when it cannot be. */
-  public async readQueue(sessionId: string): Promise<ClaudeQueue | undefined> {
+  public async readQueue(sessionId: string): Promise<WaitingQueue | undefined> {
     try {
       return await this.withSessionLock(sessionId, async () => {
         let state = await this.refresh(sessionId, this.options.openMask());
