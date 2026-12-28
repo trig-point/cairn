@@ -20,7 +20,6 @@ export { useFleetSnapshot } from "./queries/useFleetSnapshot.js";
 export { useFleetUiStore } from "./state/useFleetUiStore.js";
 export { useRailWidthControls } from "./state/useRailWidthStore.js";
 export { useRailGroups, type RailGroupsControls } from "./state/useRailGroups.ts";
-export { railGroupsDocument } from "./state/railGroupsStore.ts";
 export { FleetDashboard } from "./dashboard/FleetDashboard.tsx";
 export { AgentsNotBack, AgentRestartsProvider } from "./components/AgentsNotBack.tsx";
 export { SwitchNote } from "./components/SwitchNote.tsx";

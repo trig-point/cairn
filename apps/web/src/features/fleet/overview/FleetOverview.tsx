@@ -196,7 +196,8 @@ function CardView({
 }): React.JSX.Element {
   return (
     <section
-      aria-label={card.label}
+      // A group's heading already names a card with no head, so it is no region of its own.
+      aria-label={grouped && card.head === null ? undefined : card.label}
       className="fleet-overview__card"
       data-highlighted={card.key === targetKey}
       data-overview-anchor={card.anchor}
@@ -237,16 +238,29 @@ function GroupView({
   );
 }
 
-/** Scrolls to the named card once, when it first exists, which can be after a late machine feed brings it. */
-function useScrollToCard(fragment: string, targetKey: string | undefined): void {
-  const scrolledFor = useRef<string | null>(null);
+const READER_INPUT = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+
+/**
+ * Scrolls to the named card when it first exists. Until the groups are read they can still move it, so
+ * it scrolls again when they arrive, unless the reader has used the page meanwhile.
+ */
+function useScrollToCard(fragment: string, targetKey: string | undefined, groupsRead: boolean): void {
+  const settledFor = useRef<string | null>(null);
   useEffect(() => {
-    if (targetKey === undefined || scrolledFor.current === fragment) {
-      return;
+    if (targetKey === undefined || settledFor.current === fragment) {
+      return undefined;
     }
-    scrolledFor.current = fragment;
     document.querySelector(`[data-overview-card="${CSS.escape(targetKey)}"]`)?.scrollIntoView({ block: "start" });
-  }, [fragment, targetKey]);
+    const settle = (): void => { settledFor.current = fragment; };
+    if (groupsRead) {
+      settle();
+      return undefined;
+    }
+    for (const type of READER_INPUT) window.addEventListener(type, settle, { capture: true, passive: true });
+    return () => {
+      for (const type of READER_INPUT) window.removeEventListener(type, settle, { capture: true });
+    };
+  }, [fragment, targetKey, groupsRead]);
 }
 
 /** The desktop home: every orchestrator as a card of lanes in aligned columns, across the full width. */
@@ -265,7 +279,7 @@ export function FleetOverview({
   const groupsStatus = railGroupsStatus(railGroups);
   const cards = [...board.groups.flatMap((group) => group.cards), ...board.ungrouped];
   const target = fragment.length === 0 ? undefined : overviewCardTree(cards).find((card) => card.anchor === fragment);
-  useScrollToCard(fragment, target?.key);
+  useScrollToCard(fragment, target?.key, railGroups.read.kind !== "unreadable");
   const context: RowContext = {
     renderNewLane,
     feedFor: (machine) => machineFeeds.find((machineFeed) => machineFeed.machine === machine),

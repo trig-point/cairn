@@ -10,6 +10,7 @@ import {
   overviewCardAnchor,
   overviewBoard,
   overviewCardTree,
+  type OverviewGroup,
 } from "../src/features/fleet/overview/overviewModel.ts";
 import type { FleetOverviewProps } from "../src/features/fleet/overview/FleetOverview.tsx";
 import type { RailGroupsDocument } from "../src/features/fleet/railGroups.ts";
@@ -167,12 +168,31 @@ void test("with no groups the wide page's cards are the same as with no document
   assert.deepEqual(overviewBoard(groupedRows, empty), { groups: [], ungrouped: overviewCards(groupedRows) });
 });
 
-void test("a link to a grouped agent names the card that shows it", () => {
-  const cards = overviewCardTree(overviewCards(groupedRows, groups));
-  const anchors = ["solo-a", "loose", "alpha-lane"].map((name) => overviewCardAnchor(groupedRows, row(name), { railGroups: groups }));
-  assert.deepEqual(anchors.map((anchor) => cards.filter((card) => card.anchor === anchor).map((card) => card.lanes.map((lane) => lane.name))), [
-    [["solo-b", "solo-a"]], [["loose"]], [["alpha-lane"]],
-  ]);
+void test("a card with no orchestrator stays itself while its agents come and go", () => {
+  const identity = (cards: OverviewGroup["cards"] | undefined) => cards?.map((card) => [card.key, card.anchor]);
+  const first = overviewBoard(groupedRows, groups).groups[0]?.cards;
+  const changed = overviewBoard(groupedRows.filter((agent) => agent.name !== "solo-b"), groups).groups[0]?.cards;
+  assert.deepEqual(identity(changed), identity(first));
+  assert.equal(first?.every((card) => !`${card.key}${card.anchor}`.includes("\u0000")), true);
+});
+
+void test("each of two orchestrators with one name keeps its link when one is in a group", () => {
+  const orch = (digit: number) => row("twin-orch", { id: `term-${String(digit)}`, role: "orchestrator", cairnAgentId: agentId(digit), cairnAgentIdStatus: "bound" });
+  const lane = (name: string, digit: number) => row(name, { role: "lane", parentRef: { kind: "cairn", node: "mac", id: agentId(digit) } });
+  const loose = orch(4);
+  const grouped = orch(5);
+  const rows = [loose, lane("loose-lane", 4), grouped, lane("grouped-lane", 5)];
+  const document: RailGroupsDocument = { version: 2, revision: 1, groups: [{ id: "g", name: "G", memberIds: [agentId(5)], expanded: true }] };
+  const anchorsById = (board: ReturnType<typeof overviewBoard>) => new Map(
+    overviewCardTree([...board.groups.flatMap((group) => group.cards), ...board.ungrouped]).map((card) => [card.head?.id, card.anchor]),
+  );
+  const without = anchorsById(overviewBoard(rows, null));
+  const withGroups = anchorsById(overviewBoard(rows, document));
+  assert.equal(overviewBoard(rows, document).groups[0]?.cards[0]?.head?.id, grouped.id);
+  for (const agent of [loose, grouped]) {
+    const link = overviewCardAnchor(rows, agent, { asHead: true });
+    assert.deepEqual([without.get(agent.id), withGroups.get(agent.id)], [link, link], agent.id);
+  }
 });
 
 let overviewModule!: { FleetOverview: ComponentType<FleetOverviewProps> };
@@ -194,4 +214,5 @@ void test("the wide page heads each group with its name and keeps a closed group
   assert.equal(at.includes(-1), false, String(at));
   assert.deepEqual(at, at.toSorted((left, right) => left - right));
   assert.equal(markup.match(/>no orchestrator</gu)?.length, 1, "only the ungrouped card is labelled");
+  assert.equal(markup.match(/aria-label="no orchestrator"/gu)?.length, 1, "a grouped card with no head is no region");
 });
