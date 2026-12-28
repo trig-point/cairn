@@ -74,7 +74,7 @@ export type AgentInputOrder = <Result>(
 ) => Promise<Result>;
 
 export type RestartHandlerOptions = Readonly<{
-  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
+  admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined | Promise<RestartAdmission | undefined>;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
   port: RestartPort;
@@ -167,11 +167,12 @@ export class AgentRestartHandler {
       return this.#result(message, "in-progress");
     }
     const { target } = prepared;
-    const admitted = this.#admit(target);
-    if (admitted === "refused") return this.#unavailable(message);
-    const { admission } = admitted;
     this.#inFlight.add(flightKey);
+    let admission: RestartAdmission | undefined;
     try {
+      const admitted = await this.#admit(target);
+      if (admitted === "refused") return this.#unavailable(message);
+      admission = admitted.admission;
       // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
       if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, PAID_RECORD_REFUSALS[target.snapshot.paid_record]);
       const refusal = await this.#paidRowRefusal(target);
@@ -187,10 +188,10 @@ export class AgentRestartHandler {
   }
 
   /** A move of the machine refuses a switch before anything is saved or typed. */
-  #admit({ message, record, sessionId, caller }: Switch): Readonly<{ admission: RestartAdmission | undefined }> | "refused" {
+  async #admit({ message, record, sessionId, caller }: Switch): Promise<Readonly<{ admission: RestartAdmission | undefined }> | "refused"> {
     if (this.#options.admitRestart === undefined) return { admission: undefined };
     try {
-      const admission = this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
+      const admission = await this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
       return admission === undefined ? "refused" : { admission };
     } catch (error: unknown) {
       this.#options.onDiagnostic?.(new Error("Source admission failed", { cause: error }));
