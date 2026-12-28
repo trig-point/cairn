@@ -229,6 +229,7 @@ export { architectureModelSchema } from "./architecture/model-check.ts";
 export { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, repositoryLayoutSaveSchema, repositoryOnboardingReleaseSchema, repositoryOnboardingStartSchema, requestRepositoryList, requestRepositoryMap, releaseRepositoryOnboarding, saveRepositoryLayout, startRepositoryOnboarding, repositoryListResponseSchema, repositoryMapResponseSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryOnboardingStart, type RepositoryRow } from "./repository-maps.ts";
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export * from "./workflow-change.ts";
+export * from "./workflow-change-send.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 export {
   LANE_TEMPLATES_FILE_NAME,
@@ -255,3 +256,4 @@ export {
   stripControlsForPaste,
   type PromptDeliveryAgentKind,
 } from "./fleet/prompt-delivery.ts";
+export { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";

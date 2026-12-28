@@ -124,6 +124,8 @@ export type StartAgentOptions = Readonly<{
   resumeSessionId?: string;
   /** The stored role; null means none, absent means the lookup could not tell. */
   agentRole?: AgentRole | null;
+  /** A resume only: the machine's stored roles by Cairn agent ID. */
+  resumeRoles?: Readonly<Record<string, AgentRole>>;
   /** The grouping parent's Cairn agent ID; null means the start proved there is no parent, absent covers any other case. */
   parentAgentId?: string | null;
   /**
@@ -502,6 +504,7 @@ export type SpawnHandlerOptions = Readonly<{
   resumeFor?: (nodeId: string) => boolean;
   /** The operator-set or Director role stored for a conversation, read when a spawn resumes it. */
   storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
+  resumeRolesFor?: (nodeId: string, kind: string, sessionId: string) => Readonly<Record<string, AgentRole>> | undefined;
   /** Whether that machine's hello said its connector re-checks occupancy before a requireEmpty close. */
   conditionalCloseFor?: (nodeId: string) => boolean;
   /** The agent the feed shows running that conversation, if any, so a second copy is never opened. */
@@ -734,6 +737,7 @@ export class SpawnHandler {
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
+  readonly #resumeRolesFor: SpawnHandlerOptions["resumeRolesFor"];
   readonly #conditionalCloseFor: SpawnHandlerOptions["conditionalCloseFor"];
   readonly #openSessionFor: SpawnHandlerOptions["openSessionFor"];
   readonly #mintCairnAgentId: () => string;
@@ -784,6 +788,7 @@ export class SpawnHandler {
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
+    this.#resumeRolesFor = options.resumeRolesFor;
     this.#conditionalCloseFor = options.conditionalCloseFor;
     this.#openSessionFor = options.openSessionFor;
     this.#mintCairnAgentId = options.mintCairnAgentId ?? (() => randomUUID());
@@ -2272,12 +2277,14 @@ export class SpawnHandler {
     };
   }
 
-  /** A resume's Cairn ID is unknown here, so its role lookup can only check the session ref. */
+  /** A resume's Cairn ID is unknown here, so it reads the session ref and sends every Cairn-ID role along. */
   private startPlacement(message: AgentSpawnMessage, parent: Exclude<SpawnParentResolution, { kind: "refused" }>,
-    { orchestrator }: SpawnRequester): Pick<StartAgentOptions, "agentRole" | "parentAgentId"> {
+    { orchestrator }: SpawnRequester): Pick<StartAgentOptions, "agentRole" | "parentAgentId" | "resumeRoles"> {
     const resumed = message.resumeSessionId;
     const stored = resumed === undefined ? undefined : this.#storedRoleFor?.(message.nodeId, message.kind, resumed, {});
+    const resumeRoles = resumed === undefined ? undefined : this.#resumeRolesFor?.(message.nodeId, message.kind, resumed);
     return {
+      ...(resumeRoles === undefined ? {} : { resumeRoles }),
       ...(orchestrator === true ? { agentRole: "orchestrator" as const }
         : placementField("agentRole", rolePlacement({ newConversation: resumed === undefined, self: {}, stored }))),
       ...placementField("parentAgentId", parentPlacement({ source: "spawn", leader: parent.kind === "standalone" ? "standalone" : parent.parentIdentity ?? {} })),

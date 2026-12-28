@@ -186,6 +186,7 @@
       "entry": [
         "src/index.ts",
         "src/bin.ts",
+        "src/workflow-change-send.ts", // CAI-7570, the press routes, calls it.
         "test/**/*.test.mts",
         "smoke/**/*.mts"
       ],
