@@ -80,6 +80,32 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
   assert.equal((await run(changed, execution)).code, 2);
 });
 
+void test("ship checks a one-company round against the reviewers the panel chose", posix, async context => {
+  const root = scratch(context), repo = join(root, "checkout"), prompt = join(root, "focus.md"), artifactRoot = join(root, "artifacts");
+  mkdirSync(repo);
+  gitIn(repo, ["init", "-q"]);
+  gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "base"]);
+  const head = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  gitIn(repo, ["update-ref", "refs/remotes/origin/main", head]);
+  writeFileSync(prompt, "Review the fixture");
+  const admission = join(root, "admission");
+  await provisionReviewAdmission("fixture", admission);
+  // Claude alone is set up, and its program is not on the PATH, so no reviewer starts.
+  const names = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "MUSE_AUTH_PATH", "YO_PROXY_URL", "YO_PROXY_SECRET",
+    "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE", "CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE"];
+  const prior = names.map(name => [name, process.env[name]] as const);
+  context.after(() => { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+  for (const name of names) delete process.env[name];
+  Object.assign(process.env, { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), PATH: "/usr/bin:/bin" });
+  mkdirSync(join(root, "home", ".claude", "projects"), { recursive: true });
+  const execution = { artifactRoot, openAdmission: () => ReviewAdmission.open(admission, {
+    boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
+  }) };
+  const { code, result } = await run(["run", "--expected-head", head, "--request-id", "one-company", "--repo", repo, "--prompt-file", prompt], execution);
+  assert.equal(code, 0, JSON.stringify(result));
+  assert.ok(result.envelope.selectedSeatIds.includes("opus"), result.envelope.selectedSeatIds.join(" "));
+});
+
 async function movingCheckout(context: TestContext, move: "base-during-seats" | "base-while-queued" | "head") {
   const root = scratch(context), repo = join(root, "checkout"), prompt = join(root, "focus.md"), artifactRoot = join(root, "artifacts");
   mkdirSync(repo);

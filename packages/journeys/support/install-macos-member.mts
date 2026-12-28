@@ -11,7 +11,8 @@ import { gitHubLoginProblems, LOGIN_CHECKS, requireNoGitHubLogin } from "./no-gi
 import { cairnKeyPaths, changedOwnedFiles, collectFailures, existingPaths, keychainLabels, launchdInventory, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type Planted } from "./install-inventory.mts";
 import { atomicJson, checked, destroy, packHarness, execute, guestAgents, guestConfig, guestPath, guestReport, guestSignInHistory, identity, inGuest, memberConfig, names, privateFile, privateIn, readGuest, required,
   stopGuestTask, prepareMacRunner, macGuestReadiness, tart, tartList, tool, launchFailed, launchPhase, launchReceipt, launchTerminalTask, waitForMacGuest, GUEST_START_MS, type GuestConfig, type GuestReport } from "./install-macos-host-guest.mts";
-import { installBootstrapArguments, redactStageError } from "./install-macos.mts";
+import { redactStageError } from "./install-download.mts";
+import { installBootstrapArguments } from "./install-macos.mts";
 import { previousReleaseMode } from "./install-previous-release.mts";
 import { safeDiagnosticLine } from "./install-helper-diagnostic.mts";
 import { confirmedInstallCommit, keepUninstallCommandLog } from "./install-run-files.mts";

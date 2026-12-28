@@ -66,7 +66,7 @@ export {
   CORPUS_SYNC_RECORD_LIMIT_BYTES, corpusSyncJobSchema, parseCorpusSyncRecord, equalCorpusSyncFileIdentity, type CorpusSyncJob,
 } from "./corpus-sync.ts";
 export {
-  CORPUS_MCP_TOOL_NAMES, CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, INSTALLED_CORPUS_MCP_SERVER_NAMES,
+  CORPUS_MCP_TOOL_NAMES, CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, INSTALLED_CORPUS_MCP_SERVER_NAMES,
   typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusReadToolName, type TypedCorpusDocument,
   SETUP_CHECK_CORPUS_TOOL,
   corpusToolsReportSchema,
