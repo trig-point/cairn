@@ -19,7 +19,7 @@ import { windowsUserEnvironment } from "./windows-user-environment.ts";
 export const HOST_STATE_USAGE = [
   "  cairn host-state save <new absolute folder>",
   "  cairn host-state restore <saved folder> [--replace-changed]",
-  "  --replace-changed: only after a restore that stopped. It goes on, also over files that were changed since, and keeps each beside the saved one.",
+  "  --replace-changed: also puts back what was changed since the save, or since a restore stopped, and keeps each changed file beside the saved one.",
 ].join("\n");
 
 type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; repositoryRoot: string; progress?: InstallProgress }>;

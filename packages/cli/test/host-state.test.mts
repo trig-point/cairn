@@ -1,3 +1,4 @@
+import "./support/own-home.mts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
@@ -45,6 +46,7 @@ async function until(done: () => boolean): Promise<void> {
   }
 }
 const STAYS = "Nothing was changed. To stay on this release, start Cairn's tasks.";
+const over = (folder: string): string => `To put the saved files back and keep the changed ones beside them, where Cairn does not read them, run: cairn host-state restore "${folder}" --replace-changed`;
 const NOT_STARTED = "Cairn is not started. In PowerShell: 'cairn.sidecar' | ForEach-Object { Enable-ScheduledTask -TaskPath '\\' -TaskName $_; Start-ScheduledTask -TaskPath '\\' -TaskName $_ }";
 /** Changes the tables too, so the store cannot stay. */
 const reshape = (path: string): void => { run(path, "ALTER TABLE kept ADD COLUMN added TEXT; UPDATE kept SET words = 'new'"); };
@@ -248,7 +250,7 @@ cases.push(suite.test("a corpus that was set up after the save blocks the restor
   writeFileSync(live("config"), setUp);
   lines.length = 0;
   assert.equal(await restoreHostState(saved, folder), 2);
-  assert.deepEqual([lines, readFileSync(live("config"), "utf8"), tasks.get("cairn.sidecar")], [["Restore blocked by changes in config.", STAYS], setUp, "<Task>new</Task>"]);
+  assert.deepEqual([lines, readFileSync(live("config"), "utf8"), tasks.get("cairn.sidecar")], [["Restore blocked by changes in config.", STAYS, over(folder)], setUp, "<Task>new</Task>"]);
   writeFileSync(live("config"), config({ authoringRoot: "a" }));
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.equal(readFileSync(live("config"), "utf8"), config({}));
@@ -326,7 +328,7 @@ cases.push(suite.test("a restore that finds a held file, or a set with a part mi
   rmSync(live("credentials"));
   lines.length = 0;
   assert.equal(await restoreHostState(saved, folder), 2);
-  assert.deepEqual(lines, ["Restore blocked by changes in credentials.", afterwards[0], `To put the saved files back and keep the changed ones beside them, run: cairn host-state restore "${folder}" --replace-changed`]);
+  assert.deepEqual(lines, ["Restore blocked by changes in credentials: file.", `${live("credentials")} was deleted since. The saved one would come back.`, afterwards[0], over(folder)]);
   assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n"));
   assert.deepEqual([readFileSync(live("config"), "utf8"), [...off], existsSync(live("credentials"))], ["old config.json", [], true]);
 }));
@@ -435,7 +437,7 @@ cases.push(suite.test("the way that a stopped restore names over changed files e
       tasks.set("cairn.third", "<Task>third</Task>");
       lines.length = 0;
       assert.equal(await restoreHostState(saved, folder), 1, String(when));
-      assert.equal(lines.at(-1), `To put the saved files back and keep the changed ones beside them, run: cairn host-state restore "${folder}" --replace-changed`);
+      assert.equal(lines.at(-1), over(folder));
       // The way itself can stop too, also at its first change.
       assert.equal(await restoreHostState(stopping(each, when % 2 === 0 ? 1 : 4, false).host, folder, true), 1);
       lines.length = 0;
@@ -645,8 +647,8 @@ cases.push(suite.test("the way back refuses before it touches anything when a pe
   const cases: readonly (readonly [string, string, (live: (name: string) => string, statePath: string) => void])[] = [
     ["fleet-registry", "Restore blocked by changes in fleet-registry.", (_live, statePath) => { writeFileSync(statePath, registry([], 2)); }],
     ["fleet-registry in another form", "Restore blocked by changes in fleet-registry.", (_live, statePath) => { writeFileSync(statePath, JSON.stringify({ version: 3, machines: [] })); }],
-    ["credentials", "Restore blocked by changes in credentials.", (live) => { writeFileSync(join(dirname(live("credentials")), "new-machine.json"), "{}"); }],
-    ["a credential taken away", "Restore blocked by changes in credentials.", (live) => { rmSync(live("credentials")); }],
+    ["credentials", "Restore blocked by changes in credentials: new-machine.json.", (live) => { writeFileSync(join(dirname(live("credentials")), "new-machine.json"), "{}"); }],
+    ["a credential taken away", "Restore blocked by changes in credentials: file.", (live) => { rmSync(live("credentials")); }],
     ["operator-asks", "Restore blocked by changes in operator-asks.asks.", (live) => { run(live("operator-asks"), "INSERT INTO asks VALUES ('new', 1, '{}')"); }],
     ["director-inbox", "Restore blocked by changes in director-inbox.entries.", (live) => { run(live("director-inbox"), "INSERT INTO entries (id, director, ask_key, record) VALUES ('new', 'director', 'key', '{}')"); }],
     ["lane-attempts", "Restore blocked by changes in lane-attempts.lane_attempts.", (live) => { run(live("lane-attempts"), `INSERT INTO lane_attempts VALUES ('new', '${lane("new", "done")}')`); }],
@@ -660,8 +662,102 @@ cases.push(suite.test("the way back refuses before it touches anything when a pe
     link.release = "cairn-new";
     lines.length = 0;
     assert.equal(await restoreHostState(saved, folder), 2, name);
-    assert.deepEqual(lines, [refusal, STAYS]);
+    assert.deepEqual([lines[0], ...lines.slice(-2)], [refusal, STAYS, over(folder)]);
     assert.deepEqual([readFileSync(live("config"), "utf8"), tasks.get("cairn.sidecar"), link.release], ["new config", "<Task>new</Task>", "cairn-new"], name);
+  }
+}));
+
+cases.push(suite.test("a first restore can go on over everything entered after the save: it names each thing before, and keeps each changed file beside the saved one", async (context) => {
+  const { root, paths, live, link, lines, folder, host: saved } = host(context);
+  const config = (corpus: object) => JSON.stringify({ corpus }), credential = (name: string) => join(dirname(live("credentials")), name);
+  writeFileSync(live("config"), config({}));
+  writeFileSync(live("lane-templates"), '{"version":1}');
+  for (const name of ["changed.json", "gone.json"]) writeFileSync(credential(name), "old");
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  const asks = live("operator-asks"), writer = new DatabaseSync(asks);
+  writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; INSERT INTO asks VALUES ('new', 1, '{}')");
+  const onlyInWal = ["", "-wal"].map((side) => [asks + side, readFileSync(asks + side)] as const);
+  writer.close();
+  for (const [path, bytes] of onlyInWal) writeFileSync(path, bytes);
+  run(live("tracked-work"), "CREATE TABLE fresh (one)");
+  // As after the host's own look at a start that it had lost.
+  run(live("lane-attempts"), `INSERT INTO lane_attempts VALUES ('new', '${lane("new", "ended")}')`);
+  const plain: readonly (readonly [string, string, string])[] = [
+    [live("director-inbox"), "damaged ".repeat(100), ""], [paths.fleetStatePath, registry(["host-a", "host-b"], 2), registry(["host-a"])],
+    [live("config"), config({ canonicalNodeId: "host-a" }), config({})], [live("lane-templates"), '{"version":2,"words":"mine"}', '{"version":1}'], [credential("changed.json"), "new", "old"],
+  ];
+  for (const [path, words] of [...plain, [credential("added.json"), "new"] as const]) writeFileSync(path, words);
+  rmSync(credential("gone.json"));
+  link.release = "cairn-new";
+  const kept = [asks, live("tracked-work"), live("lane-attempts"), ...plain.map(([path]) => path)], identity = (path: string) => statSync(path, { bigint: true }).ino, before = kept.map(identity);
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 2);
+  assert.deepEqual(lines, [
+    "Restore blocked by changes in fleet-registry.", "If the saved machine list comes back, a machine that was removed since can connect again.", "Restore blocked by changes in config.",
+    "Restore blocked by changes in credentials: added.json, changed.json, gone.json.", "Restore blocked by changes in tracked-work.fresh.", "Restore blocked by changes in operator-asks.asks.",
+    "Restore blocked: the director-inbox store is damaged (file is not a database)", "Restore blocked by changes in lane-attempts.lane_attempts.",
+    `${credential("gone.json")} was deleted since. The saved one would come back.`, STAYS, over(folder)]);
+  assert.deepEqual([link.release, ...plain.map(([path]) => readFileSync(path, "utf8")), existsSync(join(folder, "restore-plan.json"))], ["cairn-new", ...plain.map(([, words]) => words), false]);
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n"));
+  assert.deepEqual(kept.map((path) => identity(`${path}.changed-1`)), before, "the same files, so with the same rights");
+  for (const line of [...kept.map((path) => `${path} was changed since. It is kept as ${path}.changed-1`), `${credential("gone.json")} was deleted since. The saved one is back.`, `${credential("added.json")} came after the save. It stays.`]) assert.ok(lines.includes(line), `${line}\n\n${lines.join("\n")}`);
+  for (const [path, words, old] of plain) assert.deepEqual([readFileSync(`${path}.changed-1`, "utf8"), ...old === "" ? [] : [readFileSync(path, "utf8")]], [words, ...old === "" ? [] : [old]]);
+  assert.deepEqual([asks, `${asks}.changed-1`].map((path) => query(path, "SELECT id FROM asks")), [[], [{ id: "new" }]]);
+  assert.deepEqual([query(live("lane-attempts"), "SELECT request_id FROM lane_attempts"), query(live("director-inbox"), "SELECT id FROM entries"), readFileSync(credential("gone.json"), "utf8"), readFileSync(credential("added.json"), "utf8"), link.release, leftovers(root)],
+    [[], [], "old", "new", "cairn-old", []]);
+}));
+
+cases.push(suite.test("a first restore over changes that stops at any step ends the same when it runs again, with every kept file whole", async (context) => {
+  const each = smallHost(context, ["operator-asks"]), { root, paths, live, tasks, link, lines, folder, host: saved } = each, asks = live("operator-asks");
+  const enter = (): void => {
+    run(asks, "INSERT INTO asks VALUES ('new', 1, '{}')");
+    writeFileSync(paths.fleetStatePath, registry([], 2));
+    for (const name of ["credentials", "config", "command"]) writeFileSync(live(name), "new");
+    tasks.set("cairn.sidecar", "<Task>new</Task>");
+    link.release = "cairn-new";
+  };
+  const end = () => [query(asks, "SELECT id FROM asks"), query(`${asks}.changed-1`, "SELECT id FROM asks"), ...[paths.fleetStatePath, live("credentials")].flatMap((path) => [readFileSync(path, "utf8"), readFileSync(`${path}.changed-1`, "utf8")]),
+    readFileSync(live("config"), "utf8"), readFileSync(live("command"), "utf8"), tasks.get("cairn.sidecar"), [...each.off], link.release, leftovers(root), readdirSync(root, { recursive: true }).filter((name) => String(name).includes(".changed-")).length];
+  assert.equal(await saveHostState(saved, folder), 0);
+  enter();
+  const whole = stopping(each, Infinity, false);
+  assert.equal(await restoreHostState(whole.host, folder, true), 0, lines.join("\n"));
+  const expected = end();
+  assert.deepEqual(expected.slice(0, 6), [[], [{ id: "new" }], registry(["host-a"]), registry([], 2), "old file", "new"]);
+  for (let when = 1; when <= whole.done(); when += 1) {
+    for (const path of [asks, paths.fleetStatePath, live("credentials")]) rmSync(`${path}.changed-1`);
+    enter();
+    assert.equal(await restoreHostState(stopping(each, when, false).host, folder, true), 1);
+    lines.length = 0;
+    assert.equal(await restoreHostState(saved, folder, when % 2 === 0), 0, `${String(when)}: ${lines.join("\n")}`);
+    assert.deepEqual(end(), expected, `stopped before change ${String(when)}`);
+  }
+}));
+
+cases.push(suite.test("a store that is open, empty or cannot be compared stops the restore with the option too", async (context) => {
+  const damagePage = (path: string): void => { const bytes = readFileSync(path); writeFileSync(path, bytes.fill(255, 4096, 8192)); };
+  const cases: readonly (readonly [string, (path: string) => DatabaseSync | undefined, (path: string) => string | undefined])[] = [
+    ["damaged and open", (path) => { damagePage(path); const holder = new DatabaseSync(path); holder.exec("BEGIN IMMEDIATE"); return holder; }, () => undefined],
+    ["empty", (path) => { writeFileSync(path, ""); return undefined; }, (path) => `The operator-asks store is empty, and what it held is not known: ${path}`],
+    ["of another version", (path) => { run(path, "PRAGMA user_version = 99"); return undefined; }, () => "Cannot compare the operator-asks store: Store versions differ."],
+  ];
+  for (const [name, change, said] of cases) {
+    const { live, link, lines, folder, host: saved } = smallHost(context, ["operator-asks"]), asks = live("operator-asks");
+    assert.equal(await saveHostState(saved, folder), 0);
+    const holder = change(asks), reason = said(asks);
+    link.release = "cairn-new";
+    try {
+      for (const replaceChanged of [false, true]) {
+        lines.length = 0;
+        if (reason === undefined) await assert.rejects(restoreHostState(saved, folder, replaceChanged), /operator-asks is still open in another program\. Stop Cairn's tasks first\.$/u, name);
+        else {
+          assert.equal(await restoreHostState(saved, folder, replaceChanged), 1, name);
+          assert.deepEqual(lines, [reason, "Nothing was changed.", `Stop every program that uses it and run this again. If it stays, get help, and delete neither that file nor "${folder}".`]);
+        }
+      }
+    } finally { holder?.close(); }
+    assert.deepEqual([link.release, existsSync(`${asks}.changed-1`), existsSync(join(folder, "restore-plan.json"))], ["cairn-new", false, false], name);
   }
 }));
 
@@ -841,7 +937,7 @@ cases.push(suite.test("a save refuses a store that another program still holds, 
   const holder = new DatabaseSync(live("sender-identity"));
   try {
     holder.prepare("SELECT words FROM kept").all();
-    await assert.rejects(saveHostState(saved, folder), /^Error: sender-identity is still open in another program\.$/u);
+    await assert.rejects(saveHostState(saved, folder), /^Error: sender-identity is still open in another program\. Stop Cairn's tasks first\.$/u);
   } finally { holder.close(); }
   assert.equal(existsSync(folder), false);
 }));

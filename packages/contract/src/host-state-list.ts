@@ -23,7 +23,7 @@ export type HostStateEntry = Readonly<{
   kind: "sqlite" | "file" | "folder";
   /**
    * What a way back does with a change made after the save.
-   * `refuses`: a person's or an agent's words can be in it, so nothing goes back.
+   * `refuses`: a person's or an agent's words can be in it, so nothing goes back unless a person asks for it.
    * `stays`: the live one stays; the saved one is used if it is missing, or if the update changed its form.
    * `goesBack`: why nothing a person entered is lost. `hostOnly`: only Cairn's programs write it, so a change says nothing about a person.
    */

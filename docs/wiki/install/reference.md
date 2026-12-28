@@ -656,7 +656,8 @@ are stopped. The folder holds keys: delete it when you no longer need it.
 What you entered after the save stays: GitHub and Linear access, machine names, agent roles, lane templates and
 pictures. If the update changed the form of such a file, the saved one comes back and the restore names it. The
 restore refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rulings, the director's inbox,
-lane starts or the machine list changed after the save. What Cairn itself writes there does not count, and neither
+lane starts, credentials or the machine list changed after the save, or if you set up a corpus since. It names every one
+of them, and each deleted file that would come back. What Cairn itself writes there does not count, and neither
 does opening an answer: it shows as unread again. It also refuses a set from another machine and a damaged one.
 
 The restore names every Cairn program that still runs and changes nothing until you stop it. Then it switches Cairn's
@@ -678,7 +679,13 @@ host's own files are both there. Delete neither, and open an issue in Cairn's Gi
 restore printed. Never attach files from those folders.
 
 A first run that says `Restore blocked by changes in <store>.` has changed nothing. Start Cairn's tasks again to stay on
-the new release. `--replace-changed` does not help there: it only goes on with a restore that stopped.
+the new release. If the new release does not start, run the command that the restore printed, with `--replace-changed`.
+It puts the saved files back and keeps each changed one beside it as `<file>.changed-1`, a damaged store too. Cairn does
+not read those copies: enter again what you still need from them. The saved machine list and credentials come back as
+well, so a machine that you removed after the save can connect again until you remove it again.
+
+A store that another program still has open, an empty one, and one that cannot be compared stop the restore with
+`--replace-changed` too. Stop Cairn's tasks and run it again.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside
