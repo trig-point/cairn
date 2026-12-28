@@ -8394,12 +8394,14 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
     others: () => [],
     remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
       removals += 1;
+      if (removalFails) throw new Error("locked");
       const kept = await inUse(copy.root);
-      return kept === undefined ? { removed: true } : { removed: false, kept };
+      return kept === undefined ? { removed: true } : { removed: false, kept, root: copy.root };
     },
   } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
   const trusted: string[] = [];
   let removals = 0;
+  let removalFails = false;
   const ask = async (payload: unknown, panes: unknown) => {
     const client = new FakeDaemonClient();
     client.enqueue("pane.list", { result: { panes } });
@@ -8416,12 +8418,14 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
   const remove = { op: "remove", attemptId: "start-1" };
   assert.deepEqual(await ask(remove, []), { kind: "removed" });
   assert.deepEqual(await ask(remove, [{ pane_id: "p", cwd: "/elsewhere", foreground_cwd: copy.startFolder }]),
-    { kind: "kept", line: "A terminal is still open there." });
+    { kind: "kept", line: "A terminal is still open there.", folder: copy.root });
   const make = { op: "make", attemptId: "start-1", lane: "a", ticket: "ABC-1", kind: "codex", workingDirectory: "/main/sub" };
   const before = removals;
   assert.deepEqual(await ask(make, []), { kind: "refused", line: "Codex trust for the copy could not be written." });
   assert.equal(removals, before + 1);
-  assert.deepEqual(trusted, [copy.startFolder]);
+  removalFails = true;
+  assert.deepEqual(await ask(make, []), { kind: "refused", line: `Codex trust for the copy could not be written. Own copy may remain: ${copy.root}` });
+  assert.deepEqual(trusted, [copy.startFolder, copy.startFolder]);
   verdict = "stale-fence";
   assert.equal(await ask(remove, []), undefined);
 });
@@ -8460,16 +8464,17 @@ void test("a failed lane copy removal says so, and nothing goes once the host wa
 
 void test("a lane copy stays where an agent may have started", async () => {
   const laneCopies = {
-    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => ({ removed: false, kept: await inUse("/copies/a") }),
+    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => ({ removed: false, kept: await inUse("/copies/a"), root: "/copies/a" }),
   } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
   const client = new FakeDaemonClient();
   client.enqueue("pane.list", { result: { panes: [] } });
   const world = actionWorld(client, { workspaceTrust: { laneCopies }, isAdmittedLink: () => true,
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
-    startAttempts: { launchMayBeWritten: () => true } as unknown as NonNullable<ActionExecutorOptions["startAttempts"]> });
-  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-1"), world.link);
+    // The copy's own ID names no launch; only the start's ID does.
+    startAttempts: { launchMayBeWritten: (id: string) => id === "start-1" } as unknown as NonNullable<ActionExecutorOptions["startAttempts"]> });
+  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "copy-of-start-1", startId: "start-1" }, "copy-1"), world.link);
   await flushActionWork();
-  assert.deepEqual(successfulResult(world.link), { kind: "kept", line: "An agent may have started there." });
+  assert.deepEqual(successfulResult(world.link), { kind: "kept", line: "An agent may have started there.", folder: "/copies/a" });
 });
 
 void test("after the last look a lane copy call is never answered as refused", async () => {

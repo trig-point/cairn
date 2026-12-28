@@ -209,7 +209,7 @@ void describe("a lane's own copy", () => {
       const copy = await made(copies(), main, attemptId);
       await change(copy.root);
       assert.equal(git(copy.root, "status", "--porcelain"), "", attemptId);
-      assert.deepEqual(await copies().remove(attemptId, free, running()), { removed: false, kept: attemptId === "unreadable" ? "Its history cannot be read." : "It holds changes or files." }, attemptId);
+      assert.partialDeepStrictEqual(await copies().remove(attemptId, free, running()), { removed: false, kept: attemptId === "unreadable" ? "Its history cannot be read." : "It holds changes or files." }, attemptId);
     }
   });
 
@@ -221,7 +221,7 @@ void describe("a lane's own copy", () => {
     git(copy.root, "commit", "-qm", "two", "--allow-empty");
     git(copy.root, "checkout", "-q", branch);
     await rename(copy.root, join(base, "unmounted"));
-    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is away." });
+    assert.partialDeepStrictEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is away." });
     assert.match(git(main, "worktree", "list", "--porcelain"), new RegExp(`branch refs/heads/${branch}`, "u"));
     assert.equal(git(main, "branch", "--list", branch) === "", false);
     await rename(join(base, "unmounted"), copy.root);

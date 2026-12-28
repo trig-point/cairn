@@ -218,11 +218,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     // Nothing was sent, so a make has changed nothing and a removal has left the copy where it is.
     if (outcome === undefined || outcome.kind === "refused") return { kind: "refused", line: "The machine could not be asked for the lane's own copy." };
     const { settlement } = await outcome.settled;
-    if (settlement.outcome === "ok") return settlement.result;
-    // A machine that refused did nothing, unless it refused because the time ran out.
-    const code = settlement.outcome === "refused" ? (settlement.reason as { code?: unknown } | undefined)?.code : undefined;
-    return code === undefined || code === "budget-expired" ? "unanswered"
-      : { kind: "refused", line: "The machine refused to make the lane's own copy. Repeat the start." };
+    return settlement.outcome === "ok" ? settlement.result : { kind: "refused", line: unmadeCopyLine(settlement) };
   }
 
   public async createPane(
@@ -1447,6 +1443,15 @@ function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions) {
     ...(options.resumeRoles === undefined ? {} : { resumeRoles: options.resumeRoles }),
     ...(options.parentAgentId === undefined ? {} : { parentAgentId: options.parentAgentId }),
   };
+}
+
+/** Why a copy call got no result. A machine can refuse while its make runs, so none of these says nothing was made. */
+function unmadeCopyLine(settlement: Readonly<{ cause: string; reason?: unknown }>): string {
+  if (settlement.cause === "deadline" || actionRefusalCode(settlement.reason) === "budget-expired") {
+    return "Making the lane's own copy took too long. Repeat the start.";
+  }
+  if (["leg-closed", "replaced", "revoked", "shutdown"].includes(settlement.cause)) return "No answer from the machine. Repeat the start.";
+  return "The machine did not finish the lane's own copy. Repeat the start.";
 }
 
 function settlementReason(settlement: Readonly<{

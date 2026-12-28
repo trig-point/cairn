@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { SPAWN_RELAY_TIMEOUT_MS, type LaneCopyActionPayload, type LaneCopyActionResult } from "@cairn/contract/fleet";
 
-/** `unoffered`: the machine makes no copies. `unanswered`: it was asked and may have acted. */
-export type LaneCopyAnswer = LaneCopyActionResult | "unoffered" | "unanswered";
+/** `unoffered`: the machine makes no copies. A call that got no result answers `refused` with the reason. */
+export type LaneCopyAnswer = LaneCopyActionResult | "unoffered";
 /** What the relay keeps of its time to answer, and to read a startup screen that stalled. */
 export const RELAY_REPLY_RESERVE_MS = 5_000;
 export const STARTUP_READ_BUDGET_MS = 4_000;
@@ -32,25 +32,25 @@ export function requestAttemptId(owner: string, requestId: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export async function makeOwnCopy(ask: AskForCopy, start: OwnCopyStart, budgetMs: number, left: () => number): Promise<OwnCopy> {
+export async function makeOwnCopy(ask: AskForCopy, start: OwnCopyStart, budgetMs: number, left: () => number,
+  startId?: string): Promise<OwnCopy> {
   const answer = await ask({ op: "make", ...start }, budgetMs);
   if (answer === "unoffered") return { kind: "none" };
-  if (answer !== "unanswered") {
-    if (answer.kind === "copy") return { kind: "copy", folder: answer.startFolder, branch: answer.branch, mainCheckout: answer.mainCheckout, others: answer.others };
-    if (answer.kind === "as-today") return { kind: "none", line: answer.line };
-  }
-  const line = answer === "unanswered" ? "Making the lane's own copy took too long. Repeat the start."
-    : answer.kind === "refused" ? answer.line : "Could not make the lane's own copy.";
+  if (answer.kind === "copy") return { kind: "copy", folder: answer.startFolder, branch: answer.branch, mainCheckout: answer.mainCheckout, others: answer.others };
+  if (answer.kind === "as-today") return { kind: "none", line: answer.line };
+  const line = answer.kind === "refused" ? answer.line : "Could not make the lane's own copy.";
   // A refused or lost make may still have left a copy. The machine takes one call at a time for an attempt, so this waits.
-  const removal = left() >= REMOVAL_MIN_MS ? await ask({ op: "remove", attemptId: start.attemptId }, left()) : "unanswered";
-  const removed = typeof removal !== "string" && removal.kind === "removed";
-  return { kind: "refused", line: removed ? line : `${line} A copy may remain.` };
+  const stayed = await dropOwnCopy(ask, start.attemptId, undefined, left(), startId);
+  // The machine's own line may name the folder already.
+  return { kind: "refused", line: stayed === undefined || line.includes(stayed.folder ?? stayed.line) ? line : `${line} ${stayed.line}` };
 }
 
-/** Asks the machine to take the copy of a failed start away, and says what stayed. */
-export async function dropOwnCopy(ask: AskForCopy, attemptId: string, folder: string, budgetMs: number): Promise<string | undefined> {
-  const answer = budgetMs < REMOVAL_MIN_MS ? "unanswered" : await ask({ op: "remove", attemptId }, budgetMs);
-  if (typeof answer !== "string" && answer.kind === "removed") return undefined;
-  return typeof answer !== "string" && answer.kind === "kept" ? `Own copy kept: ${answer.line} ${folder}`
-    : `Own copy may remain: ${folder}`;
+/** Asks the machine to take a copy away. Answers nothing when it is gone, and else what to tell the person. */
+export async function dropOwnCopy(ask: AskForCopy, attemptId: string, folder: string | undefined, budgetMs: number,
+  startId?: string): Promise<Readonly<{ line: string; folder?: string }> | undefined> {
+  const answer = budgetMs < REMOVAL_MIN_MS ? undefined
+    : await ask({ op: "remove", attemptId, ...(startId === undefined ? {} : { startId }) }, budgetMs);
+  if (typeof answer === "object" && answer.kind === "removed") return undefined;
+  if (typeof answer === "object" && answer.kind === "kept") return { line: `Own copy kept: ${answer.line} ${answer.folder}`, folder: answer.folder };
+  return folder === undefined ? { line: "A copy may remain." } : { line: `Own copy may remain: ${folder}`, folder };
 }

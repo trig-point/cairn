@@ -142,6 +142,8 @@ export type StartAgentOptions = Readonly<{
 export type SpawnRequester = Readonly<{
   /** What a relayed request has left for its own copy, counted from where it arrived. */
   copyTimeLeft?: () => number;
+  /** A managed start's ID, the same over a repeat. It names the start's copy, never its launch. */
+  placementStartId?: string;
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
   /** The director's new orchestrator gets that role's environment and tools, whatever its name. */
   orchestrator?: true;
@@ -1004,7 +1006,7 @@ export class SpawnHandler {
       if (directory !== candidate.preflight.resolvedWorkingDirectory) throw new ReservationRefused("Workspace changed");
     };
     const result = await this.spawn(candidate.message,
-      { ...requester, requestId, ...placedRoute(kind, route, candidate), checkPlacement, recheckWorkspace }, progress,
+      { ...requester, requestId, ...placedRoute(kind, route, candidate), checkPlacement, recheckWorkspace, placementStartId: offer.startId }, progress,
       () => reservation, candidate.preflight);
     if (changedRoute !== undefined && !reservation.dispatched()) {
       return response("confirm", { offer: { ...offer, route: changedRoute } });
@@ -1167,17 +1169,19 @@ export class SpawnHandler {
       } };
     }
     const ask = this.copyAsker(message.nodeId, spawnRequester);
-    const attemptId = reservation !== undefined ? reservation.id
-      : requestAttemptId(requester.admissionOwner ?? requester.ownerId, message.requestId);
+    // Not the reservation's ID: the machine never frees one of those that it refused, and a repeat needs the same copy.
+    const copyId = requestAttemptId(requester.admissionOwner ?? requester.ownerId, requester.placementStartId ?? message.requestId);
     // One deadline for the copy, the start and, after a failure, the removal.
     const copyDeadline = this.#clock() + OWN_COPY_DEADLINE_MS;
     const left = requester.copyTimeLeft ?? (() => copyDeadline - this.#clock());
-    const copy = await this.ownCopy(ask, attemptId, message, spawnRequester, resolvedWorkingDirectory, left);
+    const copy = await this.ownCopy(ask, copyId, message, spawnRequester, resolvedWorkingDirectory, left);
     if (copy.kind === "refused") return this.preSendError(message, "spawn-failed", withDispatchDetail(copy.line, "not dispatched"));
     const folder = copy.kind === "copy" ? copy.folder : resolvedWorkingDirectory;
     if (copy.kind === "copy") message = { ...message, workingDirectory: folder };
-    const result = await this.spawnInPane(message, parentResolution, spawnRequester, folder, progress);
-    return await this.withOwnCopy(result, copy, ask, attemptId, left);
+    // After a copy the start gets what the answer's time leaves, so its reason still arrives.
+    const startMs = copy.kind === "copy" ? Math.min(this.#startTimeoutMs, Math.max(1, left())) : this.#startTimeoutMs;
+    const result = await this.spawnInPane(message, parentResolution, spawnRequester, folder, progress, startMs);
+    return await this.withOwnCopy(result, copy, ask, copyId, left, reservation?.id);
   }
 
   private copyAsker(nodeId: string, requester: SpawnRequester): AskForCopy {
@@ -1185,7 +1189,7 @@ export class SpawnHandler {
   }
 
   /** Only a fresh start with a ticket gets its own copy; every other start runs in the folder it named. */
-  private async ownCopy(ask: AskForCopy, attemptId: string, message: AgentSpawnMessage, requester: SpawnRequester,
+  private async ownCopy(ask: AskForCopy, copyId: string, message: AgentSpawnMessage, requester: SpawnRequester,
     workingDirectory: string, left: () => number): Promise<OwnCopy> {
     const { ticket, startOnly } = requester;
     if (ticket === undefined || startOnly !== undefined || message.resumeSessionId !== undefined) return { kind: "none" };
@@ -1196,22 +1200,22 @@ export class SpawnHandler {
       return { kind: "refused", line: error.message };
     }
     // The start that follows keeps its own limit.
-    return await makeOwnCopy(ask, { attemptId, lane: message.name, ticket, kind: message.kind, workingDirectory },
-      Math.max(1, Math.min(left(), Math.max(COPY_MAKE_MIN_MS, left() - this.#startTimeoutMs))), left);
+    return await makeOwnCopy(ask, { attemptId: copyId, lane: message.name, ticket, kind: message.kind, workingDirectory },
+      Math.max(1, Math.min(left(), Math.max(COPY_MAKE_MIN_MS, left() - this.#startTimeoutMs))), left, requester.reservation?.id);
   }
 
   private async withOwnCopy(result: ServerMessage, copy: Exclude<OwnCopy, { kind: "refused" }>, ask: AskForCopy,
-    attemptId: string, left: () => number): Promise<ServerMessage> {
+    copyId: string, left: () => number, startId: string | undefined): Promise<ServerMessage> {
     if (copy.kind === "none") return result.type === "agent.spawned" && copy.line !== undefined ? { ...result, ownCopyLine: copy.line } : result;
     const { folder, branch, mainCheckout, others } = copy;
     if (result.type === "agent.spawned") return { ...result, ownCopy: { folder, branch, mainCheckout, others: [...others] } };
     if (result.type !== "error") return result;
-    const stayed = await dropOwnCopy(ask, attemptId, folder, left());
-    return stayed === undefined ? result : { ...result, message: `${result.message} ${stayed}` };
+    const stayed = await dropOwnCopy(ask, copyId, folder, left(), startId);
+    return stayed === undefined ? result : { ...result, message: `${result.message} ${stayed.line}` };
   }
 
   private async spawnInPane(message: AgentSpawnMessage, parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
-    spawnRequester: SpawnRequester, workingDirectory: string, progress: SpawnProgress | undefined): Promise<ServerMessage> {
+    spawnRequester: SpawnRequester, workingDirectory: string, progress: SpawnProgress | undefined, startMs: number): Promise<ServerMessage> {
     let createdPane: CreatedPane;
     try {
       createdPane = await this.#port.createPane(
@@ -1225,7 +1229,7 @@ export class SpawnHandler {
 
     spawnRequester.onPaneCreated?.(createdPane);
     const postCreateStartTime = this.#clock();
-    const spawnDeadline = postCreateStartTime + this.#startTimeoutMs;
+    const spawnDeadline = postCreateStartTime + startMs;
     const readinessDeadline = Math.min(
       spawnDeadline,
       postCreateStartTime + this.#readinessTimeoutMs,

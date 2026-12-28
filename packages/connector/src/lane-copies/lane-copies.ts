@@ -23,7 +23,7 @@ export class LaneCopyRefusal extends Error {}
 
 export type MakeCopyRequest = Readonly<{ attemptId: string; lane: string; ticket: string; folder: string }>;
 export type MakeCopyResult = Readonly<{ kind: "copy"; copy: LaneCopy } | { kind: "as-today"; line: string }>;
-export type RemoveCopyResult = Readonly<{ removed: true } | { removed: false; kept: string }>;
+export type RemoveCopyResult = Readonly<{ removed: true } | { removed: false; kept: string; root: string }>;
 /** Why a folder may not be taken away just now; asked right before it would be. */
 type InUse = (root: string) => Promise<string | undefined>;
 type Options = Readonly<{
@@ -222,7 +222,7 @@ export class LaneCopies {
     }
     if (record.phase === "adding") {
       const discarded = await this.discard(record, inUse, this.limited(signal));
-      if (!discarded.removed) throw new LaneCopyRefusal("A half-made copy for this start cannot be taken away.");
+      if (!discarded.removed) throw new LaneCopyRefusal(`A half-made copy for this start cannot be taken away: ${discarded.kept} ${record.root}`);
     }
     const next: LaneCopy = { ...record, phase: "adding" };
     await this.requireFree(next);
@@ -251,7 +251,7 @@ export class LaneCopies {
 
   private keep(record: LaneCopy, kept: string): RemoveCopyResult {
     this.options.store.write({ ...record, kept });
-    return { removed: false, kept };
+    return { removed: false, kept, root: record.root };
   }
 
   /**

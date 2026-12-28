@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1984,30 +1983,4 @@ void test("a list from a machine that cannot tell leaves the lane held", async (
   // As after a host restart: a list from a machine that has never said which switches are open.
   rig.pool.observe(nodeId, { position: { sessionId: "feed-later", sequence: 1 }, agents: [], panes: new Set(), deferred: undefined });
   assert.equal(rig.readFields("req-switch").phase, "live");
-});
-
-void test("a repeat of a start that never got further has the same attempt ID, also after a restart", async (context) => {
-  const { reopen } = await ticketPool(context);
-  const start = (pool: LaneReservations) => {
-    const claimed = pool.claim({ requestId: "0b4c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3", name: "lane", kind: "codex" },
-      { ...caller, ticket }, true);
-    assert.ok("reserve" in claimed);
-    return claimed.reserve(nodeId, managedRoute);
-  };
-  const pool = reopen();
-  const first = start(pool);
-  assert.match(first.id, CAIRN_AGENT_ID_PATTERN);
-  first.finish();
-  assert.equal(start(pool).id, first.id);
-  assert.equal(start(reopen()).id, first.id);
-  // A create that was never sent has already written its launch under that ID.
-  const launch = { target: { nodeId, generation: 1, management: true }, record: { agentName: "lane", harness: "codex" } as const };
-  const send = () => {
-    const hold = start(reopen());
-    hold.beforeCreate(undefined, undefined, undefined, launch);
-    hold.createNotSent();
-    hold.finish();
-  };
-  send();
-  assert.doesNotThrow(send);
 });

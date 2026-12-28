@@ -11,7 +11,6 @@ import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
-import { requestAttemptId } from "./own-copy.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
 
 export type ClosedLaneCandidate = Readonly<{
@@ -469,8 +468,7 @@ export class LaneReservations {
       }
     };
     const reservation: LaneReservation = {
-      // A start with a ticket keeps its ID over a repeat, so the machine gives the same copy.
-      id: ticket === null ? randomUUID() : requestAttemptId(principal, requestId),
+      id: randomUUID(),
       dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
       beforeCreate: (replyFields, workingDirectory, oneShot, launch) => {
         launchRequired = launch?.target.management === true;

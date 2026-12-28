@@ -20,7 +20,7 @@ export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyAct
   try {
     if (payload.op === "remove") {
       const removed = await copies.remove(payload.attemptId, inUse, machine.signal);
-      return removed.removed ? { kind: "removed" } : { kind: "kept", line: removed.kept };
+      return removed.removed ? { kind: "removed" } : { kind: "kept", line: removed.kept, folder: removed.root };
     }
     const made = await copies.make({ ...payload, folder: payload.workingDirectory }, machine.signal, inUse);
     if (made.kind === "as-today") return made;
@@ -28,8 +28,12 @@ export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyAct
     // Written before the profile check that workspace.create runs on this folder.
     if (payload.kind === "codex" && !await machine.trustCodex(startFolder)) {
       // Nothing will start in it, so it goes before the start is refused.
-      const removed = await copies.remove(payload.attemptId, inUse, machine.signal);
-      const stayed = removed.removed ? "" : ` Own copy kept: ${removed.kept} ${root}`;
+      // A removal that fails must not take the reason's place.
+      let stayed = ` Own copy may remain: ${root}`;
+      try {
+        const removed = await copies.remove(payload.attemptId, inUse, machine.signal);
+        stayed = removed.removed ? "" : ` Own copy kept: ${removed.kept} ${root}`;
+      } catch (error) { machine.onRefusal("Could not take the copy away.", error); }
       return { kind: "refused", line: `Codex trust for the copy could not be written.${stayed}` };
     }
     // The list is only for the answer, so one that cannot be read does not refuse the start.
