@@ -42,7 +42,7 @@ interface PreparedStart {
   patchRefusal?: ((signal: AbortSignal) => ReturnType<typeof patchRefusal>) | undefined;
   run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void, deadline: number) => Promise<PanelRun>;
 }
-export interface RepairRound { mode: "repair"; requestId: string; timeoutMs: number; start: PreparedStart }
+interface RepairRound { mode: "repair"; requestId: string; timeoutMs: number; start: PreparedStart }
 type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string }) | RepairRound;
 type Seat = PanelOptions["seats"][number];
 type Billing = PanelEnvelope["billing"];

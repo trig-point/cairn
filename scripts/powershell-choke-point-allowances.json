@@ -654,6 +654,14 @@
       "arguments": "launch",
       "reason": "runCalibrationPanel: a parameter reaches runPanel"
     },
+    "packages/cli/src/review-panel/command.ts#runPanel": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runPanel: a parameter reaches prepareStart"
+    },
     "packages/cli/src/review-panel/command.ts#runReviewPanelCommand": {
       "value": [
         ""
@@ -661,6 +669,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "runReviewPanelCommand: a parameter reaches storeSavedRun"
+    },
+    "packages/cli/src/review-panel/repair.ts#runReviewRepairCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runReviewRepairCommand: a parameter reaches runRepair"
     },
     "packages/cli/src/review-panel/risk-question.ts#askRiskQuestion": {
       "value": [
@@ -2905,6 +2921,9 @@
     "packages/cli/src/outside-command.ts#withOutsideCommands": {
       "reason": "withOutsideCommands starts PowerShell inside and hands callers data only"
     },
+    "packages/cli/src/review-request.ts#askReviewStore": {
+      "reason": "askReviewStore starts PowerShell inside and hands callers data only"
+    },
     "packages/cli/src/review-request.ts#runInstalledReviewRequest": {
       "reason": "runInstalledReviewRequest starts PowerShell inside and hands callers data only"
     },
@@ -3184,8 +3203,8 @@
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 40,
-      "reason": "createCorpusWriteOperations in runCorpus; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpus in runCli; runCorpusCommand in runCorpus; runCorpusRestoreCommand in runCorpus; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 41,
+      "reason": "createCorpusWriteOperations in runCorpus; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpus in runCli; runCorpusCommand in runCorpus; runCorpusRestoreCommand in runCorpus; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runReviewRepairCommand in runCli; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -3354,6 +3373,10 @@
     "packages/cli/src/review-panel/command.ts": {
       "count": 10,
       "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runReviewPanelCommand; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run; storeSavedRun in runReviewPanelCommand"
+    },
+    "packages/cli/src/review-panel/repair.ts": {
+      "count": 5,
+      "reason": "askSeat in checkRepair; checkRepair in run; openSeatLogins in askSeat; runPanel in runRepair; runRepair in runReviewRepairCommand"
     },
     "packages/cli/src/review-panel/risk-question.ts": {
       "count": 3,
