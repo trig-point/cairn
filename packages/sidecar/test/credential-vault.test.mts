@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { inspect } from "node:util";
-import { GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubWorkflowAppVaultSchema, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema, linearWebhookRowsSchema } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubWorkflowAppVaultSchema, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema, linearWebhookRowsSchema, VAULT_DIRECTORIES } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, githubAccessVaultSchema } from "@cairn/contract/config";
 import { inspectNativeFile, nativeHandleIdentity, type NativeFileReading } from "@cairn/host-service";
 import { toolRun } from "@cairn/host-service/native-file/testing";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { HOST_STATE } from "@cairn/contract/host-state-list";
+import * as vaultModule from "../src/credential-vault.ts";
 import {
-  githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, readSettingsKeyPresence, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
+  eraseUninstallVaults, githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, readSettingsKeyPresence, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
   type CredentialVault, type CredentialVaultOperations,
 } from "../src/credential-vault.ts";
 
@@ -112,6 +114,18 @@ void test("each vault keeps its own Keychain entry and DPAPI file, and an existi
     assert.equal(await readFile(join(written, file), "utf8"), Buffer.from("[]").toString("base64"));
     assert.equal(open(state, fakeOperations("linux").operations), undefined);
   }
+});
+
+void test("uninstall and the saved host state cover every vault that can be opened", async () => {
+  const state = freshState(), { keychain, operations } = fakeOperations("darwin");
+  const openers = Object.entries(vaultModule).filter(([name]) => name.endsWith("Vault") && name !== "readCredentialVault").map(([, open]) => open);
+  assert.deepEqual(new Set<unknown>(openers), new Set<unknown>(VAULTS.map(({ open }) => open)));
+  for (const { open, rows } of VAULTS) await open(state, operations)!.write(JSON.stringify(rows));
+  assert.equal(keychain.size, VAULTS.length);
+  assert.deepEqual(await eraseUninstallVaults(state, operations), { erased: VAULTS.length, kept: [] });
+  assert.equal(keychain.size, 0);
+  assert.deepEqual(new Set(VAULT_DIRECTORIES), new Set(VAULTS.map(({ file }) => dirname(file))));
+  assert.deepEqual(VAULT_DIRECTORIES.filter((path) => !HOST_STATE.some((entry) => entry.root === "state" && entry.path === path && entry.keys === true)), []);
 });
 
 void test("a vault read never throws, and a failure is a fixed labelled string with no cause, path or key in it", async () => {
