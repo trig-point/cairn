@@ -110,11 +110,22 @@ void test("a seat that cannot be qualified fails in its own phase, not in the ga
     () => Promise.resolve({ route: gateway, release: () => {} }), { diagnostic: line => lines.push(line) });
   const until = readTestTimeout(undefined, "hangCeilingMs");
   const window = { now: () => 0, executeUntil: until, drainUntil: until + 2_000, drainDeadline: () => until + 2_000,
-    launchUntil: () => until, schedule: () => () => {} };
+    launchUntil: () => until, endStart: () => {}, schedule: () => () => {} };
   const admission = judge(context.signal, { plan: () => window } as unknown as Parameters<typeof judge>[1]);
   await assert.rejects(admission.withSeat("phase", 1, () => assert.fail("no seat, no round")));
   assert.ok(lines.some(line => line.includes("gateway route ok")), lines.join("\n"));
   assert.ok(lines.some(line => line.includes("seat checks failed")), lines.join("\n"));
+});
+
+void test("a subscription round gives its spare time to the start and ends the start when no seat is had", context => {
+  const planned: unknown[] = [];
+  const judge = createCodexJudge({ command: "/unused", registryPath: "/unused" }, {} as Parameters<typeof createCodexJudge>[1],
+    () => assert.fail("No route here"), { seat: () => Promise.reject(new Error("No seat here")), diagnostic: () => {} });
+  let ended = 0;
+  const window = { now: () => 0, endStart: () => { ended++; } };
+  const admission = judge(context.signal, { plan: (...args: unknown[]) => { planned.push(args); return window; } } as unknown as Parameters<typeof judge>[1]);
+  const round = admission.withSeat("spare", 2, () => assert.fail("no seat, no round"));
+  return assert.rejects(round, /No seat here/u).then(() => assert.deepEqual([planned, ended], [[[2, true]], 1]));
 });
 
 void test("the Codex judge claims as JUDGE_CODEX and names no account", context => {
@@ -152,7 +163,7 @@ void test("the Claude judge on the pool opens its route inside the permit and cl
     () => Promise.resolve({ env: {}, release: () => { events.push("closed"); } }), { diagnostic: line => lines.push(line) });
   const until = readTestTimeout(undefined, "hangCeilingMs");
   const window = { now: () => 0, executeUntil: until, drainUntil: until + 2_000, drainDeadline: () => until + 2_000,
-    launchUntil: () => until, schedule: () => () => {} };
+    launchUntil: () => until, endStart: () => {}, schedule: () => () => {} };
   const admission = judge(context.signal, { plan: () => window } as unknown as Parameters<typeof judge>[1]);
   await assert.rejects(admission.withSeat("phase", 1, () => assert.fail("no seat, no round")));
   assert.deepEqual(events, ["closed"]);
