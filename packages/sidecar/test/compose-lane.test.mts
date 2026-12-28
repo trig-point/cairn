@@ -140,6 +140,24 @@ async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void
   await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
 }
 
+/** What a host finds saved when it starts: lane attempts and messages between agents. */
+async function saveStores(root: string, statePath: string, lanes: readonly (object | undefined)[] = [], messages?: readonly NewAgentMessage[]): Promise<void> {
+  const savedLanes = lanes.filter(row => row !== undefined);
+  if (savedLanes.length > 0) {
+    await mkdir(join(root, "state"));
+    const database = new DatabaseSync(`${statePath}.lane-attempts.sqlite`);
+    try {
+      database.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+      const insert = database.prepare("INSERT INTO lane_attempts VALUES (?, ?)");
+      for (const row of savedLanes) insert.run((row as { id: string }).id, JSON.stringify(row));
+    } finally { database.close(); }
+  }
+  if (messages === undefined) return;
+  const store = new AgentMessageStore(`${statePath}.agent-messages.sqlite`);
+  for (const message of messages) store.accept(message);
+  store.close();
+}
+
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
   report?: {
@@ -197,21 +215,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     record.insertPending({ id: "removed", nodeId: "removed-member", folder: "/repo", label: "shell", openDeadline: 0 });
     record.close();
   }
-  const savedLanes = (report?.savedLanes ?? []).filter(row => row !== undefined);
-  if (savedLanes.length > 0) {
-    await mkdir(join(root, "state"));
-    const database = new DatabaseSync(`${config.sidecar.fleet!.statePath}.lane-attempts.sqlite`);
-    try {
-      database.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
-      const insert = database.prepare("INSERT INTO lane_attempts VALUES (?, ?)");
-      for (const row of savedLanes) insert.run((row as { id: string }).id, JSON.stringify(row));
-    } finally { database.close(); }
-  }
-  if (report?.savedMessages !== undefined) {
-    const messages = new AgentMessageStore(`${config.sidecar.fleet!.statePath}.agent-messages.sqlite`);
-    for (const message of report.savedMessages) messages.accept(message);
-    messages.close();
-  }
+  await saveStores(root, config.sidecar.fleet!.statePath, report?.savedLanes, report?.savedMessages);
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };

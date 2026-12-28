@@ -223,7 +223,7 @@ import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
 import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
 import { ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
-import { openAgentMessages } from "./agent-message-delivery.ts";
+import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
@@ -1857,7 +1857,7 @@ async function composeStartedSidecar(
   });
   const inboxAttempts = new ReportAttemptSource(diagnostics);
   // A message between agents counts as its lane's report, however the host delivers it.
-  const messageSources = [inboxAttempts, ...(agentMessages === undefined ? [] : [agentMessages.delivery])];
+  const { messageSources, messageWaiting } = laneMessages(agentMessages, inboxAttempts);
   laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources, reservations, leases, input: inputHandler, port: killPort,
     diagnostics, departureDeadlineMs: config.kill.deadlineMilliseconds, timer: options.fenceReadinessTimer });
   const checkStartPane = composeStartPaneCheck(machineAuthority, launchGeneration, config.input.deliveryTimeoutMilliseconds,
@@ -1939,7 +1939,7 @@ async function composeStartedSidecar(
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
-    messageWaiting: (nodeId, lane) => lane.sessionId !== null && agentMessages?.delivery.waitingFrom(nodeId, lane.sessionId) === true, timer: options.fenceReadinessTimer });
+    messageWaiting, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
   const askOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
   const currentReviewAdmission = (nodeId: string) => {

@@ -9,7 +9,7 @@ import type { FeedConsumer } from "./feed/index.ts";
 import { OCCUPIED_LINE_RETRY_MS, type SessionInputHandler } from "./input/index.ts";
 import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT } from "./input/prompt-attachment-refusal.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
-import type { QueuedReport, ReportAttemptListener, ReportOutcome } from "./router/report-prompts.ts";
+import type { QueuedReport, ReportAttemptListener, ReportOutcome, ReportPrompts } from "./router/report-prompts.ts";
 
 export const MESSAGE_LIFE_MS = 24 * 60 * 60_000;
 export const MESSAGE_ABSENT_MS = 10 * 60_000;
@@ -73,6 +73,15 @@ export function openAgentMessages(path: string, options: Omit<Options, "store">)
     close();
     return undefined;
   }
+}
+
+/** What lane closing and the no-report notice hear of messages; only the inbox's when messages are off. */
+export function laneMessages(opened: ReturnType<typeof openAgentMessages>, inbox: Pick<ReportPrompts, "onReportAttempts">) {
+  return {
+    messageSources: [inbox, ...(opened === undefined ? [] : [opened.delivery])],
+    messageWaiting: (nodeId: string, lane: Readonly<{ sessionId: string | null }>): boolean =>
+      lane.sessionId !== null && opened?.delivery.waitingFrom(nodeId, lane.sessionId) === true,
+  };
 }
 
 export class AgentMessageDelivery {
