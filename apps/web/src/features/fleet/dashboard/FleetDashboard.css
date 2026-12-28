@@ -159,15 +159,18 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
   white-space: nowrap;
 }
 
-.fleet-dashboard__state {
-  min-width: 0;
+/* The words may wrap in a narrow row; none is ever cut off. */
+.fleet-dashboard__state,
+.fleet-dashboard__lanes-working {
+  min-width: min-content;
   flex: 0 1 auto;
-  overflow: hidden;
   font-family: var(--font-mono);
   font-size: var(--step--1);
   letter-spacing: 0.04em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.fleet-dashboard__lanes-working {
+  color: var(--color-ok);
 }
 
 .fleet-dashboard__time {

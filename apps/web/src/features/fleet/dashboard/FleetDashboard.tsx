@@ -107,9 +107,10 @@ function StatusLine({ card, name, lanes, role }: {
         <span
           className={`fleet-dashboard__state fleet-dashboard__state--${status.tone}`}
           data-card-status=""
-          title={[status.word, status.time].filter((part) => part.length > 0).join(" ")}
+          title={[status.title, status.time].filter((part) => part.length > 0).join(" ")}
         >
           {status.word}
+          {status.unsaid === null ? null : <span className="sr-only">{`: ${status.unsaid}`}</span>}
           {status.word.length > 0 && status.time.length > 0 ? " " : null}
           {status.time.length === 0 ? null : (
             <span className={status.stale ? "fleet-dashboard__time fleet-dashboard__time--stale" : "fleet-dashboard__time"}>
@@ -118,6 +119,7 @@ function StatusLine({ card, name, lanes, role }: {
           )}
         </span>
       ) : null}
+      {status.lanesText === "" ? null : <span className="fleet-dashboard__lanes-working" data-lanes-working="">{status.lanesText}</span>}
       {card.needsYou === null ? null : <Chevron />}
     </span>
   );

@@ -1,4 +1,5 @@
-import { statusWord, type StatusTone, type StatusWordRow } from "../../../shared/fleet/statusWord.ts";
+import type { StatusTone, StatusWordRow } from "../../../shared/fleet/statusWord.ts";
+import { agentWord, unsaidText } from "../railCardWords.ts";
 
 const toneClass: Record<StatusTone, string> = {
   ok: "text-ok",
@@ -12,14 +13,18 @@ const toneClass: Record<StatusTone, string> = {
 export function StatusWordBadge({
   row,
   className,
+  ownCard,
 }: {
   row: StatusWordRow;
+  ownCard: boolean;
   className: string;
 }): React.JSX.Element {
-  const status = statusWord(row);
+  const status = agentWord(row, ownCard);
+  const unsaid = unsaidText(status);
   return (
     <span className={`${className} ${toneClass[status.tone]}`} data-agent-status={status.word} title={status.title}>
       {status.word}
+      {unsaid === null ? null : <span className="sr-only">{`: ${unsaid}`}</span>}
     </span>
   );
 }

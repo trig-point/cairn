@@ -1,14 +1,12 @@
 import { LiveAgentsProvider, type LiveAgent } from "@cairn/chat-view/agentHover";
-import { waitingOnRun } from "@cairn/contract";
 import { useRouter } from "@tanstack/react-router";
 import { useMemo, type ReactNode } from "react";
 
-import { feedAsOfText, groupAgents, groupRows, startingAgeText, workingLanesStatus } from "../features/fleet/index.ts";
+import { agentWord, feedAsOfText, groupAgents, groupRows, startingAgeText, workingLanesStatus } from "../features/fleet/index.ts";
 import { formatQuietAge } from "../shared/chromeFormat.ts";
 import { machineNamesFromFeeds } from "../shared/fleet/derive.ts";
 import type { AgentRow, FleetSnapshot } from "../shared/fleet/model.ts";
 import { selectionForRow } from "../shared/fleet/selection.ts";
-import { statusWord } from "../shared/fleet/statusWord.ts";
 import { agentsViewHref, type AgentsViewTarget } from "./layout/agentsViewTarget.ts";
 
 function pageOf(row: AgentRow): string | undefined {
@@ -19,15 +17,12 @@ function pageOf(row: AgentRow): string | undefined {
 }
 
 // What an agent link's hover says the agent is doing: its state, then its run, its lanes or its age.
-function doingOf(row: AgentRow, lanes: readonly AgentRow[]): string {
-  const status = statusWord(row);
-  const lanesStatus = workingLanesStatus(row, lanes);
-  const run = waitingOnRun(lanesStatus === null && status.word === "idle", row.activeRun);
-  if (run !== undefined) {
-    const { label, elapsedSeconds } = run;
-    return `waiting on run: ${label}${elapsedSeconds === null ? "" : `, ${formatQuietAge(elapsedSeconds)}`}`;
-  }
-  const age = row.liveness === "starting" ? startingAgeText(row)
+function doingOf(row: AgentRow, lanes: readonly AgentRow[] | undefined): string {
+  const status = agentWord(row, lanes !== undefined);
+  const lanesStatus = workingLanesStatus(row, lanes ?? []);
+  // A run's hover already carries its own age.
+  const age = status.word === "waiting on run" ? ""
+    : row.liveness === "starting" ? startingAgeText(row)
     : row.feed !== "live" ? feedAsOfText(row.asOf)
     : row.quietSeconds === null ? "" : formatQuietAge(row.quietSeconds);
   return [status.title, lanesStatus?.word ?? age].filter((part) => part !== "").join(" · ");
@@ -47,8 +42,8 @@ export function LiveAgents({ snapshot, children }: { snapshot: FleetSnapshot | u
       name: row.name,
       machine: machines.get(row.machine) ?? row.machine,
       href: pageOf(row),
-      state: statusWord(row).word,
-      doing: doingOf(row, lanes.get(row) ?? []),
+      state: agentWord(row, lanes.has(row)).word,
+      doing: doingOf(row, lanes.get(row)),
       open: (href: string) => router.history.push(href),
     }));
   }, [router, snapshot]);

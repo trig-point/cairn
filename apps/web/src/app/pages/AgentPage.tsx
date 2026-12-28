@@ -37,6 +37,7 @@ import {
   AgentDeparted,
   AgentStuck,
   AgentSurface,
+  OwnCardContext,
   type AgentQuestion,
   type AgentSurfaceProps,
   useStopControl,
@@ -76,6 +77,7 @@ import {
   useNewGroupClosesWithPage,
   preSessionNavigator,
   RailResizeHandle,
+  headsCard,
   isStartingAgentStuck,
   overviewCardAnchor,
   needsYouItems,
@@ -1117,7 +1119,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
     <LiveAgents snapshot={liveSnapshot}>
       <Shell
         {...chrome}
-        center={preSessionCenter.element}
+        center={<OwnCardContext value={headsCard(agent, liveSnapshot.agents)}>{preSessionCenter.element}</OwnCardContext>}
         phoneFullScreen={preSessionCenter.fullScreen}
       />
     </LiveAgents>
@@ -1277,6 +1279,7 @@ export function AgentPage(): React.JSX.Element {
     : leaseStates.get(`${selectedAgent.machine}\u0000${selectedAgent.sessionId}`);
 
   const attentionItems = needsYouItems(fleetQuery.data);
+  const shownAgent = paused?.shown ?? selectedAgent;
   const center = renderAgentCenter({
     followTranscript,
     machineNames: machineNamesFromFeeds(snapshot.feeds),
@@ -1329,7 +1332,7 @@ export function AgentPage(): React.JSX.Element {
             },
           }],
         })}
-        center={center.element}
+        center={<OwnCardContext value={shownAgent !== null && headsCard(shownAgent, snapshot.agents)}>{center.element}</OwnCardContext>}
         phoneFullScreen={center.fullScreen}
       />
     </LiveAgents>

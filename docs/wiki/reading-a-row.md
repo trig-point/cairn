@@ -31,9 +31,9 @@ In the fleet rail, the status sits below the name. Names at the same depth line 
   is waiting on.
 
 The narrow rail shows a lane's word and age like a wider one, without the permission. A wider rail
-drops the permission too when the line has no room for the whole of it. In the rail, a row whose
-machine stopped reporting reads `stale`, and a lane with an open pull request reads `in PR`; hover
-for its number.
+drops the permission too when the line has no room for the whole of it. Every page uses the rail's
+words: a row whose machine stopped reporting reads `stale` (hover for what was last seen), and a
+lane with an open pull request reads `in PR` (hover for its number).
 
 An orchestrator's card shows a second line about its lanes; see
 [Reading a group in the rail](fleet-grouping.md#reading-a-group-in-the-rail).
@@ -56,7 +56,7 @@ doesn't know what this one is doing, so it doesn't guess. Look at the machine fi
 
 ## When a word is not about the agent
 
-`as of <time>` and the rail's `stale` are about the machine's feed, not the agent. A
+`as of <time>` and `stale` are about the machine's feed, not the agent. A
 transport notice above the board, `transport <state> since <time>`, means the browser's own
 socket isn't live, and then nothing anywhere on the screen is current. See
 [The feed and the transport](agent-states.md#the-feed-and-the-transport).

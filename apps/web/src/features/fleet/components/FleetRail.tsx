@@ -52,7 +52,7 @@ import {
 } from "../../../shared/fleet/selection.js";
 import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
 import { markedRole, ROLE_MARKS } from "../../../shared/fleet/roleMarks.ts";
-import { asksAbove, laneLineParts, ownWord, railWord, type LinePart } from "../railCardWords.ts";
+import { agentWord, asksAbove, laneLineParts, unsaidText, type LinePart } from "../railCardWords.ts";
 import type { StatusWord } from "../../../shared/fleet/statusWord.ts";
 import { RailFittedLine, RailLaneLine } from "./RailFittedLine.tsx";
 import type {
@@ -172,20 +172,19 @@ function renderStuckRow(
   );
 }
 
-/** Why a screen is unread is a hover on the word, so a screen reader gets it as text. */
-function renderUnreadReason(row: AgentRow, status: StatusWord): React.JSX.Element | null {
-  return row.assignment === "unknown" && row.feed === "live"
-    ? <span className="fleet-rail__hidden-text">{`: ${status.title}`}</span>
-    : null;
+/** What the word's hover adds, such as why a screen is unread, so a screen reader gets it as text. */
+function renderUnsaid(row: AgentRow, status: StatusWord): React.JSX.Element | null {
+  const unsaid = row.assignment === "unknown" && row.feed === "live" ? status.title : unsaidText(status);
+  return unsaid === null ? null : <span className="fleet-rail__hidden-text">{`: ${unsaid}`}</span>;
 }
 
-function renderStatus(row: AgentRow, status: StatusWord = railWord(row)): React.JSX.Element {
+function renderStatus(row: AgentRow, status: StatusWord = agentWord(row, false)): React.JSX.Element {
   const run = waitingOnRun(status.word === "waiting on run", row.activeRun);
   if (run !== undefined) {
     const text = run.elapsedSeconds === null ? run.label : `${run.label}, ${formatQuietAge(run.elapsedSeconds)}`;
     return (
       <span className="fleet-rail__row-status">
-        <span className={`state status--${status.tone}`} title={`waiting on run: ${text}`}>waiting on run</span>
+        <span className={`state status--${status.tone}`} title={status.title}>waiting on run</span>
         <span data-drop={1}> · <span className="num quieter">{text}</span></span>
       </span>
     );
@@ -194,7 +193,7 @@ function renderStatus(row: AgentRow, status: StatusWord = railWord(row)): React.
   return (
     <span className="fleet-rail__row-status">
       <span className={`state status--${status.tone}`} title={status.title}>{status.word}</span>
-      {renderUnreadReason(row, status)}
+      {renderUnsaid(row, status)}
       {/* A time with no room leaves whole, never cut to dots. */}
       {detail === null ? null : <span data-drop={1}> · {detail}</span>}
     </span>
@@ -501,7 +500,7 @@ function renderGroupRow(
     .filter(Boolean)
     .join(" ");
   const orchestrator = group.orchestrator === null || group.orchestrator.isParentStub === true ? null : group.orchestrator;
-  const own = orchestrator === null ? null : ownWord(orchestrator);
+  const own = orchestrator === null ? null : agentWord(orchestrator, true);
   const permission = orchestrator === null ? null : permissionLabel(orchestrator);
   const named = rowHover(group.orchestrator, groupLabel, context, groupRowBehavior.preSessionOpens);
   // The symbol is in the gap, outside the button's own hover, so the hover says the word too.
