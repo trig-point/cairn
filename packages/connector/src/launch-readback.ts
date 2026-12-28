@@ -34,6 +34,7 @@ import {
   type GeminiSessionLaunchTarget,
   type GeminiSettingsTarget,
 } from "./gemini-session-launch.ts";
+import type { MuseRecordedLaunch, MuseSessionLaunchTarget, MuseSessionReading } from "./muse-session-launch.ts";
 import type { PaneProcessInfo } from "./process-capture.ts";
 import { withoutTrailingSeparator } from "./sessions/aliases.ts";
 
@@ -243,13 +244,37 @@ function geminiLaunch(argv: readonly string[]): ObservedLaunchValues {
   };
 }
 
+function museFlagEffort(argv: readonly string[]): AgentEffortLevel | undefined {
+  const effort = flagValues(argv, ["--reasoning-effort", "--effort"]).at(-1)?.toLowerCase();
+  return effort !== undefined && agentKindAcceptsEffort("muse", effort) ? effort as AgentEffortLevel : undefined;
+}
+
+// Only muse's own spellings: a codex `-m` or `-c` on a muse command line names neither value.
+function museLaunch(argv: readonly string[]): ObservedLaunchValues {
+  const model = plausibleModel(flagValues(argv, ["--model"]).at(-1));
+  const effort = museFlagEffort(argv);
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+  };
+}
+
+// The log's value wins over the launch's; an effort muse changed to one it did not name leaves none.
+function joinMuseLaunch(recorded: MuseRecordedLaunch, fromArgv: ObservedLaunchValues): ReadLaunch {
+  const model = recorded.model ?? fromArgv.model;
+  const effort = recorded.effortUnnamed === true ? undefined : recorded.effort ?? fromArgv.effort;
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+  };
+}
+
 /** The spellings `buildLaunchFlags` writes, read back; an effort the harness would refuse is dropped. */
 export function parseLaunchArgv(
   agentKind: SupportedAgentKind,
   argv: readonly string[],
 ): ObservedLaunchValues {
-  // Unrecognized launch spellings must not be interpreted as Codex flags.
-  if (agentKind === "muse") return {};
+  if (agentKind === "muse") return museLaunch(argv);
   if (agentKind === "gemini") return geminiLaunch(argv);
   const launch = agentKind === "claude" ? claudeLaunch(argv) : codexLaunch(argv);
   return {
@@ -458,6 +483,10 @@ export type LaunchReadbackOptions = Readonly<{
   readGeminiSessionVersion?: (target: GeminiSessionLaunchTarget) => Promise<string | undefined>;
   /** The model and effort a Gemini agent's settings files name. */
   readGeminiSettingsLaunch?: (target: GeminiSettingsTarget) => Promise<SettingsLaunch>;
+  /** The model and effort a Muse session log last recorded. */
+  readMuseSessionLaunch?: (target: MuseSessionLaunchTarget) => Promise<MuseSessionReading>;
+  /** A cheap file-version token for a Muse session file; unchanged values skip re-reads. */
+  readMuseSessionVersion?: (target: MuseSessionLaunchTarget) => Promise<string | undefined>;
   onDiagnostic?: (message: string, error?: unknown) => void;
   now?: () => number;
 }>;
@@ -465,12 +494,13 @@ export type LaunchReadbackOptions = Readonly<{
 /** The session file an entry waits on, and its version when last read. */
 type SessionRecheck =
   | Readonly<{ kind: "claude"; session: ClaudeSessionLaunchTarget; version: string }>
-  | Readonly<{ kind: "gemini"; session: GeminiSessionLaunchTarget; version: string }>;
+  | Readonly<{ kind: "gemini"; session: GeminiSessionLaunchTarget; version: string }>
+  | Readonly<{ kind: "muse"; session: MuseSessionLaunchTarget; version: string }>;
 
 /** `live` is the last answer's values. `shown` and `live` stay on the row while a re-read is in flight. */
 type CacheEntry =
-  | Readonly<{ kind: "pending"; shown: ReadLaunch | undefined; live: ObservedLaunchValues | undefined }>
-  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; live?: ObservedLaunchValues; recheck?: SessionRecheck }>;
+  | Readonly<{ kind: "pending"; shown: ReadLaunch | undefined; live: MuseRecordedLaunch | undefined }>
+  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; live?: MuseRecordedLaunch; recheck?: SessionRecheck }>;
 
 type ReadEntry = Extract<CacheEntry, { kind: "read" }>;
 
@@ -483,9 +513,7 @@ type ReadTarget = Readonly<{
 }>;
 
 function supportedKind(agent: string | undefined): SupportedAgentKind | undefined {
-  // Only parse process arguments for harnesses with a launch spelling.
-  const kind = supportedAgentKindFor(agent);
-  return kind === "muse" ? undefined : kind;
+  return supportedAgentKindFor(agent);
 }
 
 // A pane outlives its occupant, so the session is part of the key and a later agent is re-read.
@@ -587,9 +615,7 @@ export class LaunchReadback {
 
   async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined): Promise<CacheEntry> {
     if (previous?.recheck !== undefined) {
-      const version = previous.recheck.kind === "claude"
-        ? await this.#options.readSessionVersion?.(previous.recheck.session)
-        : await this.#options.readGeminiSessionVersion?.(previous.recheck.session);
+      const version = await this.#readVersion(previous.recheck);
       if (version !== undefined && version === previous.recheck.version) {
         return previous;
       }
@@ -607,6 +633,12 @@ export class LaunchReadback {
     }
     const next = await this.#readLaunch(target);
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
+  }
+
+  async #readVersion(recheck: SessionRecheck): Promise<string | undefined> {
+    if (recheck.kind === "claude") return this.#options.readSessionVersion?.(recheck.session);
+    if (recheck.kind === "muse") return this.#options.readMuseSessionVersion?.(recheck.session);
+    return this.#options.readGeminiSessionVersion?.(recheck.session);
   }
 
   async #readAnswer(target: ReadTarget, session: ClaudeSessionLaunchTarget): Promise<SessionLaunch | undefined> {
@@ -632,6 +664,9 @@ export class LaunchReadback {
     }
     if (target.agentKind === "gemini") {
       return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd);
+    }
+    if (target.agentKind === "muse") {
+      return this.#readMuseLaunch(target, argv ?? []);
     }
     const launch: ReadLaunch = {
       ...(argv === undefined ? {} : parseLaunchArgv(target.agentKind, argv)),
@@ -679,6 +714,37 @@ export class LaunchReadback {
     // When a version token is available, keep rechecking cheaply so /model and /effort updates appear live.
     const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
     return { kind: "read", launch, settled, ...liveOf(recorded), ...(recheck === undefined ? {} : { recheck }) };
+  }
+
+  /** Model and effort: the session log's records first, so a change inside Muse outranks its launch flags. */
+  async #readMuseLaunch(
+    target: ReadTarget,
+    argv: readonly string[],
+  ): Promise<CacheEntry> {
+    const readSessionLaunch = this.#options.readMuseSessionLaunch;
+    const transcriptReadable = readSessionLaunch !== undefined && target.sessionId !== undefined;
+    let recorded: MuseRecordedLaunch = {};
+    let unread = false;
+    let recheck: SessionRecheck | undefined;
+    if (transcriptReadable) {
+      const session = { sessionId: target.sessionId };
+      const version = await this.#options.readMuseSessionVersion?.(session);
+      recheck = version === undefined ? undefined : { kind: "muse", session, version };
+      try {
+        const { cutOff, ...read } = await readSessionLaunch(session);
+        recorded = read;
+        // Read again at the next list, though the file has not changed: there is more of it to read.
+        if (cutOff === true) recheck = undefined;
+        unread = cutOff === true;
+      } catch (error: unknown) {
+        this.#options.onDiagnostic?.(`session ${target.sessionId} log unreadable; model stays unknown`, error);
+      }
+    }
+    const launch = joinMuseLaunch(recorded, museLaunch(argv));
+    const settled = !unread && recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
+    // As a Gemini row: what the session recorded is live, so it outranks the host's launch record.
+    const live = Object.keys(recorded).length === 0 ? {} : { live: recorded };
+    return { kind: "read", launch, settled, ...live, ...(recheck === undefined ? {} : { recheck }) };
   }
 
   /**
@@ -746,7 +812,7 @@ function liveOf(recorded: ObservedLaunchValues): Readonly<{ live?: ObservedLaunc
   return recorded.model === undefined ? {} : { live: answerValues(recorded) };
 }
 
-function withLiveLaunch(snapshot: RawAgentSnapshot, live: ObservedLaunchValues | undefined, unconfirmed: boolean): RawAgentSnapshot {
+function withLiveLaunch(snapshot: RawAgentSnapshot, live: MuseRecordedLaunch | undefined, unconfirmed: boolean): RawAgentSnapshot {
   if (live === undefined && !unconfirmed) return snapshot;
   return { ...snapshot, live_launch: { ...live, ...(unconfirmed ? { unconfirmed: true as const } : {}) } };
 }
