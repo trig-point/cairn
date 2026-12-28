@@ -62,4 +62,5 @@
 - 2026-12-28 | 11.1 | added | operator | Reviews were paid for pull requests nobody worked on.
 - 2026-12-28 | 11.2 | added | operator | A pull request without a lane has to be seen.
 - 2026-12-28 | 11.3 | added | operator | A review nobody acts on should not start.
-- 2026-12-28 | 3.5 | requirement | split | A named wait also stands at the start of a description, and a repair is one on a held ticket in work.
+
+Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.
