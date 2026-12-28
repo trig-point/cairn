@@ -9,8 +9,6 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-// The source file, not the package: this script builds the packages itself, so their output may not exist yet.
-import { CONFIG_DIRECTORY_NAME } from "../../contract/src/cairn-folders.ts";
 
 export const SERVICE_ACCOUNT = "cairn-notify";
 export const UNIT_NAME = "cairn-notify.service";
@@ -368,7 +366,7 @@ export const POWERSHELL_PROBE = `$ErrorActionPreference = "Stop"
 try {
   $configHome = $env:XDG_CONFIG_HOME
   if ([string]::IsNullOrEmpty($configHome)) { $configHome = Join-Path $env:USERPROFILE ".config" }
-  $path = Join-Path (Join-Path $configHome "${CONFIG_DIRECTORY_NAME}") "config.json"
+  $path = Join-Path (Join-Path $configHome "cairn") "config.json"
   if (-not (Test-Path -LiteralPath $path)) { "notifications=absent"; exit 0 }
   $config = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
   if ($config -isnot [System.Management.Automation.PSCustomObject]) { throw "config is not an object" }
@@ -379,7 +377,7 @@ try {
 }`;
 
 export const POSIX_PROBE = `set -eu
-path="\${XDG_CONFIG_HOME:-$HOME/.config}/${CONFIG_DIRECTORY_NAME}/config.json"
+path="\${XDG_CONFIG_HOME:-$HOME/.config}/cairn/config.json"
 if [ ! -e "$path" ]; then echo notifications=absent; exit 0; fi
 node -e 'const config = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
 if (typeof config !== "object" || config === null || Array.isArray(config)) { console.error("cairn-config-unreadable"); process.exit(1); }
