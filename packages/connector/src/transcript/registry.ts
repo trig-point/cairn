@@ -107,6 +107,7 @@ export class TranscriptReadRefusal extends Error {
 /** Marks a reader's tool calls, so the page offers no full output it cannot read. */
 function withoutItemReads(reader: TranscriptReader): TranscriptReader {
   return {
+    ...(reader.readQueue === undefined ? {} : { readQueue: reader.readQueue.bind(reader) }),
     read: async (request) => {
       const page = await reader.read(request);
       return { ...page, entries: page.entries.map((entry) => entry.item.kind === "tool"
