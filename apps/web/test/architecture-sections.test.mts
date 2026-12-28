@@ -19,9 +19,9 @@ after(async () => {
 
 const CONNECTOR_LEVEL = "/architecture?level=connector";
 
-// Cairn's programs level draws its five groups as 12, 12, 12, 12 and 10 boxes, stand-ins included.
-const PROGRAMS_SECTION_BOXES = [12, 12, 12, 12, 10];
-const PROGRAMS_BOXES = 58;
+// Cairn's programs level draws its six groups as 12, 12, 4, 12, 12 and 10 boxes, stand-ins included.
+const PROGRAMS_SECTION_BOXES = [12, 12, 4, 12, 12, 10];
+const PROGRAMS_BOXES = 62;
 
 async function groupsOf(levelId: string): Promise<{ readonly name: string; readonly boxes: readonly string[] }[]> {
   const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { levels: { level: string | null; groups: { name: string; boxes: string[] }[] }[] };
@@ -167,7 +167,7 @@ void test("an outside box stands in in each section that connects to it and in n
     // The operator reaches fleet control, the session move and the commands; agent sessions and optional services never connect to it.
     const operatorIn = await sections.evaluateAll((all) => all.map((section) => section.querySelectorAll('.react-flow__node[data-id="operator"]').length));
     assert.deepEqual(Object.fromEntries(groups.map((group, position) => [group.name, operatorIn[position]])), {
-      "Fleet control": 1, "Agent sessions": 0, "Corpus and session moves": 1, Commands: 1, "Optional services": 0,
+      "Fleet control": 1, "Agent sessions": 0, "Stored state": 0, "Corpus and session moves": 1, Commands: 1, "Optional services": 0,
     });
     const dimmedLine = page.getByText("Dimmed boxes belong to other groups.", { exact: true });
     assert.equal(await dimmedLine.count(), 1);
@@ -237,7 +237,7 @@ void test("a section index button scrolls the canvas to its section and marks it
       const frame = document.querySelector('[role="region"][aria-label="Architecture map"]')?.getBoundingClientRect().top ?? 0;
       return [...document.querySelectorAll("[data-section-head]")].map((heading) => Math.round(heading.getBoundingClientRect().top - frame));
     });
-    const labels = [/^1\. Fleet control/u, /^2\. Agent sessions/u, /^3\. Corpus and session moves/u, /^4\. Commands/u, /^5\. Optional services/u];
+    const labels = [/^1\. Fleet control/u, /^2\. Agent sessions/u, /^3\. Stored state/u, /^4\. Corpus and session moves/u, /^5\. Commands/u, /^6\. Optional services/u];
     for (const [position, label] of labels.entries()) {
       await index.getByRole("button", { name: label }).click();
       await index.locator('button[aria-current="location"]').filter({ hasText: label }).waitFor();

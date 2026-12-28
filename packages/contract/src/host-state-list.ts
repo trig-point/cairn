@@ -26,7 +26,7 @@ export type HostStateEntry = Readonly<{
   kind: "sqlite" | "file" | "folder";
   /**
    * What a way back does with a change made after the save.
-   * `refuses`: a person's or an agent's words can be in it, so nothing goes back.
+   * `refuses`: a person's or an agent's words can be in it, so nothing goes back unless a person asks for it.
    * `stays`: the live one stays; the saved one is used if it is missing, or if the update changed its form.
    * `kept`: the live one is never written back, even if it is missing or the update changed its form. A saved row
    * could make a program repeat what it already did.
@@ -150,6 +150,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],
   }),
   ...leftAlone("Left by a write that stopped.", { state: ["*.tmp"], connector: ["*.tmp"], publisher: ["*.tmp"], fleet: ["*.tmp", ".next", "*.restore*", "*.original*"], config: ["*.tmp", "*.installing", "*.stale", "*.member-backup"] }),
+  ...leftAlone("Pictures that a restore kept with a changed store.", { fleet: ["*.changed-*.sent-images"] }),
   ...leftAlone("Made at each start.", { connector: ["*.sock", "*-ingress-port", "env-probe.json", "pane-harness-*", "agy-settings*.json", "lane-bin"] }),
   ...leftAlone("Running agents read it.", { connector: ["claude-settings", "gemini-windows"] }),
   ...leftAlone("Nothing reads it any more.", { state: ["gemini-gateway-capabilities.json"] }),
