@@ -3140,12 +3140,18 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...parseStartSettings(payload),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
-    ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
+    ...parseResume(payload),
     ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
     ...(payload.relayed === true ? { relayed: true as const } : {}),
     ...(isLaneTicketKey(payload.ticket) ? { ticket: payload.ticket } : {}),
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
+  };
+}
+
+function parseResume(payload: Readonly<Record<string, unknown>>): Pick<AgentStartActionPayload, "resumeSessionId" | "resumeRoles"> {
+  return {
+    ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: requiredResumeSessionId(payload) }),
     ...(payload.resumeRoles === undefined ? {} : { resumeRoles: requiredResumeRoles(payload.resumeRoles) }),
   };
 }
