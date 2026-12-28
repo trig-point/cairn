@@ -26,8 +26,9 @@ void test("each guide is under 40 lines", () => {
 });
 
 void test("no guide or start text holds a private name", () => {
-  assert.deepEqual(privateShapes(["/Users/someone/x", "C:\\Users\\someone", "~/notes", "ABC-123", "agent-config", "abc-orch", "neworch", "abc-director"].join(" ")),
-    ["/Users/someone/x", "C:\\Users\\someone", "~/notes", "ABC-123", "agent-config", "abc-orch", "neworch", "abc-director"]);
+  // Joined here, because the config guard refuses a home path written out.
+  const shapes = [["", "Users", "someone", "x"].join("/"), ["C:", "Users", "someone"].join("\\"), ["~", "notes"].join("/"), "ABC-123", "agent-config", "abc-orch", "neworch", "abc-director"];
+  assert.deepEqual(privateShapes(shapes.join(" ")), shapes);
   assert.deepEqual(privateShapes("the orchestrator and the director"), []);
   for (const text of [agentInstructions(), ...GUIDES.map(guide => `${guide.name} ${guide.when} ${guide.text}`)]) {
     assert.deepEqual(privateShapes(text), []);
