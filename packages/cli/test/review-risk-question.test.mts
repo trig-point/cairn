@@ -7,7 +7,8 @@ import { askRiskQuestion } from "../src/review-panel/risk-question.ts";
 const head = "a".repeat(40);
 const ssh = `git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git`;
 const https = `${BACKUP_GITHUB_HTTPS_ORIGIN}/owner/repo`;
-const checkout = (originUrl: string) => ({ head, remote: "origin", base: "main", originUrl });
+const baseCommit = "c".repeat(40);
+const checkout = (originUrl: string) => ({ head, remote: "origin", base: "main", baseCommit, originUrl });
 
 void test("a panel asks about its commit by the address it has read, and a failed question is one line", async (context: TestContext) => {
   const written: string[] = [];
@@ -20,7 +21,7 @@ void test("a panel asks about its commit by the address it has read, and a faile
   const signal = new AbortController().signal;
   await askRiskQuestion(checkout(ssh), signal, ask);
   await askRiskQuestion(checkout("/srv/mirror.git"), signal, ask);
-  const question = { repo: "owner/repo", commit: head, base: "main" };
+  const question = { repo: "owner/repo", commit: head, base: "main", baseCommit };
   assert.deepEqual([asked, written.splice(0)], [[question], ["Review panel: risk question not asked (remote origin is not a GitHub repository)\n"]]);
   // A lane's remote holds the relay's address.
   await askRiskQuestion(checkout(`http://127.0.0.1:4000${GIT_RELAY_PATH}Owner/Repo.git`), signal, ask);

@@ -77,11 +77,11 @@ function serveRiskRead(input: unknown, service: Awaited<ReturnType<typeof create
 }
 
 // The record's reply never waits for this and never fails because of it.
-function startRiskAnswer(input: unknown, result: ReviewHistoryResult, service: ReturnType<typeof createReviewRisk>,
+function startRiskAnswer(input: unknown, result: ReviewHistoryResult, service: () => ReturnType<typeof createReviewRisk>,
   report: ReviewRiskOptions["report"]): void {
   const round = roundInput.safeParse(input);
   if (!round.success || result.outcome !== "tool-result" || result.result.isError === true) return;
-  void service.then((risk) => risk.recorded(round.data)).catch((cause: unknown) => report("Risk answer was not started", cause));
+  void service().then((risk) => risk.recorded(round.data)).catch((cause: unknown) => report("Risk answer was not started", cause));
 }
 
 function checkedPreview(result: ReviewHistoryResult, { requestId, operation, largeReply }:
@@ -174,12 +174,19 @@ export function createReviewHistoryHost(
       throw cause;
     });
   };
-  const answerRisk = async (store: typeof import("@cairn/review-store"), input: unknown) => riskAccess === undefined
-    ? hostToolError("This data host calculates no risk answers") : serveRiskRead(input, await riskService(store, riskAccess));
+  const answerRisk = async (store: typeof import("@cairn/review-store"), input: unknown) => {
+    if (riskAccess === undefined) return hostToolError("This data host calculates no risk answers");
+    try {
+      return serveRiskRead(input, await riskService(store, riskAccess));
+    } catch (cause) {
+      riskAccess.report("Risk answer was not read", cause);
+      return hostToolError("Review history could not be read");
+    }
+  };
   const noteRecorded = (store: typeof import("@cairn/review-store"), operation: ReviewHistoryServeOperation,
     result: ReviewHistoryResult) => {
     if (operation.name !== "review_record" || riskAccess === undefined) return;
-    startRiskAnswer(operation.arguments, result, riskService(store, riskAccess), riskAccess.report);
+    startRiskAnswer(operation.arguments, result, () => riskService(store, riskAccess), riskAccess.report);
   };
   return {
     dataHostNodeId,

@@ -76,7 +76,7 @@ const at = "2026-12-01T00:00:00.000Z";
 const headSha = "a".repeat(40);
 const other = "b".repeat(40);
 
-const answering = (files: Record<string, unknown>[]) => () => Promise.resolve({
+const answering = (files: Record<string, unknown>[]) => (route: string) => Promise.resolve(route.includes("/commits/") ? [{ number: 1 }] : {
   status: "ahead", total_commits: 1, commits: [{ sha: headSha }],
   files: files.map((file) => ({ status: "modified", additions: 1, deletions: 0, ...file })),
 });
@@ -210,8 +210,10 @@ const file = (filename: string, additions = 1, deletions = 0, status = "modified
   ({ filename, additions, deletions, status, contents_url: `${GITHUB_API_ORIGIN}/repos/owner/name/contents/x?ref=${headSha}` });
 const comparison = (files: unknown[], status = "ahead", last = headSha) =>
   ({ status, total_commits: 1, commits: [{ sha: last }], merge_base_commit: { sha: status === "behind" ? headSha : other }, files });
-const request = (routes: Record<string, unknown>) => (route: string): Promise<unknown> =>
-  Object.hasOwn(routes, route) ? Promise.resolve(routes[route]) : Promise.reject(new Error(`Unexpected request ${route}`));
+const request = (given: Record<string, unknown>) => (route: string): Promise<unknown> => {
+  const routes: Record<string, unknown> = { [`repos/owner/name/commits/${headSha}/pulls?per_page=100`]: [{ number: target.pr }], ...given };
+  return Object.hasOwn(routes, route) ? Promise.resolve(routes[route]) : Promise.reject(new Error(`Unexpected request ${route}`));
+};
 const many = (count: number) => Array.from({ length: count }, (_, index) => file(`src/file-${index}.ts`));
 const atCap = { [compared]: comparison(many(300)) };
 const missing = async (routes: Record<string, unknown>, change: Parameters<typeof readPullFiles>[0] = target) => {
@@ -263,7 +265,7 @@ void test("a paged list against another base than the named one is missing", asy
 
 void test("a list that changes while it is read is missing", async () => {
   let asked = 0;
-  const answer = (route: string) => Promise.resolve(route === compared ? comparison(many(300))
+  const answer = (route: string) => Promise.resolve(route.includes("/commits/") ? [{ number: target.pr }] : route === compared ? comparison(many(300))
     : route === pull ? metadata(asked++ === 0 ? 1 : 2) : [file("src/a.ts")]);
   const reading = await readPullFiles(target, answer);
   assert.deepEqual(reading, { read: false, missing: "changed" });

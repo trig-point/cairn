@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { exactTableExists } from "../judge-owner.ts";
 import { changeOneReviewRow } from "../write-round.ts";
+import type { Assessment } from "./assess.ts";
 
 const table = "review_risk_answer";
 const definition = `CREATE TABLE ${table} (
@@ -38,7 +39,7 @@ export type StoredRiskAnswer = RiskAnswerKey & Readonly<{
   answeredAt: string;
   /** Null when an input could not be read; only such an answer is ever replaced. */
   level: "none" | "quick" | "full" | null;
-  answer: Readonly<{ reasons: readonly string[]; score?: number; input?: string; causes: readonly string[] }>;
+  answer: Readonly<{ reasons: readonly string[]; score?: number; facts?: Assessment["facts"]; baseCommit?: string; input?: string; causes: readonly string[] }>;
 }>;
 
 const keyValues = (key: RiskAnswerKey) => [key.repository, key.commit, key.scoreVersion, key.rulesVersion] as const;

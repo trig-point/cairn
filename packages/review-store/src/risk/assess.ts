@@ -2,9 +2,12 @@ import { decideReview, type DecideInput, type ReviewDecision, type ReviewedFile 
 import { readRiskMap, readTree, readWorkflows, withModes, type Tree } from "./read-repository.ts";
 import { readPullFiles, type GitHubRequest, type PullMissing, type PullReading, type PullTarget } from "./read-pull.ts";
 import { scorePull, type RoundHistory } from "./score-pull.ts";
+import type { RiskFacts } from "./score.ts";
 
 export type Assessment = ReviewDecision & Readonly<{
   score?: number;
+  /** What the score was calculated from. */
+  facts?: RiskFacts & Readonly<{ linesNotCounted: boolean; recentRound: boolean }>;
   /** Which part of the pull request could not be read. */
   missing?: PullMissing;
   /** The merge base and pull request that were read, when they were. */
@@ -82,7 +85,7 @@ export async function assessReview(
   const known = scored.read ? { score: scored.score, recentRound: scored.recentRound } : {};
   return {
     ...decideReview({ files, map, workflows, unread, ...known }),
-    ...(scored.read ? { score: scored.score } : {}),
+    ...(scored.read ? { score: scored.score, facts: { ...scored.facts, recentRound: scored.recentRound } } : {}),
     ...(pull.mergeBaseSha === undefined ? {} : { mergeBaseSha: pull.mergeBaseSha }),
     ...(pull.pr === undefined ? {} : { pr: pull.pr }),
     causes,

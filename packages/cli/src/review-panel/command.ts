@@ -663,7 +663,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       () => billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null, url => { originUrl = url; }));
     // Not awaited: the seats start as before. With files left out the panel doesn't review the whole commit.
     if (context && !exclusion && !calibration) {
-      void askRiskQuestion({ head: context.head, remote: options.baseRemote, base: options.targetBranch, originUrl },
+      void askRiskQuestion({ head: context.head, remote: options.baseRemote, base: options.targetBranch, baseCommit: context.baseRef, originUrl },
         AbortSignal.any([signal, riskQuestion.signal]), execution.askRisk);
     }
     const billing = { ...billed, warnings: [...billed.warnings, ...seatTools.warnings, ...rules.notes] };

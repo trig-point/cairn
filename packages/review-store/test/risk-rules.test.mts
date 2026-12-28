@@ -142,6 +142,7 @@ function github(base: Contents, files = [file("src/a.ts")], headModes: Record<st
   });
   const headRows = files.map(({ filename }) => ({ path: filename, mode: headModes[filename] ?? "100644", type: "blob", sha: "head" }));
   return (endpoint: string): Promise<unknown> => {
+    if (endpoint.includes("/commits/")) return Promise.resolve([{ number: 1 }, { number: 2 }, { number: target.pr }]);
     if (endpoint.includes("/compare/")) {
       return Promise.resolve({ status: "ahead", total_commits: 1, commits: [{ sha: headSha }], merge_base_commit: { sha: mergeBase }, files });
     }
@@ -189,7 +190,7 @@ void test("an unread workflow or store leaves the level undecided", async (conte
   const closed = await assessReview(target, answering, store);
   assert.deepEqual([closed.level, closed.reasons.includes("unread-store"), closed.causes.length], ["could-not-decide", true, 1]);
   const unreadChange = await assessReview(target, () => Promise.reject(new Error("503")), store);
-  assert.deepEqual([unreadChange.level, unreadChange.missing, String(unreadChange.causes[0])], ["could-not-decide", "comparison", "Error: 503"]);
+  assert.deepEqual([unreadChange.level, unreadChange.missing, String(unreadChange.causes[0])], ["could-not-decide", "pull-request", "Error: 503"]);
 });
 
 void test("a change that edits the map is judged by the map of its base", async (context) => {
@@ -242,7 +243,8 @@ void test("a submodule that is there only before or only after is known", async 
 void test("a commit that is already in the base says so", async (context) => {
   const listed = { ...file("src/a.ts"), contents_url: `${GITHUB_API_ORIGIN}/a?ref=${headSha}` };
   const answer = await assessReview(target, (endpoint) => Promise.resolve(
-    endpoint.includes("/compare/") ? { status: "behind", merge_base_commit: { sha: headSha } }
+    endpoint.includes("/commits/") ? [{ number: target.pr }]
+      : endpoint.includes("/compare/") ? { status: "behind", merge_base_commit: { sha: headSha } }
       : endpoint.includes("/files") ? [listed]
         : { head: { sha: headSha }, base: { sha: mergeBase, ref: "main" }, changed_files: 1 },
   ), history(context));

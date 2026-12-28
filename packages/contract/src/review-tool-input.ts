@@ -107,6 +107,7 @@ export const riskReadInput = z.strictObject({
   commit: text,
   // A "." or ".." part would walk the address GitHub is asked at.
   base: text.refine((base) => !base.split("/").some((part) => part === "." || part === ".."), "base is a branch name").optional(),
+  baseCommit: z.string().regex(/^[0-9a-f]{40}$/iu).optional(),
 });
 export type RiskReadInput = z.output<typeof riskReadInput>;
 
