@@ -5,7 +5,7 @@ import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import { TranscriptReaderRegistry, type TranscriptReader } from "../src/transcript/registry.ts";
-import type { ClaudeQueue } from "../src/transcript/claude/waiting.ts";
+import type { WaitingQueue } from "../src/transcript/waiting.ts";
 import { renameSync, promises as fsPromises } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
@@ -7430,10 +7430,10 @@ for (const [title, waiting, told] of [
     assert.deepEqual((successfulResult(world.link) as { waiting?: unknown }).waiting, told);
   });
 }
-const cancelCases: readonly Readonly<{
-  title: string; queues: readonly ClaudeQueue[];
+const cancelCases: Readonly<{
+  title: string; queues: readonly WaitingQueue[];
   /** What the read just before the key finds, when it differs from the first. */
-  beforeKey?: ClaudeQueue; sends?: readonly string[]; maxMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
+  beforeKey?: WaitingQueue; kind?: "agy"; raw?: readonly string[]; took?: readonly string[]; sends?: readonly string[]; maxMs?: number; budgetMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
 }>[] = [
   { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
     queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
@@ -7491,6 +7491,59 @@ const cancelCases: readonly Readonly<{
     screens: [[""], ["take me"], ["take me"]], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me"] } } },
 ];
 
+/** agy's box between its two rules, with the footer it shows while a message is queued. */
+const agyScreen = (rows: readonly string[], queued = true): string => ["─".repeat(80), `> ${rows[0] ?? ""}`, ...rows.slice(1).map((row) => `  ${row}`), "─".repeat(80),
+  queued ? "  Press up to edit queued messages" : "  ? for shortcuts"].join("\n");
+const agyWaiting = { waiting: [{ content: "take me", sendId: SEND }], popped: [], taken: [] };
+const agyDelivered = { waiting: [], popped: [], taken: [SEND] };
+cancelCases.push(
+  { title: "a Gemini Cancel clears the line once it holds the asked texts and none was delivered", kind: "agy", keys: ["up", "ctrl+u"], queues: [agyWaiting],
+    screens: [], raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], took: [SEND],
+    result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "a Gemini Cancel presses no Up without the queued footer", kind: "agy", keys: [], queues: [agyWaiting], screens: [], raw: [agyScreen([""], false)],
+    result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "a Gemini Cancel leaves a shortened line alone", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["↑ 3 more lines", "take me"]), agyScreen(["↑ 3 more lines", "take me"])],
+    took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: ["↑ 3 more lines", "take me"] } } },
+  { title: "a Gemini Cancel that was too late closes the typed history", kind: "agy", keys: ["up", "down"], queues: [agyWaiting, agyDelivered], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "a Gemini Cancel reads no footer in an answer that quotes it", kind: "agy", keys: [], queues: [agyWaiting], screens: [],
+    raw: [`Press up to edit queued messages\n${agyScreen([""], false)}`], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "a Gemini Cancel clears only the text it compared", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me, edited"]), agyScreen(["take me, edited"])], took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me, edited"] } } },
+  { title: "a Gemini Cancel clears nothing when a space was added after Up", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take  me"]), agyScreen(["take  me"])], took: [SEND],
+    result: { accepted: true, cancel: "partly", inputLine: { rows: ["take  me"] } } },
+  { title: "a Gemini Cancel says unknown for a line emptied after Up", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen([""]), agyScreen([""])], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "a Gemini Cancel waits for agy's record before it says canceled", kind: "agy", keys: ["up", "down"], queues: [agyWaiting, agyWaiting, agyDelivered], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "a Gemini Cancel says unknown when its time runs out before agy's record was watched", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [], budgetMs: 1_200,
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"])], result: { accepted: true, cancel: "unknown", inputLine: { rows: ["take me"] } } },
+  { title: "a Gemini Cancel presses nothing while another agent's message waits", kind: "agy", keys: [],
+    queues: [{ waiting: [...agyWaiting.waiting, { content: "from another agent", sendId: undefined }], popped: [], taken: [] }], screens: [], raw: [agyScreen([""])],
+    result: { accepted: true, cancel: "refused", inputLine: NONE } },
+);
+
+void test("Clear line presses a Gemini row once more when one Ctrl+U changes nothing", async () => {
+  const client = new FakeDaemonClient();
+  for (let index = 0; index < 20; index += 1) client.enqueue("agent.get", { result: { agent: { agent: "agy", pane_id: "pane-a", terminal_id: "term-a", agent_session: { kind: "id", value: "session-a" } } } });
+  // Before the key, then eleven reads that show no change, before the second key, and after it.
+  for (const rows of [...Array.from({ length: 13 }, () => ["left over"]), [""]]) client.enqueue("pane.read", { result: { read: { text: agyScreen(rows, false) } } });
+  for (let index = 0; index < 3; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  const clock = new FakeClock();
+  const world = actionWorld(client, { clock, timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["ctrl+u"], expectedTerminalId: "term-a",
+    clearLine: { sessionId: "session-a", rows: ["left over"] } }, "clear"), world.link);
+  await flushActionWork(4_000);
+  assert.deepEqual(successfulResult(world.link), { accepted: true, inputLine: NONE });
+  assert.equal(client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 2);
+});
+
 for (const [title, reply] of [["Cancel never says Not sent once the Up may have gone out", "up"]] as const) {
   void test(title, async () => {
     const client = new FakeDaemonClient();
@@ -7499,7 +7552,7 @@ for (const [title, reply] of [["Cancel never says Not sent once the Up may have 
     client.enqueue("pane.send_keys", { error: new Error(`the reply to ${reply} was lost`) });
     client.enqueue("pane.send_keys", { result: { type: "ok" } });
     class QueueReader extends ListReader {
-      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(stillWaiting); }
+      public readQueue(): Promise<WaitingQueue> { return Promise.resolve(stillWaiting); }
     }
     const world = actionWorld(client, { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } } });
     world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
@@ -7511,28 +7564,47 @@ for (const [title, reply] of [["Cancel never says Not sent once the Up may have 
   });
 }
 
+void test("Cancel answers unknown when the record is unreadable and the pane is gone", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { error: new Error("no agent in that pane") });
+  class QueueReader extends ListReader {
+    public readQueue(): Promise<WaitingQueue | undefined> { return Promise.resolve(undefined); }
+  }
+  const world = actionWorld(client, { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } } });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
+    cancelWaiting: { sessionId: "session-a", sendIds: [SEND] } }, "cancel"), world.link);
+  await flushActionWork(200);
+  assert.deepEqual(successfulResult(world.link), { accepted: true, cancel: "unknown", inputLine: { unread: true } });
+});
+
 for (const scenario of cancelCases) {
   void test(scenario.title, async () => {
     const client = new FakeDaemonClient();
-    for (let index = 0; index < 80; index += 1) client.enqueue("agent.get", claudeHolder("session-a"));
+    const holder = scenario.kind === undefined ? claudeHolder("session-a")
+      : { result: { agent: { agent: "agy", pane_id: "pane-a", terminal_id: "term-a", agent_session: { kind: "id", value: "session-a" } } } };
+    for (let index = 0; index < 80; index += 1) client.enqueue("agent.get", holder);
+    for (const text of scenario.raw ?? []) client.enqueue("pane.read", { result: { read: { text } } });
     for (const rows of scenario.screens) client.enqueue("pane.read", rows === "no box" ? { result: { read: { text: "no box here" } } } : screenRead(rows));
     // One spare: the fake asks for a script before the check that may stop the key.
     for (let index = 0; index <= scenario.keys.length; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
     const queues = [scenario.queues[0]!, scenario.beforeKey ?? scenario.queues[0]!, ...scenario.queues.slice(1)];
     class QueueReader extends ListReader {
-      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
+      public readQueue(): Promise<WaitingQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
+      public tookBack(_sessionId: string, sendIds: readonly string[]): void { tookBack.push(...sendIds); }
     }
+    const tookBack: string[] = [];
     const clock = new FakeClock();
-    const world = actionWorld(client, { clock, reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } },
+    const world = actionWorld(client, { clock, reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: scenario.kind === undefined ? new QueueReader() : new ListReader(), gemini: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } },
       timer: (callback, delayMs) => {
         const cancel = clock.timer(callback, delayMs);
         if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
         return cancel;
       } });
     world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
-      cancelWaiting: { sessionId: "session-a", sendIds: scenario.sends ?? [SEND] } }, "cancel"), world.link);
+      cancelWaiting: { sessionId: "session-a", sendIds: scenario.sends ?? [SEND] } }, "cancel", scenario.budgetMs), world.link);
     await flushActionWork(4_000);
     assert.deepEqual(successfulResult(world.link), scenario.result);
+    assert.deepEqual(tookBack, scenario.took ?? []);
     if (scenario.maxMs !== undefined) assert.ok(clock.nowMs <= scenario.maxMs, `waited ${String(clock.nowMs)} ms`);
     const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
     assert.deepEqual(keys.map((call) => (call.params as { keys: string[] }).keys[0]), scenario.keys);
@@ -8174,7 +8246,7 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
       inputLine: { rows: ["first line draft", "second line draft"], clearable: false },
     });
 
-    // 2. agy draft with delivery + inputLineCheck refuses with clearable: false when home settings allow Queue
+    // 2. agy draft with delivery + inputLineCheck is clearable when home settings allow Queue
     const defaultGeminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-default-"));
     try {
       const geminiDraftClient = new FakeDaemonClient();
@@ -8193,7 +8265,7 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
       while (replies(geminiDraftWorld.link).length === 0) await new Promise(setImmediate);
       assert.deepEqual(refusalReason(geminiDraftWorld.link), {
         code: "prompt-draft-present",
-        inputLine: { rows: ["first line draft", "second line draft"], clearable: false },
+        inputLine: { rows: ["first line draft", "second line draft"] },
       });
     } finally {
       rmSync(defaultGeminiHome, { recursive: true, force: true });

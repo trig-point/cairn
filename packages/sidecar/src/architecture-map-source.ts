@@ -22,20 +22,26 @@ const couldNot = (reason: string): CouldNotRead => ({ kind: "could-not-check", r
  * Reads pull requests on the map's branch, and a repository's files at one commit, from GitHub with that repository
  * owner's key. Other owners' keys are asked only for the new name of a repository that key cannot see.
  */
-export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall" | "readNameThroughOtherOwners">): RepositoryMapSource {
+export function githubMapSource(
+  github: Pick<GitHubMergeReader, "sendCall" | "readNameThroughOtherOwners"> & Partial<Pick<GitHubMergeReader, "names">>,
+): RepositoryMapSource {
   /** Any error fails the call: a partial reply would make a file look missing. */
   async function ask(repository: string, parameters: string, selection: string, variables: Fields, signal: AbortSignal) {
     const [owner, name] = repository.toLowerCase().split("/") as [string, string];
+    // The recorded number tells a renamed repository from another one that answers to its name.
+    const link = github.names?.().linkOf(repository);
     const query = `query RepositoryMapRead($owner: String!, $name: String!${parameters}) {
     rateLimit { cost limit remaining resetAt }
-    repository(owner: $owner, name: $name) { nameWithOwner ${selection} }
+    repository(owner: $owner, name: $name) { nameWithOwner ${link === undefined ? "" : "databaseId "}${selection} }
   }`;
     const reply = await github.sendCall(owner, { query, variables: { owner, name, ...variables } }, signal, "map");
     if ("failure" in reply) return couldNot(reply.failure);
     if (reply.errors.length > 0) return couldNot(`read-error: ${String(reply.errors[0]!.message)}`);
     const found = record(reply.data.repository);
     if (found === undefined) return couldNot("repository-unreadable");
-    if (String(found.nameWithOwner).toLowerCase() !== repository.toLowerCase()) return couldNot("repository-mismatch");
+    if (String(found.nameWithOwner).toLowerCase() !== repository.toLowerCase() || (link !== undefined && found.databaseId !== link.githubId)) {
+      return couldNot("repository-mismatch");
+    }
     return { kind: "found" as const, repository: found };
   }
 
@@ -83,9 +89,12 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall" | "re
     return { more, pulls: (nodes as Fields[]).filter(node => node.isCrossRepository === false && node.baseRefName === base) };
   }
 
-  function lookedUp(repository: string, value: unknown): PullRequestLookup {
+  function lookedUp(repository: string, value: unknown, githubId: number | undefined): PullRequestLookup {
     const found = record(value);
     if (found === undefined) return { ...couldNot("repository-unreadable"), unseen: true };
+    if (githubId !== undefined && (found.databaseId !== githubId || String(found.nameWithOwner).toLowerCase() !== repository)) {
+      return couldNot("repository-mismatch");
+    }
     if (String(found.nameWithOwner).toLowerCase() !== repository) {
       const moved = normalizeRepositoryKey(String(found.nameWithOwner));
       return moved === undefined ? couldNot("repository-mismatch") : { kind: "moved", repository: moved };
@@ -106,8 +115,10 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall" | "re
     async pulls(owner, repositories, signal) {
       const names = repositories.map(repository => repository.split("/")[1]!);
       const parameters = names.map((_, index) => `, $name${index}: String!`).join("");
+      const renames = github.names?.();
+      const numbers = repositories.map(repository => renames?.linkOf(repository)?.githubId);
       const aliases = names.map((_, index) => `repo${index}: repository(owner: $owner, name: $name${index}) {
-    nameWithOwner defaultBranchRef { name }
+    nameWithOwner ${numbers[index] === undefined ? "" : "databaseId "}defaultBranchRef { name }
     open: ${PULLS("[OPEN]")}
     finished: ${PULLS("[CLOSED, MERGED]")}
   }`).join("\n  ");
@@ -124,7 +135,7 @@ export function githubMapSource(github: Pick<GitHubMergeReader, "sendCall" | "re
           const alias = Array.isArray(each.path) ? String(each.path[0]) : "";
           return alias === `repo${index}` || !/^repo\d+$/u.test(alias);
         });
-        if (error === undefined) return lookedUp(repository, reply.data[`repo${index}`]);
+        if (error === undefined) return lookedUp(repository, reply.data[`repo${index}`], numbers[index]);
         const failed = couldNot(`read-error: ${String(error.message)}`);
         const unseen = error.type === "NOT_FOUND" && Array.isArray(error.path) && error.path[0] === `repo${index}`;
         return unseen && record(reply.data[`repo${index}`]) === undefined ? { ...failed, unseen: true as const } : failed;
