@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BulkMoveStore } from "../src/bulk-moves.ts";
 import test from "node:test";
@@ -17,9 +14,6 @@ import type {
   RawRecordObserver,
   RosterCompleteListener,
 } from "../src/feed/index.ts";
-import { operatorAskDisposition } from "../src/operator-asks.ts";
-import { FailedSwitchAsks, type FailedSwitch } from "../src/restart/failed-asks.ts";
-import type { FeedMessageListener } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import {
   AgentRestartHandler,
@@ -36,7 +30,6 @@ import { readPromptFixture } from "./feed-question-harness.mts";
 
 const NODE_ID = "office-mac";
 const REMOVED_NODE = "removed-machine";
-const OTHER_NODE = "other-machine";
 const OPERATOR = "operator-browser";
 const operatorCurrent = () => true;
 const SESSION_ID = "c67c2421-4c47-42ef-b73d-a7566dd5cb1b";
@@ -344,7 +337,6 @@ function world(options: Readonly<{
   now?: () => number;
   expectedRouteFor?: RestartHandlerOptions["expectedRouteFor"];
   onDiagnostic?: (error: unknown) => void;
-  onStartFailed?: RestartHandlerOptions["onStartFailed"];
   storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
@@ -374,7 +366,6 @@ function world(options: Readonly<{
     ...(options.holdManagedRestart === undefined ? {} : { holdManagedRestart: options.holdManagedRestart }),
     ...(options.trackLaunch === undefined ? {} : { trackLaunch: options.trackLaunch }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
-    ...(options.onStartFailed === undefined ? {} : { onStartFailed: options.onStartFailed }),
     ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     launchRecordFor: options.launchRecordFor ?? (() => feed.records.has(TERMINAL) ? options.launchRecord : undefined),
@@ -628,92 +619,6 @@ void test("a switch of a paid agent asks for its exact row, not for a subscripti
   assert.deepEqual([asked, target.port.calls], [["work"], []]);
 });
 
-void test("a failed paid switch whose name cannot go into a command names no resume by hand", async () => {
-  const posted: string[] = [];
-  const asks = { postCommandAsk: (ask: unknown) => { posted.push(JSON.stringify(ask)); return undefined; }, openAskIds: () => [] };
-  const watch = new FailedSwitchAsks({ feed: { getRoster: () => [], subscribe: () => () => undefined }, rootFolder: () => Promise.resolve("/work"),
-    asks: asks as unknown as ConstructorParameters<typeof FailedSwitchAsks>[0]["asks"], owner: () => undefined, crew: () => undefined, onError: () => undefined });
-  await watch.post({ nodeId: NODE_ID, paneId: PANE, terminalId: TERMINAL, occurrenceId: "occurrence-1", cwd: "/work/scratch",
-    name: "not a command name!", kind: "claude", sessionId: SESSION_ID, permissionMode: "bypass", reason: "unsupported", paid: true });
-  assert.equal(posted.length, 1);
-  assert.match(posted[0]!, /Paid conversation: resume it in Cairn Web\./u);
-  assert.doesNotMatch(posted[0]!, /by hand|cairn lane resume/u);
-});
-
-void test("a switch that could not start the agent raises one ask with the resume command, withdrawn once the session is listed again", async (context) => {
-  const directory = mkdtempSync(join(tmpdir(), "cairn-failed-switch-"));
-  const asks = operatorAskDisposition(join(directory, "asks"), undefined, true, undefined, undefined, () => true);
-  context.after(() => { asks.close(); rmSync(directory, { recursive: true, force: true }); });
-  const errors: string[] = [];
-  let listener: FeedMessageListener | undefined;
-  let roster: unknown[] = [];
-  let reading = (): Promise<string> => Promise.resolve("/work");
-  const getRoster = () => roster as ReturnType<ConstructorParameters<typeof FailedSwitchAsks>[0]["feed"]["getRoster"]>;
-  const watch = () => new FailedSwitchAsks({ feed: { getRoster, subscribe: (next) => { listener = next; return () => undefined; } }, asks,
-    rootFolder: () => reading(), owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
-  const failed = { nodeId: NODE_ID, paneId: PANE, terminalId: TERMINAL, occurrenceId: "occurrence-1", cwd: "/work/scratch",
-    name: "scratch-lane", kind: "claude", sessionId: SESSION_ID, permissionMode: "bypass", reason: "unsupported" } as const;
-  const listed = (occurrenceId: string, sessionId = SESSION_ID) => listener!({ nodeId: NODE_ID,
-    message: { type: "agent.state", nodeId: NODE_ID, occurrenceId, sessionId } } as unknown as Parameters<FeedMessageListener>[0]);
-  const open = () => asks.openAskIds();
-  const stored = () => asks.openDatabase()!.prepare("SELECT record FROM asks").all().map((row) => JSON.parse(String(row.record)) as
-    { status: string; title: string; command: { nodeId: string; folder: string; text: string } });
-  await watch().post(failed);
-  listed("occurrence-1");
-  listed("occurrence-9", "another-session");
-  assert.equal(open().length, 1);
-  assert.deepEqual(stored().map((ask) => [ask.status, ask.title, ask.command]), [["open", "scratch-lane did not restart", {
-    nodeId: NODE_ID, folder: "/work",
-    text: `cairn lane resume scratch-lane --kind claude --pane ${PANE} --terminal ${TERMINAL} --session ${SESSION_ID} --permission-mode bypass`,
-  }]]);
-  // A restarted host reads the open asks again.
-  watch();
-  listed("occurrence-2");
-  assert.deepEqual([open(), stored().map((ask) => ask.status), errors], [[], ["withdrawn"], []]);
-  // Failed again, twice: each failure is its own ask with no earlier run, and only the newest stays open.
-  const first = asks.openDatabase()!.prepare("SELECT id FROM asks").get()!.id;
-  const restarted = watch();
-  await restarted.post({ ...failed, occurrenceId: "occurrence-2" });
-  const second = open();
-  // The very same failure again: the page numbers its requests from 1 on every load, so nothing of it names the ask.
-  await restarted.post({ ...failed, occurrenceId: "occurrence-2" });
-  assert.deepEqual([second.length, open().length, second.includes(String(first)), open()[0] === second[0], stored().filter((ask) => ask.status === "open").length, errors],
-    [1, 1, false, false, 1, []]);
-  // The earlier failures stay in the history, each as an entry of its own.
-  assert.deepEqual(stored().map((ask) => ask.status).sort(), ["open", "withdrawn", "withdrawn"]);
-  // Listed again while the root folder is read: that listing withdrew nothing, so nothing is posted.
-  const before = stored().length;
-  reading = () => { roster = [{ nodeId: NODE_ID, message: { type: "agent.state", sessionId: SESSION_ID, occurrenceId: "occurrence-3" } }]; return Promise.resolve("/work"); };
-  await restarted.post({ ...failed, occurrenceId: "occurrence-2" });
-  assert.equal(stored().length, before);
-  roster = [];
-  reading = () => Promise.resolve("/work");
-  // Back on another machine is back too.
-  listener!({ nodeId: OTHER_NODE, message: { type: "agent.state", nodeId: OTHER_NODE, occurrenceId: "elsewhere", sessionId: SESSION_ID } } as unknown as Parameters<FeedMessageListener>[0]);
-  assert.deepEqual(open(), []);
-  // A withdrawal that fails does not stop the new ask, and a name that is not a name builds no command.
-  const stuck = new FailedSwitchAsks({ feed: { getRoster, subscribe: () => () => undefined }, rootFolder: () => Promise.resolve(undefined),
-    asks: { openAskIds: () => asks.openAskIds(), postCommandAsk: (post) => asks.postCommandAsk(post), withdrawCommandAsk: () => { throw new Error("disk full"); } },
-    owner: () => undefined, crew: () => undefined, onError: (error) => errors.push(error.message) });
-  await stuck.post(failed);
-  await stuck.post({ ...failed, name: "a; rm -rf ~" });
-  const unnamed = stored().at(-1) ?? assert.fail("no ask");
-  assert.deepEqual([open().length, stored().filter((ask) => ask.command === undefined).length, errors], [2, 1, ["Restart ask not withdrawn: disk full"]], unnamed.title);
-});
-
-
-
-
-void test("a Claude click saves a switch and never types, relaunches, holds a slot or raises an ask", async () => {
-  const raised: FailedSwitch[] = [];
-  let held = 0;
-  const target = world({ snapshot: claudeAgent(), onStartFailed: (failed) => raised.push(failed),
-    holdManagedRestart: () => { held += 1; return undefined; } });
-  const reply = errorOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent));
-  assert.equal(reply.message, "A switch is already open");
-  assert.deepEqual([target.port.calls.map((call) => call.write), raised, held], [["switch"], [], 0]);
-});
-
 void test("each Claude click saves under a new switch ID, though the request ID repeats after a reload", async () => {
   const target = world({ snapshot: claudeAgent() });
   await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
@@ -754,4 +659,11 @@ void test("a restart the move refuses leaves the running agent alone", async () 
   await until(() => answer !== undefined || target.port.calls.length > 0, "the refusal or a first write");
   assert.deepEqual(target.port.calls, []);
   assert.equal(errorOf(answer!).message, "Gateways are moving");
+});
+
+void test("a Claude click saves a switch and never types or relaunches", async () => {
+  const target = world({ snapshot: claudeAgent() });
+  const reply = errorOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent));
+  assert.equal(reply.message, "A switch is already open");
+  assert.deepEqual(target.port.calls.map((call) => call.write), ["switch"]);
 });

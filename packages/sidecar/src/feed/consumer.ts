@@ -885,14 +885,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
-  public switchHolds(nodeId: string, paneId: string): boolean {
-    return this.machines.get(nodeId)?.openSwitches?.some((open) => open.pane_id === paneId) === true;
-  }
-
-  public holdManagedRestart(nodeId: string, occurrenceId: string) {
-    return this.reservations?.holdRestart(nodeId, occurrenceId) ?? this.managedOccupancy.holdRestart(nodeId, occurrenceId);
-  }
-
   public occupancyInventory(): readonly OccupancyInventory[] {
     return this.laneCountInventory().map((inventory) => {
       const machine = this.machines.get(inventory.nodeId)!;

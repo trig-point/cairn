@@ -35,7 +35,8 @@ void test("every Claude switch says that background work stops, and an open ques
     ["blocked", [work, "The open question will be declined"]]] as const) {
     assert.deepEqual(restartCosts({ agentKind: "claude", assignment }), costs, assignment);
   }
-  assert.deepEqual(restartCosts({ agentKind: "gemini", assignment: "blocked" }), []);
+  assert.deepEqual(restartCosts({ agentKind: "gemini", assignment: "blocked" }), ["Background commands and scheduled tasks will stop."]);
+  assert.deepEqual(restartCosts({ agentKind: "codex", assignment: "blocked" }), []);
 });
 
 void test("a waiting switch says where Claude is asking about its background work", () => {

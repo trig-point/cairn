@@ -1,4 +1,3 @@
-import type { FailedSwitch } from "./failed-asks.ts";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -11,13 +10,11 @@ import {
   type ServerMessage,
 } from "@cairn/contract";
 import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
-import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, ManagedRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
-import { type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
+import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, GeminiConversationRoute, ManagedRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
 
 import type { AuthorityCaller } from "../connector-uplink/machine-authority.ts";
 import { agentKindForSnapshot } from "../feed/index.ts";
 import type {
-  AgentLaunchRecord,
   FeedSubscription,
   KillTargetRecord,
   RawRecordObserver,
@@ -28,7 +25,7 @@ import type { LeaseRegistry } from "../lease/index.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 import { runSavedSwitch, type SavedSwitchDependencies, type SavedSwitchOutcome, type SavedSwitchPort } from "./saved-switch.ts";
-import { type RestartAdmission, type RestartEffect, type RestartProcess } from "./holds.ts";
+import { type RestartAdmission, type RestartProcess } from "./holds.ts";
 
 /** The prompt a working agent gets before it is stopped. */
 export const WRAP_UP_PROMPT = "Cairn is restarting you to change your permission mode. Finish your current step, then stop and wait.";
@@ -41,8 +38,6 @@ type ObservedRestartProcess = RestartProcess & Readonly<{
   conversation?: GeminiConversationRoute;
 }>;
 
-/** A relaunch is repeated only while this much of the start wait is left to resume in. */
-export const RELAUNCH_REPEAT_MIN_MS = 20_000;
 export const RESTART_OPERATOR_REQUIRED = "operator-session-required";
 
 /** Whether the machine holds the conversation for the folder; unknown when its list cannot say. */
@@ -55,24 +50,12 @@ const CONVERSATION_REFUSALS = {
   "profile-unverified": "profile-pinned",
 } as const satisfies Readonly<Record<Exclude<ConversationCheck, "held">, AgentRestartOutcome>>;
 
-/** What is left of the start wait, and the least of it a start may still be sent with. */
-export type RestartStartLimits = Readonly<{ leftMs: number; minimumMs: number }>;
-
 /** The machine writes and reads a switch makes, each bounded by the port's own call deadline. */
 export interface RestartPort {
   readScreen(nodeId: string, paneId: string): Promise<RestartScreenRead>;
   holdsConversation(nodeId: string, kind: RestartableKind, workingDirectory: string, sessionId: string): Promise<ConversationHeld>;
   readPaidModel?(nodeId: string, payload: AgentPaidModelReadActionPayload): Promise<AgentPaidModelReadResult>;
   readProcess?(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): Promise<ObservedRestartProcess | undefined>;
-  processExited?(nodeId: string, process: RestartProcess): Promise<boolean>;
-  /** The machine's Herdr run and a lone shell in the pane; without both, no relaunch is repeated. */
-  herdrRun?(nodeId: string): number | undefined;
-  paneEmpty?(nodeId: string, paneId: string): Promise<boolean>;
-  submitPrompt(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
-  sendKeys(nodeId: string, caller: RestartCaller, paneId: string, keys: readonly string[], effect?: RestartEffect): Promise<RestartStep>;
-  sendText(nodeId: string, caller: RestartCaller, paneId: string, text: string, effect?: RestartEffect): Promise<RestartStep>;
-  start(nodeId: string, caller: RestartCaller, payload: AgentStartActionPayload, effect?: RestartEffect,
-    beforeDispatch?: () => void, onSent?: () => void, limits?: RestartStartLimits): Promise<RestartStep>;
 }
 
 export interface RestartFeedView {
@@ -80,8 +63,6 @@ export interface RestartFeedView {
   observeRawRecords(nodeId: string, observer: RawRecordObserver): FeedSubscription;
   onRosterComplete(listener: RosterCompleteListener): FeedSubscription;
   onAuthoritativeList: SavedSwitchDependencies["feed"]["onAuthoritativeList"];
-  /** Whether an open saved switch holds this pane. */
-  switchHolds?(nodeId: string, paneId: string): boolean;
 }
 
 /**
@@ -99,11 +80,8 @@ export type RestartHandlerOptions = Readonly<{
   admitRestart?: (nodeId: string, target: Readonly<{ paneId: string; sessionId: string }>, caller: AuthorityCaller) => RestartAdmission | undefined;
   feed: RestartFeedView;
   onDiagnostic?: (error: unknown) => void;
-  onStartFailed?: (failed: FailedSwitch) => void;
-  /** The role stored for the restarted agent, under its Cairn ref or its session ref. */
-  storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
   port: RestartPort;
-  /** Carries a Claude agent's saved switch. */
+  /** Carries the saved switch. */
   switchPort: SavedSwitchPort;
   /** The gateway route a gateway machine's agent has to come back on; undefined on its own login. */
   expectedRouteFor?: (nodeId: string) => ManagedRoute | undefined;
@@ -116,24 +94,13 @@ export type RestartHandlerOptions = Readonly<{
   gatewayStartRefusal?: (nodeId: string, kind: string, paid: boolean) => string | undefined;
   /** Why a relaunch on that paid key is refused; without it, every paid switch is. */
   paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
-  holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
-  launchRecordFor?: (nodeId: string, terminalId: string, agentIdentity: string | null | undefined) => AgentLaunchRecord | undefined;
   requireLaunchSlot?: (nodeId: string) => void;
-  trackLaunch?: (nodeId: string, payload: AgentStartActionPayload, terminalId: string, priorOccurrence: string) =>
-    ((confirmedIdentity: string | null | undefined, launched?: AgentStartActionResult, refused?: boolean) => void) | undefined;
   /** How long a working agent has to finish its step before the switch gives up, stopping nothing. */
   wrapUpWaitMs: number;
-  stopWaitMs: number;
-  startWaitMs: number;
   schedule?: RestartTimer;
-  /** The clock the start wait is measured on, in milliseconds. */
-  now?: () => number;
-  mintAgentId?: () => string;
   /** Keeps terminal input from landing between an empty-box read and the write that follows it. */
   inAgentOrder?: AgentInputOrder;
 }>;
-
-
 
 type Switch = Readonly<{
   message: AgentRestartMessage;
@@ -144,24 +111,15 @@ type Switch = Readonly<{
   sessionId: string;
   workingDirectory: string;
   name: string;
-  /** Read before the stop: the feed forgets a launch record once its agent leaves. */
-  launch: AgentLaunchRecord | undefined;
 }>;
-
 
 type PhaseEnd =
   | Readonly<{ kind: "continue" }>
   | Readonly<{ kind: "reply"; reply: ServerMessage }>;
 
-
-
-
 function errorMessage(requestId: string, code: ErrorMessage["code"], message: string): ErrorMessage {
   return { type: "error", requestId, code, message };
 }
-
-// A background shell outlives the turn, and /exit would ask to stop it, so it is still work.
-
 
 function currentMode(snapshot: RawAgentSnapshot): AgentPermissionMode {
   return (snapshot.live_permission_mode ?? snapshot.permission_mode) === "bypass" ? "bypass" : "default";
@@ -173,9 +131,8 @@ function restartableKind(snapshot: RawAgentSnapshot): RestartableKind | undefine
 }
 
 /**
- * Switches an agent between default and bypass permissions (CAI-2354). A Claude switch is saved on
- * the agent's own machine, which ends the process and starts it again (CAI-7062). A Gemini agent is
- * asked to wrap up, stopped at an empty input box and resumed here until CAI-7068.
+ * Switches an agent between default and bypass permissions (CAI-2354). A switch is saved on
+ * the agent's own machine, which ends the process and starts it again (CAI-7062, CAI-7068).
  *
  * Who may switch: with Access configured, only a signed-in operator. Without Access the token is
  * the operator's credential, and a token holder can already start a bypass agent with agent.start,
@@ -188,14 +145,8 @@ export class AgentRestartHandler {
   readonly #inFlight = new Set<string>();
 
   public constructor(options: RestartHandlerOptions) {
-    for (const [field, value] of [
-      ["wrapUpWaitMs", options.wrapUpWaitMs],
-      ["stopWaitMs", options.stopWaitMs],
-      ["startWaitMs", options.startWaitMs],
-    ] as const) {
-      if (!Number.isInteger(value) || value <= 0) {
-        throw new RangeError(`${field} must be a positive integer`);
-      }
+    if (!Number.isInteger(options.wrapUpWaitMs) || options.wrapUpWaitMs <= 0) {
+      throw new RangeError("wrapUpWaitMs must be a positive integer");
     }
     this.#options = options;
     this.#schedule = options.schedule ?? ((callback, delayMs) => {
@@ -328,7 +279,6 @@ export class AgentRestartHandler {
         sessionId,
         workingDirectory,
         name,
-        launch: this.#options.launchRecordFor?.(message.nodeId, snapshot.terminal_id, snapshot.cairn_agent_id),
       },
     };
   }
@@ -392,8 +342,6 @@ export class AgentRestartHandler {
   #unavailable(message: AgentRestartMessage, reason = "Source admission unavailable"): ErrorMessage {
     return errorMessage(message.requestId, "spawn-failed", reason);
   }
-
-
 
   #snapshotOf(nodeId: string, agentId: string): RawAgentSnapshot | undefined {
     let found: RawAgentSnapshot | undefined;
