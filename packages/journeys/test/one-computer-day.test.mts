@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { GITHUB_ACCESS_REVISION_HEADER } from "@cairn/contract";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { commandRunner, keepDay, removeGitHubKey, runDaySteps, runOneComputerDay, runRecordedDay, withBrowser, workLimit, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
+import { COMMIT_STEP, PULL_REQUEST_STEP } from "../support/stand-in-work.mts";
+
+const STEPS = ["page opened", "GitHub key saved", "agent started on the page", "file changed and committed", "pull request opened"];
+
+/** A day whose `broken` step throws; the pull request asks twice, as the real one does. */
+function day(broken?: string): DayActions {
+  const step = (name: string) => () => name === broken ? Promise.reject(new Error("made to fail")) : Promise.resolve();
+  return {
+    openPage: step("page opened"), saveKey: step("GitHub key saved"),
+    startAgent: async () => {
+      await step("agent started on the page")();
+      return async wanted => {
+        await step(wanted === COMMIT_STEP ? "file changed and committed" : "pull request opened")();
+        return wanted.done;
+      };
+    },
+    pullRequest: async (startAgent, opened) => {
+      await step("checks")();
+      const ask = await startAgent();
+      await ask(COMMIT_STEP, "one");
+      await ask(PULL_REQUEST_STEP, "two");
+      opened();
+      await step("removal")();
+    },
+  };
+}
+
+void test("a day step made to fail is named as failed, and the steps after it stay not tested", async () => {
+  for (const broken of [undefined, ...STEPS]) {
+    const { parts, failure } = await runDaySteps(day(broken));
+    const at = broken === undefined ? STEPS.length : STEPS.indexOf(broken);
+    const outcomes = STEPS.map((_, index) => index < at ? "passed" : index === at ? "failed" : "not tested");
+    assert.deepEqual(parts.map(({ outcome }) => outcome), [outcomes[0], "not built yet", ...outcomes.slice(1), "not built yet", "not built yet", "not built yet"], broken);
+    assert.equal(failure?.message, broken && `The day failed at the step "${broken}": made to fail`);
+  }
+});
+
+void test("a failed check before the agent is the key step's, a failed removal of the branch is no step's, and no secret is repeated", async () => {
+  const checks = await runDaySteps(day("checks"));
+  assert.equal(checks.parts.find(({ outcome }) => outcome === "failed")?.part, "GitHub key saved");
+  const removal = await runDaySteps(day("removal"));
+  assert.deepEqual(removal.parts.filter(({ outcome }) => outcome === "passed").map(({ part }) => part), STEPS);
+  assert.equal(removal.failure?.message, "The day failed after its last step: made to fail");
+  const caused = { ...day(), openPage: () => Promise.reject(new Error("fill refused", { cause: new Error("made-up-key was quoted") })) };
+  assert.equal((await runDaySteps(caused, ["made-up-key"])).failure?.message, 'The day failed at the step "page opened": fill refused; [redacted] was quoted');
+});
+
+void test("the steps are recorded and then the key is removed, after a pass and after a failure, and a failed removal is red", async () => {
+  for (const broken of [undefined, "page opened"]) {
+    const order: string[] = [];
+    const record = () => Promise.resolve(void order.push("recorded"));
+    const { failure } = await runRecordedDay({ actions: day(broken), record, secrets: [], removeKey: () => Promise.resolve(void order.push("removed")) });
+    assert.deepEqual([order, failure === undefined], [["recorded", "removed"], broken === undefined]);
+  }
+  const kept = await runRecordedDay({ actions: day(), record: () => Promise.resolve(), secrets: [], removeKey: () => Promise.reject(new Error("HTTP 409")) });
+  assert.equal(kept.failure?.message, "The saved GitHub key was not removed: HTTP 409");
+});
+
+void test("the saved key is removed with the listed revision, and nothing is sent when none is saved", async () => {
+  for (const [rows, bodies] of [[[{ owner: "trig-point" }], [JSON.stringify({ operation: "remove", owner: "trig-point" })]], [[], []]] as const) {
+    const sent: unknown[] = [];
+    await removeGitHubKey({ url: "http://127.0.0.1:1", origin: "http://127.0.0.1:2", assertion: "made-up-assertion", saved: false, signal: new AbortController().signal }, (_url, init) => {
+      if (init?.method === "POST") sent.push(init.body);
+      return Promise.resolve(Response.json({ rows }, { headers: { [GITHUB_ACCESS_REVISION_HEADER]: "listed" } }));
+    });
+    assert.deepEqual(sent, bodies);
+  }
+  const unlisted = () => Promise.resolve(Response.json({ rows: [] }, { headers: { [GITHUB_ACCESS_REVISION_HEADER]: "listed" } }));
+  await assert.rejects(removeGitHubKey({ url: "http://127.0.0.1:1", origin: "http://127.0.0.1:2", assertion: "made-up-assertion", saved: true, signal: new AbortController().signal }, unlisted),
+    { message: "Settings does not list the key this day saved" });
+});
+
+void test("a failure outside the steps is written with the first step failed, and a later failure hides no earlier one", async () => {
+  const written: string[] = [];
+  const record = (parts: { part: string; outcome: string }[]) => Promise.resolve(void written.push(parts.filter(({ outcome }) => outcome === "failed").map(({ part }) => part).join()));
+  const early = await keepDay(record, ["made-up-key"], () => Promise.reject(new Error("made-up-key would not start")));
+  assert.deepEqual([written, early.failure?.message], [["page opened"], "The day failed: [redacted] would not start"]);
+  const late = await keepDay(record, [], async (keptRecord, keep) => {
+    keep(await runRecordedDay({ actions: day("agent started on the page"), record: keptRecord, secrets: [], removeKey: () => Promise.resolve() }));
+    throw new Error("the restore failed");
+  });
+  assert.deepEqual([written.slice(1), late.failure?.message], [["agent started on the page"], 'The day failed at the step "agent started on the page": made to fail; the restore failed']);
+  const unwritten = await runRecordedDay({ actions: day(), secrets: [], record: () => Promise.reject(new Error("disk full")), removeKey: () => Promise.reject(new Error("HTTP 409")) });
+  assert.equal(unwritten.failure?.message, "The day's steps were not written: disk full; The saved GitHub key was not removed: HTTP 409");
+});
+
+void test("the proxy is closed when the browser does not start, and both are closed after the work fails", async () => {
+  const closed: string[] = [];
+  const started = (name: string) => () => Promise.resolve({ close: () => Promise.resolve(void closed.push(name)) });
+  await assert.rejects(withBrowser(started("proxy"), () => Promise.reject(new Error("no browser")), () => Promise.resolve()), { message: "no browser" });
+  assert.deepEqual(closed.splice(0), ["proxy"]);
+  await assert.rejects(withBrowser(started("proxy"), started("browser"), () => Promise.reject(new Error("day"))), { message: "day" });
+  assert.deepEqual(closed, ["browser", "proxy"]);
+});
+
+void test("a command of the day's work has ended once the day has", () => {
+  const ending = new AbortController(), limit = workLimit(ending.signal);
+  assert.equal(limit().aborted, false);
+  ending.abort();
+  assert.equal(limit().aborted, true);
+});
+
+void test("each command has a limit of its own, so one that ran out does not stop the cleanup", async () => {
+  const limits = [AbortSignal.abort(), new AbortController().signal];
+  const run = commandRunner(() => limits.shift()!);
+  await assert.rejects(run(process.execPath, ["-e", ""], {}), { name: "AbortError" });
+  assert.equal(await run(process.execPath, ["-e", "process.stdout.write('removed')"], {}), "removed");
+});
+
+void test("a run without a key file starts nothing and says so, and an empty one or an unset repository fails", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "one-computer-nokey-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const recorded: string[] = [], keyFile = join(folder, "one-computer.key"), missing = join(folder, "not-read");
+  const run = () => runOneComputerDay({ keyFile, configFile: missing, answersFile: missing, spawnDirectory: missing, swap: { configPath: missing, environment: {}, stateDirectory: missing },
+    record: parts => Promise.resolve(void recorded.push(parts.map(({ outcome, detail }) => `${outcome} ${detail ?? ""}`).join(","))) });
+  assert.equal((await run()).failure, undefined);
+  assert.match(recorded[0]!, /^not tested no key,not built yet CAI-7554,not tested no key,/u);
+  await writeFile(keyFile, "\n");
+  assert.equal((await run()).failure?.message, "The test repository's key file is empty");
+  await writeFile(keyFile, "made-up-key");
+  const before = process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID;
+  delete process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID;
+  context.after(() => { if (before !== undefined) process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID = before; });
+  assert.equal((await run()).failure?.message, "The day failed: Set CAIRN_ONE_COMPUTER_REPOSITORY_ID to the test repository's numeric id");
+  assert.match(recorded.at(-1)!, /^failed /u);
+  await assert.rejects(readFile(keyFile), { code: "ENOENT" });
+});
+
+void test("the key is saved with the listed revision by the run's operator, and a refusal never repeats it", async () => {
+  const sent: { url: string; init: RequestInit }[] = [], key = "made-up-key";
+  const answer = (status: number, saved = "readable"): typeof fetch => (url, init) => {
+    sent.push({ url: url as string, init: init! });
+    return Promise.resolve(init?.method === "POST" ? Response.json({ rows: [{ owner: "trig-point", status: saved }] }, { status })
+      : Response.json({ rows: [] }, { headers: { [GITHUB_ACCESS_REVISION_HEADER]: "listed" } }));
+  };
+  const save = { url: "http://127.0.0.1:1", origin: "http://127.0.0.1:2", assertion: "made-up-assertion", key, signal: new AbortController().signal };
+  await saveGitHubKey(save, answer(200));
+  const headers = sent[1]!.init.headers as Record<string, string>;
+  assert.deepEqual([headers.origin, headers["cf-access-jwt-assertion"], sent[1]!.init.body],
+    ["http://127.0.0.1:2", "made-up-assertion", JSON.stringify({ operation: "add", owner: "trig-point", token: key })]);
+  assert.ok(Object.values(headers).includes("listed"));
+  for (const [send, reason] of [[answer(403), "Settings did not save GitHub access (HTTP 403)"], [answer(200, "denied"), "The saved GitHub access is denied"]] as const) {
+    await assert.rejects(saveGitHubKey(save, send), { message: reason });
+  }
+});
+
+void test("each driver takes the key out of its environment first, and Windows evidence holding it is refused", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "one-computer-key-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const probe = join(folder, "probe.mjs");
+  await writeFile(probe, `process.on("exit", () => process.stdout.write("key in environment: " + ("CAIRN_ONE_COMPUTER_GITHUB_KEY" in process.env)));\n`);
+  const env = { PATH: process.env.PATH, HOME: folder, USERPROFILE: folder, CAIRN_ONE_COMPUTER_GITHUB_KEY: "made-up-key" };
+  const support = (name: string) => new URL(`../support/${name}`, import.meta.url);
+  for (const driver of ["install-macos-host-guest.mts", "install-windows.mts"]) {
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(probe).href, fileURLToPath(support(driver)), "pair-release"], { encoding: "utf8", windowsHide: true, env });
+    assert.equal(result.stdout, "key in environment: false", `${driver}: ${result.stderr}`);
+    assert.doesNotMatch(result.stderr, /made-up-key/u);
+  }
+  // In a process of its own, so that no sign-in of this computer is read.
+  const refused = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const { windowsAccountEvidenceSecrets } = await import("${support("install-windows.mts").href}"); process.stdout.write(JSON.stringify(await windowsAccountEvidenceSecrets()));`],
+    { encoding: "utf8", windowsHide: true, env });
+  assert.equal(refused.stdout, '["made-up-key"]', refused.stderr);
+});

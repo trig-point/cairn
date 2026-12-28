@@ -15,14 +15,12 @@ import { findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
-  boundedLine, clipText, inputSummaryOf, isRecord, kindName, outputSliceOf, recordedAtOf, rereadIndexedRecord,
-  sentIdProblems, stringField, type ClippedText,
+  boundedLine, clipText, inputSummaryOf, isRecord, kindName, recordedAtOf, sentIdProblems, stringField, type ClippedText,
 } from "../indexed-paging.ts";
 import type { MaskedText, OpenMask, TextMask } from "../mask.ts";
 import {
-  JsonlSessionIndex, JsonlTranscriptReader, refusalFor, type IndexedItem, type JsonlSessionState, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
+  JsonlSessionIndex, JsonlTranscriptReader, type IndexedItem, type JsonlSessionState, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
 } from "../jsonl-transcript-reader.ts";
-import { TranscriptReadRefusal, type TranscriptItemOutput, type TranscriptItemReadRequest } from "../registry.ts";
 import type { ReadJsonlBackwardsResult } from "../jsonl-file-reader.ts";
 import type { WaitingQueue } from "../waiting.ts";
 import { geminiWaiting } from "./waiting.ts";
@@ -147,37 +145,15 @@ export class GeminiTranscriptReader extends JsonlTranscriptReader<ParsedRecord, 
     this.takenBack.set(sessionId, new Set([...this.takenBack.get(sessionId) ?? [], ...sendIds]));
   }
 
-  public async readItem(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> {
-    return await this.withSession(request.sessionId, async (state, mask) => {
-      request.signal.throwIfAborted();
-      const item = state?.index.itemById(request.itemId);
-      if (state === undefined || item === undefined) {
-        throw new TranscriptReadRefusal("not-found", "the Gemini session holds no item with that id");
-      }
-      if (item.kind !== "tool" || item.resultOffset === undefined) {
-        throw new TranscriptReadRefusal("output-unavailable", "the item is not a tool call with a recorded result");
-      }
-      const raw = await rereadIndexedRecord(
-        state.index,
-        item.resultOffset,
-        (end) => readGeminiSessionBackwards({
-          geminiHome: this.options.geminiHome, sessionId: request.sessionId, limit: 1,
-          cursor: { sessionId: request.sessionId, device: state.device, inode: state.inode, offset: end, direction: "before" },
-          ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
-        }),
-        GEMINI_VENDOR_LABEL,
-        refusalFor,
-      );
-      request.signal.throwIfAborted();
-      // The reread matched the index's check, so the line is the object that was indexed.
-      return outputSliceOf(mask(resultTextOf(JSON.parse(raw) as Record<string, unknown>)), request.offset, request.maxBytes);
-    });
-  }
-
   protected createIndex(): GeminiSessionIndex { return new GeminiSessionIndex(); }
 
   protected parse(record: GeminiRawRecord, mask: TextMask): ParsedRecord {
     return parseGeminiRecord(record, this.options.inlineClipBytes, mask);
+  }
+
+  protected fullResultOf(raw: string, _itemId: string, mask: TextMask): Promise<MaskedText> {
+    // The reread matched the index's check, so the line is the object that was indexed.
+    return Promise.resolve(mask(resultTextOf(JSON.parse(raw) as Record<string, unknown>)));
   }
 
   protected async readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult> {
