@@ -28,8 +28,20 @@ export const request = { role: "host" as const, nodeId: "uninstall-host", overwr
 
 export type Fixture = Awaited<ReturnType<typeof prepareHostFixture>> & { root: string; paths: ReturnType<typeof resolveHostInstallPaths> };
 
+/** Points the test process itself at made-up folders, so nothing under test can reach the real ones. */
+function ownProcessEnvironment(root: string): () => void {
+  const home = join(root, "home");
+  const own = { HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
+    XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), XDG_DATA_HOME: join(root, "data"),
+    GH_CONFIG_DIR: join(root, "gh"), CLAUDE_CONFIG_DIR: join(home, ".claude"), CODEX_HOME: join(home, ".codex") };
+  const before = Object.keys(own).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, own);
+  return () => { for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value; };
+}
+
 export async function sandbox(body: (fixture: Fixture) => Promise<void>, parent = tmpdir()) {
   const root = await darwinPrivateTempDirectory(join(await realpath(parent), "cairn-uninstall-"));
+  const restore = ownProcessEnvironment(root);
   try {
     const repositoryRoot = join(root, "release");
     await mkdir(repositoryRoot);
@@ -44,16 +56,17 @@ export async function sandbox(body: (fixture: Fixture) => Promise<void>, parent 
     await publishHostMaterials(paths, request.nodeId, { credentialText: await readFile(paths.credentialPath, "utf8"), publicKey: undefined, keyAction: "generate" }, runKeyTool);
     fixture.output.length = 0;
     await body({ ...fixture, root, paths: resolveHostInstallPaths(context.environment, request.nodeId) });
-  } finally { await rm(root, { recursive: true, force: true }); }
+  } finally { restore(); await rm(root, { recursive: true, force: true }); }
 }
 
 export async function scratchHome(body: (scratch: Readonly<{ root: string; home: string; environment: NodeJS.ProcessEnv }>) => Promise<void>) {
   const root = await darwinPrivateTempDirectory(join(await realpath(tmpdir()), "cairn-uninstall-"));
+  const restore = ownProcessEnvironment(root);
   try {
     const home = join(root, "home");
     await mkdir(home);
     await body({ root, home, environment: { HOME: home, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") } });
-  } finally { await rm(root, { recursive: true, force: true }); }
+  } finally { restore(); await rm(root, { recursive: true, force: true }); }
 }
 
 export function uninstallContext(fixture: Fixture): UninstallContext {

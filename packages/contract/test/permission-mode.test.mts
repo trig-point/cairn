@@ -61,6 +61,17 @@ void test("a hello says whether the machine allows bypass; absent means it canno
   }
 });
 
+void test("a machine's agent list carries how the last turn ended, and a bad one reads as not known", () => {
+  const turn = { id: "turn-1", at: "2026-12-28T08:00:00.000Z", error: { curable: true, code: "server_error", message: "API Error" } };
+  const listed = (lastTurn: unknown) => {
+    const event = parseRawFeedEvent({ event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
+      agent_status: "idle", last_turn: lastTurn }] });
+    return event.event === "agent.list" ? event.agents[0]?.last_turn : "wrong-event";
+  };
+  assert.deepEqual(listed(turn), turn);
+  assert.equal(listed({ ...turn, error: { code: "server_error" } }), undefined);
+});
+
 void test("bypass takes no extra launch args, and default keeps today's table", () => {
   assert.equal(checkAgentLaunchArgs("claude", [], "bypass").accepted, true);
   assert.equal(checkAgentLaunchArgs("codex", [], "bypass").accepted, true);

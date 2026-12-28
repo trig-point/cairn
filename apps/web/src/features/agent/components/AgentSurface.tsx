@@ -35,6 +35,7 @@ import {
 import { formatAsOf, machineUnavailablePredicate } from "../../../shared/chromeFormat.js";
 import { beginLayoutMove } from "../../../shared/layoutSettling.ts";
 import { useLayoutRange } from "../../../shared/layoutRange.ts";
+import { isSlashPrompt, promptDeliveryChoices, type PromptDeliveryChoices, type PromptDeliveryTakenAt, type PromptDeliveryWay } from "@cairn/contract";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
 import type {
   AgentRow,
@@ -215,6 +216,9 @@ interface PromptInputProps {
   machineTakesNoImages: boolean;
   questionWaiting: boolean;
   agentKind?: AgentRow["agentKind"];
+  /** True only while the agent is live, working, and answering no open question. */
+  agentWorking?: boolean | undefined;
+  machineOs?: MachineFeed["os"];
   customCommands?: AgentRow["slashCommands"];
   feedState: FeedState;
   leaseOwner: string | null;
@@ -905,14 +909,18 @@ function useNoticeClock(at: string | undefined): number {
 }
 
 /** Where the composer's own notice shows: a success beside the phone's Send button for a while, the rest with the other notices. */
-function useSubmissionSlots({ notice, successNotice, submittedAt, phone, outcomeShown }: {
+function useSubmissionSlots({ notice, successNotice, submittedAt, phone, outcomeShown, sentToPane }: {
   notice: string | null;
   successNotice: string | undefined;
   submittedAt: string | undefined;
   phone: boolean;
   outcomeShown: boolean;
+  sentToPane: boolean;
 }): { sentInBox: boolean; rowNotice: string | null } {
   const expired = noticeExpired(submittedAt, useNoticeClock(submittedAt));
+  if (notice === "Queued") {
+    return { sentInBox: false, rowNotice: outcomeShown || sentToPane ? null : notice };
+  }
   if (notice === null || notice !== successNotice) {
     return { sentInBox: false, rowNotice: notice };
   }
@@ -954,12 +962,101 @@ function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean, v
   );
 }
 
+function deliveryButtonTitle(way: PromptDeliveryWay, takenAt: PromptDeliveryTakenAt, isDefault: boolean): string {
+  const base = way === "now"
+    ? "Send immediately"
+    : takenAt === "turn-end"
+      ? "Queue until turn ends"
+      : "Queue for next step";
+  return isDefault ? `${base} (Enter)` : base;
+}
+
+function deliveryButtonLabel(way: PromptDeliveryWay): string {
+  return way === "now" ? "Send now" : "Queue";
+}
+
+function PromptDeliveryButtons({
+  choices,
+  disabled,
+  phone,
+  sizeClass,
+  submitLabel,
+  onChoose,
+}: Readonly<{
+  choices: PromptDeliveryChoices | undefined;
+  disabled: boolean;
+  phone: boolean;
+  sizeClass: string;
+  submitLabel?: string | undefined;
+  onChoose: (way: PromptDeliveryWay) => void;
+}>): React.JSX.Element {
+  if (choices === undefined) {
+    return (
+      <Button
+        className={`${sizeClass} shrink-0 px-5 text-step-0 disabled:pointer-events-auto disabled:cursor-not-allowed`}
+        data-walk="agent-send"
+        disabled={disabled}
+        type="submit"
+      >
+        {submitLabel ?? "Send"}
+      </Button>
+    );
+  }
+  return (
+    <div className={phone ? "flex basis-full flex-wrap items-center justify-end gap-2" : "flex max-w-full shrink-0 flex-wrap items-center gap-2"}>
+      {choices.ways.map((way) => {
+        const isDefault = way === choices.defaultWay;
+        return (
+          <Button
+            className={`${sizeClass} shrink-0 px-4 text-step-0 disabled:pointer-events-auto disabled:cursor-not-allowed`}
+            data-delivery-default={isDefault ? "true" : undefined}
+            data-delivery-way={way}
+            data-walk={isDefault ? "agent-send" : `agent-send-${way}`}
+            disabled={disabled}
+            key={way}
+            onClick={isDefault ? undefined : () => onChoose(way)}
+            title={deliveryButtonTitle(way, choices.takenAt[way], isDefault)}
+            type={isDefault ? "submit" : "button"}
+            variant={isDefault ? "default" : "outline"}
+          >
+            {deliveryButtonLabel(way)}
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+function activeDeliveryChoices(
+  agentWorking: boolean,
+  prompt: string,
+  agentKind: AgentRow["agentKind"],
+  machineOs: MachineFeed["os"],
+  hasImages: boolean,
+): PromptDeliveryChoices | undefined {
+  return agentWorking && !isSlashPrompt(prompt) ? promptDeliveryChoices(agentKind, machineOs, hasImages) : undefined;
+}
+
+function resolveSubmissionDelivery(
+  trimmedPrompt: string,
+  chosenDelivery: PromptDeliveryWay | undefined,
+  choices: PromptDeliveryChoices | undefined,
+): PromptDeliveryWay | undefined {
+  return isSlashPrompt(trimmedPrompt) ? undefined : (chosenDelivery ?? choices?.defaultWay);
+}
+
+function composerSubmissionNotice(delivery: PromptDeliveryWay | undefined, successNotice: string | undefined): string | null {
+  return delivery === "queue" ? "Queued" : successNotice ?? null;
+}
+
 function PromptInput({
   pageRef,
   customCommands,
   draft,
   onDraftEdit,
   agentKind,
+  agentWorking = false,
+  machineOs,
   feedState,
   leaseOwner,
   leaseState,
@@ -1055,7 +1152,8 @@ function PromptInput({
 
   const { hasImages } = images;
   const hasContent = composerCanSend(images, prompt);
-  const submitPrompt = (): void => {
+  const deliveryChoices = activeDeliveryChoices(agentWorking, prompt, agentKind, machineOs, hasImages);
+  const submitPrompt = (chosenDelivery?: PromptDeliveryWay): void => {
     if (promptIsDisabled || !hasContent) {
       return;
     }
@@ -1068,7 +1166,9 @@ function PromptInput({
       setSubmissionNotice(imageRefusal);
       return;
     }
-    const submissionResult = onSubmit?.(prompt.trim(), encodedBatch(images.attachments));
+    const trimmedPrompt = prompt.trim();
+    const delivery = resolveSubmissionDelivery(trimmedPrompt, chosenDelivery, deliveryChoices);
+    const submissionResult = onSubmit?.(trimmedPrompt, encodedBatch(images.attachments), delivery);
     if (typeof submissionResult === "string") {
       setSubmissionNotice(submissionResult);
       return;
@@ -1077,7 +1177,7 @@ function PromptInput({
       setSubmissionNotice(onSubmit === undefined ? null : NOT_SENT_NOTICE);
       return;
     }
-    setSubmissionNotice(successNotice ?? null);
+    setSubmissionNotice(composerSubmissionNotice(delivery, successNotice));
     setSubmittedAt(new Date().toISOString());
     onDraftEdit();
     settleLostPhoto(draft);
@@ -1109,7 +1209,19 @@ function PromptInput({
     submitPrompt();
   };
 
-  const { sentInBox, rowNotice } = useSubmissionSlots({ notice: submissionNotice, successNotice, submittedAt, phone, outcomeShown });
+  const { sentInBox, rowNotice } = useSubmissionSlots({
+    notice: submissionNotice,
+    successNotice,
+    submittedAt,
+    phone,
+    outcomeShown,
+    sentToPane,
+  });
+  useEffect(() => {
+    if (submissionNotice === "Queued" && (outcomeShown || sentToPane)) {
+      setSubmissionNotice(null);
+    }
+  }, [submissionNotice, outcomeShown, sentToPane]);
   const showSent = sentToPane || (sentInBox && unavailableReason === undefined);
   const statusNotice = composerStatusNotice(unavailableReason, rowNotice, draft.photoLost);
   const slashPicker = showSlashPicker && agentKind !== undefined ? (
@@ -1147,14 +1259,14 @@ function PromptInput({
     disabled: promptIsDisabled,
   } as const;
   const actionButton = (
-    <Button
-      className={`${composerClasses.button} shrink-0 px-5 text-step-0 disabled:pointer-events-auto disabled:cursor-not-allowed`}
-      data-walk="agent-send"
+    <PromptDeliveryButtons
+      choices={deliveryChoices}
       disabled={promptIsDisabled || !hasContent}
-      type="submit"
-    >
-      {submitLabel ?? "Send"}
-    </Button>
+      onChoose={(way) => submitPrompt(way)}
+      phone={phone}
+      sizeClass={composerClasses.button}
+      submitLabel={submitLabel}
+    />
   );
 
   // One tree in every range, so crossing a range boundary keeps the text box and its draft.
@@ -1519,6 +1631,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       machineTakesNoImages={machineTakesNoImages(props.machineFeed)}
       key={`${composerPaneKey(agent)}\u0000${String(composerDraft.id)}`}
       {...composerModeProps(question, agent.agentKind, promptSuccessNotice, attachmentsAvailable)}
+      agentWorking={effectiveFeedState === "live" && agent.sessionId !== null && agent.assignment === "working" && agent.background !== true && question === null}
+      machineOs={props.machineFeed.os}
       customCommands={agentSlashCommands(agent, props.machineFeed)}
       feedState={effectiveFeedState}
       leaseOwner={leaseOwner}

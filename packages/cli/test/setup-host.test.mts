@@ -161,7 +161,7 @@ await test("host check preserves the public home-directory refusal", options, as
 await test("host request passes every answer and Cloudflare flag without inferring gateway kinds from installed agents", options, () => {
   assert.equal(Object.hasOwn(setupHostRequest(answers, undefined), "accessOperatorEmail"), false);
   const request = setupHostRequest(answers, cloud);
-  assert.deepEqual(request, { role: "host", nodeId: "host", overwrite: false, browserOrigin: "https://browser.example.test", uplinkHostname: "uplink.example.test",
+  assert.deepEqual(request, { role: "host", nodeId: "host", overwrite: false, keepReviewHistory: true, browserOrigin: "https://browser.example.test", uplinkHostname: "uplink.example.test",
     reviewResearchHost: "host", tunnelName: "cairn-host", tunnelId: cloud[1], tunnelCredentialsFile: cloud[3], accessTeamDomain: cloud[5], accessAudienceTag: cloud[7],
     accessOperatorEmail: answers.cloudflare!.allowedEmail });
   for (const machine of ["host", "member"]) {

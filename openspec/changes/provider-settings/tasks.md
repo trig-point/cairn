@@ -403,7 +403,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 10.9 While the gateways move, the gateway commands on the old and the new machine refuse before their first change (CAI-7417)
 
-- [ ] 10.10 A gateway machine without the operator's record serves nobody (CAI-7299)
+- [x] 10.10 A gateway machine without the operator's record serves nobody (CAI-7299)
 
 - [ ] 10.11 The operator gets an alert when a machine offers itself as gateway without the record, or when an old gateway container runs (CAI-7600)
 

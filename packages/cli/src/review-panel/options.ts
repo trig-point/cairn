@@ -8,6 +8,7 @@ const windowsCredentialOwner = "cairn-review-credential-owner.cmd";
 export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path> --request-id <id> [options]
        cairn review-panel --mode approach --help
        cairn review-panel activate
+       cairn review-panel store <run-id>
        cairn review-panel calibrate --help
        cairn review-panel ship --help
 

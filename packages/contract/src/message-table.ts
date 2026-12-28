@@ -21,6 +21,7 @@ import { SUPPORTED_AGENT_KINDS, type SupportedAgentKind } from "./agent-kinds.ts
 import { MODEL_BALANCER_IDS } from "./model-balancer-ids.ts";
 import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
+import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
 import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_PATTERN } from "./fleet/launch-route.ts";
 import { AGENT_RESTART_OUTCOMES, DROPPED_FLAG_PATTERN } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
@@ -32,6 +33,7 @@ import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_
 import {
   MAX_PANE_RESIZE_DIMENSION,
   MIN_PANE_RESIZE_DIMENSION,
+  PINNED_SIZE_STATES,
 } from "./pane-geometry.ts";
 
 import { askLabelField, utcMillisecondTimestampField } from "./wire-fields.ts";
@@ -784,6 +786,9 @@ const boardSettingField = { kind: "object", fields: {
 const directorInboxReportBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxReportSchema", type: "DirectorReport",
 };
+const directorInboxEntryBody: FieldDefinition = {
+  kind: "schema", module: "../director-inbox.ts", schema: "directorInboxEntryBodySchema", type: "DirectorEntryBody",
+};
 const directorInboxStatusBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxStatusSchema", type: "DirectorStatus",
 };
@@ -794,7 +799,7 @@ const directorInboxEntry: FieldDefinition = {
     sender: directorRefField,
     director: directorRefField,
     postedAt: utcMillisecondTimestampField,
-    body: directorInboxReportBody,
+    body: directorInboxEntryBody,
     acknowledgedAt: { ...utcMillisecondTimestampField, nullable: true },
     askId: { ...askIdField, nullable: true },
     readAt: { ...utcMillisecondTimestampField, optional: true },
@@ -1051,6 +1056,12 @@ const spawnedFields = {
   },
   // Gemini only: the route the lane was really started on.
   route: { kind: "enum", values: ["gateway", "own-login"], optional: true },
+  // The lane's own Git worktree, or the line that says why it has none.
+  ownCopy: { kind: "object", optional: true, fields: {
+    folder: nonEmptyStringField, branch: nonEmptyStringField, mainCheckout: nonEmptyStringField,
+    others: { kind: "array", items: nonEmptyStringField },
+  } },
+  ownCopyLine: { kind: "string", minLength: 1, optional: true },
   occurrenceId: occurrenceIdField,
   // The Cairn agent ID minted for this spawn, carried at once whatever the record outcome;
   // agent.state carries it only once a complete list binds it (CAI-2034).
@@ -1340,6 +1351,35 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "director.role.result" },
       requestId: requestIdField,
       outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "director.pane-size.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.pane-size.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          read: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          keep: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          release: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+        },
+      },
+    },
+  },
+  "director.pane-size.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.pane-size.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      state: { kind: "enum", values: PINNED_SIZE_STATES, optional: true },
       reason: { ...nonEmptyStringField, optional: true },
     },
   },
@@ -1787,7 +1827,10 @@ export const wireMessageTable = {
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */
           "waits-for-task": { task: nonEmptyStringField, ticket: { ...nonEmptyStringField, nullable: true }, title: nonEmptyStringField },
-          "waits-for-event": { event: nonEmptyStringField },
+          /** `heldBy` says where the words are written; absent from an older host, which only read the plan. */
+          "waits-for-event": { event: nonEmptyStringField, heldBy: { kind: "enum", values: ["plan", "ticket"], optional: true } },
+          /** The open Linear blockers, by their keys now. */
+          "waits-for-blocker": { blockers: { kind: "array", maxItems: MAY_START_MAX_BLOCKERS, items: nonEmptyStringField } },
           /** The file to change; a null `ref` is the default branch. */
           "not-in-plan": { repository: nonEmptyStringField, ref: { ...nonEmptyStringField, nullable: true }, file: nonEmptyStringField },
           "no-project": {},
@@ -3028,6 +3071,7 @@ export const wireMessageTable = {
       slashCommands: machineSlashCommandsField,
       machineName: { kind: "string", pattern: machineNamePattern, optional: true },
       nodeId: { ...nodeIdField, optional: true },
+      os: { kind: "enum", values: ["darwin", "linux", "win32"], optional: true },
       status: { kind: "enum", values: ["feed-available", "feed-unavailable"] },
       // False while the agent list of an open feed has not arrived. Absent means the sidecar does not say.
       rosterComplete: { kind: "boolean", optional: true },
@@ -3204,6 +3248,20 @@ export const wireMessageTable = {
       // The mode the agent's launch record asked for; the feed sends it only for bypass (CAI-2458).
       permissionMode: { ...permissionModeField, optional: true },
       livePermissionMode: { kind: "enum", values: LIVE_PERMISSION_MODES, optional: true },
+      // How the newest turn ended; absent means not known, as while a turn runs.
+      lastTurn: {
+        kind: "object",
+        optional: true,
+        fields: {
+          id: nonEmptyStringField,
+          at: nonEmptyStringField,
+          error: {
+            kind: "object",
+            optional: true,
+            fields: { curable: { kind: "boolean" }, code: nonEmptyStringField, message: { kind: "string" } },
+          },
+        },
+      },
       // Sent only for a Gemini lane on the gateway, which cannot switch permissions.
       geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
       // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.
