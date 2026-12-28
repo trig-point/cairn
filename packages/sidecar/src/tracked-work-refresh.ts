@@ -45,7 +45,7 @@ import type { LinearConnectionsControl } from "./linear-connections-route.ts";
 const withinLimit = <Asked>(first: readonly Asked[], more: readonly Asked[], limit: number): Asked[] => [...first, ...more.slice(0, Math.max(0, limit - first.length))];
 
 /** The GitHub reader; it alone decides an owner's effective refusal. */
-export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision" | "sendCall">;
+export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision" | "sendCall" | "readBranch">;
 
 export type TrackedWorkRefresherOptions = Readonly<{
   store: TrackedWorkStore;

@@ -661,7 +661,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const fetchMerge = githubFetch({ calls, states, failing, limited, unauthorized, keel, onSend: () => options.onSend?.(store) });
   const reader = new GitHubMergeReader({
     access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps }, readyOwners: () => Promise.resolve(options.readyOwners ?? []),
-    fetchRequest: (url, init) => typeof init?.body === "string" && init.body.includes("query RequiredChecks") && options.required !== undefined ? options.required(url, init)
+    fetchRequest: (url, init) => ((url as string).includes("/branches/") || (typeof init?.body === "string" && init.body.includes("query RequiredChecks"))) && options.required !== undefined ? options.required(url, init)
       : typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
@@ -3951,10 +3951,14 @@ void test("one failed description read leaves the other answers and is asked aga
 });
 
 void test("CAI-7434: a pass reads what an open pull request's target branch requires, once an hour", async () => {
-  let asked = 0;
+  let asked = 0, branchAsked = 0;
   const required = { repository: { nameWithOwner: "trig-point/cairn", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
   const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
-    required: () => { asked++; return Promise.resolve(Response.json({ data: required })); } });
+    required: (url) => {
+      if (!(url as string).includes("/branches/")) { asked++; return Promise.resolve(Response.json({ data: required })); }
+      branchAsked++;
+      return Promise.resolve(Response.json({ protection: { enabled: false } }));
+    } });
   run.link("active", [cairnPr(1)], X, "started");
   await run.poll(0);
   run.fireDue(2);
@@ -3963,7 +3967,7 @@ void test("CAI-7434: a pass reads what an open pull request's target branch requ
   await run.pass(62);
   assert.equal(asked, 1);
   await run.pass(63);
-  assert.equal(asked, 2);
+  assert.deepEqual([asked, branchAsked], [2, 2]);
   assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
   assert.deepEqual(run.diagnostics.filter((line) => String(line).includes("required checks")), ["Tracked work: required checks of trig-point/cairn at main: nothing is required."]);
   await run.refresher.stop();

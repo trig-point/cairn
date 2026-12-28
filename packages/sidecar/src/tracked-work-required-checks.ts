@@ -1,3 +1,4 @@
+import type { GitHubRestReply } from "./github-rest.ts";
 import type { GitHubMergeReader, SingleCall, SingleReply } from "./tracked-work-github.ts";
 
 /** Which checks each target branch requires, and from which app: the list GitHub does not show on a commit until a check exists there. */
@@ -13,9 +14,7 @@ const PULLS_PER_CALL = 25;
 const RULES_PER_BRANCH = 50;
 
 /** GitHub's REST answer for one branch, or why there is none: any status but 200, a cut-off, a time-out. */
-export type BranchReply = Readonly<{ body: unknown }> | Readonly<{ failure: string }>;
-export type RequiredChecksReader = Pick<GitHubMergeReader, "sendCall">
-  & Readonly<{ readBranch(repository: string, branch: string, signal: AbortSignal): Promise<BranchReply> }>;
+export type BranchReply = GitHubRestReply;
 
 type Fields = Record<string, unknown>;
 const object = (value: unknown): Fields | undefined => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
@@ -25,7 +24,7 @@ const object = (value: unknown): Fields | undefined => typeof value === "object"
  * the rules from GraphQL, the older branch protection from REST, once per branch.
  * Null when nothing was asked of GitHub, such as over budget, so there is nothing to record.
  */
-export async function readRequiredChecks(reader: RequiredChecksReader, repository: string, numbers: readonly number[], signal: AbortSignal): Promise<RequiredChecksRead | null> {
+export async function readRequiredChecks(reader: Pick<GitHubMergeReader, "sendCall" | "readBranch">, repository: string, numbers: readonly number[], signal: AbortSignal): Promise<RequiredChecksRead | null> {
   const [owner, name] = repository.split("/") as [string, string];
   const targets = new Map<string, Part>();
   let failure: string | undefined;
@@ -87,9 +86,7 @@ function interpret(repository: string, reply: Extract<SingleReply, { data: Field
     if (pull.state !== "OPEN") continue;
     // The reason names the part GitHub refused, such as `forbidden:rules`.
     const field: unknown = (errors[0]?.path as unknown[] | undefined)?.[3];
-    const ref = object(pull.baseRef);
-    const answer: Part = errors.length > 0 ? { failure: `${reason(errors)}:${typeof field === "string" ? field : "baseRef"}` }
-      : ref === undefined ? { failure: "branch-not-found" } : fromRules(ref);
+    const answer: Part = errors.length > 0 ? { failure: `${reason(errors)}:${typeof field === "string" ? field : "baseRef"}` } : rulesOfTarget(pull.baseRef);
     const earlier = targets.get(pull.baseRefName);
     // One failed answer for a branch wins: a second pull request's list cannot vouch for what was refused.
     if (earlier === undefined || "failure" in answer) targets.set(pull.baseRefName, answer);
@@ -97,11 +94,16 @@ function interpret(repository: string, reply: Extract<SingleReply, { data: Field
   return unnamed;
 }
 
+function rulesOfTarget(baseRef: unknown): Part {
+  const ref = object(baseRef);
+  return ref === undefined ? { failure: "branch-not-found" } : fromRules(ref);
+}
+
 type Found = Readonly<{ name: string; app: number | null; source: RequiredCheckSource }>;
 type Part = readonly Found[] | Readonly<{ failure: string }>;
 
 function judge(rules: readonly Found[], reply: BranchReply): BranchChecks {
-  const older = "failure" in reply ? reply : fromProtection(object(object(reply.body)?.protection));
+  const older = "failure" in reply ? { failure: reply.failure } : fromProtection(object(object(reply.body)?.protection));
   return "failure" in older ? older : { checks: combined([...rules, ...older]) };
 }
 

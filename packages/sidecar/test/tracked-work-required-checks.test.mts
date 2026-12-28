@@ -21,7 +21,7 @@ const older = (protection: unknown): Respond => () => Response.json({ name: "mai
 function read(respond: Respond, numbers: readonly number[] = [1], protection: Respond = older(UNPROTECTED)) {
   const reader = new GitHubMergeReader({
     access: () => Promise.resolve({ kind: "ready", token: "token", generation: "1" }),
-    refreshIntervalMs: 3_600_000, fetchRequest: async (input) => String(input).includes("/branches/") ? protection() : respond(),
+    refreshIntervalMs: 3_600_000, fetchRequest: async (input) => (input as string).includes("/branches/") ? protection() : respond(),
   });
   return readRequiredChecks(reader, "trig-point/cairn", numbers, new AbortController().signal);
 }
@@ -61,7 +61,7 @@ void test("CAI-7434: refused rules are not read and are named", async () => {
 void test("CAI-7434: a branch request GitHub does not answer is not read, never nothing required", async () => {
   const refused = await main(NO_RULES, () => new Response("{}", { status: 403 }));
   const cut = await main(NO_RULES, () => new Response('{"protection":{"enab', { status: 200 }));
-  assert.deepEqual([refused, cut], [{ failure: "http-403" }, { failure: "malformed-response:protection" }]);
+  assert.deepEqual([refused, cut], [{ failure: "http-403" }, { failure: "unreachable" }]);
 });
 
 void test("CAI-7434: a refused or timed out call is a failure, never an empty list", async () => {

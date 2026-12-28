@@ -1,0 +1,52 @@
+/** GitHub's REST requests, and the one pause they share after a rate limit or a refusal. */
+import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
+import { SECONDARY_LIMIT_MINIMUM_MS } from "./tracked-work-limits.ts";
+
+/** What a fine-grained key is given or refused one at a time. */
+export type GitHubRestResource = "actions" | "branches";
+export type GitHubRestReply = Readonly<{ body: unknown }> | Readonly<{ failure: string; error?: unknown }>;
+
+export class GitHubRest {
+  readonly #fetch: typeof fetch;
+  readonly #now: () => Date;
+  readonly #paused = new Map<string, Readonly<{ until: number; failure: string }>>();
+
+  constructor(fetchRequest: typeof fetch, now: () => Date) {
+    this.#fetch = fetchRequest;
+    this.#now = now;
+  }
+
+  /** Why this owner's requests for the resource are paused, if they are. */
+  held(owner: string, resource: GitHubRestResource): string | undefined {
+    const pauses = [this.#paused.get(owner), this.#paused.get(`${owner} ${resource}`)];
+    return pauses.find((pause) => pause !== undefined && pause.until > this.#now().getTime())?.failure;
+  }
+
+  async get(owner: string, token: string, resource: GitHubRestResource, path: string, signal: AbortSignal): Promise<GitHubRestReply> {
+    try {
+      const response = await this.#fetch(`${GITHUB_API_ORIGIN}${path}`, {
+        headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
+        redirect: "error",
+        signal,
+      });
+      this.#pauseAfter(owner, resource, response);
+      return response.ok ? { body: await response.json() as unknown } : { failure: `http-${response.status}` };
+    } catch (error) {
+      return { failure: "unreachable", error };
+    }
+  }
+
+  /** REST requests have a quota apart from GraphQL points, so their limits stop only these requests. */
+  #pauseAfter(owner: string, resource: GitHubRestResource, response: Response): void {
+    const now = this.#now().getTime();
+    const retryAfter = Number(response.headers.get("retry-after"));
+    if (response.headers.get("x-ratelimit-remaining") === "0") {
+      this.#paused.set(owner, { until: Number(response.headers.get("x-ratelimit-reset")) * 1000, failure: "rate-limited" });
+    } else if (retryAfter > 0 || response.status === 403 || response.status === 429) {
+      // A bare 403 is what a key without the right gets, so it holds back only what was refused, and says so.
+      const refused = response.status === 403 && !(retryAfter > 0);
+      this.#paused.set(refused ? `${owner} ${resource}` : owner,
+        { until: now + Math.max(retryAfter * 1000 || 0, SECONDARY_LIMIT_MINIMUM_MS), failure: refused ? "http-403" : "rate-limited" });
+    }
+  }
+}
