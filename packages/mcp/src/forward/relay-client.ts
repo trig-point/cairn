@@ -86,6 +86,12 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 			? {ok: false, sent: true, code: "connector-relay-down", message: corpusConnectorLostMessage(target.nodeId)}
 			: {ok: false, sent: written, message: otherwise};
 
+		/** A reply that stops before its end is a connection that was lost. */
+		const unreadable = (line: string): ExchangeResult => {
+			const otherwise = "this machine's connector closed the relay without a readable reply";
+			return line.trimEnd().endsWith("}") ? {ok: false, sent: true, message: otherwise} : dropped(otherwise);
+		};
+
 		function finish(result: ExchangeResult): void {
 			if (settled) return;
 			settled = true;
@@ -135,9 +141,7 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 				}
 				reply = parseCorpusRelayLocalReply(line);
 			} catch {
-				const unreadable = "this machine's connector closed the relay without a readable reply";
-				// A reply that stops before its end is a connection that was lost.
-				finish(line.trimEnd().endsWith("}") ? {ok: false, sent: true, message: unreadable} : dropped(unreadable));
+				finish(unreadable(line));
 				return;
 			}
 			if (!("type" in request) && request.directWriteReceipts === true && !reply.sent && reply.operationId === undefined
