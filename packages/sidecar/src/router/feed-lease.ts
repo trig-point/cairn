@@ -50,6 +50,7 @@ import { DEFAULT_LEASE_RESUME_WINDOW_MILLISECONDS } from "@cairn/contract/config
 import { isLiveAutomation, isLiveOperator } from "../access/index.ts";
 import type { TerminalProtection } from "../terminal-record.ts";
 import type { LaneReservations } from "../spawn/reservations.ts";
+import { ticketTeamRefusal } from "../spawn/ticket-team.ts";
 import type { QuestionAnswerHandler } from "../answer/index.ts";
 import {
   attachPane,
@@ -153,6 +154,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   corpusApprovalHandler?: CorpusApprovalHandler;
   spawnHandler?: SpawnHandler;
   readSpawnProfile?: ReadSpawnProfile;
+  lacksTeam?: (teamKey: string) => Promise<boolean>;
   killHandler?: SessionKillHandler;
   startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease" | "startEnded">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
@@ -260,6 +262,7 @@ export class FeedLeaseRouterController {
   private readonly corpusApprovalHandler: CorpusApprovalHandler | undefined;
   private readonly spawnHandler: SpawnHandler | undefined;
   private readonly readSpawnProfile: ReadSpawnProfile | undefined;
+  private readonly lacksTeam: ((teamKey: string) => Promise<boolean>) | undefined;
   private readonly killHandler: SessionKillHandler | undefined;
   private readonly startRelease: FeedLeaseRouterControllerOptions["startRelease"];
   private readonly listStuckStarts: FeedLeaseRouterControllerOptions["listStuckStarts"];
@@ -317,6 +320,7 @@ export class FeedLeaseRouterController {
     this.corpusApprovalHandler = options.corpusApprovalHandler;
     this.spawnHandler = options.spawnHandler;
     this.readSpawnProfile = options.readSpawnProfile;
+    this.lacksTeam = options.lacksTeam;
     this.killHandler = options.killHandler;
     this.startRelease = options.startRelease;
     this.listStuckStarts = options.listStuckStarts;
@@ -1478,6 +1482,7 @@ export class FeedLeaseRouterController {
       source: startSource(context, setup, ticket),
       ...(principal === undefined ? {} : { admissionOwner: principal }),
       ...(message.oneShot === true ? { oneShot: true } : {}),
+      ...this.spawnTicket(message),
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
       // A live operator, not only the right to write: a host without Access lets any page write.
@@ -1498,6 +1503,14 @@ export class FeedLeaseRouterController {
 
   private sendSpawnReply(context: RouterHandlerContext, requestId: string, reply: ServerMessage): void {
     if (this.isLiveConnection(context)) context.send("requestId" in reply ? { ...reply, requestId } : reply);
+  }
+
+  private spawnTicket({ ticket: named, resumeSessionId }: AgentSpawnMessage | AgentSpawnManagedMessage): Pick<SpawnRequester, "ticket" | "ticketRefusal"> {
+    const ticket = laneTicket(named);
+    if (ticket === undefined) return {};
+    const lacksTeam = this.lacksTeam;
+    if (lacksTeam === undefined) return { ticket };
+    return { ticket, ticketRefusal: () => ticketTeamRefusal(ticket, resumeSessionId, lacksTeam) };
   }
 
   private spawnPrincipal(context: RouterHandlerContext): string | undefined {

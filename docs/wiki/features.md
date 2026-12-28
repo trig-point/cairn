@@ -491,6 +491,9 @@ made from the latest default branch on GitHub. This happens when the folder you 
 checkout of a GitHub repository and `paths.spawnRoot` is set on that machine. A subfolder stays the
 same subfolder. Resuming a conversation makes no copy.
 
+In the browser, give the key in the **ticket (optional)** field of the start form. When a start has no copy and
+the machine says why, the form shows that line with an **Open agent** button.
+
 `.env` files and installed dependencies are not in the copy. `cairn lane start` prints the copy's
 folder and branch, and the folders of other copies for the same ticket. To start in one of those,
 pass it as `--cwd`.

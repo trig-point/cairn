@@ -1794,7 +1794,8 @@ async function composeStartedSidecar(
   const directorRoleOptions = { feed: consumer, identities: senderIdentity,
     asks: { readDirectorDesignation: () => readDesignatedDirector() }, published: agentRoles.published, onError: (error: Error) => diagnostics(error) };
   const trackedTeams: { lacks?: (teamKey: string) => Promise<boolean> } = {};
-  const spawnRelay = new SpawnRelay({ lacksTeam: teamKey => trackedTeams.lacks?.(teamKey) ?? Promise.resolve(false), director: directorStarts(directorRoleOptions), spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
+  const lacksTeam = (teamKey: string): Promise<boolean> => trackedTeams.lacks?.(teamKey) ?? Promise.resolve(false);
+  const spawnRelay = new SpawnRelay({ lacksTeam, director: directorStarts(directorRoleOptions), spawn: spawnHandler, input: inputHandler, feed: consumer, leases, onDiagnostic: diagnostics,
     parentAllowed: (nodeId, paneId, use = "a named parent") => terminals.current?.paneOpenToOthers(nodeId, paneId, use) === true,
     senders: senderIdentity,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
@@ -1914,6 +1915,7 @@ async function composeStartedSidecar(
     ...corpusHandlers,
     spawnHandler,
     readSpawnProfile,
+    lacksTeam,
     killHandler,
     startRelease: reservations,
     listStuckStarts: reservations?.listStuckStarts.bind(reservations),

@@ -12,6 +12,7 @@ import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/age
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
   type SpawnHandler, type SpawnRequester, type StartSource } from "./spawn/index.ts";
+import { ticketTeamRefusal } from "./spawn/ticket-team.ts";
 import { OWN_COPY_DEADLINE_MS, RELAY_REPLY_RESERVE_MS, STARTUP_READ_BUDGET_MS } from "./spawn/own-copy.ts";
 import { MAX_SESSION_KEYS_BYTES, type PaneObserver, type SessionInputHandler } from "./input/index.ts";
 import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
@@ -312,10 +313,9 @@ export class SpawnRelay {
   /** Refuses a new start when no connected workspace has its ticket's team. */
   private async checkTeam(ticket: string | undefined, resumeSessionId: string | undefined, host: HostStart | undefined,
     refused: (words: string) => void): Promise<void> {
-    if (host !== undefined || ticket === undefined || resumeSessionId !== undefined) return;
-    const team = ticket.slice(0, ticket.lastIndexOf("-"));
-    if (!await this.#options.lacksTeam(team)) return;
-    const words = `No connected Linear workspace has the team ${team}`;
+    if (host !== undefined || ticket === undefined) return;
+    const words = await ticketTeamRefusal(ticket, resumeSessionId, this.#options.lacksTeam);
+    if (words === undefined) return;
     refused(words);
     throw new ReservationRefused(words);
   }

@@ -2127,3 +2127,99 @@ void test("a terminal that took the start's time gets no agent, and the person h
   assert.match((response as { message: string }).message, /No time was left to start an agent/u);
   assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
 });
+
+void test("a browser start with a ticket keeps a row without a capacity policy, copies once however often it is sent, and a refused team starts nothing", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-web-ticket-"));
+  const databasePath = join(folder, "lanes.sqlite");
+  const reservations = LaneReservations.open(databasePath, undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(async () => {
+    reservations.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const harness = spawnHarness();
+  for (const capability of ["lane.copy", "agent.start.attempt"] as const) harness.capabilities.add(capability);
+  harness.offered.add("lane.copy");
+  harness.dispatcher.queue("lane.copy", { outcome: "ok", result: { kind: "as-today", line: "No own copy: not a main checkout." } });
+  harness.dispatcher.onDispatch = action => { if (action === "agent.start") harness.records.emit(harness.observation()); };
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+    reservations, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: REMOTE_START_TIMEOUT_MS,
+    readinessTimeoutMs: REMOTE_READINESS_TIMEOUT_MS, daemonCallTimeoutMs: REMOTE_DAEMON_CALL_TIMEOUT_MS });
+  const request = { ...spawnMessage(), parentAgentId: null, ticket: "CAI-1" };
+  const requester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", ticket: "CAI-1" };
+
+  const refused = await spawn.handleClientMessage({ ...request, requestId: "refused-team" },
+    { ...requester, ticketRefusal: () => Promise.resolve("No connected Linear workspace has the team CAI") });
+  assert.partialDeepStrictEqual(refused, { type: "error", code: "validation-failed", fieldPath: "ticket" });
+  assert.deepEqual(harness.dispatcher.actions, []);
+
+  const first = await spawn.handleClientMessage(request, requester);
+  assert.partialDeepStrictEqual(first, { type: "agent.spawned", ownCopyLine: "No own copy: not a main checkout." });
+  const actions = [...harness.dispatcher.actions];
+  const repeated = await spawn.handleClientMessage(request, { ...requester, ticketRefusal: () => assert.fail("a held start is not asked again") });
+  assert.equal(repeated.type, "agent.spawned", JSON.stringify(repeated));
+  assert.deepEqual(harness.dispatcher.actions, actions);
+  assert.equal(actions.filter(action => action === "lane.copy").length, 1);
+
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const row = database.prepare("SELECT state FROM lane_attempts WHERE request_id = ?").get(request.requestId);
+    assert.partialDeepStrictEqual(JSON.parse(String(row?.state)), { ticket: "CAI-1" });
+  } finally {
+    database.close();
+  }
+});
+
+for (const [title, mode, refusedTeam] of [
+  ["a managed ticket start on a chosen machine saves why there is no copy", "explicit", undefined],
+  ["a managed ticket start the host places says a refused team at the field and starts nothing", "automatic", "No connected Linear workspace has the team CAI"],
+  ["a repeated managed ticket start keeps one copy", "explicit", undefined],
+] as const) {
+  void test(title, async context => {
+    const folder = await mkdtemp(join(tmpdir(), "cairn-managed-ticket-"));
+    const path = join(folder, "lanes.sqlite");
+    const route = { label: "Own login", revision: "a".repeat(64) };
+    const harness = spawnHarness(SPAWN_NODE_ID, { managedRouteFor: () => route, protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN });
+    for (const capability of ["agent.start.attempt", "lane.copy"] as const) harness.capabilities.add(capability);
+    harness.offered.add("lane.copy");
+    harness.dispatcher.queue("lane.copy", { outcome: "ok", result: { kind: "as-today", line: "No own copy: not a main checkout." } });
+    const agent = spawnMessage().kind;
+    harness.dispatcher.queue("agent.start", { outcome: "ok", result: { agentId: "terminal-1", sessionId: CLOSING_SESSION, paneId: "pane-1" } });
+    harness.dispatcher.onDispatch = action => {
+      if (action === "agent.start") harness.records.emit(harness.observation({ agent,
+        agent_session: { source: `herdr:${agent}`, agent, kind: "id", value: CLOSING_SESSION } }));
+    };
+    const pool = LaneReservations.open(path, mode === "automatic" ? { ceilings: { [SPAWN_NODE_ID]: 2 }, loadAllowsStart: () => true } : undefined,
+      () => ({ nodes: { [SPAWN_NODE_ID]: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    context.after(async () => { pool.close(); await rm(folder, { recursive: true, force: true }); });
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, reservations: pool,
+      startTimeoutMs: REMOTE_START_TIMEOUT_MS, readinessTimeoutMs: REMOTE_READINESS_TIMEOUT_MS, daemonCallTimeoutMs: REMOTE_DAEMON_CALL_TIMEOUT_MS,
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: WORKING_DIRECTORY }) },
+      placement: { nodes: () => [SPAWN_NODE_ID], read: () => ({ leg: harness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) } });
+    const { type, nodeId, ...fields } = spawnMessage();
+    void type;
+    const requester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", profile: null, ticket: "CAI-1",
+      ticketRefusal: () => Promise.resolve(refusedTeam) };
+    const placement = { version: "1", startId: "14a3b319-dded-49aa-b61e-47eca196ffcc", ...(mode === "explicit" ? { mode, nodeId } : { mode }) } as const;
+    const request = { ...fields, type: "agent.spawn.managed", workingDirectory: ".", parentAgentId: null, placement } as const;
+    const preview = await handler.handleManagedMessage(request, requester, undefined, undefined, true);
+    if (refusedTeam !== undefined) {
+      assert.partialDeepStrictEqual(preview, { type: "error", code: "validation-failed", fieldPath: "ticket", message: refusedTeam });
+      assert.deepEqual(harness.dispatcher.actions, []);
+      return;
+    }
+    assert.ok(preview.type === "agent.spawn.placement" && preview.offer, JSON.stringify(preview));
+    const confirmed = { ...request, placement: { ...placement, confirmation: preview.offer } };
+    const started = await handler.handleManagedMessage(confirmed, requester, undefined, undefined, true);
+    assert.partialDeepStrictEqual(started, { type: "agent.spawned", ownCopyLine: "No own copy: not a main checkout." });
+    if (title.startsWith("a repeated")) await handler.handleManagedMessage(confirmed, requester, undefined, undefined, true);
+    for (const action of ["lane.copy", "agent.start"]) assert.equal(harness.dispatcher.actions.filter(done => done === action).length, 1);
+    const database = new DatabaseSync(path, { readOnly: true });
+    try {
+      // The fields an answer is rebuilt from after "pending".
+      assert.partialDeepStrictEqual(JSON.parse(String(database.prepare("SELECT state FROM lane_attempts").get()?.state)),
+        { replyFields: { ownCopyLine: "No own copy: not a main checkout." } });
+    } finally {
+      database.close();
+    }
+  });
+}
