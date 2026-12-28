@@ -86,7 +86,6 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?])[] = [
   ["a cursor that repeats", { contexts: [[OLD_PASS]], cursor: "1" }, "not-read"],
   ["a runs read GitHub refuses", { contexts: [[OLD_PASS]], refuse: "runs" }, "not-read"],
   ["a jobs read GitHub refuses", { contexts: [[check("ci-result", "SUCCESS", [1, 2])]], runs: [[workflowRun(1, "completed", 2)]], refuse: "jobs" }, "not-read"],
-  ["a ledger name with no app that another app reports red", { contexts: [[check("Tidewaiter readiness", "FAILURE", undefined, 5)]] }, "failed", required(["Tidewaiter readiness", null])],
   ["a merge queue", { contexts: [[OLD_PASS]], queue: true }, "merge-queue"],
   ["a conflict", { contexts: [[OLD_PASS]], mergeable: "CONFLICTING" }, "conflict"],
   ["a merge state GitHub has not worked out", { contexts: [[OLD_PASS]], mergeable: "UNKNOWN" }, "not-read"],

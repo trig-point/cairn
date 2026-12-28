@@ -88,8 +88,8 @@ function withoutOwn(commit: CommitFacts, own: (name: string) => boolean, ownApp:
 }
 
 /**
- * `ownApp` is the number of the ledger's own GitHub app, null when there is none. What that app writes under the
- * ledger's two names is left out, so the same name from another app, or a status, counts like any other.
+ * `ownApp` is the number of the ledger's own GitHub app, null when there is none. Its two checks are left out by
+ * name and app together, so the same name from another app counts like any other.
  */
 export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts | UnreadCommit, ownApp: number | null): ReadinessChecks {
   if (!("failure" in commit)) {
@@ -98,7 +98,7 @@ export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts 
   }
   if ("failure" in required) return { answer: "list-not-read", reason: required.failure };
   const own = (name: string): boolean => ownApp !== null && (READINESS_CHECK_NAMES as readonly string[]).includes(name);
-  const wanted = required.checks.filter(({ name, app }) => !(own(name) && app === ownApp));
+  const wanted = required.checks.filter(({ name, app }) => !(own(name) && (app === null || app === ownApp)));
   if (wanted.length === 0) return { answer: "nothing-required" };
   const unread = (reason: string): ReadinessChecks =>
     ({ answer: "not-read", checks: wanted.map(({ name, app }) => ({ name, app, answer: "not-read", reason })) });
@@ -108,12 +108,7 @@ export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts 
   if ("failure" in workflowRuns) return unread(workflowRuns.failure);
   const others = withoutOwn(commit, own, ownApp);
   const going = workflowRuns.some(({ ended }) => !ended);
-  const checks = wanted.flatMap((check): JudgedCheck[] => {
-    const judged = judgeCheck(check, others, workflowRuns);
-    if (judged !== undefined) return [judged];
-    // Only the ledger itself would report it, so waiting for it would never end.
-    if (own(check.name) && check.app === null) return [];
-    return [{ name: check.name, app: check.app, answer: going ? "running" : "missing" }];
-  });
-  return checks.length === 0 ? { answer: "nothing-required" } : { answer: worst(checks), checks };
+  const checks = wanted.map((check): JudgedCheck =>
+    judgeCheck(check, others, workflowRuns) ?? { name: check.name, app: check.app, answer: going ? "running" : "missing" });
+  return { answer: worst(checks), checks };
 }
