@@ -49,6 +49,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["machines_read", []],
 	["paid_agents_read", []],
 	["pull_request_agent", ["number"]],
+	["receipt_check", ["words"]],
 	["repository_forget", ["name"]],
 	["repository_renamed", ["from", "to"]],
 	["review_report_read", ["date"]],
