@@ -2,7 +2,7 @@ import type { AgentSessionsListedMessage, ServerMessage } from "@cairn/contract"
 import type { MachineFeed } from "../../shared/fleet/model.js";
 
 export const SESSION_LIST_ACTION_CAPABILITY = "agent.sessions.list" as const;
-const SESSION_LIST_KINDS = ["claude", "codex"] as const;
+const SESSION_LIST_KINDS = ["claude", "codex", "gemini"] as const;
 export type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 
 export type PastConversationsState =
@@ -120,7 +120,7 @@ export function pastConversationsView(
   }
   const { entries, olderCount, complete, unreadable } = state.listing;
   const notes: string[] = [];
-  if (entries.length === 0 && olderCount === 0 && complete) {
+  if (entries.length === 0 && olderCount === 0 && complete && unreadable === 0) {
     notes.push("No saved conversations for this folder");
   }
   if (!complete) {

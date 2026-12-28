@@ -1,8 +1,12 @@
+import { useContext, useState } from "react";
+import type { AgentRow } from "../../../shared/fleet/model.ts";
+import { fixedSizeNotice, keepsSize, PaneSizeContext } from "../../../shared/paneSize.ts";
 import { Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
 
 export type AgentView = "terminal" | "chat";
 
 export interface AgentViewRowProps {
+  readonly agent?: AgentRow | undefined;
   /** Prefixes the tab and panel ids, so each tab names the panel it controls. */
   readonly switcherId: string;
   readonly view: AgentView;
@@ -23,6 +27,7 @@ export function AgentViewRow({
   chatTabLabel,
   toolCalls,
   onToolCallsChange,
+  agent,
 }: AgentViewRowProps): React.JSX.Element {
   return (
     <div className="flex shrink-0 items-center gap-2 in-data-[agent-header-compact]:max-w-full in-data-[agent-header-compact]:flex-wrap" data-agent-view-row="">
@@ -63,6 +68,51 @@ export function AgentViewRow({
         />
         Tool calls
       </label>
+      {agent === undefined ? null : <FixedSizeSwitch agent={agent} />}
     </div>
+  );
+}
+
+/** Keeps the agent's terminal at one size for every device; the host stores it. */
+function FixedSizeSwitch({ agent }: { agent: AgentRow }): React.JSX.Element | null {
+  const send = useContext(PaneSizeContext);
+  const { paneSize, cairnAgentId } = agent;
+  const [notSavedFor, setNotSavedFor] = useState<string>();
+  if (send === null || paneSize === undefined) return null;
+  const key = JSON.stringify([agent.machine, cairnAgentId ?? agent.id]);
+  const notice = fixedSizeNotice(paneSize, notSavedFor, key);
+  return (
+    <>
+      <label
+        className="flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
+        title="120x40 on every device"
+      >
+        <input
+          checked={keepsSize(paneSize)}
+          className="size-4"
+          data-fixed-size-toggle
+          data-touch-exempt="agent-header"
+          // With no readable ID there is nothing to store a press under.
+          disabled={paneSize === "unavailable" || cairnAgentId === undefined}
+          onChange={(event) => {
+            if (cairnAgentId === undefined) return;
+            setNotSavedFor(undefined);
+            void send({ nodeId: agent.machine, paneId: agent.paneId, cairnAgentId }, event.currentTarget.checked)
+              .then((saved) => setNotSavedFor(saved ? undefined : key));
+          }}
+          type="checkbox"
+        />
+        Fixed size
+      </label>
+      {notice === undefined ? null : (
+        <span
+          className="whitespace-nowrap text-step--1 text-ink"
+          role="status"
+          title={paneSize === "cannot-keep" ? "A Herdr window on that machine sets its own size" : undefined}
+        >
+          {notice}
+        </span>
+      )}
+    </>
   );
 }

@@ -3,7 +3,7 @@ import { MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
 import { installWait } from "./install-progress.ts";
 import { GATEWAY_MOVE_OPEN, openGatewayMove } from "./model-gateway-record.ts";
 import { answers, findForeign, isUp, names, problemOf, readServers, readState, saveStoppedFiles, startAndWait, stopAll, waitForClosing,
-  type Server, type ServerState, type StopRun } from "./model-gateway-stop.ts";
+  type Server, type ServerState, type StopRun, blockRestart } from "./model-gateway-stop.ts";
 import { docker, MoveProblem } from "./model-gateway-update.ts";
 
 /** A gateway container as it was before a move blocked it. The caller keeps the list: release and removal need it. */
@@ -50,7 +50,7 @@ export async function stopGatewaysForMove(run: StopRun, save: (held: readonly He
   await save(held);
   await installWait(run, "blocking the gateways", run.clock, async () => {
     for (const { entry, state } of found) {
-      await docker(run.adapter, ["container", "update", "--restart", "no", entry.id], `Docker could not block ${entry.name}.`);
+      await blockRestart(run, entry);
       const blocked = heldGatewayName(entry.name);
       if (state.name !== blocked) await docker(run.adapter, ["container", "rename", entry.id, blocked], `Docker could not rename ${entry.name}.`);
     }

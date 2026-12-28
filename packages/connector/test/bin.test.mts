@@ -1386,12 +1386,13 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
-void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another", async (context) => {
+// One connector also shows the live tool report: another one passes this file's PowerShell start allowance.
+void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another, and each heartbeat names Claude's tool as the file holds it now", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
   const nodeId = "following-member";
   const credentialPath = join(root, "machine.json");
   await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "following-member-test-secret" }));
-  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
+  const environment = { HOME: root, CLAUDE_CONFIG_DIR: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
   const certificate = (name: string) => readFile(new URL(`./fixtures/${name}.pem`, import.meta.url), "utf8");
   const caA = await certificate("gateway-ca"), caB = await certificate("gateway-ca-b");
   const relayUrl = "ws://127.0.0.1:18454", caPath = join(root, "fleet-ca"), stateRoot = join(root, "connector"), answersPath = resolveSetupAnswersPath(environment);
@@ -1438,7 +1439,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   assert.deepEqual(await parts(), whole("gateway-b", 3));
   connector.start();
   assert.deepEqual((await uplink.waitFor(hello.promise)).roles, [{ role: "gateways", number: 3, machine: "gateway-b" }]);
-  assert.equal(((await hello.promise).corpusTools as { codex?: string } | undefined)?.codex, "missing");
+  assert.deepEqual((await hello.promise).corpusTools, { claude: "missing", codex: "missing" });
   greet!(choice("gateway-a", 4, caA));
   await uplink.until(() => !existsSync(join(stateRoot, "fleet-gateway-change.json")) && readFileSync(join(stateRoot, "fleet-mode.json"), "utf8").includes("gateway-a"));
   assert.deepEqual(await parts(), whole("gateway-a", 4));
@@ -1464,6 +1465,19 @@ void test("the connector finishes an unfinished move at start, follows the host'
     echo(moving);
     await uplink.waitFor(answered!());
     assert.equal(connector.gatewaysMoving(), moving);
+  }
+  for (const [content, expected] of [
+    [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing" }],
+    [JSON.stringify({ mcpServers: {} }), { claude: "missing", codex: "missing" }],
+    ["{", { codex: "missing" }],
+  ] as const) {
+    await writeFile(join(root, ".claude.json"), content);
+    const before = heartbeats.length;
+    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+    await uplink.until(() => heartbeats.length > before);
+    assert.deepEqual(heartbeats.at(-1)!.corpusTools, expected, content);
+    echo(false);
+    await uplink.waitFor(answered!());
   }
 });
 
@@ -2584,6 +2598,45 @@ void test("a gateway Gemini ACP child gets the route's flags ahead of the subcom
     signal: context.signal }));
   await client.stopAndWaitForExit();
   assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), ["acp", "--cli_dir_name=cairn-acp"]);
+});
+
+void test("a Gemini list client reads from Cairn's own agy folder, with no route and no key", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-list-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const started: (readonly string[])[] = [];
+  const environments: NodeJS.ProcessEnv[] = [];
+  const inherited = { HOME: root, GOOGLE_API_KEY: "a-key-of-this-shell", GEMINI_API_KEY: "another-key-of-this-shell", HTTPS_PROXY: "http://127.0.0.1:8" };
+  const client = await createGeminiAcpClient(root, () => {}, inherited, undefined, { listing: true,
+    readHelp: () => Promise.resolve("--cli_dir_name"),
+    startChild: (args, env) => { started.push(args); environments.push(env); throw new Error("no child in this test"); } });
+  await assert.rejects(client.call({ method: "session/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+    signal: context.signal }));
+  await client.stopAndWaitForExit();
+  assert.deepEqual(started, [["acp", "--cli_dir_name=cairn-acp"]]);
+  assert.deepEqual(environments, [{ HOME: root, GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:9", GEMINI_API_KEY: "cairn-gateway-placeholder",
+    NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" }]);
+});
+
+void test("a Gemini list on Windows runs the installed agy a gateway call runs", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-win-list-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const installed = join(root, "AppData", "Local", "agy", "bin", "agy.exe");
+  await mkdir(dirname(installed), { recursive: true });
+  await copyFile(process.execPath, installed);
+  const started: string[] = [];
+  const client = await createGeminiAcpClient(root, () => {}, { HOME: root, USERPROFILE: root }, undefined, { listing: true, platform: "win32",
+    resolveAgy: () => Promise.resolve(installed), readHelp: () => Promise.resolve("--cli_dir_name"),
+    windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) },
+    startChild: (_args, _env, executable) => { started.push(executable); throw new Error("no child in this test"); } });
+  await assert.rejects(client.call({ method: "initialize", params: {}, signal: context.signal, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }));
+  await client.stopAndWaitForExit();
+  assert.deepEqual(started, [await realpath(installed)]);
+});
+
+void test("agy's help probe ends when the list it runs for is aborted", async () => {
+  await assert.rejects(readAgyAcpHelp(process.execPath, {}, AbortSignal.abort()), { name: "AbortError" });
 });
 
 void test("Gemini ACP preserves the route change refusal before creating a child", {

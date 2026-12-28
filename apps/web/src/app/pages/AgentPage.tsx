@@ -138,10 +138,12 @@ import type { TerminalDataSource } from "../../features/send/index.ts";
 function nativePaneDimensions(agent: AgentRow | null | undefined): {
   readonly nativeRows?: number;
   readonly nativeColumns?: number;
+  readonly paneSize?: AgentRow["paneSize"];
 } {
   return {
     ...(agent?.nativeRows === undefined ? {} : { nativeRows: agent.nativeRows }),
     ...(agent?.nativeColumns === undefined ? {} : { nativeColumns: agent.nativeColumns }),
+    ...(agent?.paneSize === undefined ? {} : { paneSize: agent.paneSize }),
   };
 }
 

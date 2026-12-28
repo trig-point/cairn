@@ -1,10 +1,8 @@
 /**
- * How a switch of an agent's permission mode ended (CAI-2354). Each failure names the step that
- * stopped it: a refusal or a wrap-up timeout stopped nothing, a stop timeout started nothing, and
- * the two start outcomes mean the agent was stopped and its relaunch failed or was not seen.
+ * What a click on a switch of an agent's permission mode came to (CAI-2354). Every outcome but
+ * "switching" saved nothing; a saved switch says how it went on the agent's row.
  */
 export const AGENT_RESTART_OUTCOMES = [
-  "restarted",
   "switching",
   "unsent-text",
   "same-mode",
@@ -17,12 +15,8 @@ export const AGENT_RESTART_OUTCOMES = [
   "not-read-yet",
   "profile-pinned",
   "home-folder",
-  "exit-not-entered",
   "in-progress",
   "wrap-up-timeout",
-  "stop-timeout",
-  "start-failed",
-  "start-unconfirmed",
 ] as const;
 
 export type AgentRestartOutcome = (typeof AGENT_RESTART_OUTCOMES)[number];
@@ -40,6 +34,9 @@ export const DROPPED_FLAGS_MAX = 16;
 
 /** How long a caller waits for the not-back list. Longer than the host waits for a machine by default, so a silent one is still named. */
 export const AGENT_RESTARTS_REQUEST_MILLISECONDS = 30_000;
+
+/** How long a caller waits for the list of lane copies; each machine reads its copies' files for it. */
+export const LANE_COPIES_REQUEST_MILLISECONDS = 30_000;
 
 /** A not-back entry with one of these reasons is still being worked on, so a later read can differ. */
 export const RESTARTING_REASON = "restarting";

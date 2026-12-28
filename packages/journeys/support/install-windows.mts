@@ -31,11 +31,11 @@ import { createInterface } from "node:readline";
 import { STAND_IN_TOKEN, standInFailures, startStandIn } from "./stand-in-model.mts";
 import { prepareWindowsGuestAgents } from "./install-windows-agents.mts";
 import type { Browser } from "playwright";
-import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
+import { commandEnd, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
 import { requireNoGitHubLogin } from "./no-github-login.mts";
-import { dayOutcome, dayParts, gitHubFolders, oneComputerAccount, otherAccount, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
+import { dayOutcome, dayParts, gitHubFolders, oneComputerAccount, otherAccount, recordSystem, removeCodex, takeDayKey, takenDayKeys, removeGitHubSignIn, requireAccountSteps, type Account, type Part } from "./one-computer.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
@@ -75,15 +75,9 @@ const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 
 async function commandWithOutput(program: string, args: string[], env = process.env, ceiling = HANG_CEILING_MS): Promise<{ code: number; stdout: string; output: string }> {
-  return new Promise((resolveResult, reject) => {
-    const child = spawn(program, args, { env, stdio: ["ignore", "pipe", "pipe"], signal: AbortSignal.timeout(ceiling), windowsHide: true });
-    const captured = captureCommandOutput(child.stdout, child.stderr);
-    child.once("error", error => reject(Object.assign(error, { privateOutput: captured().output })));
-    child.once("close", (code, signal) => {
-      if (code !== 0 || signal !== null) reject(Object.assign(new Error(`${program} exited ${code}; output withheld to protect sign-ins`), { privateOutput: captured().output }));
-      else resolveResult({ code, ...captured() });
-    });
-  });
+  const { code, signal, stdout, output } = await commandEnd(spawn(program, args, { env, stdio: ["ignore", "pipe", "pipe"], signal: AbortSignal.timeout(ceiling), windowsHide: true }));
+  if (code !== 0 || signal !== null) throw Object.assign(new Error(`${program} exited ${code}; output withheld to protect sign-ins`), { privateOutput: output });
+  return { code, stdout, output };
 }
 async function command(program: string, args: string[], env?: NodeJS.ProcessEnv, ceiling?: number): Promise<string> {
   return (await commandWithOutput(program, args, env, ceiling)).output.trim();
@@ -842,7 +836,7 @@ export async function windowsAccountEvidenceSecrets(): Promise<string[]> {
   }
   const config = await optional(join(home, ".config", "cairn", "config.json"));
   try { values.push(config === undefined ? undefined : (JSON.parse(config ?? "") as { sidecar?: { authToken?: string } }).sidecar?.authToken); } catch { values.push(""); }
-  return values.filter((value): value is string => value !== undefined);
+  return [...values.filter((value): value is string => value !== undefined), ...takenDayKeys()];
 }
 
 /** This attempt's run state; undefined when the file is absent, unreadable or another attempt's. */
@@ -1552,6 +1546,7 @@ export function windowsFailureDetail(stage: string | undefined, error: unknown, 
 }
 
 if (isEntry(import.meta.url, "install-windows")) {
+  takeDayKey();
   const started = process.hrtime.bigint();
   try { await main(); }
   catch (error) {

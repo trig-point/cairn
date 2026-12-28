@@ -3,6 +3,7 @@ import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
+import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
 
 /** Everything on a host that an update can change. A way back after a failed update decides about each of these. */
 
@@ -81,11 +82,11 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
   { name: "local-sign-ins", root: "state", path: LOCAL_SIGN_IN_FILE_NAME, kind: "file", after: "stays" },
-  { name: "github-access", root: "state", path: "github-access", kind: "folder", after: "stays", keys: true },
+  { name: "github-access", root: "state", path: GITHUB_ACCESS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-apps", root: "state", path: GITHUB_APPS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-workflow-push", root: "state", path: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
-  { name: "linear-connections", root: "state", path: "linear-connections", kind: "folder", after: "stays", keys: true },
-  { name: "linear-webhooks", root: "state", path: "linear-webhooks", kind: "folder", after: "stays", keys: true },
+  { name: "linear-connections", root: "state", path: LINEAR_CONNECTIONS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
+  { name: "linear-webhooks", root: "state", path: LINEAR_WEBHOOKS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "install-admission", root: "state", path: "install-admission", kind: "folder", after: admission },
   { name: "lane-templates", root: "config", path: "lane-templates.json", kind: "file", after: "stays" },
   { name: "machine-name", root: "config", path: "machine-name.json", kind: "file", after: "stays" },

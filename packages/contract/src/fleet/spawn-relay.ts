@@ -1,3 +1,4 @@
+import { GEMINI_GATEWAY_ROUTE_LABEL } from "./launch-route.ts";
 import { z as schema } from "zod";
 import { directorForLegacyPeer } from "../agent-role.ts";
 import { agentSpawnSchema, agentSpawnedSchema, agentSpawnManagedSchema, agentSpawnPlacementSchema } from "../generated/validators.ts";
@@ -52,7 +53,7 @@ export const managedRouteSchema = agentSpawnPlacementSchema.shape.offer.unwrap()
 export type ManagedRoute = schema.infer<typeof managedRouteSchema>;
 const nativeGeminiRouteSchema = managedRouteSchema.extend({ label: schema.literal("Own login"), native: schema.literal("gemini") });
 const profiledRouteSchema = managedRouteSchema.omit({ native: true });
-const geminiGatewayRouteSchema = profiledRouteSchema.extend({ label: schema.literal("Gemini gateway") });
+const geminiGatewayRouteSchema = profiledRouteSchema.extend({ label: schema.literal(GEMINI_GATEWAY_ROUTE_LABEL) });
 const museGatewayRouteSchema = profiledRouteSchema.extend({ label: schema.literal("Muse gateway") });
 export const managedRoutesSchema = schema.strictObject({
   claude: profiledRouteSchema.optional(), codex: profiledRouteSchema.optional(),

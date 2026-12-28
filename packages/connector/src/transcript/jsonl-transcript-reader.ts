@@ -4,7 +4,7 @@
  */
 import {
   changedBetween, clipOf, countDrop, describeDrops, evictIdleSessions, firstIndexAtOrAfter, itemIdFor, itemRoom,
-  makeCursorCodec, pageAfter, pageBefore, RecordChain, SentIdCounts, SessionLocks, touchLruSession,
+  makeCursorCodec, outputSliceOf, pageAfter, pageBefore, RecordChain, rereadIndexedRecord, SentIdCounts, SessionLocks, touchLruSession,
   type ClippedText, type Position,
 } from "./indexed-paging.ts";
 import { JsonlFileReaderError, type JsonlRawRecord, type ReadJsonlAfterResult, type ReadJsonlBackwardsResult } from "./jsonl-file-reader.ts";
@@ -13,6 +13,7 @@ import type { SentId } from "@cairn/contract";
 import type { MaskedItem, MaskedText, OpenMask, TextMask } from "./mask.ts";
 import {
   TranscriptReadRefusal, type TranscriptReader, type TranscriptReaderPage, type TranscriptReadRequest,
+  type TranscriptItemOutput, type TranscriptItemReadRequest,
 } from "./registry.ts";
 
 const DEFAULT_SESSIONS = 8;
@@ -88,7 +89,7 @@ export abstract class JsonlSessionIndex<TRecord extends ParsedJsonlRecord> {
 }
 
 type FollowCursor = ReadJsonlAfterResult["cursor"];
-export type JsonlSessionState<TIndex> = { index: TIndex; device: string; inode: string; followCursor: FollowCursor; lastReadAt: number };
+export type JsonlSessionState<TIndex> = { index: TIndex; device: string; inode: string; followCursor: FollowCursor; lastReadAt: number; heldBytes: number };
 
 export type JsonlTranscriptReaderOptions = Readonly<{
   inlineClipBytes: number; onDiagnostic: (message: string) => void; openMask: OpenMask;
@@ -113,6 +114,8 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
   protected abstract parse(record: JsonlRawRecord, mask: TextMask): TRecord;
   protected abstract readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult>;
   protected abstract readAfter(sessionId: string, cursor: FollowCursor): Promise<ReadJsonlAfterResult>;
+  /** The whole masked text of one item's result, found through the line that was indexed for it. */
+  protected abstract fullResultOf(raw: string, itemId: string, mask: TextMask, sessionId: string): Promise<MaskedText>;
 
   public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
     const cursor = this.codec.decode(request.cursor);
@@ -124,11 +127,41 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
         if (cursor?.kind === "position") throw new TranscriptReadRefusal("cursor-stale", `the ${this.label} session file is gone`);
         return { entries: [], cursor: this.codec.emptyCursor, reachedEnd: true };
       }
-      if (request.direction === "before") return pageBefore(state, cursor, request.limit, this.codec, toTranscriptItem);
+      if (request.direction === "before") {
+        const older = pageBefore(state, cursor, request.limit, this.codec, toTranscriptItem);
+        return cursor?.kind === "position" ? older : { ...older, ...await this.newestPart?.(request.sessionId, state) };
+      }
       const room = itemRoom(this.shared.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES, request.envelopeBytes);
       const { page, skipped } = pageAfter(state, cursor, request.limit, room, this.codec, toTranscriptItem);
       if (skipped > 0) this.shared.onDiagnostic(`${this.name()} transcript ${request.sessionId}: skipped ${skipped} repeated item(s) too large for the reply frame beside the anchor`);
-      return page;
+      return { ...page, ...await this.newestPart?.(request.sessionId, state) };
+    });
+  }
+
+  /** What a vendor says beside the newest entries. */
+  protected newestPart?(sessionId: string, state: JsonlSessionState<TIndex>): Promise<Partial<TranscriptReaderPage>>;
+
+  public async readItem(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> {
+    return await this.withSession(request.sessionId, async (state, mask) => {
+      request.signal.throwIfAborted();
+      const item = state?.index.itemById(request.itemId);
+      if (state === undefined || item === undefined) {
+        throw new TranscriptReadRefusal("not-found", `the ${this.label} session holds no item with that id`);
+      }
+      if (item.kind !== "tool" || item.resultOffset === undefined) {
+        throw new TranscriptReadRefusal("output-unavailable", "the item is not a tool call with a recorded result");
+      }
+      const raw = await rereadIndexedRecord(
+        state.index,
+        item.resultOffset,
+        (end) => this.readBackwards(request.sessionId, {
+          sessionId: request.sessionId, device: state.device, inode: state.inode, offset: end, direction: "before",
+        }, 1),
+        this.label,
+        refusalFor,
+      );
+      request.signal.throwIfAborted();
+      return outputSliceOf(await this.fullResultOf(raw, item.itemId, mask, request.sessionId), request.offset, request.maxBytes);
     });
   }
 
@@ -171,6 +204,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
   private async buildOnce(sessionId: string, mask: TextMask): Promise<JsonlSessionState<TIndex> | undefined> {
     const parsed: TRecord[] = [];
     let followCursor: FollowCursor | undefined;
+    let heldBytes = 0;
     let beforeCursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined;
     for (;;) {
       let page;
@@ -180,6 +214,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
         if (followCursor === undefined && error instanceof JsonlFileReaderError && error.code === "not-found") return undefined;
         throw error;
       }
+      if (followCursor === undefined) heldBytes = page.heldBytes;
       followCursor ??= page.followCursor;
       parsed.push(...page.records.map((record) => this.parse(record, mask)));
       if (page.reachedStart) break;
@@ -189,7 +224,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
     applyAll(index, parsed.reverse(), followCursor.offset);
     this.shared.onDiagnostic(`${this.name()} transcript ${sessionId}: indexed ${index.items.length} items; ${describeDrops(index.drops)}`);
     index.sentIdCounts.report(this.shared.onDiagnostic, `${this.name()} transcript ${sessionId}`);
-    return { index, device: followCursor.device, inode: followCursor.inode, followCursor, lastReadAt: this.now() };
+    return { index, device: followCursor.device, inode: followCursor.inode, followCursor, lastReadAt: this.now(), heldBytes };
   }
 
   private async follow(sessionId: string, state: JsonlSessionState<TIndex>, mask: TextMask): Promise<JsonlSessionState<TIndex> | undefined> {
@@ -205,6 +240,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
     const kindsBefore = new Set(state.index.drops.keys());
     applyAll(state.index, result.records.map((record) => this.parse(record, mask)), result.cursor.offset);
     state.followCursor = result.cursor;
+    state.heldBytes = result.heldBytes;
     const newKinds = new Map([...state.index.drops].filter(([kind]) => !kindsBefore.has(kind)));
     if (newKinds.size > 0) this.shared.onDiagnostic(`${this.name()} transcript ${sessionId}: new dropped kinds; ${describeDrops(newKinds)}`);
     state.index.sentIdCounts.report(this.shared.onDiagnostic, `${this.name()} transcript ${sessionId}`);
@@ -216,7 +252,7 @@ function applyAll<TRecord extends ParsedJsonlRecord>(index: JsonlSessionIndex<TR
   records.forEach((record, i) => index.apply(record, records[i + 1]?.startOffset ?? endOffset));
 }
 
-export function refusalFor(error: unknown): unknown {
+function refusalFor(error: unknown): unknown {
   if (error instanceof JsonlFileReaderError) {
     return error.code === "cursor-stale" || error.code === "reader-unavailable"
       ? new TranscriptReadRefusal(error.code, error.message)

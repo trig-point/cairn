@@ -1,3 +1,4 @@
+import { live } from "../terminal-operator.ts";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -19,9 +20,13 @@ const SEEN_LAG_MS = 60 * 60_000;
 type Geometry = Readonly<{ width: number; height: number }>;
 type PinnedSizeTimer = (callback: () => void, delayMs: number) => () => void;
 
+/** How long a pane whose agent ended waits for a row to say who came. */
+export const PINNED_SIZE_DEPARTED_MS = 60_000;
+
 type Listed = Readonly<{
   nodeId: string; paneId: string; occurrenceId: string; agentId: string; sessionId: string | null;
   cairnAgentId: string; rows: number | undefined; columns: number | undefined;
+  departed?: boolean;
 }>;
 type Keeping = { tries: number; cancel: (() => void) | undefined; heldSince?: number | undefined; gaveUp?: boolean };
 
@@ -54,6 +59,11 @@ export class PinnedSizes {
   readonly #options: PinnedSizesOptions;
   /** Missing when the file could not be opened: the host runs, and every view sizes its pane. */
   readonly #database: DatabaseSync | undefined;
+  readonly #announced = new Map<string, string>();
+  /** Panes whose agent left, each with the timer that ends their setting. */
+  readonly #awaiting = new Map<string, Readonly<{ cairnAgentId: string; cancel: () => void }>>();
+  #released: ((nodeId: string, paneId: string) => void) | undefined;
+  #changed: ((nodeId: string, cairnAgentId: string, paneId: string | undefined) => void) | undefined;
   /** The stored settings, with when each agent was last listed. */
   readonly #pinned = new Map<string, number>();
   readonly #listed = new Map<string, Listed>();
@@ -96,6 +106,33 @@ export class PinnedSizes {
       : asked;
   }
 
+  /** Hears of each pane that stops keeping a size because nobody came after its agent. */
+  onPaneReleased(released: (nodeId: string, paneId: string) => void): void { this.#released = released; }
+
+  /** Hears of each agent whose kept size stands differently than it did. */
+  onStateChange(changed: (nodeId: string, cairnAgentId: string, paneId: string | undefined) => void): void { this.#changed = changed; }
+
+  /** What a row says. While its ID cannot be read, the pane answers as it stood; undefined when nothing is known. */
+  rowState(nodeId: string, row: Readonly<{ paneId: string; cairnAgentId?: string | null | undefined; cairnAgentIdStatus?: string | undefined }>): PinnedSizeState | "unavailable" | undefined {
+    const cairnAgentId = row.cairnAgentId
+      || (row.cairnAgentIdStatus === "none" ? undefined : this.#listed.get(paneKey(nodeId, row.paneId))?.cairnAgentId);
+    if (!cairnAgentId) return undefined;
+    return this.available ? this.state(nodeId, cairnAgentId) : "unavailable";
+  }
+
+  // Later, because a reading that changes the state arrives from inside the feed's own publishing.
+  #announce(nodeId: string, cairnAgentId: string): void {
+    queueMicrotask(() => {
+      if (this.#closed) return;
+      const key = agentKey(nodeId, cairnAgentId);
+      const state = this.state(nodeId, cairnAgentId);
+      if ((this.#announced.get(key) ?? "off") === state) return;
+      this.#announced.set(key, state);
+      const listed = [...this.#listed.values()].find((agent) => agentKey(agent.nodeId, agent.cairnAgentId) === key);
+      this.#changed?.(nodeId, cairnAgentId, listed?.paneId);
+    });
+  }
+
   public state(nodeId: string, cairnAgentId: string): PinnedSizeState {
     const key = agentKey(nodeId, cairnAgentId);
     if (!this.#pinned.has(key)) return "off";
@@ -107,35 +144,34 @@ export class PinnedSizes {
   public set(nodeId: string, cairnAgentId: string, on: boolean): void {
     const key = agentKey(nodeId, cairnAgentId);
     if (this.#database === undefined || this.#closed) throw new Error("pinned sizes are unavailable");
-    this.#stop(key);
     if (!on) {
       this.#database.prepare("DELETE FROM pinned_sizes WHERE node_id = ? AND cairn_agent_id = ?").run(nodeId, cairnAgentId);
+      this.#stop(key);
       this.#pinned.delete(key);
+      this.#announce(nodeId, cairnAgentId);
       return;
     }
     this.#store(nodeId, cairnAgentId, this.#now());
-    for (const listed of this.#listed.values()) if (agentKey(listed.nodeId, listed.cairnAgentId) === key) this.#keep(listed);
+    this.#stop(key);
+    this.#announce(nodeId, cairnAgentId);
+    for (const listed of this.#listed.values()) if (listed.departed !== true && agentKey(listed.nodeId, listed.cairnAgentId) === key) this.#keep(listed);
   }
 
   public observeFeed({ nodeId, message }: FeedEvent): void {
     // The feed can still deliver while the host shuts down.
     if (this.#closed) return;
     if (message.type === "agent.gone") {
-      const listed = this.#listed.get(paneKey(nodeId, message.paneId));
-      if (listed?.occurrenceId !== message.occurrenceId) return;
-      this.#listed.delete(paneKey(nodeId, message.paneId));
-      this.#stop(agentKey(nodeId, listed.cairnAgentId));
+      this.#depart(nodeId, message);
       return;
     }
     if (message.type !== "agent.state") return;
     const before = this.#listed.get(paneKey(nodeId, message.paneId));
-    // An ID that cannot be read for a moment is not an agent without one: the same occurrence keeps its entry.
+    // An ID that cannot be read is not "no agent": the pane keeps its entry, whoever occupies it now.
     const cairnAgentId = message.cairnAgentIdStatus === "bound" ? message.cairnAgentId
-      : message.cairnAgentIdStatus !== "none" && before?.occurrenceId === message.occurrenceId ? before.cairnAgentId : undefined;
-    if (!cairnAgentId) {
-      this.#listed.delete(paneKey(nodeId, message.paneId));
-      return;
-    }
+      : message.cairnAgentIdStatus === "none" ? undefined : before?.cairnAgentId;
+    if (before !== undefined && before.cairnAgentId !== cairnAgentId) this.#leave(before);
+    if (!cairnAgentId) return;
+    this.#settleAwaiting(nodeId, message);
     const listed: Listed = { nodeId, paneId: message.paneId, occurrenceId: message.occurrenceId, agentId: message.agentId,
       sessionId: message.sessionId ?? null, cairnAgentId, rows: message.nativeRows, columns: message.nativeColumns };
     // An agent that moved is only where it was listed last.
@@ -155,10 +191,57 @@ export class PinnedSizes {
     this.#keep(listed);
   }
 
+  // Only the same agent's ID ends the wait; an unread store starts the minute again.
+  #settleAwaiting(nodeId: string, row: Readonly<{ paneId: string; cairnAgentId?: string | null | undefined; cairnAgentIdStatus?: string | undefined }>): void {
+    const pane = paneKey(nodeId, row.paneId);
+    const waiting = this.#awaiting.get(pane);
+    if (waiting === undefined) return;
+    if (row.cairnAgentIdStatus === "bound" && row.cairnAgentId === waiting.cairnAgentId) {
+      waiting.cancel();
+      this.#awaiting.delete(pane);
+    } else if (row.cairnAgentIdStatus === "store-unreadable") this.#await({ nodeId, paneId: row.paneId, cairnAgentId: waiting.cairnAgentId });
+  }
+
+  // A new conversation departs like any agent, so only a closed pane ends the setting at once.
+  #depart(nodeId: string, gone: Readonly<{ paneId: string; occurrenceId: string; reason: string }>): void {
+    const listed = this.#listed.get(paneKey(nodeId, gone.paneId));
+    if (listed?.occurrenceId !== gone.occurrenceId) return;
+    if (gone.reason === "pane-closed") {
+      this.#leave(listed);
+      return;
+    }
+    // The pane stays as it was until a row says who is in it.
+    const key = agentKey(nodeId, listed.cairnAgentId);
+    this.#stop(key);
+    this.#announced.delete(key);
+    this.#listed.set(paneKey(nodeId, gone.paneId), { ...listed, departed: true });
+    this.#await(listed);
+  }
+
+  // The stored setting stays, so an ID that is named later brings the size back.
+  #await({ nodeId, paneId, cairnAgentId }: Pick<Listed, "nodeId" | "paneId" | "cairnAgentId">): void {
+    const pane = paneKey(nodeId, paneId);
+    this.#awaiting.get(pane)?.cancel();
+    const waiting = { cairnAgentId, cancel: (): void => undefined };
+    this.#awaiting.set(pane, waiting);
+    waiting.cancel = (this.#options.timer ?? defaultTimer)(() => {
+      if (this.#closed || this.#awaiting.get(pane) !== waiting) return;
+      this.#awaiting.delete(pane);
+      const key = agentKey(nodeId, cairnAgentId);
+      this.#listed.delete(pane);
+      this.#stop(key);
+      this.#announced.delete(key);
+      if (!this.#pinned.has(key)) return;
+      this.#changed?.(nodeId, cairnAgentId, paneId);
+      this.#released?.(nodeId, paneId);
+    }, PINNED_SIZE_DEPARTED_MS);
+  }
+
   public close(): void {
     if (this.#closed) return;
     this.#closed = true;
     for (const key of [...this.#keeping.keys()]) this.#stop(key);
+    for (const waiting of this.#awaiting.values()) waiting.cancel();
     this.#database?.close();
   }
 
@@ -171,6 +254,15 @@ export class PinnedSizes {
     this.#pinned.set(agentKey(nodeId, cairnAgentId), seenMs);
   }
 
+  #leave({ nodeId, paneId, cairnAgentId }: Listed): void {
+    const key = agentKey(nodeId, cairnAgentId);
+    this.#awaiting.get(paneKey(nodeId, paneId))?.cancel();
+    this.#awaiting.delete(paneKey(nodeId, paneId));
+    this.#listed.delete(paneKey(nodeId, paneId));
+    this.#stop(key);
+    this.#announced.delete(key);
+  }
+
   #stop(key: string): void {
     this.#keeping.get(key)?.cancel?.();
     this.#keeping.delete(key);
@@ -180,12 +272,13 @@ export class PinnedSizes {
   public retry(nodeId: string): void {
     if (this.#closed) return;
     for (const listed of this.#listed.values()) {
-      if (listed.nodeId === nodeId && this.#pinned.has(agentKey(nodeId, listed.cairnAgentId))) this.#keep(listed);
+      if (listed.departed !== true && listed.nodeId === nodeId && this.#pinned.has(agentKey(nodeId, listed.cairnAgentId))) this.#keep(listed);
     }
   }
 
   // A drift counts against the same tries until the size has held for the longest pause, so a herdr client is not fought for ever.
   #keep(listed: Listed): void {
+    this.#announce(listed.nodeId, listed.cairnAgentId);
     const key = agentKey(listed.nodeId, listed.cairnAgentId);
     let keeping = this.#keeping.get(key);
     if (matches(listed)) {
@@ -244,6 +337,25 @@ type DirectorOptions = Parameters<typeof checkNamedDirector>[2] & Readonly<{
   sizeChanged: (nodeId: string, paneId: string) => void;
   onError: (error: Error) => void;
 }>;
+
+/** `agent.pane-size.set`: the operator turns an agent's kept size on or off from its page. */
+export function operatorPaneSizeDisposition(options: Pick<DirectorOptions, "pinned" | "sizeChanged" | "onError">): RouterDispositionTable["agent.pane-size.set"] {
+  return { kind: "handler", handle({ requestId, nodeId, paneId, cairnAgentId, keep }, context) {
+    if (!live(context)) {
+      context.send({ type: "error", requestId, code: "unauthorized", message: "Operator sign-in required" });
+      return;
+    }
+    let outcome: "done" | "unavailable" = "done";
+    try {
+      options.pinned.set(nodeId, cairnAgentId, keep);
+      if (!keep) options.sizeChanged(nodeId, paneId);
+    } catch (error: unknown) {
+      options.onError(new Error("pane size not saved", { cause: error }));
+      outcome = "unavailable";
+    }
+    context.send({ type: "agent.pane-size.set.result", requestId, outcome });
+  } };
+}
 
 /** `director.pane-size.request`: the named director reads or sets whether an agent keeps one terminal size. */
 export function directorPaneSizeDisposition(options: DirectorOptions): RouterDispositionTable["director.pane-size.request"] {

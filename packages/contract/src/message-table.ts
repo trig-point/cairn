@@ -1,4 +1,6 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
+import { ASK_ID_PATTERN } from "./ask-id.ts";
+import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
 import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";
 import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
@@ -23,7 +25,7 @@ import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
 import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
 import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_PATTERN } from "./fleet/launch-route.ts";
-import { AGENT_RESTART_OUTCOMES, DROPPED_FLAG_PATTERN } from "./agent-restart.ts";
+import { AGENT_RESTART_OUTCOMES } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
@@ -217,8 +219,29 @@ const rulingOriginField = { kind: "object", fields: {
 /** The posting agent's checked owner/repo when it posted. Absent when the host had none. */
 const postedRepositoryField = { ...nonEmptyStringField, optional: true } as const;
 export const OPERATOR_ASKS_PATH = "/operator-asks";
-const askIdField = { kind: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } as const;
+const askIdField = { kind: "string", pattern: ASK_ID_PATTERN } as const;
 const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
+const designDecisionViewFields: FieldTable = {
+  id: askIdField,
+  words: nonEmptyStringField,
+  saidAt: nonEmptyStringField,
+  receipt: { kind: "union", discriminator: "kind", variants: {
+    message: { id: nonEmptyStringField, machine: nonEmptyStringField },
+    ask: { id: nonEmptyStringField },
+    none: { reason: nonEmptyStringField, conversation: nonEmptyStringField },
+  } },
+  covers: nonEmptyStringField,
+  proof: nonEmptyStringField,
+  tickets: { kind: "array", items: { kind: "object", fields: {
+    key: nonEmptyStringField, state: { kind: "enum", values: DESIGN_DECISION_TICKET_STATES },
+  } } },
+  check: { kind: "object", fields: { result: { kind: "enum", values: DESIGN_DECISION_CHECKS }, at: { ...nonEmptyStringField, optional: true } } },
+  nobodyBuilds: { kind: "boolean" },
+  writtenBy: { ...nonEmptyStringField, optional: true },
+  node: nonEmptyStringField,
+  writtenAt: nonEmptyStringField,
+};
+
 // The operator has to see what runs. The set is what is allowed, because a forbidden list always misses one more
 // character. Of the allowed classes, only what draws nothing is taken out again.
 const askCommandCharacters = "(?=.*\\S)(?:(?![\\p{Default_Ignorable_Code_Point}\\u2800\\ufffc])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ])+$";
@@ -444,7 +467,7 @@ const managedStartId = { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.sour
 const startReleaseToken = { kind: "string", pattern: "^[\\s\\S]{1,81}$", optional: true } as const;
 // The paid key's name in Settings. Only the operator's page sends it; the relay has no field.
 const paidKeyField = { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true } as const;
-/** The ticket a web start names. The host drops an unusable one and never refuses the start over it. */
+/** The ticket a web start names, which becomes the lane's ticket. The host drops one `lane start --ticket` would not take. */
 const startTicketField = { kind: "string", optional: true } as const;
 const managedOfferField = {
   kind: "object",
@@ -1545,6 +1568,50 @@ export const wireMessageTable = {
       },
     },
   },
+  "design-decision.request": {
+    direction: "client-to-server",
+    // Flat, because only the top level refuses a field nobody asked for, such as a check's result.
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "design-decision.request" },
+      requestId: requestIdField,
+      action: { kind: "enum", values: ["list", "add", "build"] },
+      paneId: { ...requiredIdentifier, optional: true },
+      offset: { kind: "integer", min: 0, optional: true },
+      id: { ...askIdField, optional: true },
+      words: { kind: "string", optional: true },
+      saidAt: { kind: "string", optional: true },
+      covers: { kind: "string", optional: true },
+      proof: { kind: "string", optional: true },
+      message: { kind: "string", optional: true },
+      machine: { kind: "string", optional: true },
+      ask: { kind: "string", optional: true },
+      noMessageReason: { kind: "string", optional: true },
+      conversation: { kind: "string", optional: true },
+      tickets: { kind: "array", items: { kind: "string" }, optional: true },
+      different: { kind: "boolean", optional: true },
+    },
+  },
+  "design-decision.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "design-decision.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          saved: { decision: { kind: "object", fields: designDecisionViewFields } },
+          same: { decision: { kind: "object", fields: designDecisionViewFields } },
+          list: { decisions: { kind: "array", items: { kind: "object", fields: designDecisionViewFields } }, total: { kind: "integer", min: 0 }, nextOffset: { kind: "integer", min: 1, optional: true } },
+          error: {
+            code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable", "unreadable"] },
+            detail: nonEmptyStringField,
+          },
+        },
+      },
+    },
+  },
   "pull-request-agent.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2381,6 +2448,15 @@ export const wireMessageTable = {
       senderRef: { ...promptSenderRefField, optional: false },
     },
   },
+  "lane.copies.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane.copies.request" },
+      requestId: requestIdField,
+      nodeId: { ...nodeIdField, optional: true },
+    },
+  },
   "agent.restarts.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2415,7 +2491,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.list" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
       workingDirectory: nonEmptyStringField,
     },
   },
@@ -2822,6 +2898,15 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.ticket.set" },
       requestId: requestIdField, nodeId: nodeIdField, agentId: requiredIdentifier,
       occurrenceId: occurrenceIdField, ticket: { kind: "string", pattern: LANE_TICKET_PATTERN },
+    },
+  },
+  // The operator keeps an agent's terminal at one size. The pane ID lets a release give it back at once.
+  "agent.pane-size.set": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set" },
+      requestId: requestIdField, nodeId: nodeIdField, paneId: requiredIdentifier,
+      cairnAgentId: requiredIdentifier, keep: { kind: "boolean" },
     },
   },
   "fleet.machine.name.saved": {
@@ -3293,6 +3378,8 @@ export const wireMessageTable = {
       sidecarNow: { ...nonEmptyStringField, optional: true },
       nativeRows: { kind: "integer", min: 1, optional: true },
       nativeColumns: { kind: "integer", min: 1, optional: true },
+      // Whether the pane keeps one size. Stamped by the host on an agent with a Cairn ID.
+      paneSize: { kind: "enum", values: ["off", "kept", "setting", "cannot-keep", "unavailable"], optional: true },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session
       // only on the first turn, so a ready agent can sit at its prompt in the starting state.
       inputReady: { kind: "boolean", optional: true },
@@ -3318,6 +3405,8 @@ export const wireMessageTable = {
         fields: {
           id: nonEmptyStringField,
           at: nonEmptyStringField,
+          // With an error only: the newest record that shows work, in this turn or an earlier one. Missing means unknown, never "no work".
+          workedAt: { ...nonEmptyStringField, optional: true },
           error: {
             kind: "object",
             optional: true,
@@ -3586,6 +3675,41 @@ export const wireMessageTable = {
       reason: { ...nonEmptyStringField, optional: true },
     },
   },
+  "lane.copies.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "lane.copies.result" },
+      requestId: requestIdField,
+      // The host could not read which machines the fleet has, so no machine is listed.
+      fleetNotRead: { kind: "boolean", optional: true },
+      machines: {
+        kind: "array",
+        items: {
+          kind: "object",
+          fields: {
+            nodeId: nodeIdField,
+            state: { kind: "enum", values: ["listed", "no-answer"] },
+            reason: { ...nonEmptyStringField, optional: true },
+            copies: {
+              kind: "array",
+              optional: true,
+              items: {
+                kind: "object",
+                fields: {
+                  folder: nonEmptyStringField,
+                  agent: nonEmptyStringField,
+                  ticket: nonEmptyStringField,
+                  branch: nonEmptyStringField,
+                  why: nonEmptyStringField,
+                  push: { ...nonEmptyStringField, optional: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
   "agent.restarts.result": {
     direction: "server-to-client",
     fields: {
@@ -3634,7 +3758,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.listed" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
       workingDirectory: nonEmptyStringField,
       entries: {
         kind: "array",
@@ -4221,6 +4345,14 @@ export const wireMessageTable = {
       outcome: { kind: "enum", values: ["updated", "parent-not-found", "not-orchestrator", "self-parent", "cycle", "agent-starting", "unsupported", "write-failed", "stale-fence", "stale-leg", "stale-daemon-generation", "budget-expired", "budget-too-large", "cancelled"] },
     },
   },
+  "agent.pane-size.set.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.pane-size.set.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "unavailable"] },
+    },
+  },
   // A refusal by the machine and a write it did not confirm travel as error.
   "agent.ticket.set.result": {
     direction: "server-to-client",
@@ -4251,9 +4383,6 @@ export const wireMessageTable = {
       feedDueMs: { kind: "integer", min: 1 },
     },
   },
-  // The session is present once the switch reached its stop, so an agent left stopped can be resumed
-  // by hand; startCode is the machine's refusal of the relaunch, and droppedFlags the names of the
-  // launch flags the relaunch did not carry, absent when the machine could not say.
   "agent.restart.result": {
     direction: "server-to-client",
     fields: {
@@ -4266,8 +4395,6 @@ export const wireMessageTable = {
       outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
       switchId: { ...nonEmptyStringField, optional: true },
-      startCode: { ...nonEmptyStringField, optional: true },
-      droppedFlags: { kind: "array", items: { kind: "string", pattern: DROPPED_FLAG_PATTERN }, optional: true },
     },
   },
 } as const satisfies WireMessageTable;

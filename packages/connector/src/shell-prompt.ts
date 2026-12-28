@@ -5,7 +5,8 @@ import { readConsoleMode } from "@cairn/host-service";
 
 import { foregroundShellName } from "./environment-probe.ts";
 
-export type PromptState = "prompt" | "busy" | "unknown" | "unread";
+/** "left" is a PowerShell prompt whose terminal is still set up for an agent that was ended. */
+export type PromptState = "prompt" | "left" | "busy" | "unknown" | "unread";
 type Run = (file: string, args: readonly string[]) => Promise<string>;
 
 const execute = promisify(execFile);
@@ -13,6 +14,14 @@ const execute = promisify(execFile);
 const POWERSHELL_PROMPT_MODE = 0x1e4;
 /** A running command or startup file, Read-Host, Claude, and any prompt without PSReadLine. */
 const POWERSHELL_BUSY_MODES: readonly number[] = [0x1f7, 0x1e7, 0x208];
+// Measured at the prompt after Claude (0x200, then 0x204 once something ran) and agy (0x280) were ended by process ID.
+const POWERSHELL_LEFT_MODES: readonly number[] = [0x200, 0x204, 0x280];
+const escapes = ["?1000l", "?1002l", "?1003l", "?1006l", "?1049l", "?2004l", "?2031l", "=0u"].map(mode => `$([char]27)[${mode}`).join("");
+export const TERMINAL_NOT_RESET = "Could not reset the pane's terminal.";
+// What those agents leave on: PowerShell reads Herdr's paste markers and encoded keys as text until all of it is off.
+export const LEFT_TERMINAL_RESET_LINE = "$cairn = Add-Type -PassThru -Namespace Cairn -Name Tty -MemberDefinition "
+  + `'[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);'; `
+  + `$null = $cairn::SetConsoleMode($cairn::GetStdHandle(-10), 0x1f7); [Console]::Write("${escapes}")`;
 const run: Run = async (file, args) => (await execute(file, [...args], { timeout: 2_000, windowsHide: true })).stdout;
 
 /** Another shell or a number nobody measured says nothing about the prompt; "unread" is a reading that failed. */
@@ -26,6 +35,7 @@ async function windowsPrompt(processInfo: unknown, readMode: typeof readConsoleM
     const mode = readMode === undefined ? await readConsoleMode(pid) : await readMode(pid);
     if (mode === POWERSHELL_PROMPT_MODE) return "prompt";
     if (mode !== undefined) {
+      if (POWERSHELL_LEFT_MODES.includes(mode)) return "left";
       if (POWERSHELL_BUSY_MODES.includes(mode)) return "busy";
       onDiagnostic?.(`a pane shell stands in a console mode nobody measured: 0x${mode.toString(16)}`);
       return "unknown";

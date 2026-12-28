@@ -53,18 +53,18 @@ function bridgeWith(renameStore: RenameStateStore, socketAccepts = true) {
 }
 
 void test("a waiting rename sends on its own lease, claims a free one once, and fails on someone else's", () => {
-  assert.deepEqual(renameLeaseStep(leaseState("yours", 4), false), { kind: "send", epoch: 4 });
-  assert.deepEqual(renameLeaseStep(leaseState("unclaimed"), false), { kind: "claim" });
-  assert.deepEqual(renameLeaseStep(leaseState("unclaimed"), true), { kind: "fail", errorCode: "no-lease" });
+  assert.deepEqual(renameLeaseStep(leaseState("yours", 4), false, false), { kind: "send", epoch: 4 });
+  assert.deepEqual(renameLeaseStep(leaseState("unclaimed"), false, false), { kind: "claim" });
+  assert.deepEqual(renameLeaseStep(leaseState("unclaimed"), true, false), { kind: "fail", errorCode: "no-lease" });
   for (const kind of ["claim-pending", "release-pending", "lease-unknown"] as const) {
-    assert.deepEqual(renameLeaseStep(leaseState(kind), true), { kind: "wait" }, kind);
+    assert.deepEqual(renameLeaseStep(leaseState(kind), true, false), { kind: "wait" }, kind);
   }
-  assert.deepEqual(renameLeaseStep(leaseState("held-by-someone-else"), true), { kind: "fail", errorCode: "already-owned" });
+  assert.deepEqual(renameLeaseStep(leaseState("held-by-someone-else"), true, false), { kind: "fail", errorCode: "already-owned" });
 });
 
 void test("a rename on an expired lease claims it again and only says Rename failed if that claim is refused", () => {
-  assert.deepEqual(renameLeaseStep(leaseState("stale-owner"), false), { kind: "claim" });
-  assert.deepEqual(renameLeaseStep(leaseState("stale-owner"), true), { kind: "fail", errorCode: "stale-owner" });
+  assert.deepEqual(renameLeaseStep(leaseState("stale-owner"), false, false), { kind: "claim" });
+  assert.deepEqual(renameLeaseStep(leaseState("stale-owner"), true, false), { kind: "fail", errorCode: "stale-owner" });
   const store = new RenameStateStore();
   store.begin(target, "web-lane");
   store.fail(target.occurrenceId, "stale-owner");
@@ -150,7 +150,7 @@ void test("a lease error and a lost socket each end the rename with a plain labe
   bridge.sendRename(target, 1, "web-lane");
   const requestId = (JSON.parse(sentPayloads[0] ?? "null") as { requestId: string }).requestId;
   store.receive({ type: "error", requestId, code: "no-lease", message: "no lease" });
-  assert.equal(renameNotice(store.get(target.occurrenceId)), "Input held elsewhere");
+  assert.equal(renameNotice(store.get(target.occurrenceId)), "Rename failed");
 
   const refusingStore = new RenameStateStore();
   const refusing = bridgeWith(refusingStore, false);
@@ -170,4 +170,10 @@ void test("only a machine that advertises agent.rename offers it", () => {
   assert.equal(machineOffersRename({ actionCapabilities: ["pane.close"] }), false);
   assert.equal(machineOffersRename({}), false);
   assert.equal(machineOffersRename(undefined), false);
+});
+
+void test("a rename or switch on a connection that takes over sends at once, whoever holds the agent", () => {
+  for (const kind of ["held-by-someone-else", "unclaimed", "stale-owner", "lease-unknown", "claim-pending"] as const) {
+    assert.deepEqual(renameLeaseStep(leaseState(kind), false, true), { kind: "send", epoch: 1 }, kind);
+  }
 });

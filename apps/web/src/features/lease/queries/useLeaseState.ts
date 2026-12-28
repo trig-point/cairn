@@ -25,6 +25,8 @@ export interface LeaseTransportContextValue {
   readonly claimLease: (key: LeaseKey) => boolean;
   readonly renewLease?: (key: LeaseKey, epoch: number) => boolean;
   readonly releaseLease: (key: LeaseKey, epoch: number) => boolean;
+  /** Whether a click takes control in the same request on this connection. Absent means no. */
+  readonly takeoverAvailable?: () => boolean;
 }
 
 export interface LeaseProviderProps {
