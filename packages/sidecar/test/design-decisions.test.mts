@@ -173,7 +173,8 @@ void test("the same words within a day give the stored entry back, and a differe
   const first = await add();
   const repeat = await ask({ ...MUSE, words: "  muse goes through the\nGATEWAY, the way Gemini does ", saidAt: "2027-01-16T20:00:00-05:00" }, "same");
   assert.deepEqual(repeat.decision, first);
-  await add({ saidAt: "2027-01-17T21:14:00-05:00" });
+  assert.equal((await ask({ ...MUSE, saidAt: "2027-01-17T21:14:00-05:00", machine: "m1" }, "same")).decision.id, first.id);
+  await add({ saidAt: "2027-01-17T21:14:00-05:00", message: "b".repeat(32) });
   await add({ different: true, covers: "How Muse reviews reach their model" });
   assert.equal((await listed()).length, 3);
 });
@@ -490,9 +491,13 @@ void test("a database from before pivots opens and keeps its entries with their 
 });
 
 void test("a pivot on a very long entry is cut to fit, and the asks stay readable", { timeout }, async (context) => {
-  const { askId, answer, ask, listed, browser, question } = await asked(context);
+  const { askId, answer, ask, listed, browser, question, refusal, rows } = await asked(context);
   assert.equal(await answer(askId, "Change it", "x".repeat(19_980)), undefined);
   const [entry] = await listed();
+  const before = rows();
+  const stars = "*".repeat(1_992);
+  assert.equal(await refusal(pivotOfId(entry!.id, { tried: stars, showed: stars, instead: stars, evidence: `https://${stars}` })), "The question is too long");
+  assert.deepEqual(rows(), before);
   const long = "y".repeat(2_000);
   const next = await ask(pivotOfId(entry!.id, { tried: long, showed: long, instead: long }), "asked");
   assert.equal((await browser({ action: "list", offset: 0 })).type, "operator.ask.result");
@@ -505,7 +510,9 @@ void test("a question shows the choice and proposal in force beside the typed wo
   const { askId, answer, ask, listed, question } = await asked(context);
   assert.equal(await answer(askId, "Change it", "but only on *m1*"), undefined);
   const [entry] = await listed();
-  const { body } = await question((await ask(pivotOfId(entry!.id), "asked")).askId);
+  // Other parts than the first pivot's, so a line found below can only be the one in force.
+  const other = { tried: "A second way", showed: "It is slow", evidence: "https://example.invalid/other", instead: "Go back" };
+  const { body } = await question((await ask(pivotOfId(entry!.id, other), "asked")).askId);
   for (const part of ['In force: "but only on \\*m1\\*"', 'The operator chose "Change it"', `Instead: ${TRIED.instead}`, `Evidence: ${TRIED.evidence}`]) {
     assert.ok(body.includes(`${part}\n\n`), `${part} in ${body}`);
   }
