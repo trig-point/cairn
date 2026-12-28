@@ -5,7 +5,7 @@ import { isLoopbackBind } from "@cairn/contract";
 import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewayWritesPaused } from "@cairn/contract/host-record";
-import { fetchBase } from "./lane-copies/fetch-base.ts";
+import { fetchBase, type CopyRelay } from "./lane-copies/fetch-base.ts";
 import { copyGit } from "./lane-copies/git.ts";
 import { LaneCopies } from "./lane-copies/lane-copies.ts";
 import { laneCopiesPath, LaneCopyStore } from "./lane-copies/store.ts";
@@ -328,6 +328,21 @@ async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, n
   }) };
 }
 
+async function laneCopies(connectorConfig: ReturnType<typeof requireConnectorConfig>, nodeId: string,
+  environment: NodeJS.ProcessEnv, tokenFor: CopyRelay["tokenFor"], relayRoute: (() => Awaited<ReturnType<CopyRelay["route"]>> | undefined) | undefined) {
+  const program = await findRelayGit(connectorConfig.paths.stateRoot, environment) ?? "git";
+  const git = copyGit(program, environment);
+  const route = () => {
+    const running = relayRoute?.();
+    return running === undefined ? Promise.reject(new Error("GitHub Git relay unavailable.")) : Promise.resolve(running);
+  };
+  return new LaneCopies({
+    git, store: new LaneCopyStore(laneCopiesPath(connectorConfig.paths.stateRoot, nodeId)),
+    spawnRoot: connectorConfig.paths.spawnRoot, windows: process.platform === "win32",
+    fetchBase: fetchBase(git, program, environment, { tokenFor, route }),
+  });
+}
+
 export function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefined, onDiagnostic: typeof writeDiagnostic) {
   return (error: unknown) => {
     if (windowsGitHubReady === undefined) throw error;
@@ -637,20 +652,10 @@ export async function buildConnector(
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
-  const laneCopyGit = await findRelayGit(connectorConfig.paths.stateRoot, environment) ?? "git";
-  const laneCopyStore = new LaneCopyStore(laneCopiesPath(connectorConfig.paths.stateRoot, credential.nodeId));
+  const copies = await laneCopies(connectorConfig, credential.nodeId, environment,
+    (owner, signal) => connector.requestGitHubToken(owner, signal), githubRelayRoute);
   const connector: FleetConnector = new FleetConnector({
-    laneCopies: new LaneCopies({
-      git: copyGit(laneCopyGit, environment), store: laneCopyStore, spawnRoot: connectorConfig.paths.spawnRoot,
-      windows: process.platform === "win32",
-      fetchBase: fetchBase(copyGit(laneCopyGit, environment), laneCopyGit, environment, {
-        tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal),
-        route: () => {
-          const route = githubRelayRoute?.();
-          return route === undefined ? Promise.reject(new Error("GitHub Git relay unavailable.")) : Promise.resolve(route);
-        },
-      }),
-    }),
+    laneCopies: copies,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
