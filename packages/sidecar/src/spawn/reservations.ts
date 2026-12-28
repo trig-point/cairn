@@ -37,7 +37,7 @@ type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: un
 type StartIdentity = Readonly<{ cairnAgentId?: string; resumeSessionId?: string }>;
 type StartEvidence = StartIdentity & Readonly<{ predecessor?: string; receipt?: StartResultReceipt; acknowledged?: true }>;
 export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode">;
-type LiveEvidence = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "cairnAgentId"> & { confirmed?: true };
+type LiveEvidence = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "cairnAgentId"> & { confirmed?: true; answerOutstanding?: true };
 type Observation = Readonly<{
   position: InventoryPosition;
   agents: readonly AgentStateMessage[];
@@ -130,7 +130,8 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
 }
 
 /** Only such an attempt proves a start, knows its conversation and lends its ticket; asking to resume one proves nothing. */
-const answeredOrSeen = (row: Pick<Row, "reply" | "live">) => row.reply !== undefined || row.live?.confirmed === true;
+const answeredOrSeen = (row: Pick<Row, "reply" | "live">) =>
+  row.reply !== undefined || (row.live?.confirmed === true && row.live.answerOutstanding !== true);
 
 export type AttemptProof = "started" | "failed" | "not-sent";
 /** "no-write" proves the agent start never reached the pane. */
@@ -1071,7 +1072,9 @@ export class LaneReservations {
     const reply = row.reply ?? (proved ? recoveredReply(updated, live) : undefined);
     const binding = updated.binding;
     const rebound = binding !== undefined && binding.paneId === live.paneId && binding.terminalId !== live.agentId;
-    if (row.phase === "live" && row.live?.occurrenceId === live.occurrenceId && row.live.sessionId === live.sessionId
+    // While the start's own answer is outstanding the answer decides; only a listing after it counts for the record.
+    const answerOutstanding = this.#active.has(keyOf(row)) && !answeredOrSeen(row);
+    if (row.phase === "live" && (answerOutstanding || row.live?.answerOutstanding !== true) && row.live?.occurrenceId === live.occurrenceId && row.live.sessionId === live.sessionId
       && row.live.cairnAgentId === live.cairnAgentId && row.position?.sessionId === position.sessionId
       && reply === row.reply && row === updated && row.endedAt === undefined && !rebound) return;
     if (reply !== undefined) onRecovered?.(reply);
@@ -1080,7 +1083,7 @@ export class LaneReservations {
     // A Herdr restart gives the same pane and agent session a new terminal; follow it so terminal-keyed checks still match.
     const next: Row = { ...updated, phase: "live", position, launchOccurrence, liveAt: updated.liveAt ?? new Date().toISOString(),
       ...(rebound ? { binding: { ...binding, terminalId: live.agentId } } : {}), ...(reply === undefined ? {} : { reply }), live: {
-      occurrenceId: live.occurrenceId, sessionId: live.sessionId, confirmed: true,
+      occurrenceId: live.occurrenceId, sessionId: live.sessionId, confirmed: true, ...(answerOutstanding ? { answerOutstanding } : {}),
       ...(live.cairnAgentId === undefined ? {} : { cairnAgentId: live.cairnAgentId }),
     } };
     delete next.endedAt;

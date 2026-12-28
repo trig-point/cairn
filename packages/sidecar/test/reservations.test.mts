@@ -12,7 +12,7 @@ import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEven
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { resumeTicketLookup } from "../src/readiness-start-store.ts";
+import { ReadinessStartStore, resumeTicketLookup } from "../src/readiness-start-store.ts";
 import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, PANE_GONE_REASON, ReservationRefused, StartIdUsed, StartDispatched, UNCONFIRMED_REASON, type LaneReservation, type LiveFleetInventory, type OnboardingClaim, type RecoveredAttempt } from "../src/spawn/reservations.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { fenceHarness, HARNESS_NODE_ID } from "./fleet-fence-harness.mts";
@@ -1661,12 +1661,36 @@ void test("only an attempt that got an answer or was seen knows a conversation, 
   ]);
 });
 
+void test("a sighting while the start's answer is outstanding leaves the record to the answer", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-outstanding-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const words = (["failed", "lost"] as const).map((answer) => {
+    const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+    const starts = new ReadinessStartStore({ path: join(directory, `${answer}.sqlite`), lookup: () => ({ kind: "none" }), schedule: () => undefined });
+    try {
+      pool.onAttemptProof((attemptId, outcome) => starts.settled(attemptId, outcome));
+      const hold = beginStart(pool, undefined, { cairnAgentId: agent.cairnAgentId });
+      const started = starts.accepted({ startId: hold.startId, requestId: undefined, attemptId: hold.id, via: "web",
+        requesterNode: undefined, requesterName: undefined, nodeId, agentName: "lane", agentKind: "codex",
+        resumeSessionId: undefined, ticket: undefined });
+      observe(pool, 1, true);
+      const listed = [starts.read({}).rows[0]?.outcome, pool.attemptProofs().has(hold.id)];
+      hold.finish(undefined, answer === "failed" ? "Start failed" : "Connection lost");
+      started.ended(answer === "failed" ? "failed" : "unconfirmed");
+      observe(pool, 2, answer === "lost");
+      return [answer, ...listed, starts.read({}).rows[0]?.outcome];
+    } finally { starts.close(); pool.close(); }
+  });
+  assert.deepEqual(words, [["failed", null, false, "failed"], ["lost", null, false, "started"]]);
+});
+
 void test("a confirmed sighting proves a start that never got a reply", () => {
   const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
   try {
     const hold = beginStart(pool, undefined, { cairnAgentId: agent.cairnAgentId });
     const proofs: unknown[] = [];
     pool.onAttemptProof((attemptId, outcome) => proofs.push([attemptId === hold.id, outcome]));
+    hold.finish();
     observe(pool, 1, true);
     observe(pool, 2, true);
     assert.deepEqual([proofs, pool.attemptProofs().get(hold.id)], [[[true, "started"]], "started"]);
