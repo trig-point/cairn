@@ -12,6 +12,9 @@ export type DaemonAgentStatus = "idle" | "working" | "blocked" | "done" | "unkno
 export const LIVE_PERMISSION_MODES = ["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"] as const;
 export type LivePermissionMode = (typeof LIVE_PERMISSION_MODES)[number];
 
+/** The model and effort of the agent's last answer; unconfirmed while an effort key has had no answer since. */
+export type RawLiveLaunch = Readonly<{ model?: string; effort?: AgentEffortLevel; unconfirmed?: true }>;
+
 export type { AgentRole } from "../agent-role.ts";
 
 export type DaemonAgentSession = Readonly<{
@@ -101,6 +104,7 @@ export type RawAgentSnapshot = Readonly<{
   /** Present only for a Gemini lane on the gateway. */
   gemini_route?: "gateway";
   live_permission_mode?: LivePermissionMode;
+  live_launch?: RawLiveLaunch;
   // The owner/repo verified when Cairn launched this agent; absent when none was, or the launch cannot be matched.
   github_repo?: string;
   slash_commands?: readonly SlashCommand[];
