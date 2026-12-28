@@ -13,6 +13,7 @@ import {
   missingJsonlFileError,
   openRegularJsonlFile,
   forwardRecords,
+  validateSessionId,
   readJsonlAfter,
   readJsonlBackwards,
   type JsonlBackwardCursor,
@@ -99,6 +100,7 @@ export async function readClaudeSessionAfter(
  */
 export async function visitClaudeSessionFrom(claudeHome: string, sessionId: string, from: number,
   visit: (raw: string) => boolean, signal?: AbortSignal): Promise<Readonly<{ heldBytes: number }> | undefined> {
+  validateSessionId(sessionId, CLAUDE_VENDOR_LABEL, makeError);
   let opened: OpenedJsonlSessionFile;
   try {
     opened = await openSessionFile(claudeHome, sessionId, { readdir, open, lstat }, "not-found");

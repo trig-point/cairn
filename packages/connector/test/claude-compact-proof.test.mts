@@ -30,7 +30,17 @@ const stopHook = [prompt("Stop hook feedback:\ngo on", { isMeta: true }), { type
 const queueTook = (operation: string, content?: string) =>
   ({ type: "queue-operation", operation, ...(content === undefined ? {} : { content }), timestamp: "2026-01-01T00:00:01Z" });
 const shellLine = { type: "user", message: { content: "<bash-input>ls</bash-input>" } };
-const answer = { ...toolResult, toolUseResult: { questions: [], answers: { "Which one?": "the second" } } };
+const askCall = { type: "assistant", message: { id: "m5", model: "claude", stop_reason: "tool_use", content: [{ type: "tool_use", id: "q", name: "AskUserQuestion" }] } };
+const answer = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "q" }] }, toolUseResult: "the second" };
+const otherAnswers = { ...toolResult, toolUseResult: { answers: {} } };
+const skill = prompt("<command-message>watch</command-message>\n<command-name>/watch</command-name>");
+const pasted = (tag: string) => prompt(`<pasted_content id="p"><${tag}>read this</${tag}></pasted_content id="p">`);
+const typedTag = prompt("<system-reminder>what the operator pasted</system-reminder>");
+const taskReport = { type: "user", origin: { kind: "task-notification" }, message: { content: report } };
+const attached = (type: string) => ({ type: "attachment", attachment: { type } });
+const refusedResult = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t", is_error: true }] } };
+const modelCommand = { type: "user", message: { content: "<command-name>/model</command-name>\n<command-args>opus</command-args>" } };
+const bookkeeping = ["system", "last-prompt", "file-history-snapshot", "api-request-route", "session-owner"].map((type) => ({ type }));
 const report = "<task-notification>done</task-notification>";
 
 const ASKED = prompt(`Bring the handoff up to date, then end with: ${LINE}`);
@@ -67,7 +77,20 @@ const CASES: readonly (readonly [name: string, records: readonly object[], state
   ["the line again after a prompt", [...CONFIRMED, prompt("also do this"), AGAIN], "outdated"],
   ["the line again after a message was taken from the queue", [...CONFIRMED, enqueue, queueTook("dequeue"), AGAIN], "outdated"],
   ["the line again after a shell line", [...CONFIRMED, shellLine, AGAIN], "outdated"],
-  ["the line again after an answer", [...CONFIRMED, answer, AGAIN], "outdated"],
+  ["the line again after an answer", [...CONFIRMED, askCall, answer, AGAIN], "outdated"],
+  ["the line again after a skill command", [...CONFIRMED, skill, AGAIN], "outdated"],
+  ["the line again after a pasted reminder", [...CONFIRMED, pasted("system-reminder"), AGAIN], "outdated"],
+  ["the line again after a pasted task report", [...CONFIRMED, pasted("task-notification"), AGAIN], "outdated"],
+  ["the line again after a message that starts with a harness tag", [...CONFIRMED, typedTag, AGAIN], "outdated"],
+  ["the line again after a user record of no known shape", [...CONFIRMED, { type: "user", message: {} }, AGAIN], "outdated"],
+  ["the line again after another tool's result with answers", [...CONFIRMED, toolCall, otherAnswers, AGAIN], "confirmed"],
+  ["a meta record", [...CONFIRMED, prompt("Caveat", { isMeta: true })], "confirmed"],
+  ["a task report Claude Code wrote", [...CONFIRMED, taskReport], "confirmed"],
+  ["a hook's success note and records without conversation", [...CONFIRMED, attached("hook_success"), ...bookkeeping], "confirmed"],
+  ["the line again after an attachment of no known kind", [...CONFIRMED, attached("something_new"), AGAIN], "outdated"],
+  ["the line again after a record type of no known kind", [...CONFIRMED, { type: "something-new" }, AGAIN], "outdated"],
+  ["the line again after a refused tool", [...CONFIRMED, toolCall, refusedResult, AGAIN], "outdated"],
+  ["the line again after a /model command", [...CONFIRMED, modelCommand, AGAIN], "outdated"],
   ["the line again after the agent's own tool call", [...CONFIRMED, toolCall, toolResult, AGAIN], "confirmed"],
   ["a message still queued", [...CONFIRMED, enqueue], "queued"],
   ["a compaction since the mark", [...CONFIRMED, boundary, ...commandRecords], "compacted"],
@@ -112,6 +135,15 @@ void test("an aborted read stops and names no state", async () => {
   const { home } = await session(lines(CONFIRMED));
   try {
     await assert.rejects(createCommandProofReader(home).compact(SESSION, 0, "press-1", AbortSignal.abort()), { name: "AbortError" });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+void test("a session ID of another shape is refused before any file is looked for", async () => {
+  const { home } = await session(lines(CONFIRMED));
+  try {
+    await assert.rejects(createCommandProofReader(home).compact(`../p/${SESSION}`, 0, "press-1"), /invalid shape/u);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

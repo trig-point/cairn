@@ -510,7 +510,7 @@ async function verifyPathIdentity(
   }
 }
 
-function validateSessionId(sessionId: string, label: string, makeError: JsonlErrorFactory): void {
+export function validateSessionId(sessionId: string, label: string, makeError: JsonlErrorFactory): void {
   if (typeof sessionId !== "string" || !SESSION_ID_PATTERN.test(sessionId)) {
     throw makeError("invalid-payload", `${label} session id has an invalid shape`);
   }

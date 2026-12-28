@@ -998,12 +998,51 @@ void test("a conversation that cannot be opened refuses the compact as unreadabl
   const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
   daemon.status = "idle";
   const diagnostics: string[] = [];
-  const commandProof: CommandProofReader = { ...PROOF, compact: () => Promise.reject(new Error("EACCES")) };
+  const commandProof: CommandProofReader = { ...PROOF, mark: () => Promise.reject(new Error("EACCES")),
+    compact: () => Promise.reject(new Error("EACCES")) };
   const reply = await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, commandProof, sessionCommand: "/compact", diagnostics,
     extra: { requireIdleEmpty: { claudeSessionId: SESSION_ID, sessionCommand: true, compact: CONFIRMED_BY } } });
   assert.equal(refusalCode(reply), "handoff-unreadable");
   assert.equal(daemon.typed(), false);
   assert.ok(diagnostics.includes("Could not read the conversation for a compaction proof"));
+});
+
+void test("a conversation with no mark still compacts on request, and refuses the handoff question", hang, async () => {
+  const unopened: CommandProofReader = { ...PROOF, mark: () => Promise.reject(new Error("EACCES")) };
+  const send = async (required: object, text: string) => {
+    const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+    daemon.status = "idle";
+    const reply = await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, commandProof: unopened, sessionCommand: text,
+      extra: { requireIdleEmpty: { claudeSessionId: SESSION_ID, ...required } } });
+    return { daemon, reply };
+  };
+  const anyway = await send({ sessionCommand: true, compact: {} }, "/compact");
+  assert.deepEqual(anyway.reply.outcome === "ok" ? anyway.reply.result : anyway.reply, { accepted: true, sessionCommand: "delivered" });
+  const asked = await send({ handoffAsk: true }, REPORT_TEXT);
+  assert.equal(refusalCode(asked.reply), "handoff-unreadable");
+  assert.equal(asked.daemon.typed(), false);
+});
+
+void test("the composer is read after the confirmation, so text typed meanwhile stops the send", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "idle";
+  const commandProof: CommandProofReader = { ...PROOF, compact: () => {
+    daemon.screen = fixture("idle-draft-ansi");
+    return Promise.resolve({ state: "confirmed" });
+  } };
+  const reply = await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, commandProof, sessionCommand: "/compact",
+    extra: { requireIdleEmpty: { claudeSessionId: SESSION_ID, sessionCommand: true, compact: CONFIRMED_BY } } });
+  assert.equal(refusalCode(reply), "prompt-draft-present");
+  assert.equal(daemon.typed(), false);
+});
+
+void test("a guarded compact to a working agent is refused as busy and types nothing", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "working";
+  const reply = await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, commandProof: PROOF, sessionCommand: "/compact",
+    extra: { requireIdleEmpty: { claudeSessionId: SESSION_ID, sessionCommand: true, compact: {} } } });
+  assert.equal(refusalCode(reply), "busy");
+  assert.equal(daemon.typed(), false);
 });
 
 void test("a late answer to the handoff question keeps its mark", hang, async () => {

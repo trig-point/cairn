@@ -97,7 +97,7 @@ const HARNESS_TAGS: ReadonlySet<string> = new Set([
 const MCP_SAVED_OUTPUT_PATTERN = /^Error: result \([^)\n]*\) exceeds maximum allowed tokens\. Output has been saved to ([^\n]+?)\.?\n/u;
 const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"] as const;
 // Bookkeeping kinds seen in real sessions; any other kind is counted as unknown, so a new one shows.
-const KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
+export const KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
   "summary",
   "custom-title",
   "ai-title",
@@ -948,14 +948,6 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMa
     ...(workedAt === undefined ? {} : { workedAt }),
     ...(isPermissionModeRecord("claude", record) ? { permissionMode: permissionModeFromRecord("claude", record) ?? null } : {}),
   };
-}
-
-/** Whether a record is a message someone sent this agent, by the chat's own rule; one taken back unsent is none. */
-export function isPersonMessage(record: Record<string, unknown>): boolean {
-  if (record.isSidechain === true) return false;
-  // Only the kind is read, so the text is never shown and needs no machine secrets to mask it.
-  const body = bodyOf(record, 1_024, [], [], transcriptMask([])());
-  return body.kind === "prompt" && body.canceled !== true;
 }
 
 function dropAs(drops: string[], kind: string): ParsedBody {

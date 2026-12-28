@@ -4144,8 +4144,10 @@ export class ActionExecutor {
     await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
       writeWithConnect: true,
       beforeWrite: async () => {
-        mark = await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId, marked);
         if (compact?.confirmed !== undefined) await this.refuseUnlessConfirmed(entry, sessionId, compact.confirmed);
+        if (marked) mark = await this.sendMark(sessionId, handoffAsk === true);
+        // The screen is read last, so nothing stands between the empty box and the write.
+        await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId);
       },
     });
     if (handoffAsk === true) return { accepted: true, ...markField(mark) };
@@ -4162,6 +4164,17 @@ export class ActionExecutor {
     } catch (error: unknown) {
       this.onDiagnostic("Could not read pane after session command", error);
       return { accepted: true, sessionCommand: "unknown", ...markField(mark) };
+    }
+  }
+
+  /** A /compact goes on without a mark; a handoff question would have nowhere to read its answer from. */
+  private async sendMark(sessionId: string, needed: boolean): Promise<number | undefined> {
+    try {
+      return await this.commandProof?.mark(sessionId);
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not mark the conversation before a send", error);
+      if (needed) throw new ActionRefusalError("handoff-unreadable", "the conversation cannot be opened");
+      return undefined;
     }
   }
 
@@ -4253,9 +4266,7 @@ export class ActionExecutor {
    * The strict form of the composer guard: the named Claude session, idle, over an empty box, read once
    * right before the send. Returns where its transcript ends.
    */
-  private async refuseUnlessIdleAndEmpty(
-    entry: PendingAction, paneId: string, sessionId: string, terminalId?: string, marked = terminalId === undefined,
-  ): Promise<number | undefined> {
+  private async refuseUnlessIdleAndEmpty(entry: PendingAction, paneId: string, sessionId: string, terminalId?: string): Promise<number | undefined> {
     const refuse = (reading: string, why: string, code: UplinkRefusalCode = "prompt-composer-unconfirmed"): never => {
       entry.composerReading = reading;
       throw new ActionRefusalError(reading === "menu" ? "prompt-menu-open" : code, why);
@@ -4271,7 +4282,7 @@ export class ActionExecutor {
     const status = asOptionalRecord(agent)?.agent_status;
     const idle = status === "idle" || status === "done";
     if (!idle && terminalId === undefined) refuse("busy", "the agent is not idle");
-    const mark = marked ? await this.commandProof!.mark(sessionId) : undefined;
+    const mark = terminalId === undefined ? await this.commandProof!.mark(sessionId) : undefined;
     const startedAt = this.clock();
     const screen = await this.requestDaemon(entry, "pane.read",
       { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
