@@ -57,6 +57,11 @@ export class CorpusCache<Value extends {coverageFailures: readonly {operation: s
 		this.revision++;
 	}
 
+	/** Settles when no comparison is running or waiting to run. */
+	async settled(): Promise<void> {
+		while (this.next ?? this.pending) await Promise.allSettled([this.next ?? this.pending]);
+	}
+
 	/** `forceFresh` compares the files now; the value is built again only when they differ. */
 	read(now: number, forceFresh: boolean): Promise<Value> {
 		if (this.pending) {

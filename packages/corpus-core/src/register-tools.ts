@@ -95,6 +95,8 @@ export interface ReadRootSelection {
 	readonly rootIdentity?: CorpusOptions["rootIdentity"];
 	/** `canonical-authoring` or `canonical-authoring (AIDB_ROOT)`. */
 	readonly source: string;
+	/** Compare the corpus files on this read, so a write made just before it shows. */
+	readonly forceFresh?: boolean;
 }
 
 /** Resolves the read root. Throws a ReadError when this machine has no corpus it may read. */
@@ -131,7 +133,8 @@ async function serveRead(
 ): Promise<TextToolResult> {
 	try {
 		const selection = await resolveReadRoot();
-		const result = await read({aidbRoot: selection.root, ...(selection.rootIdentity ? {rootIdentity: selection.rootIdentity} : {})});
+		const result = await read({aidbRoot: selection.root, ...(selection.rootIdentity ? {rootIdentity: selection.rootIdentity} : {}),
+			...(selection.forceFresh ? {forceFresh: true} : {})});
 		const readRootLine = `\n\nread root: ${selection.source}`;
 		const lastIndex = result.content.length - 1;
 		return {
@@ -797,9 +800,9 @@ registerTool(
 			relative_path: z.string().describe("AIDB-relative path to an existing .md document."),
 		},
 	},
-	({relative_path}) => {
+	({relative_path}, {signal}) => {
 		return serveRead(deps.resolveReadRoot, async (corpus) => {
-			const result = await getBacklinks(relative_path, corpus);
+			const result = await getBacklinks(relative_path, corpus, signal);
 			const text =
 				`${result.path}\n` +
 				`inbound (${result.inbound.length}):\n${result.inbound.map((p) => `  ← ${p}`).join("\n") || "  (none)"}\n` +
@@ -881,9 +884,9 @@ registerTool(
 				.optional(),
 		},
 	},
-	({relative_path}) => {
+	({relative_path}, {signal}) => {
 		return serveRead(deps.resolveReadRoot, async (corpus) => {
-			const result = await findDuplicates({relativePath: relative_path, corpus});
+			const result = await findDuplicates({relativePath: relative_path, corpus, signal});
 			if (!result.available) {
 				return similarityUnavailable("Near-dup detection", result);
 			}
@@ -992,9 +995,9 @@ registerTool(
 				.optional(),
 		},
 	},
-	({relative_path, limit}) => {
+	({relative_path, limit}, {signal}) => {
 		return serveRead(deps.resolveReadRoot, async (corpus) => {
-			const result = await suggestBridges({relativePath: relative_path, limit, corpus});
+			const result = await suggestBridges({relativePath: relative_path, limit, corpus, signal});
 			if (!result.available) {
 				return similarityUnavailable("Bridge detection", result);
 			}

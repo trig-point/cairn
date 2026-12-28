@@ -7,6 +7,9 @@ import { CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, wantsType
 import type { PublisherCommand } from "./mcp-stdio.ts";
 import { killWindowsTree } from "../launch-models.ts";
 
+// A search over the whole corpus gives way to other reads, so this bounds one read and not the queue.
+export const CORPUS_READER_CALL_TIMEOUT_MS = 60_000;
+
 // The document validator can refuse malformed fields without restarting the reader.
 const typedReadResult = CallToolResultSchema.omit({ structuredContent: true });
 
@@ -102,7 +105,8 @@ export function createCorpusReaderSession(
     call: async (tool, arguments_, signal) => {
       const typed = wantsTypedCorpusRead(tool, arguments_);
       const params = { name: tool, arguments: arguments_ };
-      const options = signal === undefined ? undefined : { signal };
+      // Passing this limit also tells the reader to stop the read.
+      const options = { timeout: CORPUS_READER_CALL_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) };
       const result = typed ? await client.request({ method: "tools/call", params }, typedReadResult, options)
         : await client.callTool(params, undefined, options);
       const block: unknown = Array.isArray(result.content) && result.content.length === 1 ? result.content[0] : undefined;

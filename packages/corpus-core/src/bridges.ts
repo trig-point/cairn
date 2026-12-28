@@ -39,13 +39,14 @@
  * SUGGESTION-ONLY, stateless. It never writes an edge. Dismissals-remembered /
  * dashed-rendering / show-suggested toggle are the consuming UI's job (CAI-124).
  */
-import {buildBacklinkIndex, type ParsedDoc} from "@cairn/core";
+import {backlinkScan, type ParsedDoc} from "@cairn/core";
 import {chunkDoc} from "./chunk.ts";
 import type {Corpus} from "./corpus.ts";
 import {sharedStem} from "./dedupe.ts";
 import {denseEnabled, embedPassages} from "./embed.ts";
 import {readProvenance, type DocProvenance} from "./read-provenance.ts";
 import {getCachedVectors, hashChunk, putVectors} from "./vec-store.ts";
+import {runAtOnce} from "./turns.ts";
 
 /** A chunk pair at/above this cosine is copied boilerplate, not a shared idea:
  *  excluded from the max-pool so the real shared section drives the score. */
@@ -103,6 +104,9 @@ const indexCache = new WeakMap<Corpus["bodies"], Promise<ChunkedIndex | null>>()
 
 // Persist in groups so interrupted builds retain completed work.
 const BRIDGE_EMBED_SAVE_BATCH = 256;
+const DOCS_PER_TURN = 64;
+// Each pair compares every chunk of two documents, so a batch is small.
+const PAIRS_PER_TURN = 64;
 
 /** Build-or-reuse the chunked dense index for a Corpus (memoized; the build
  *  promise is cached so a turn's burst shares one embed pass). Returns null when
@@ -132,7 +136,9 @@ async function buildChunkedIndex(corpus: Corpus): Promise<ChunkedIndex | null> {
 	const texts: string[][] = [];
 	const hashes: string[][] = [];
 	const allHashes = new Set<string>();
-	for (const document of corpus.docs) {
+	for (const [position, document] of corpus.docs.entries()) {
+		// Shared by every caller, so it gives way and no single cancel stops it.
+		if (position % DOCS_PER_TURN === DOCS_PER_TURN - 1) await new Promise((resolve) => setImmediate(resolve));
 		const body = corpus.bodies.get(`${corpus.root}/${document.path}`) ?? "";
 		const chunks = chunkDoc(body);
 		texts.push(chunks);
@@ -219,8 +225,8 @@ interface Exclusions {
 	pairKey: (a: string, b: string) => string;
 }
 
-function buildExclusions(corpus: Corpus): Exclusions {
-	const back = buildBacklinkIndex(corpus.docs, corpus.bodies, corpus.root);
+function* buildExclusions(corpus: Corpus): Generator<void, Exclusions, void> {
+	const back = yield* backlinkScan(corpus.docs, corpus.bodies, corpus.root);
 	const linked = new Set<string>();
 	const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 	for (const [target, sources] of back) for (const s of sources) linked.add(pairKey(target, s));
@@ -269,11 +275,17 @@ function eligible(corpus: Corpus, index: ChunkedIndex): number[] {
  *  sorted by descending similarity. The Stage-1 funnel output: a judge-ready
  *  candidate array. */
 export function suggestBridges(corpus: Corpus, index: ChunkedIndex): BridgeCandidate[] {
-	const ex = buildExclusions(corpus);
+	return runAtOnce(bridgeScan(corpus, index));
+}
+
+export function* bridgeScan(corpus: Corpus, index: ChunkedIndex): Generator<void, BridgeCandidate[], void> {
+	const ex = yield* buildExclusions(corpus);
 	const elig = eligible(corpus, index);
 	const raw: {a: number; b: number; sim: number; ia: number; ib: number}[] = [];
+	let compared = 0;
 	for (let x = 0; x < elig.length; x++) {
 		for (let y = x + 1; y < elig.length; y++) {
+			if (++compared % PAIRS_PER_TURN === 0) yield;
 			const a = elig[x];
 			const b = elig[y];
 			if (isObviousEdge(corpus, ex, a, b)) continue;
@@ -311,12 +323,17 @@ export function suggestBridges(corpus: Corpus, index: ChunkedIndex): BridgeCandi
  *  null when the doc isn't in the index, [] when it's low-info or has no bridge.
  *  Top-N by similarity for the anchor. */
 export function bridgesForDoc(corpus: Corpus, index: ChunkedIndex, relativePath: string): BridgeHit[] | null {
+	return runAtOnce(docBridgeScan(corpus, index, relativePath));
+}
+
+export function* docBridgeScan(corpus: Corpus, index: ChunkedIndex, relativePath: string): Generator<void, BridgeHit[] | null, void> {
 	const a = corpus.docs.findIndex((d) => d.path === relativePath);
 	if (a < 0 || !index.vecs[a]?.length) return null;
 	if (isLowInfo(corpus.docs[a])) return [];
-	const ex = buildExclusions(corpus);
+	const ex = yield* buildExclusions(corpus);
 	const hits: BridgeHit[] = [];
 	for (let b = 0; b < corpus.docs.length; b++) {
+		if (b % PAIRS_PER_TURN === PAIRS_PER_TURN - 1) yield;
 		if (b === a || !index.vecs[b]?.length || isLowInfo(corpus.docs[b])) continue;
 		if (isObviousEdge(corpus, ex, a, b)) continue;
 		const r = bestChunkPair(index, a, b);
