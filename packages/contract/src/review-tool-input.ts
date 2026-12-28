@@ -118,6 +118,16 @@ export const riskReadInput = z.strictObject({
 });
 export type RiskReadInput = z.output<typeof riskReadInput>;
 
+/** The operator's word that a risk decision was wrong, or taking it back. */
+export const riskWrongInput = z.strictObject({
+  number: z.number().int().positive().describe("The change's number in the daily report."),
+  level: z.enum(["none", "quick", "full"]).optional().describe("What it should have been."),
+  words: text.optional().describe("The operator's words."),
+  takeBack: z.literal(true).optional(),
+}).refine((call) => call.takeBack ? call.level === undefined && call.words === undefined : call.level !== undefined && call.words !== undefined,
+  { message: "pass level and words, or takeBack alone" });
+export type RiskWrongInput = z.output<typeof riskWrongInput>;
+
 export const queryInput = z.strictObject({
   repo: text.optional(), pr: z.number().int().positive().optional(), roundId: text.optional(),
   roundKey: text.optional(), seat: text.optional(), verdict: verdict.optional(),
@@ -239,8 +249,7 @@ export const companiesNowSchema = z.discriminatedUnion("state", [
 ]);
 export type CompaniesNow = z.output<typeof companiesNowSchema>;
 
-/** What setup says about its own computer, so that the answer counts before that computer's next review. */
-/** `at` is the computer's own time, like a run's. */
+/** What setup says about its own computer, so that the answer counts before its next review. `at` is its own time, like a run's. */
 export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers });
 export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
 

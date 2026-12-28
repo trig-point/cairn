@@ -663,6 +663,9 @@ void test("a busy host is asked again about the companies, and a refusal is not 
   const clock = { ...admissionClock, now: () => 0, wait: () => Promise.resolve() };
   const signal = new AbortController().signal;
   const logged = context.mock.method(console, "error", () => undefined);
+  const progress = context.mock.method(process.stderr, "write", () => true);
+  await companiesAnswer("review_set_up_record", () => Promise.resolve(reply('{"companies":{"state":"several"}}', false)), signal, clock);
+  assert.equal(progress.mock.callCount(), 0, "setup shows its own progress line only");
   assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(replies.shift()!), signal, clock), { state: "several" });
   assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(reply('{"code":"BAD_INPUT"}', true)), signal, clock), { state: "not-read" });
   assert.equal(logged.mock.callCount(), 0);

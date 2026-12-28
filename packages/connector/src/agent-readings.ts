@@ -68,6 +68,8 @@ export function createPaneReaders(options: Readonly<{
   const museHome = resolveMuseHome();
   const gateway = gatewayRouteDirectories(options.stateRoot);
   const operatorFile = options.agentRoutes?.claude?.settingsFile;
+  const codex = new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path,
+    options.openMask);
   return {
     paidPanes: new PaidPaneReader({ conversations: paidConversationsPath(options.stateRoot),
       readProcessInfo, onDiagnostic: (message) => onDiagnostic(message) }),
@@ -83,6 +85,7 @@ export function createPaneReaders(options: Readonly<{
       readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome }),
       readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, { geminiHome }),
       readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, { geminiHome, onDiagnostic }),
+      readCodexAsked: (sessionId) => sessionId === undefined ? undefined : codex.asked(sessionId),
       readMuseSessionLaunch: museSessionLaunchReader({ museHome, limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS) }),
       readMuseSessionVersion: (target) => readMuseSessionVersion(target, { museHome }),
       onDiagnostic,
@@ -91,8 +94,7 @@ export function createPaneReaders(options: Readonly<{
       readClaude: async (sessionId, startedAt) => await options.claudeReader.readLive(sessionId,
         startedAt ?? await options.claudeProcesses?.processStartedAt(sessionId)),
       readClaudeSettingsBypass: async (argv, cwd) => await claudeSettingsBypass(argv, cwd, { claudeHome, onDiagnostic }),
-      codex: new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path,
-        options.openMask),
+      codex,
       readGeminiProcessInfo: readProcessInfo,
       onDiagnostic,
     }),

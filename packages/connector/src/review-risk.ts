@@ -8,9 +8,14 @@ import type { RiskAnswerKey, RoundHistory, StoredRiskAnswer } from "@cairn/revie
 const BUDGET_MS = 10_000;
 const AT_ONCE = 2;
 const MAX_WAITING = 100;
+// A report retries this many at a time, so a day of failures asks GitHub in small parts.
+const RETRY_AT_ONCE = 25;
+// Trees and blobs are asked for by object ID, so an answer never changes. One tree can be over a megabyte.
+export const KEPT = { trees: 4, blobs: 200 } as const;
+const fixedObject = /\/git\/(trees|blobs)\/[0-9a-f]{40}(\?|$)/u;
 const NOTE = "recording only, this is no permission to skip a panel";
 
-type Reader = Pick<ReturnType<typeof openReviewHistory>, "readRiskAnswer" | "earliestRoundTime" | "readTransaction">;
+type Reader = Pick<ReturnType<typeof openReviewHistory>, "readRiskAnswer" | "readRiskAnswers" | "earliestRoundTime" | "readTransaction">;
 
 export type ReviewRiskOptions = Readonly<{
   /** Each call opens the store, runs and closes it. */
@@ -31,6 +36,8 @@ type Question = Readonly<{
   baseCommit?: string | undefined;
   pr: number | undefined;
   askedBy: StoredRiskAnswer["askedBy"];
+  /** The round named no commit, so the pull request's head stands for it. */
+  fromHead?: boolean;
 }>;
 
 function timer(milliseconds: number) {
@@ -49,10 +56,16 @@ function untilAborted<Value>(work: Promise<Value>, signal: AbortSignal): Promise
   });
 }
 
+const commitIn = (target: string) => /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/iu.exec(target)?.[0].toLowerCase();
 const fullCommit = (target: string) => /(?:^|@)([0-9a-f]{40})$/iu.exec(target)?.[1]?.toLowerCase();
 
+async function presentHead(request: (endpoint: string) => Promise<unknown>, repository: string, pr: number): Promise<string | undefined> {
+  const { head } = await request(`repos/${repository}/pulls/${pr}`) as { head?: { sha?: unknown } };
+  return typeof head?.sha === "string" ? fullCommit(head.sha) : undefined;
+}
+
 export async function createReviewRisk(options: ReviewRiskOptions) {
-  const { assessReview, RISK_RULES, SCORE_VERSION } = await (options.load ?? (() => import("@cairn/review-store/risk")))();
+  const { assessReview, botRound, riskCausePasses, RISK_RULES, SCORE_VERSION } = await (options.load ?? (() => import("@cairn/review-store/risk")))();
   const now = options.now ?? (() => new Date());
   const waiting = new Map<string, Question>();
   const running = new Set<string>();
@@ -61,18 +74,31 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
   const keyOf = (repository: string, commit: string): RiskAnswerKey =>
     ({ repository: repository.toLowerCase(), commit, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version });
 
+  const kept = { trees: new Map<string, unknown>(), blobs: new Map<string, unknown>() };
+  const keep = (endpoint: string, answer: unknown) => {
+    const kind = fixedObject.exec(endpoint)?.[1] as keyof typeof KEPT | undefined;
+    if (kind === undefined) return answer;
+    if (kept[kind].size >= KEPT[kind]) kept[kind].delete(kept[kind].keys().next().value!);
+    kept[kind].set(endpoint, answer);
+    return answer;
+  };
+
   function github(repository: string, signal: AbortSignal) {
     const owner = repository.split("/")[0]!;
     let token: Promise<GitHubTokenResult> | undefined;
     return async (endpoint: string): Promise<unknown> => {
+      const held = kept.trees.has(endpoint) ? kept.trees : kept.blobs;
+      if (held.has(endpoint)) return held.get(endpoint);
       const access = await untilAborted(token ??= options.requestToken(owner, signal), signal);
       if (access.kind !== "available") throw new Error(`No GitHub token for ${owner}: ${access.kind}`);
       const response = await untilAborted((options.fetch ?? fetch)(`${GITHUB_API_ORIGIN}/${endpoint}`, {
         signal, redirect: "error",
         headers: { accept: "application/vnd.github+json", authorization: `Bearer ${access.token}`, "user-agent": "cairn" },
       }), signal);
-      if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
-      return untilAborted(response.json(), signal);
+      // A 403 that is a rate limit passes; any other one is a refusal.
+      const limited = response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after"));
+      if (!response.ok) throw new Error(`GitHub answered ${response.status}${limited ? " (rate limit)" : ""}`);
+      return keep(endpoint, await untilAborted(response.json(), signal));
     };
   }
 
@@ -91,9 +117,24 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       const askedBy = stored?.askedBy ?? question.askedBy;
       const baseCommit = stored?.answer.baseCommit ?? question.baseCommit;
       const history: RoundHistory = { readTransaction: (run) => options.read((reader) => reader.readTransaction(run)) };
-      const answer = await assessReview(
-        { repository: key.repository, pr, base: base || undefined, baseCommit, headSha: key.commit, at },
-        github(key.repository, signal), history);
+      const request = github(key.repository, signal);
+      const read = (headSha: string) => assessReview({ repository: key.repository, pr, base: base || undefined, baseCommit, headSha, at }, request, history);
+      let answer = await read(key.commit);
+      // A commit GitHub no longer has is judged at the pull request's present head, and the answer says so.
+      const gone = answer.missing !== undefined && pr !== undefined && answer.causes.some((cause) => /GitHub answered (404|422)/u.test(String(cause)));
+      // A head that is the asked commit is not read twice. A head that can't be read is the cause kept.
+      let head: string | undefined;
+      if (gone) {
+        try {
+          const present = await presentHead(request, key.repository, pr);
+          if (present !== key.commit) head = present;
+        } catch (cause) {
+          options.report("The pull request's head was not read", cause);
+          answer = { ...answer, causes: [cause] };
+        }
+      }
+      const fromHead = question.fromHead === true || stored?.answer.fromHead === true || head !== undefined;
+      if (head !== undefined) answer = await read(head);
       if (closing.signal.aborted) return;
       const level = answer.level === "could-not-decide" ? null : answer.level;
       const input = answer.reasons.find((reason) => reason.startsWith("unread-") || (reason.startsWith("map-") && reason !== "map-changed"));
@@ -103,7 +144,8 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
         answeredAt: now().toISOString(), level,
         answer: {
           reasons: answer.reasons, ...(answer.score === undefined ? {} : { score: answer.score, facts: answer.facts }),
-          ...(baseCommit && { baseCommit }),
+          places: answer.places.map(({ path, kind, reason }) => ({ path, kind, reason })),
+          ...(baseCommit && { baseCommit }), ...(fromHead && { fromHead: true as const }),
           ...(level === null && input !== undefined ? { input } : {}), causes: answer.causes.map(String),
         },
       });
@@ -152,12 +194,29 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
         ...stored.answer, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, note: NOTE,
       };
     },
-    /** A round was recorded; the review-bot sweep's rounds are no panel and start nothing. */
+    /** A round was recorded; a review bot's rounds are no panel and start nothing. */
     recorded(round: Pick<ReviewRoundInput, "repo" | "correlationId" | "targetRef" | "pr">): void {
-      if (round.correlationId.startsWith("backfill:")) return;
-      const commit = fullCommit(round.targetRef);
-      if (commit === undefined) return options.report("Risk answer: unread, no commit", round.targetRef);
-      start({ key: keyOf(round.repo, commit), base: "", pr: round.pr, askedBy: "recording" });
+      if (botRound.test(round.correlationId)) return;
+      const named = commitIn(round.targetRef);
+      const ask = (commit: string, fromHead?: boolean) =>
+        start({ key: keyOf(round.repo, commit), base: "", pr: round.pr, askedBy: "recording", ...(fromHead && { fromHead }) });
+      if (named !== undefined) return ask(named);
+      const { repo, pr } = round;
+      if (pr === undefined) return options.report("Risk answer: unread, no commit", round.targetRef);
+      const limit = (options.deadline ?? timer)(BUDGET_MS);
+      void presentHead(github(repo.toLowerCase(), AbortSignal.any([limit.signal, closing.signal])), repo.toLowerCase(), pr)
+        .then((head) => head ? ask(head, true) : options.report("Risk answer: unread, no commit", round.targetRef),
+          (cause: unknown) => options.report("The pull request's head was not read", cause))
+        .finally(() => limit.clear());
+    },
+    /** Asks again for answers that failed on something that can pass, the longest waiting first. */
+    retryUnread(): void {
+      const unread = options.read((reader) => reader.readRiskAnswers()).filter((stored) => stored.level === null &&
+        stored.scoreVersion === SCORE_VERSION && stored.rulesVersion === RISK_RULES.version && riskCausePasses(stored.answer.causes));
+      unread.sort((left, right) => left.answeredAt.localeCompare(right.answeredAt));
+      for (const stored of unread.slice(0, RETRY_AT_ONCE)) {
+        start({ key: keyOf(stored.repository, stored.commit), base: stored.base, pr: stored.pr ?? undefined, askedBy: stored.askedBy });
+      }
     },
     close(): void {
       closing.abort(new Error("The connector is closing"));

@@ -358,7 +358,9 @@ export function panelAnswer(reply: RequestReply, runId: unknown): Awaited<Return
 export async function companiesAnswer(name: string, ask: () => Promise<LocalReviewHistoryResult>, signal: AbortSignal,
   clock?: Parameters<typeof waitForHistory>[3]): Promise<CompaniesNow> {
   try {
-    const reply = await waitForHistory(name, () => { signal.throwIfAborted(); return ask(); }, bindInstallProgress(), clock);
+    // Setup waits under its own progress line.
+    const progress = name === "review_set_up_record" ? undefined : bindInstallProgress();
+    const reply = await waitForHistory(name, () => { signal.throwIfAborted(); return ask(); }, progress, clock);
     if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result" || reply.result.result.isError) return { state: "not-read" };
     const body = reply.result.result.content[0]?.text;
     const answer = JSON.parse(typeof body === "string" ? body : "{}") as { companies?: unknown };

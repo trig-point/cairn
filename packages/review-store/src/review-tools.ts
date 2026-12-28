@@ -11,7 +11,7 @@ import { AmbiguousRepoError } from "./repo-key.ts";
 import { roundKey } from "./round/payload.ts";
 import type { RepositoryLinkChange, RepositoryLinkResult } from "./repository-links.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
-import { approachRecordInput, repositoryLinkInput, backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, panelRunInput, panelRunReadInput, panelSetUpInput, queryInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
+import { approachRecordInput, riskWrongInput, repositoryLinkInput, backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, panelRunInput, panelRunReadInput, panelSetUpInput, queryInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
 import { LEGACY_SCORECARD_PATHS, parseLegacyScorecards, type LegacyScorecardSource } from "./legacy-scorecards/parser.ts";
 import { analyzeLegacySupersession, type LegacyPreviewBaseline } from "./legacy-supersession.ts";
 import { planRunningTotals, SCORECARD_LIVE_PATH } from "./scorecard-markdown.ts";
@@ -89,7 +89,7 @@ export function dispatchReviewHistoryTool(
   const input = operation.arguments;
   try {
     if (operation.name.startsWith("judge.")) return judgeResult(operation, store, now);
-    if ((operation.name === "review_record" || operation.name === "review_disposition_record" || operation.name === "approach_record" || operation.name === "review_run_record" || operation.name === "review_set_up_record") &&
+    if ((operation.name === "review_record" || operation.name === "review_disposition_record" || operation.name === "approach_record" || operation.name === "review_run_record" || operation.name === "review_set_up_record" || operation.name === "review_risk_wrong") &&
       !isReviewReceiptId(operation.operationId)) {
       return toolError("BAD_INPUT", "Review write requires a valid operation ID");
     }
@@ -115,6 +115,8 @@ export function dispatchReviewHistoryTool(
         return withInput(panelSetUpInput, input, (own) => writeResult(store.write({ operation: "set-up", input: own, timestamp: now })));
       case "review_run_read":
         return withInput(panelRunReadInput, input, (asked) => toolResult(store.queryPanelRuns(asked)));
+      case "review_risk_wrong":
+        return withInput(riskWrongInput, input, (call) => writeResult(store.write({ operation: "risk-wrong", input: call, timestamp: now })));
       case "review_query":
         return withInput(queryInput, input, (filters) => {
           const dateError = reviewDateError(filters);
