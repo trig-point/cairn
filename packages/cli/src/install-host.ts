@@ -446,7 +446,8 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   let releaseTimings = " measurements=unavailable";
   const { problems, release } = await timeInstallOperation(context, "release files", async () => {
     const reading = await readRelease(context, (details) => { releaseTimings = details; });
-    releaseResult = reading.problems.length === 0 ? "valid" : "invalid";
+    const unreadable = reading.release?.unreadable ?? [];
+    releaseResult = unreadable.length > 0 ? `invalid unreadable=${unreadable.join(",")}` : reading.problems.length === 0 ? "valid" : "invalid";
     return reading;
   }, () => ` path=built-targets-and-service-closures result=${releaseResult}${releaseTimings}`);
   const nodeProgram = context.nodeProgram ?? process.execPath;

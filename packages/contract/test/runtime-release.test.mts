@@ -326,6 +326,7 @@ for (const parallel of [true, false]) void test(`one release read serves every s
   assert.equal(digests.connector(), readConnectorRuntimeDigest(repositoryRoot));
   assert.throws(() => digests.modelRelay(), /ENOENT/u);
   assert.throws(() => digests.notification(), /ENOENT/u);
+  assert.deepEqual(digests.unreadable, ["modelRelay", "notification"]);
   assert.equal(new Set(read).size, read.length, "no file is read twice");
   // Seven manifests, seven package files, two page files, the connector's own two files and the MCP bundle.
   assert.equal(files, 19);

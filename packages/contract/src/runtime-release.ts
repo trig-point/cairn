@@ -49,24 +49,31 @@ export function readSidecarRuntimeDigest(repositoryRoot: string, observe?: (read
   return readRuntimeDigest(repositoryRoot, sidecarClosure, observe);
 }
 
-/** The digest of each service that runs release files. Asking for one whose files could not be read throws that error. */
-export type ReleaseDigests = Readonly<Record<"sidecar" | "connector" | "modelRelay" | "notification", () => string>>;
+type ReleaseService = "sidecar" | "connector" | "modelRelay" | "notification";
+/** The digest of each service that runs release files. Asking for one in `unreadable` throws its read's error. */
+export type ReleaseDigests = Readonly<Record<ReleaseService, () => string>> & Readonly<{ unreadable: readonly ReleaseService[] }>;
 
 /** Reads each release file once for all services, which share most of them; `parallel` reads side by side. */
 export async function readReleaseDigests(repositoryRoot: string, parallel: boolean, observe?: (reading: RuntimeReading) => void,
   readBytes: (path: string) => Promise<Buffer> = readFile): Promise<ReleaseDigests> {
   const reader = new RuntimeReader(parallel);
-  const read = async (closure: RuntimeClosure): Promise<() => string> => {
+  const unreadable: ReleaseService[] = [];
+  const read = async (service: ReleaseService, closure: RuntimeClosure): Promise<() => string> => {
     let failure: { error: unknown };
     try {
       const digest = parallel ? await digestClosureParallel(repositoryRoot, closure, reader, readBytes) : digestClosure(repositoryRoot, closure, reader);
       return () => digest;
     } catch (error) { failure = { error }; }
+    unreadable.push(service);
     return () => { throw failure.error; };
   };
   try {
-    return { sidecar: await read(sidecarClosure), connector: await read(connectorClosure), modelRelay: await read(modelRelayClosure), notification: await read(notificationClosure) };
-  } finally { reader.observe(observe); }
+    return { sidecar: await read("sidecar", sidecarClosure), connector: await read("connector", connectorClosure),
+      modelRelay: await read("modelRelay", modelRelayClosure), notification: await read("notification", notificationClosure), unreadable };
+  } finally {
+    reader.observe(observe);
+    reader.release();
+  }
 }
 
 function readRuntimeDigest(repositoryRoot: string, closure: RuntimeClosure, observe?: (reading: RuntimeReading) => void): string {
@@ -627,6 +634,12 @@ class RuntimeReader {
   readonly packages = new Map<string, readonly RuntimeSource[]>();
 
   constructor(parallel = false) { this.parallel = parallel; }
+
+  /** The digests outlive the read; the bytes of every release file must not. */
+  release(): void {
+    this.contents.clear();
+    this.packages.clear();
+  }
 
   skipNativeFile(path: string, bytes: number): boolean {
     if (onnxDirectoryState(dirname(path)) !== "excluded") return false;

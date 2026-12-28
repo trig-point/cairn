@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { BACKUP_GITHUB_SSH_HOST, configSchema, type CairnConfigInput } from "@cairn/contract/config";
@@ -150,6 +150,21 @@ void test("a host install reads the release once for all services and times the 
     assert.deepEqual(lines.filter((line) => line.startsWith("cairn: restarting ")), ["cairn: restarting connector\n"]);
     assert.deepEqual(timings.filter((line) => /release[ -]files/u.test(line)).map((line) => line.replace(/ path=.*$/u, "")), ["release files", "checking release files"]);
     assert.deepEqual(timings.filter((line) => line.startsWith("planning ")).map((line) => line.replace(/^.*\./u, "")), ["sidecar", "herdr", "connector"]);
+  } finally { await fixture.close(); }
+});
+
+void test("the release files' timing line names each service whose files could not be read", async () => {
+  const fixture = await memberFixture();
+  try {
+    const timings: string[] = [];
+    const { context } = await prepareHostFixture({ ...fixture.context, host: { keyRunner: fixture.keyRunner, windowsKeyCheck: () => Promise.resolve(undefined) } });
+    const host = { ...context.host };
+    delete host.releaseDigest;
+    await rm(join(fixture.context.repositoryRoot, "packages", "mcp", "dist", "server.mjs"));
+    const outcome = await runHostInstall(hostRequest, { ...context, host, phases: installPhases("install", (line) => timings.push(line)) });
+    assert.equal(outcome.status, "refused");
+    const line = timings.find((entry) => entry.includes(" release files path=")) ?? "";
+    assert.match(line, / result=invalid unreadable=connector,/u);
   } finally { await fixture.close(); }
 });
 
