@@ -1,4 +1,5 @@
 import { signedInGithub } from "./uninstall-legacy-corpus.ts";
+import { eraseUninstallVaults } from "@cairn/sidecar/credential-vault";
 import { gitGlobalConfig, windowsUserPath } from "./uninstall-bootstrap.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 import { appendFileSync, realpathSync } from "node:fs";
@@ -45,6 +46,7 @@ import { ANSWER_USAGE, ASK_USAGE, runAskCommand } from "./ask-command.ts";
 import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
+import { runWorkflowChangeCommand, WORKFLOW_CHANGE_USAGE } from "./workflow-change-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
 import { SETUP_USAGE, runSetupCommand } from "./setup-command.ts";
 import { repointStaleMcpRegistrations } from "./setup-mcp.ts";
@@ -80,6 +82,7 @@ const USAGE = [
   USAGE_COMMAND_HELP,
   ASK_USAGE,
   DIRECTOR_USAGE,
+  WORKFLOW_CHANGE_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
@@ -396,6 +399,11 @@ async function runCli(): Promise<number> {
         warn: line => { process.stderr.write(`${line}\n`); },
       });
     }
+    case "workflow-change": return runWorkflowChangeCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
     case "review-panel": return reviewPanel(argumentList.slice(1));
     case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
@@ -470,7 +478,7 @@ async function runCli(): Promise<number> {
     gatewayDocker: (endpoint) => createLoggedDockerAdapter(commandContext, undefined, () => endpoint),
     discoverLaunchdLabels: (prefix) => discoverLaunchdLabels(prefix, runLaunchdListing), print: (line) => { process.stdout.write(`${line}\n`); },
     sourceCheckout: fileURLToPath(new URL("../../../", import.meta.url)).replace(/[\\/]$/u, ""),
-    github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext),
+    github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext), eraseVaultEntries: eraseUninstallVaults,
     progress: bindInstallProgress(), signal: commandContext.signal, ...terminalAsk(),
   });
   if (argumentList[0] === "corpus") return runCorpus(argumentList.slice(1), commandContext.signal);

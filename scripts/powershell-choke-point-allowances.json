@@ -660,7 +660,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "openSeatLogins: a parameter reaches openGeminiSeatRoute"
+      "reason": "openSeatLogins: a parameter reaches unlessMoving"
     },
     "packages/cli/src/review-panel/ship-review.ts#runShipReviewCommand": {
       "value": [
@@ -1449,6 +1449,22 @@
       "arguments": "launch",
       "reason": "providerAccountOptions: a parameter reaches createCodexLbAccounts"
     },
+    "packages/connector/src/claude-profile-launch.ts#prepareMemberClaudeProfile": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "prepareMemberClaudeProfile: a parameter reaches askGatewaysMoving"
+    },
+    "packages/connector/src/claude-profile-launch.ts#prepareMemberClaudeResume": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "prepareMemberClaudeResume: a parameter reaches prepareMemberClaudeProfile"
+    },
     "packages/connector/src/claude-session-status.ts#claudeSessionFileSource": {
       "value": [
         ""
@@ -1517,6 +1533,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "windowsPublishPrivacy: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/gateway-move.ts#askGatewaysMoving": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "askGatewaysMoving: a parameter reaches loadSpawnRelayKey"
     },
     "packages/connector/src/github-lane-command.ts#runGitHubCli": {
       "value": [
@@ -2900,8 +2924,17 @@
     "packages/host-service/src/windows-task.ts#packagedTaskHost": {
       "reason": "packagedTaskHost starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/credential-vault.ts#eraseUninstallVaults": {
+      "reason": "eraseUninstallVaults starts PowerShell inside and hands callers data only"
+    },
     "packages/sidecar/src/credential-vault.ts#githubAccessVault": {
       "reason": "githubAccessVault starts PowerShell inside and hands callers data only"
+    },
+    "packages/sidecar/src/credential-vault.ts#githubAppsProbeVault": {
+      "reason": "githubAppsProbeVault starts PowerShell inside and hands callers data only"
+    },
+    "packages/sidecar/src/credential-vault.ts#githubAppsVault": {
+      "reason": "githubAppsVault starts PowerShell inside and hands callers data only"
     },
     "packages/sidecar/src/credential-vault.ts#linearConnectionsVault": {
       "reason": "linearConnectionsVault starts PowerShell inside and hands callers data only"
@@ -2929,6 +2962,7 @@
     "packages/cli/src/windows-private-publication.ts#createWindowsConfigWriteOperations": "packages/host-service/src/windows-private-publication.ts#createWindowsConfigWriteOperations",
     "packages/cli/src/windows-private-publication.ts#secureWindowsPrivateDirectories": "packages/host-service/src/windows-private-publication.ts#secureWindowsPrivateDirectories",
     "packages/connector/src/index.ts#ActionExecutor": "packages/connector/src/actions/executor.ts#ActionExecutor",
+    "packages/connector/src/index.ts#askGatewaysMoving": "packages/connector/src/gateway-move.ts#askGatewaysMoving",
     "packages/connector/src/index.ts#claudeSessionStatusReaderFor": "packages/connector/src/claude-session-status.ts#claudeSessionStatusReaderFor",
     "packages/connector/src/index.ts#createCodexAppServer": "packages/connector/src/agent-session-clients.ts#createCodexAppServer",
     "packages/connector/src/index.ts#createCodexLbAccounts": "packages/connector/src/uplink/codex-lb-accounts.ts#createCodexLbAccounts",
@@ -2939,6 +2973,8 @@
     "packages/connector/src/index.ts#openReviewCodexRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewCodexRoute",
     "packages/connector/src/index.ts#openReviewGeminiKey": "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiKey",
     "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
+    "packages/connector/src/index.ts#prepareMemberClaudeProfile": "packages/connector/src/claude-profile-launch.ts#prepareMemberClaudeProfile",
+    "packages/connector/src/index.ts#prepareMemberClaudeResume": "packages/connector/src/claude-profile-launch.ts#prepareMemberClaudeResume",
     "packages/connector/src/index.ts#PublicationJobReader": "packages/connector/src/corpus/publication-job.ts#PublicationJobReader",
     "packages/connector/src/index.ts#readAgentVersion": "packages/connector/src/launch-models.ts#readAgentVersion",
     "packages/connector/src/index.ts#readGitHubTokenKind": "packages/connector/src/github-token-kind.ts#readGitHubTokenKind",
@@ -3212,8 +3248,8 @@
       "reason": "createWindowsConfigWriteOperations in write"
     },
     "packages/cli/src/profile-command.ts": {
-      "count": 2,
-      "reason": "localCodexProfile in runProfileCommand; manageCodexProfile in localCodexProfile"
+      "count": 7,
+      "reason": "localCodexProfile in runProfileCommand; manageCodexProfile in localCodexProfile; prepareMemberClaudeProfile in startMemberClaudeProfile; prepareMemberClaudeResume in resumeMemberClaudeProfile; resumeMemberClaudeProfile in runMemberClaude; runMemberClaude in runProfileCommand; startMemberClaudeProfile in runMemberClaude"
     },
     "packages/cli/src/recorded-herdr.ts": {
       "count": 3,
@@ -3232,8 +3268,8 @@
       "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
-      "count": 4,
-      "reason": "openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute"
+      "count": 9,
+      "reason": "askGatewaysMoving in unlessMoving; openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute; unlessMoving in openSeatLogins (4)"
     },
     "packages/cli/src/review-panel/ship-review.ts": {
       "count": 4,
@@ -3476,8 +3512,12 @@
       "reason": "codexAppServerFromConfig in createCodexAppServer"
     },
     "packages/connector/src/bin.ts": {
-      "count": 57,
-      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; createWindowsAgentCliResolver in windowsAgyResolver (2); FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readPosixProcessStartedAtMs in buildConnector; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in buildConnector; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; windowsAgyResolver in buildConnector; withSharedPowerShell in module scope"
+      "count": 58,
+      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; createWindowsAgentCliResolver in windowsAgyResolver (2); FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; prepareMemberClaudeResume in launch; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readPosixProcessStartedAtMs in buildConnector; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in buildConnector; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; windowsAgyResolver in buildConnector; withSharedPowerShell in module scope"
+    },
+    "packages/connector/src/claude-profile-launch.ts": {
+      "count": 2,
+      "reason": "askGatewaysMoving in prepareMemberClaudeProfile; prepareMemberClaudeProfile in prepareMemberClaudeResume"
     },
     "packages/connector/src/claude-session-status.ts": {
       "count": 3,
@@ -3489,7 +3529,7 @@
     },
     "packages/connector/src/connector.ts": {
       "count": 29,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in createRestartSweep; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsCommandLines in agyCommandLines; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in geminiBack; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in startResume; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsCommandLines in agyCommandLines; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3506,6 +3546,10 @@
     "packages/connector/src/corpus/windows-publish-privacy.ts": {
       "count": 1,
       "reason": "inspectNativeFiles in assertApprovalOff"
+    },
+    "packages/connector/src/gateway-move.ts": {
+      "count": 1,
+      "reason": "loadSpawnRelayKey in ask"
     },
     "packages/connector/src/gemini-acp-folder.ts": {
       "count": 1,

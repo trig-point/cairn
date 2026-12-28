@@ -124,3 +124,52 @@
 - 2026-12-27 | 13.7 | added | operator | The operator wants this only together with local models
 - 2026-12-27 | 8.4 | stalled | operator | The operator ordered the move, so it no longer waits
 - 2026-12-27 | 8.4 | dependency | split | The move is done when the tasks taken out of it are done
+- 2026-12-27 | 3.13 | added | operator | Uninstall says what it deletes before it asks
+- 2026-12-27 | 3.14 | added | operator | Uninstall takes the saved keys away
+- 2026-12-27 | 6.19 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.20 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.21 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.22 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.23 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.24 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.25 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 6.26 | added | missed | Work on the install runs had no row
+- 2026-12-27 | 7.23 | added | bug | Seen once in CI, waits for a second time
+- 2026-12-27 | 7.24 | added | bug | Seen once in CI, waits for a second time
+- 2026-12-27 | 7.25 | added | bug | Seen once in CI, waits for a second time
+- 2026-12-27 | 8.10 | added | missed | Waits until somebody asks for it
+- 2026-12-27 | 11.25 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 11.26 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 11.27 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 11.28 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 11.29 | added | missed | Part of the smooth update without a row
+- 2026-12-27 | 12.14 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.15 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.16 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.17 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.18 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.19 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 12.20 | added | split | Taken out of the tasks for the host move
+- 2026-12-27 | 14.1 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.2 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.3 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.4 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.5 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.6 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.7 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.8 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.9 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.10 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.11 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.12 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.13 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 14.14 | added | operator | One computer with one account has to be enough
+- 2026-12-27 | 15.1 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.2 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.3 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.4 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.5 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.6 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.7 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.8 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 15.9 | added | operator | Cairn has to work without a web address
