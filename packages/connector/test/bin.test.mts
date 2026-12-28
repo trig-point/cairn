@@ -2718,7 +2718,7 @@ void test("on a Windows host the built approval service is given a rights check"
   Object.defineProperty(process, "platform", { ...platform, value: "win32" });
   context.after(() => { Object.defineProperty(process, "platform", platform); });
   const { corpusApproval } = await build();
-  const reading = await corpusApproval!.read({ accessIdentity: "person" } as Parameters<NonNullable<typeof corpusApproval>["read"]>[0], () => undefined);
+  const reading = await corpusApproval!.read({ accessIdentity: "person" }, () => undefined);
   assert.notEqual(reading.outcome, "unsupported");
 });
 

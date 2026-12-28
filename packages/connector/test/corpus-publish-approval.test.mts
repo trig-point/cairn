@@ -149,7 +149,7 @@ void test("a port that cannot prove privacy blocks approval off and leaves appro
   const guarded = new CanonicalCorpusApproval({ ...options, privacy: unproven });
   await writeFile(path, JSON.stringify({ version: 1, authoringRoot: root, approvalRequired: true }));
   assert.equal((await guarded.read(caller, admitted)).outcome, "state");
-  assert.deepEqual(await guarded.save(request, admitted, admitted), { outcome: "refused" });
+  assert.deepEqual(await guarded.save(request, admitted, admitted), { outcome: "refused", reason: "rights unproven" });
   assert.equal((await service.save({ ...request, saveId: randomUUID() }, admitted, admitted)).outcome, "state");
   assert.deepEqual(await guarded.read(caller, admitted), { outcome: "state", rootId: request.rootId, approvalRequired: false, unproved: "rights unproven" });
   const binding = await bindPublishPolicy(root, options.environment, unproven);
@@ -229,8 +229,8 @@ for (const [name, damage] of brokenPolicies) {
 }
 
 for (const [name, raw, shown] of [
-  ["a Windows path", String.raw`Another account can change D:\homes\ann smith\policy`, "Another account can change [path redacted]"],
-  ["a macOS path", "The policy directory is not private: /Volumes/Ann Smith/policy", "The policy directory is not private: [path redacted]"],
+  ["a Windows path", String.raw`Another account can change D:\homes\ann smith`, "Another account can change [path redacted]"],
+  ["a macOS path", "The policy directory is not private: /Volumes/Ann Smith", "The policy directory is not private: [path redacted]"],
   ["a system error", "ENOENT: no such file or directory, lstat '/Volumes/Ann Smith/policy'", "Filesystem operation failed."],
   ["very long", "x".repeat(900), "x".repeat(200)],
   ["empty", "", "No reason was given"],

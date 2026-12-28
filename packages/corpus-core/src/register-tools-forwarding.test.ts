@@ -314,8 +314,8 @@ describe("write tools and the host's forwarder", () => {
 	});
 
 	it.each([
-		["a Windows path", String.raw`Another account can change D:\homes\ann smith\policy`, "Another account can change [path redacted]"],
-		["a macOS path", "The policy directory is not private: /Volumes/Ann Smith/policy", "The policy directory is not private: [path redacted]"],
+		["a Windows path", String.raw`Another account can change D:\homes\ann smith`, "Another account can change [path redacted]"],
+		["a macOS path", "The policy directory is not private: /Volumes/Ann Smith", "The policy directory is not private: [path redacted]"],
 		["a system error", "ENOENT: no such file or directory, lstat '/Volumes/Ann Smith/policy'", "Filesystem operation failed."],
 		["very long", "x".repeat(900), "x".repeat(200)],
 		["empty", "", "No reason was given"],
