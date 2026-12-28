@@ -264,19 +264,17 @@ async function macProofSteps(host: MacHost, base: string, run: string, marker: s
   return true;
 }
 
-export type MacCarryConfig = { guest: string; home: string; node: string; gh: string; codex: string; claude: string; store: string; claudeRepair: string[] };
+export type MacCarryConfig = { guest: string; home: string; node: string; store: string };
 export type MacCarryStore = { read(name: string): Buffer | undefined; replace(name: string, content: Buffer): void };
 
 export function parseMacCarryConfig(raw: unknown): MacCarryConfig {
   const config = raw as Partial<MacCarryConfig> | null;
   if (!config || typeof config !== "object" || typeof config.guest !== "string" || !/-run$/u.test(config.guest)) throw new GuestError("Mac carry config needs a run guest");
   safeName("guest", config.guest);
-  for (const key of ["home", "node", "gh", "codex", "claude", "store"] as const) {
+  for (const key of ["home", "node", "store"] as const) {
     const value = config[key];
     if (typeof value !== "string" || !isAbsolute(value) || value !== resolve(value)) throw new GuestError(`Mac carry ${key} must be an absolute normalized path`);
   }
-  if (!Array.isArray(config.claudeRepair) || config.claudeRepair.length === 0 || !config.claudeRepair.every(value => typeof value === "string" && value.length > 0)
-    || !isAbsolute(config.claudeRepair[0]!)) throw new GuestError("Mac carry needs an absolute desktop Claude repair command");
   return config as MacCarryConfig;
 }
 
@@ -359,7 +357,6 @@ process.stdin.on('end', () => {
 });`;
 
 const macCarryFiles = (config: MacCarryConfig) => [
-  { name: "gh-hosts.yml", path: join(config.home, ".config/gh/hosts.yml") },
   { name: "codex-auth.json", path: join(config.home, ".codex/auth.json") },
 ];
 
@@ -392,7 +389,7 @@ export async function macCarry(host: MacHost, config: MacCarryConfig, store: Mac
     }
   }
   for (const entry of pending) store.replace(entry.name, entry.content);
-  host.say(`CARRY_${mode.toUpperCase()} ${config.guest}; gh and Codex files verified; desktop sign-in check required`);
+  host.say(`CARRY_${mode.toUpperCase()} ${config.guest}; Codex file verified`);
   return true;
 }
 
@@ -409,32 +406,6 @@ export async function requireMacGuestDesktop(home: string, run: Run): Promise<vo
     ancestor = Number(row[1]);
   }
   if (!terminal) throw new GuestError("Sign-in checks must descend from guest Terminal");
-}
-
-export async function macDesktopSignins(config: MacCarryConfig, run: Run, say: Say): Promise<boolean> {
-  await requireMacGuestDesktop(config.home, run);
-  for (const [program, args] of [[config.gh, ["auth", "status"]], [config.codex, ["login", "status"]]] as const) {
-    const result = await run(program, args);
-    if (result.code !== 0 || !(result.stdout + result.stderr).trim()) throw new GuestError(`Guest ${program} sign-in check failed`);
-  }
-  const github = await run(config.gh, ["auth", "token"]);
-  if (github.code !== 0 || !github.stdout.trim() || (await run(config.gh, ["auth", "login", "--with-token", "--insecure-storage"], github.stdout)).code !== 0) throw new GuestError("Guest gh file sign-in save failed");
-  for (const entry of macCarryFiles(config)) { noMacLinks(entry.path); privateMacPath(entry.path); }
-  const signedIn = async () => {
-    const result = await run(config.claude, ["auth", "status"]);
-    try {
-      const status = JSON.parse(result.stdout) as { loggedIn?: unknown };
-      if (typeof status?.loggedIn !== "boolean" || (status.loggedIn && result.code !== 0)) throw new Error();
-      return status.loggedIn;
-    } catch { throw new GuestError("Claude auth status unreadable"); }
-  };
-  if (!(await signedIn())) {
-    say("CLAUDE_SIGNIN_REPAIR_REQUIRED");
-    const [program, ...args] = config.claudeRepair;
-    if ((await run(program!, args)).code !== 0 || !(await signedIn())) throw new GuestError("Guest Claude browser sign-in repair failed");
-  }
-  say("SIGNINS_READY gh Codex Claude; guest desktop verified");
-  return true;
 }
 
 export async function macProof(host: MacHost, base: string, run: string): Promise<boolean> {
@@ -821,6 +792,20 @@ try {
  'DATA:' + [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $stage (Split-Path -Leaf $path))))
 } finally { Remove-Item -Recurse -Force -LiteralPath $stage }`;
 
+/** By name and by path: the list lies on the test machine, and gh has two usual folders. */
+export function isGitHubLogin({ name, guest }: { name: string; guest: string }): boolean {
+  return name.toLowerCase() === "gh-hosts.yml" || /\\GitHub CLI\\|\\gh\\hosts\.yml$/iu.test(guest);
+}
+
+/** A guest never gets a person's GitHub login, also where a store still lists one. */
+function carriedEntries(store: CarryStore, say: Say): CarryEntry[] {
+  return store.list().filter(entry => {
+    const login = isGitHubLogin(entry);
+    if (login) say(`CARRY_SKIP ${entry.name}: no guest gets a GitHub login`);
+    return !login;
+  });
+}
+
 async function carryGate(ops: WindowsOps, config: GuestConfig, checkpoint: string, guard: string, say: Say): Promise<boolean> {
   if (!(await ops.storeCheck(config.store)).ok) throw new GuestError("carry store check did not pass");
   return runningOnRunDisk(ops, config.vm, checkpoint, guard, say);
@@ -829,7 +814,7 @@ async function carryGate(ops: WindowsOps, config: GuestConfig, checkpoint: strin
 export async function windowsCarryIn(ops: WindowsOps, config: GuestConfig, store: CarryStore, say: Say, checkpoint = "base"): Promise<boolean> {
   if (!(await carryGate(ops, config, checkpoint, "install-guests windows carry-in gate", say))) return false;
   let passed = true;
-  for (const entry of store.list()) {
+  for (const entry of carriedEntries(store, say)) {
     const content = store.read(entry.name);
     if (content === undefined || content.length === 0) { say(`STOP: carry store has no ${entry.name}`); passed = false; continue; }
     if (content.length > CARRY_MAX_BYTES) { say(`STOP: ${entry.name} is over ${CARRY_MAX_BYTES} bytes`); passed = false; continue; }
@@ -857,7 +842,7 @@ function windowsCarriedOut(name: string, value: string, stored: boolean): Buffer
 export async function windowsCarryOut(ops: WindowsOps, config: GuestConfig, store: CarryStore, say: Say, checkpoint = "base"): Promise<boolean> {
   if (!(await carryGate(ops, config, checkpoint, "install-guests windows carry-out gate", say))) return false;
   let passed = true;
-  for (const entry of store.list()) {
+  for (const entry of carriedEntries(store, say)) {
     const held = store.read(entry.name);
     if (held !== undefined && !entry.writeBack) continue;
     const { value } = await ops.guest(config.vm, config.secrets, CARRY_READ, entry.guest);
@@ -946,7 +931,7 @@ function realMacHost(): MacHost {
 
 const USAGE = `Usage:
   install-guests.mts mac gate | boot <name>-run | stop <name>-run | reset <name>-base <name>-run | proof <name>-base <name>-run | task-in <name>-run <file> | report-out <name>-run <path>
-  install-guests.mts mac carry-in <config> | carry-out <config> | desktop-signins <config>
+  install-guests.mts mac carry-in <config> | carry-out <config>
   install-guests.mts windows gate <vm> | record-base <vm> | reset <vm> <secrets> | start <vm> <secrets> | stop <vm> | proof <vm> <secrets> | task-in <vm> <secrets> <file> | report-out <vm> <secrets> <path>
   install-guests.mts windows prepare <config> | carry-in <config> | carry-out <config> | runner-ready <config>
   Windows verbs take --checkpoint <name> (default base).`;
@@ -993,7 +978,6 @@ const macVerbs = (host: () => MacHost): Record<string, Verb> => ({
   "report-out": { arity: 2, act: ([guest, path]) => written(macReportOut(host(), guest!, path!)) },
   "carry-in": { arity: 1, act: ([file]) => { const config = macCarryConfig(file!); return macCarry(host(), config, macFileStore(config, false), "in"); } },
   "carry-out": { arity: 1, act: ([file]) => { const config = macCarryConfig(file!); return macCarry(host(), config, macFileStore(config, true), "out"); } },
-  "desktop-signins": { arity: 1, act: ([file], say) => macDesktopSignins(macCarryConfig(file!), localRun(process.env), say) },
 });
 function macCarryConfig(file: string): MacCarryConfig {
   let raw: unknown;

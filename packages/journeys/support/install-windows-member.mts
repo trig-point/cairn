@@ -6,11 +6,12 @@ import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { resolveMemberInstallPaths } from "@cairn/contract/install-config";
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, existingPaths, plantOwnedFiles, runUninstallChecks, unnamedKeys, WINDOWS_RUNNING_SOURCE, windowsRunning, windowsScheduledTasks, type Planted } from "./install-inventory.mts";
+import { gitHubLoginProblems, requireNoGitHubLogin } from "./no-github-login.mts";
 import { bootstrapEnvironment, installBootstrapArguments } from "./install-macos.mts";
 import { HOST_APPROVAL_CEILING_MS, MEMBER_APPROVAL_CEILING_MS, hostJoinAddress, memberAnswers, memberHandoffKey, memberJoinDestination, memberSetupOutcome, requireHostRevoke, requireJoinName, requireUnchangedMemberIdentity, retryMemberSetup, sealMemberAdmitLine } from "./install-member.mts";
 import { MAC_HOST_PAIR, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
 import { captureOnFailure, captureTargets } from "./install-failure-evidence.mts";
-import { installedHerdrConfigHome, requireWindowsUninstallConfirmation, verifyWindowsSession, waitForWindowsRemoval, windowsAccountEvidenceSecrets, WINDOWS_UNINSTALL_CEILING_MS } from "./install-windows.mts";
+import { installedHerdrConfigHome, requireWindowsUninstallConfirmation, verifyWindowsSession, waitForWindowsRemoval, windowsAccountEvidenceSecrets, windowsSignInPaths, WINDOWS_UNINSTALL_CEILING_MS } from "./install-windows.mts";
 import { inspectInstalledOutput } from "./install-access.mts";
 import { safeDiagnosticLine } from "./install-helper-diagnostic.mts";
 import { deployedSignInEnabled, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
@@ -331,7 +332,7 @@ async function uninstall(input: WindowsMemberInputs, directory: string, summary:
 
 async function verify(input: WindowsMemberInputs, directory: string, planted: Planted, keysBefore: string[], outcomes: Record<string, string>): Promise<void> {
   const localAppData = required("LOCALAPPDATA");
-  await memberVerify(() => waitForWindowsRemoval(localAppData, [join(localAppData, "Cairn/tools"), join(localAppData, "Cairn/bin")]), () => runUninstallChecks({
+  const leftovers = () => memberVerify(() => waitForWindowsRemoval(localAppData, [join(localAppData, "Cairn/tools"), join(localAppData, "Cairn/bin")]), () => runUninstallChecks({
     "nothing-running": running,
     "keys-removed": async () => {
       const output = await readFile(join(directory, "uninstall.log"), "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -342,6 +343,7 @@ async function verify(input: WindowsMemberInputs, directory: string, planted: Pl
     },
     "owned-files-unchanged": () => changedOwnedFiles(planted),
   }, outcomes));
+  await runEach([leftovers, () => requireNoGitHubLogin("at the end", windowsSignInPaths(home)[0]!)], "Windows member leftover and GitHub login checks failed");
 }
 
 async function memberInputs(): Promise<WindowsMemberInputs> {
@@ -357,7 +359,6 @@ async function memberPreflight(): Promise<void> {
   const input = await memberInputs();
   await requireDesktopSession(input);
   requireJoinName(hostname(), input.nodeId);
-  await checked("gh", ["--version"]);
   if (await present(controlDirectory())) throw new Error("Windows member attempt already has a work directory");
   const leftovers = await existingInstall();
   if (leftovers.length > 0) throw new Error(`Existing Cairn install: ${leftovers.join(", ")}`);
@@ -425,13 +426,14 @@ async function finishMember(): Promise<void> {
     inspectInstalledOutput([bytes], await memberEvidenceSecrets());
     await appendFile(required("GITHUB_STEP_SUMMARY"), bytes);
   }
-  if (code !== "0") {
-    if (process.env.CAIRN_PRODUCT_PAIR === "true") {
-      const evidence = readWindowsPairEvidence(await readReceiptFile(join(controlDirectory(), errorReceipt)), isWindowsMemberError);
-      if (evidence) await appendFile(required("GITHUB_OUTPUT"), `member-error=${JSON.stringify(evidence)}\n`);
-    }
-    throw new Error("Windows member install or cleanup failed. See the member summary.");
+  if (code !== "0" && process.env.CAIRN_PRODUCT_PAIR === "true") {
+    const evidence = readWindowsPairEvidence(await readReceiptFile(join(controlDirectory(), errorReceipt)), isWindowsMemberError);
+    if (evidence) await appendFile(required("GITHUB_OUTPUT"), `member-error=${JSON.stringify(evidence)}\n`);
   }
+  // The worker has no output of its own; its start check ran in the preflight step.
+  const logins = gitHubLoginProblems((await readFile(memberSummary(), "utf8")).split(/\r?\n/u), code === "0" ? ["at the end"] : []);
+  if (code !== "0") throw new Error(["Windows member install or cleanup failed. See the member summary.", ...logins].join(" "));
+  if (logins.length > 0) throw new Error(logins.join("; "));
   console.log("Windows member admission, host revoke and uninstall checks passed");
 }
 
@@ -525,6 +527,8 @@ if (isEntry(import.meta.url, "install-windows-member")) {
   try {
     const stage = process.argv[2];
     if (stage === "preflight") {
+      // Outside the readiness check: that one turns every error into "not tested", and a login must be red.
+      await requireNoGitHubLogin("at the start", windowsSignInPaths(home)[0]!);
       if (await machineReady("Windows member", memberPreflight)) await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
     }
     else if (stage === "wait-release") await waitForHostRelease();

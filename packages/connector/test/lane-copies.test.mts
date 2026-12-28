@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile, chmod } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,13 +52,22 @@ async function made(copies: LaneCopies, folder: string, attemptId?: string) {
 
 void describe("a lane's own copy", () => {
   void test("is a new branch at the fetched commit, in the same subfolder, and a repeat gives it again", async context => {
-    const { main, commit, copies } = await fixture(context);
+    const { base, main, commit, store, copies } = await fixture(context);
+    assert.deepEqual(store.list(), []);
+    assert.equal(existsSync(join(base, "copies.sqlite")), false);
+    await writeFile(join(base, "file"), "");
+    if (process.platform !== "win32") assert.throws(() => new LaneCopyStore(join(base, "file", "copies.sqlite")).list(), { code: "ENOTDIR" });
     const copy = await made(copies(), join(main, "sub"));
     assert.equal(git(copy.startFolder, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"), `${commit}\n${copy.branch}`);
     assert.equal(copy.startFolder, join(copy.root, "sub"));
     assert.match(copy.branch, /^agent\/lane-abc-12-[0-9a-f]{6}$/u);
     assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
     assert.deepEqual(await made(copies(), join(main, "sub")), copy);
+    const second = await made(copies(), main, "attempt-2");
+    assert.deepEqual(copies().others(copy), [second.startFolder]);
+    assert.deepEqual(copies().others(second), [copy.startFolder]);
+    await copies().remove("attempt-2", free, running());
+    assert.deepEqual(store.list(), [copy]);
   });
 
   void test("is not made outside a main checkout of GitHub, or under a checkout", async context => {
@@ -116,6 +125,10 @@ void describe("a lane's own copy", () => {
     });
     await assert.rejects(one.make(request1(main), limit.signal, free), /Run git fetch there, then repeat/u);
     await made(one, main, "attempt-2");
+    const offline = copies(() => Promise.reject(new Error("offline")));
+    await assert.rejects(offline.make(request1(main, "attempt-3"), running(), free), /fetch the main branch from GitHub/u);
+    git(main, "update-ref", "refs/remotes/origin/trunk", commit);
+    await assert.rejects(offline.make(request1(main, "attempt-4"), running(), free), /your checkout itself is fine/u);
   });
 
   void test("leaves no branch when a checkout filter fails", async context => {
@@ -196,7 +209,7 @@ void describe("a lane's own copy", () => {
       const copy = await made(copies(), main, attemptId);
       await change(copy.root);
       assert.equal(git(copy.root, "status", "--porcelain"), "", attemptId);
-      assert.deepEqual(await copies().remove(attemptId, free, running()), { removed: false, kept: attemptId === "unreadable" ? "Its history cannot be read." : "It holds changes or files." }, attemptId);
+      assert.partialDeepStrictEqual(await copies().remove(attemptId, free, running()), { removed: false, kept: attemptId === "unreadable" ? "Its history cannot be read." : "It holds changes or files." }, attemptId);
     }
   });
 
@@ -208,7 +221,7 @@ void describe("a lane's own copy", () => {
     git(copy.root, "commit", "-qm", "two", "--allow-empty");
     git(copy.root, "checkout", "-q", branch);
     await rename(copy.root, join(base, "unmounted"));
-    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is away." });
+    assert.partialDeepStrictEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is away." });
     assert.match(git(main, "worktree", "list", "--porcelain"), new RegExp(`branch refs/heads/${branch}`, "u"));
     assert.equal(git(main, "branch", "--list", branch) === "", false);
     await rename(join(base, "unmounted"), copy.root);
@@ -217,6 +230,25 @@ void describe("a lane's own copy", () => {
     await rename(clean.root, join(base, "gone"));
     assert.deepEqual(await copies().remove("attempt-2", free, running()), { removed: true });
     assert.equal(git(main, "branch", "--list", clean.branch), "");
+  });
+
+  void test("half made with a file cut short is taken away, and with other content stays", async context => {
+    const { main, store, copies } = await fixture(context);
+    for (const [attemptId, content, removed] of [["empty", "", true], ["beginning", "on", true], ["other", "ox", false], ["longer", "one\nmore\n", false]] as const) {
+      const copy = await made(copies(), main, attemptId);
+      store.write({ ...copy, phase: "adding" });
+      await writeFile(join(copy.root, "sub", "file.txt"), content);
+      assert.equal((await copies().remove(attemptId, free, running())).removed, removed, attemptId);
+    }
+    const ready = await made(copies(), main, "ready");
+    await writeFile(join(ready.root, "sub", "file.txt"), "");
+    assert.equal((await copies().remove("ready", free, running())).removed, false);
+    if (process.platform !== "win32") {
+      const moded = await made(copies(), main, "attempt-mode");
+      store.write({ ...moded, phase: "adding" });
+      await chmod(join(moded.root, "sub", "file.txt"), 0o755);
+      assert.equal((await copies().remove("attempt-mode", free, running())).removed, false);
+    }
   });
 
   void test("half made without a HEAD log is taken away and made new", async context => {

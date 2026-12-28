@@ -55,7 +55,7 @@ void test("the rules give the level at each limit, with every reason that holds"
 
 void test("the rules hold these numbers and seats under this version", () => {
   assert.deepEqual(RISK_RULES, {
-    version: 1, noneBelow: 0.05, fullFromDangerous: 0.3, fullFrom: 0.4, quickSeats: ["codex-gpt-6.2-sol", "sonnet", "conventions"],
+    version: 2, noneBelow: 0.05, fullFromDangerous: 0.3, fullFrom: 0.4, quickSeats: ["codex-gpt-6.2-sol", "sonnet", "conventions"],
   });
 });
 
@@ -68,6 +68,28 @@ void test("instruction files are never harmless, a plan is, and a README that is
   }
   assert.equal(decide([change("README.md", { link: true })], 0.2), "quick: link");
   assert.equal(decide("docs/package.json", 0.2), "quick: build-file production-file");
+});
+
+void test("a picture of the documentation is text, and a page that agents follow is an instruction file", () => {
+  const picture = (filename: string, extra: Partial<ReviewedFile> = {}) =>
+    change(filename, { status: "added", additions: 0, deletions: 0, ...extra });
+  const moved = (from: string) => picture("docs/a.png", { status: "renamed", previousFilename: from });
+  const cases: [string, ReviewedFile[], string][] = [
+    ["cairn#1109", [change("README.md", { additions: 36, deletions: 12 }), picture("docs/images/agent-list.png"),
+      picture("docs/images/work-board.png")], "none: harmless-text"],
+    ["each picture type", ["a.PNG", "b.jpg", "c.jpeg", "d.gif", "e.webp", "f.avif"].map((name) => picture(`docs/${name}`)), "none: harmless-text"],
+    ["a picture moved within docs", [moved("docs/old/a.png")], "none: harmless-text"],
+    ["a picture in an app", [picture("apps/web/docs/a.png")], "quick: no-line-counts production-file"],
+    ["a picture in a package", [picture("packages/cli/docs/a.png")], "quick: no-line-counts production-file"],
+    ["a picture outside docs", [picture("assets/a.png")], "quick: no-line-counts production-file"],
+    ["an svg", [picture("docs/a.svg")], "quick: no-line-counts production-file"],
+    ["a picture moved out of an app", [moved("apps/web/a.png")], "quick: no-line-counts production-file"],
+    ["a link", [picture("docs/a.png", { link: true })], "quick: no-line-counts link production-file"],
+    ["a submodule", [picture("docs/a.png", { submodule: true })], "quick: no-line-counts production-file"],
+    ["a mode change", [picture("docs/a.png", { modeChanged: true })], "quick: no-line-counts mode-change production-file"],
+    ["a page agents follow", [change("docs/install-with-an-agent.md")], "quick: instruction-file production-file"],
+  ];
+  assert.deepEqual(cases.map(([name, files]) => `${name} = ${decide(files)}`), cases.map(([name, , expected]) => `${name} = ${expected}`));
 });
 
 void test("the same small change is full in a key file and none in a test file", () => {
@@ -365,7 +387,7 @@ void test("a test that only its own file name marks is noticed when it is remove
 });
 
 void test("text is not called harmless when the map was not read", () => {
-  const answer = decide("docs/install-with-an-agent.md", 0.01, { map: undefined, unread: ["map-unreadable"] });
+  const answer = decide("docs/guide.md", 0.01, { map: undefined, unread: ["map-unreadable"] });
   assert.equal(answer, "could-not-decide: map-unreadable very-low-score");
 });
 

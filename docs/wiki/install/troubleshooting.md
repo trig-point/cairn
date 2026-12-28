@@ -49,16 +49,16 @@ The command should print all three tool paths and exit 0. If you can't find Git'
 
 ## Service PATH
 
-Check where each tool resolves. On Windows, run `Get-Command herdr, claude, codex | Select-Object Name, Source`, and on a host also `Get-Command cloudflared | Select-Object Name, Source`. Each tool that setup installed should print a path. On macOS, ask your login shell, since that's where the install looks:
+Check where each tool resolves. On Windows, run `Get-Command herdr, claude, codex, agy | Select-Object Name, Source`, and on a host also `Get-Command cloudflared | Select-Object Name, Source`. Each tool that setup installed should print a path. On macOS, ask your login shell, since that's where the install looks:
 
 ```bash
-"$SHELL" -l -i -c 'command -v herdr cloudflared claude codex'
+"$SHELL" -l -i -c 'command -v herdr cloudflared claude codex agy'
 ```
 
 It should print an absolute path for each tool you installed. Run the Cairn install from
-a shell where Claude Code, Codex, or both resolve, because macOS launchd doesn't read your shell profile. If the
-connector's service environment doesn't say which CLIs are installed, it reports both. Once the services
-start, the installer checks that the connector reports every installed CLI as present. If the service's PATH
+a shell where the agents you use resolve, because macOS launchd doesn't read your shell profile. If the
+connector's service environment doesn't say which CLIs are installed, it reports Claude Code and Codex. Once the services
+start, the installer checks that the connector reports installed Claude Code and Codex as present, or Gemini if it's the only one. If the service's PATH
 is missing one of them, readiness fails even though the service is running:
 
 ```text
@@ -321,6 +321,23 @@ machine's tunnel your connector address uses. This is your decision, so make the
   counts, so you can leave it.
 
 `Can't read <file>` means that file is damaged or other accounts can open it. Fix the file; don't delete it.
+
+## This machine doesn't run the gateways
+
+A gateway machine stops serving when your record names another machine for the gateways. Agents
+and review seats on it then refuse to start with `<machine> runs the gateways.`,
+`Gateways are moving.`, `Can't read <path>.` or `The gateway ports did not open.` The connector log has a line that starts `model gateway: closed`. There is
+no alert yet, and machines that only use the gateways aren't affected.
+
+The record is `host-record.json` in Cairn's state folder. The connector also stops when the host
+names another gateway machine at a contact, and keeps that in `gateway-fault.json` beside the record,
+so it stays stopped after a restart. It serves again once the record has that move or a newer one.
+
+An old disk that was put back and can't reach the host is noticed only at its next contact with the
+host.
+
+If the record can't be read when the connector starts, nothing of the gateways opens until it can.
+After you repair the file, the gateways open within five minutes, without a restart.
 
 ## No move can start
 

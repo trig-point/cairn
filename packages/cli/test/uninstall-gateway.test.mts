@@ -40,7 +40,7 @@ void test("CAI-3156: a gateway host's uninstall removes the balancer containers,
   const docker = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
   assert.equal(await runUninstallCommand([], { ...uninstallContext(fixture), docker }), 1);
   assert.ok(fixture.output.includes("Would remove Docker volume teamclaude-data."));
-  assert.ok(fixture.output.includes(BALANCER_SIGN_OUT));
+  assert.deepEqual(fixture.output.filter((line) => line === BALANCER_SIGN_OUT || line.includes("gateway sign-ins")), ["  Model gateway sign-ins"]);
   assert.equal(fixture.output.some((line) => line.includes("gateway key")), false, fixture.output.join("\n"));
   assert.equal(gateway.containers.size, 3);
   fixture.output.length = 0;
@@ -198,6 +198,7 @@ void test("CAI-3156: with Docker stopped, a gateway host's uninstall keeps the r
   const gateway = await gatewayHost(fixture);
   assert.equal(await uninstall(fixture, { docker: fakeDocker(gateway.containers, gateway.volumes, gateway.images, false) }), 1);
   assert.match(fixture.output.join("\n"), /Docker is unavailable/u);
+  assert.deepEqual(fixture.output.filter((line) => line.includes("gateway sign-ins") || line === "Deleted for good:"), ["Could not check the model gateway sign-ins: Docker did not answer."]);
   // The rerun that finishes the balancers still needs config, the tunnel config and the keys to name what is off the machine.
   for (const path of [fixture.paths.recordPath, fixture.paths.configPath, fixture.paths.keyPath]) assert.ok(await readFile(path), path);
   assert.deepEqual([gateway.containers.size, gateway.volumes.size], [3, 2]);
@@ -263,6 +264,7 @@ void test("uninstall removes codex-lb's saved logins after its volume, also when
       await recordCodexLb(fixture, files.saved);
     }
     assert.equal(await uninstall(fixture, { docker: fakeDocker(containers, volumes, images) }), 0, fixture.output.join("\n"));
+    assert.equal(fixture.output.filter((line) => line === "  Model gateway sign-ins").length, 1, fixture.output.join("\n"));
     const order = ["Removed Docker volume codex-lb-data.", `Removed ${files.saved}.`].map((line) => fixture.output.indexOf(line));
     assert.ok(order[0]! >= 0 && order[0]! < order[1]!, fixture.output.join("\n"));
     assert.equal(fixture.output.includes(kept), false);

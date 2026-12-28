@@ -137,3 +137,13 @@ void test("a name that belongs to another number and a present name are refused 
   assert.match(former.ok ? "" : former.problems.join(), /forget owner\/old first/u);
   assert.deepEqual(rows(), before);
 });
+
+void test("the host's read carries every link with its number, and an empty list when there is none", (context) => {
+  const { writer, reader } = world(context);
+  const links = () => reader.queryLastReviews({ pullRequests: [], tickets: [] }).links;
+  assert.deepEqual(links(), []);
+  assert.equal(writer.changeRepositoryLink(link(old, renamed)).ok, true);
+  assert.deepEqual(links(), [{ githubId: 7, present: renamed, first: old, names: [old, renamed] }]);
+  assert.equal(writer.changeRepositoryLink({ action: "forget", name: old }).ok, true);
+  assert.deepEqual(links(), []);
+});

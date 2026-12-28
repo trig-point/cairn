@@ -1,6 +1,7 @@
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
-import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
+import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
@@ -139,6 +140,10 @@ export type StartAgentOptions = Readonly<{
 }>;
 
 export type SpawnRequester = Readonly<{
+  /** What a relayed request has left for its own copy, counted from where it arrived. */
+  copyTimeLeft?: () => number;
+  /** A managed start's ID, the same over a repeat. It names the start's copy, never its launch. */
+  placementStartId?: string;
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
   /** The director's new orchestrator gets that role's environment and tools, whatever its name. */
   orchestrator?: true;
@@ -405,6 +410,8 @@ function workingDirectoryFailureMessage(
 }
 
 export interface DaemonSpawnPort {
+  /** Makes or takes away the start's own Git worktree on the machine. */
+  laneCopy?(nodeId: string, payload: LaneCopyActionPayload, requester: SpawnRequester, budgetMs: number): Promise<LaneCopyAnswer>;
   createPane(
     nodeId: string,
     workingDirectory: string,
@@ -666,29 +673,33 @@ function cairnAgentIdentity(
 }
 
 function routeReasonText(kind: string, reason: string): string {
-  return kind === "gemini" && Object.hasOwn(GEMINI_GATEWAY_REFUSALS, reason)
-    ? GEMINI_GATEWAY_REFUSALS[reason as keyof typeof GEMINI_GATEWAY_REFUSALS] : reason;
+  const sentences = kind === "gemini" ? GEMINI_GATEWAY_REFUSALS : kind === "muse" ? MUSE_GATEWAY_REFUSALS : undefined;
+  return sentences !== undefined && Object.hasOwn(sentences, reason) ? sentences[reason as keyof typeof sentences] : reason;
 }
 
 function routeFact(route: StartedAgent["route"]): Pick<StartedAgent, "route"> {
   return route === undefined ? {} : { route };
 }
 
+/** The kinds that run on the Gemini balancer, each with a gateway route of its own. */
+const GATEWAY_LABELS: ReadonlyMap<string, string> = new Map([["gemini", "Gemini gateway"], ["muse", "Muse gateway"]]);
+
 /** A caller that names no route leaves a gateway machine to use its gateway itself. */
-function needsOwnGeminiKey(route: LaunchRoute | undefined, expected: SpawnRequester["expectedRoute"]): boolean {
+function needsOwnGatewayKey(kind: string, route: LaunchRoute | undefined, expected: SpawnRequester["expectedRoute"]): boolean {
   if (route?.route !== "configured") return false;
-  if (expected === undefined) return route.label !== "Gemini gateway";
-  return !isGeminiGatewayRoute(expected.route) || route.label !== expected.route.label;
+  if (expected === undefined) return route.label !== GATEWAY_LABELS.get(kind);
+  return !isKindGatewayRoute(kind, expected.route) || route.label !== expected.route.label;
 }
 
-function isGeminiGatewayRoute(route: ManagedRoute | undefined): boolean {
-  return route?.label === "Gemini gateway" && route.native === undefined;
+function isKindGatewayRoute(kind: string, route: ManagedRoute | undefined): boolean {
+  return route !== undefined && route.label === GATEWAY_LABELS.get(kind) && route.native === undefined;
 }
 
 /** The kinds that must use a route of their own. */
 function ownRouteRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined, requester: SpawnRequester): string | undefined {
-  if (message.kind === "muse" && route?.route === "configured") return "Muse requires its own login";
-  return message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute) ? "Gemini requires its own key" : undefined;
+  if (message.kind !== "gemini" && message.kind !== "muse") return undefined;
+  return needsOwnGatewayKey(message.kind, route, requester.expectedRoute)
+    ? `${message.kind === "muse" ? "Muse" : "Gemini"} requires its own key` : undefined;
 }
 
 function unusableRoute(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
@@ -698,7 +709,7 @@ function unusableRoute(message: AgentSpawnMessage, route: LaunchRoute | undefine
 }
 
 function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expectedRoute"]): boolean {
-  return expected !== undefined && (kind === "muse" || (kind === "gemini" && !isGeminiGatewayRoute(expected.route)));
+  return expected !== undefined && (kind === "muse" || kind === "gemini") && !isKindGatewayRoute(kind, expected.route);
 }
 
 /** A refusal, or what a paid Codex start takes with it. */
@@ -1005,7 +1016,7 @@ export class SpawnHandler {
       if (directory !== candidate.preflight.resolvedWorkingDirectory) throw new ReservationRefused("Workspace changed");
     };
     const result = await this.spawn(candidate.message,
-      { ...requester, requestId, ...placedRoute(kind, route, candidate), checkPlacement, recheckWorkspace }, progress,
+      { ...requester, requestId, ...placedRoute(kind, route, candidate), checkPlacement, recheckWorkspace, placementStartId: offer.startId }, progress,
       () => reservation, candidate.preflight);
     if (changedRoute !== undefined && !reservation.dispatched()) {
       return response("confirm", { offer: { ...offer, route: changedRoute } });
@@ -1055,7 +1066,7 @@ export class SpawnHandler {
   ): Promise<PlacementCandidate | ErrorMessage | string> {
     try {
       const reading = placementPort.read(message.nodeId, message.kind);
-      if (message.kind === "gemini" && (typeof reading === "string" || !isGeminiGatewayRoute(reading.route))) return "gemini-unqualified";
+      if (message.kind === "gemini" && (typeof reading === "string" || !isKindGatewayRoute("gemini", reading.route))) return "gemini-unqualified";
       if (typeof reading === "string") {
         // An unusable route ends a paid start before any preflight, and no other machine's key answers for it.
         const unusable = message.paidKey !== undefined && this.#launchRouteFor?.(message.nodeId, message.kind)?.route === "unusable";
@@ -1080,7 +1091,7 @@ export class SpawnHandler {
     try {
       const current = placementPort.read(message.nodeId, message.kind);
       if (typeof current === "string") return current;
-      if (message.kind === "gemini" && !isGeminiGatewayRoute(current.route)) return "gemini-unqualified";
+      if (message.kind === "gemini" && !isKindGatewayRoute("gemini", current.route)) return "gemini-unqualified";
       if (current.leg !== reading.leg || current.daemonGeneration !== reading.daemonGeneration) return "Connector changed";
       if (current.runtime !== reading.runtime) return "Runtime changed";
       if (message.permissionMode === "bypass" && this.#bypassFor?.(message.nodeId) !== "allowed") return "Bypass unavailable";
@@ -1167,11 +1178,60 @@ export class SpawnHandler {
         requester.onPaneClosed?.(pane);
       } };
     }
+    const ask = this.copyAsker(message.nodeId, spawnRequester);
+    // Not the reservation's ID: the machine never frees one of those that it refused, and a repeat needs the same copy.
+    const copyId = requestAttemptId(requester.admissionOwner ?? requester.ownerId, requester.placementStartId ?? message.requestId);
+    // One deadline for the copy, the start and, after a failure, the removal.
+    const copyDeadline = this.#clock() + OWN_COPY_DEADLINE_MS;
+    const left = requester.copyTimeLeft ?? (() => copyDeadline - this.#clock());
+    const copy = await this.ownCopy(ask, copyId, message, spawnRequester, resolvedWorkingDirectory, left);
+    if (copy.kind === "refused") return this.preSendError(message, "spawn-failed", withDispatchDetail(copy.line, "not dispatched"));
+    const folder = copy.kind === "copy" ? copy.folder : resolvedWorkingDirectory;
+    if (copy.kind === "copy") message = { ...message, workingDirectory: folder };
+    // After a copy the start gets what the answer's time leaves, so its reason still arrives.
+    // Read before the terminal opens, so that opening it counts against the same time.
+    const startBy = copy.kind === "copy" ? this.#clock() + Math.min(this.#startTimeoutMs, Math.max(1, left())) : undefined;
+    const result = await this.spawnInPane(message, parentResolution, spawnRequester, folder, progress, startBy);
+    return await this.withOwnCopy(result, copy, ask, copyId, left, reservation?.id);
+  }
+
+  private copyAsker(nodeId: string, requester: SpawnRequester): AskForCopy {
+    return async (payload, budgetMs) => await this.#port.laneCopy?.(nodeId, payload, requester, budgetMs) ?? "unoffered";
+  }
+
+  /** Only a fresh start with a ticket gets its own copy; every other start runs in the folder it named. */
+  private async ownCopy(ask: AskForCopy, copyId: string, message: AgentSpawnMessage, requester: SpawnRequester,
+    workingDirectory: string, left: () => number): Promise<OwnCopy> {
+    const { ticket, startOnly } = requester;
+    if (ticket === undefined || startOnly !== undefined || message.resumeSessionId !== undefined) return { kind: "none" };
+    try {
+      requester.checkPlacement?.();
+    } catch (error) {
+      if (!(error instanceof ReservationRefused)) throw error;
+      return { kind: "refused", line: error.message };
+    }
+    // The start that follows keeps its own limit.
+    return await makeOwnCopy(ask, { attemptId: copyId, lane: message.name, ticket, kind: message.kind, workingDirectory },
+      Math.max(1, Math.min(left(), Math.max(COPY_MAKE_MIN_MS, left() - this.#startTimeoutMs))), left, requester.reservation?.id);
+  }
+
+  private async withOwnCopy(result: ServerMessage, copy: Exclude<OwnCopy, { kind: "refused" }>, ask: AskForCopy,
+    copyId: string, left: () => number, startId: string | undefined): Promise<ServerMessage> {
+    if (copy.kind === "none") return result.type === "agent.spawned" && copy.line !== undefined ? { ...result, ownCopyLine: copy.line } : result;
+    const { folder, branch, mainCheckout, others } = copy;
+    if (result.type === "agent.spawned") return { ...result, ownCopy: { folder, branch, mainCheckout, others: [...others] } };
+    if (result.type !== "error") return result;
+    const stayed = await dropOwnCopy(ask, copyId, folder, left(), startId);
+    return stayed === undefined ? result : { ...result, message: `${result.message} ${stayed.line}` };
+  }
+
+  private async spawnInPane(message: AgentSpawnMessage, parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    spawnRequester: SpawnRequester, workingDirectory: string, progress: SpawnProgress | undefined, startBy: number | undefined): Promise<ServerMessage> {
     let createdPane: CreatedPane;
     try {
       createdPane = await this.#port.createPane(
         message.nodeId,
-        resolvedWorkingDirectory,
+        workingDirectory,
         withCodexResume(message, spawnRequester),
       );
     } catch (error: unknown) {
@@ -1180,11 +1240,15 @@ export class SpawnHandler {
 
     spawnRequester.onPaneCreated?.(createdPane);
     const postCreateStartTime = this.#clock();
-    const spawnDeadline = postCreateStartTime + this.#startTimeoutMs;
+    const spawnDeadline = startBy ?? postCreateStartTime + this.#startTimeoutMs;
     const readinessDeadline = Math.min(
       spawnDeadline,
       postCreateStartTime + this.#readinessTimeoutMs,
     );
+    if (startBy !== undefined && postCreateStartTime >= startBy) {
+      return await this.failureAfterReadiness(message, createdPane, spawnRequester, { kind: "expired", dispatch: NOT_DISPATCHED },
+        "No time was left to start an agent after the terminal opened.").finally(createdPane.finishLaunch);
+    }
     const readiness = await this.waitForPaneReady(message.nodeId, createdPane, spawnRequester, readinessDeadline);
     if (readiness.kind !== "ready" || this.#clock() >= readinessDeadline) {
       return await this.failureAfterReadiness(message, createdPane, spawnRequester,
@@ -1198,7 +1262,7 @@ export class SpawnHandler {
       spawnRequester,
       spawnDeadline,
       readinessDeadline,
-      resolvedWorkingDirectory,
+      workingDirectory,
       progress,
     ).finally(createdPane.finishLaunch);
   }
@@ -1373,7 +1437,9 @@ export class SpawnHandler {
   }
 
   private startTimeoutText(message: AgentSpawnMessage, paneId: string, dispatch: string): string {
-    if (message.kind === "gemini" && dispatch !== NOT_DISPATCHED) return "Gemini start is unconfirmed";
+    if ((message.kind === "gemini" || message.kind === "muse") && dispatch !== NOT_DISPATCHED) {
+      return `${message.kind === "muse" ? "Muse" : "Gemini"} start is unconfirmed`;
+    }
     return `Starting agent ${message.name} on machine ${message.nodeId} timed out within the ${this.#startTimeoutMs}ms spawn budget; start still pending, so pane ${paneId} was left open.`;
   }
 
@@ -1384,7 +1450,7 @@ export class SpawnHandler {
       withDispatchDetail(this.startTimeoutText(message, paneId, dispatch), dispatch),
       dispatch,
     );
-    return message.kind === "gemini" && dispatch !== NOT_DISPATCHED
+    return (message.kind === "gemini" || message.kind === "muse") && dispatch !== NOT_DISPATCHED
       ? { ...reply, daemonCode: GEMINI_UNCONFIRMED_FAILURE }
       : reply;
   }
@@ -1927,15 +1993,16 @@ export class SpawnHandler {
     createdPane: CreatedPane,
     requester: SpawnRequester,
     readiness: Extract<PaneReadiness, { kind: "expired" | "failed" }>,
+    words?: string,
   ): Promise<ErrorMessage> {
     const occupancy = await this.readPaneOccupancy(message.nodeId, createdPane, requester);
     const reason = readiness.kind === "expired"
       ? `did not become an available shell within ${this.#readinessTimeoutMs}ms`
       : describeFailure(readiness.error);
     const logPrefix = `spawn ${message.requestId}: pane ${createdPane.paneId} on machine ${message.nodeId} ${reason}; occupancy is ${describePaneOccupancy(occupancy)}`;
-    const shortLine = readiness.kind === "expired"
+    const shortLine = words ?? (readiness.kind === "expired"
       ? withDispatchDetail(`The shell on ${message.nodeId} took too long to start.`, readiness.dispatch === NOT_DISPATCHED ? undefined : readiness.dispatch)
-      : `Could not check whether pane ${createdPane.paneId} was ready on machine ${message.nodeId}: ${relaySpawnFailureText(reason, readiness.dispatch)}.`;
+      : `Could not check whether pane ${createdPane.paneId} was ready on machine ${message.nodeId}: ${relaySpawnFailureText(reason, readiness.dispatch)}.`);
     if (occupancy.status !== "empty" && occupancy.agentRecord !== "absent") {
       this.#onDiagnostic(`${logPrefix}; the pane was left open.`);
       const line = readiness.kind === "failed" ? `${shortLine} Pane ${createdPane.paneId} was left open because readiness was not established.` : shortLine;
@@ -2314,7 +2381,7 @@ export class SpawnHandler {
     // The adapter appends the dispatch to every message, and it has its own field.
     const sentence = failure.replace(` (${dispatch})`, "");
     const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
-    this.#onDiagnostic(`Gemini start refused on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
+    this.#onDiagnostic(`${message.kind === "muse" ? "Muse" : "Gemini"} start refused on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
     const reply = this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
       ? sentence : `${sentence.replace(/\.?$/u, ".")} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
       dispatch, undefined, { action: "agent.start", close: closeOutcome });
@@ -2689,7 +2756,6 @@ function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
     case "claude-never-opened": return `Claude Code was never opened on ${nodeId}; run claude once`;
     case "gemini-never-opened": return `agy was never opened on ${nodeId}; run agy once`;
     case "codex-signed-out": return `Codex is not signed in on ${nodeId}; run codex login`;
-    case "muse-signed-out": return `Muse sign-in required on ${nodeId}`;
     case "gemini-signed-out": return `Gemini is not signed in on ${nodeId}; run agy and sign in`;
     case "claude-cli-missing": return "Claude Code is not installed on this machine";
     case "codex-app-server-start-timeout": return "Codex app-server startup timed out";

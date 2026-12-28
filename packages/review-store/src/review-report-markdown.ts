@@ -31,6 +31,7 @@ function summaryLines(metrics: Section, minimum: number): string[] {
     `- Known PR number: ${share(metrics.knownPr, metrics.rounds, minimum)}`,
     `- Pull requests: ${pullRequests.count}. With 3 or more reviewed commits: ${pullRequests.threeOrMoreCommits}`,
     `- Lost rounds: ${metrics.lostRounds}`,
+    `- Rounds without a stored panel run: ${metrics.withoutStoredRun}`,
     `- Judge: judged ${judge.judged}, running ${judge.running}${failed}, skipped ${judge.skipped}, never asked ${judge.neverAsked}`,
     `- Median round time: ${time.medianMs === null ? "none" : `${(time.medianMs / 60_000).toFixed(1)} min`}, ${time.measured} measured`,
     `- Rounds after a recorded SHIP: ${afterShip.rounds}, ${afterShip.resultKnown} of them with a result`,
