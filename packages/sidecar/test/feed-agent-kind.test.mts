@@ -106,3 +106,26 @@ void test("a working agent sends no last turn to the browser feed", () => {
     consumer.close();
   }
 });
+
+for (const resting of ["idle", "blocked"] as const) {
+  void test(`a turn that began between two lists takes the error from an agent then ${resting}`, () => {
+    const source = new CapturedFeedSource();
+    const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200 });
+    const messages: Parameters<FeedMessageListener>[0][] = [];
+    consumer.subscribe((message) => messages.push(message));
+    const status = (agentStatus: "working" | "idle" | "blocked") => source.emit(parseRawFeedEvent({ event: "pane.agent_status_changed",
+      data: { pane_id: "pane", workspace_id: "workspace", agent_status: agentStatus } }));
+    try {
+      source.open();
+      source.emit(parseRawFeedEvent({ event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
+        agent: "claude", agent_status: "idle", last_turn: { id: "turn-1", at: "2026-12-28T08:00:00.000Z" } }] }));
+      status("working");
+      status(resting);
+      const state = messages.findLast((message) => message.message.type === "agent.state")?.message;
+      assert.equal(state?.type, "agent.state");
+      assert.equal(state.lastTurn, undefined);
+    } finally {
+      consumer.close();
+    }
+  });
+}

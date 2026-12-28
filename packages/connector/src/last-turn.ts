@@ -40,7 +40,7 @@ const CLAUDE_INTERRUPT = /^\[Request interrupted by user( for tool use)?\]$/u;
 const CLAUDE_ENDINGS: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence", "max_tokens", "refusal"]);
 
 // Claude Code's records of a local command or shell line; any other message starts a turn.
-const CLAUDE_LOCAL_WRAPPERS = /^<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr)>/u;
+const CLAUDE_LOCAL_WRAPPERS = /^<(?:command-name|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr)>/u;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;

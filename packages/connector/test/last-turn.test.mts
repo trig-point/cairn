@@ -22,6 +22,8 @@ type Listed = Readonly<{
   write: (records: readonly unknown[]) => Promise<void>;
   lastTurn: (status?: "idle" | "working") => Promise<RawAgentSnapshot["last_turn"]>;
   list: (status: "idle" | "working") => RawAgentSnapshot["last_turn"];
+  beginWorking: () => void;
+  settled: () => Promise<void>;
   writeText: (text: string) => Promise<void>;
   diagnostics: string[];
 }>;
@@ -59,6 +61,10 @@ async function listedAgent(harness: "claude" | "codex", run: (agent: Listed) => 
       writeText: (text) => appendFile(path, text),
       write: (records) => appendFile(path, records.map((record) => `${JSON.stringify(record)}\n`).join("")),
       list,
+      beginWorking: () => {
+        livePermissionMode.apply({ event: "pane.agent_status_changed", data: { pane_id: "pane", workspace_id: "workspace", agent_status: "working" } });
+      },
+      settled: () => livePermissionMode.settled(),
       lastTurn: async (status = "idle") => {
         list(status);
         await livePermissionMode.settled();
@@ -113,7 +119,8 @@ const failedCodex = (info: unknown, message = "failed") => ({ type: "event_msg",
 
 void test("a message in markup starts a turn after an error, and a local command's record does not", () => {
   const after = (content: string) => turnFromClaudeRecord({ type: "user", uuid: "record-2", timestamp: "2026-12-28T08:01:00.000Z", message: { content } });
-  for (const content of ["<task-notification>\n<task-id>a</task-id>", "<pasted_content id=\"ab\">\ncontinue\n</pasted_content>"]) {
+  for (const content of ["<task-notification>\n<task-id>a</task-id>", "<pasted_content id=\"ab\">\ncontinue\n</pasted_content>",
+    "<command-message>deploy</command-message>\n<command-name>/deploy</command-name>"]) {
     assert.equal(after(content), null, content);
   }
   for (const content of ["<command-name>/model</command-name>", "<local-command-stdout>ok</local-command-stdout>", "<bash-input>ls</bash-input>", "<bash-stdout></bash-stdout>"]) {
@@ -193,3 +200,24 @@ for (const [harness, turns] of [["claude", claude], ["codex", codex]] as const) 
     });
   });
 }
+
+void test("a turn that fits between two lists takes the old end away", async () => {
+  await listedAgent("claude", async ({ write, lastTurn, list, beginWorking, settled }) => {
+    await write(claude.refused);
+    assert.ok(await lastTurn());
+    beginWorking();
+    assert.equal(list("idle"), undefined);
+    await settled();
+    assert.ok(list("idle"));
+  });
+});
+
+void test("a read still open when a turn begins hands out nothing", async () => {
+  await listedAgent("claude", async ({ write, list, beginWorking, settled }) => {
+    await write(claude.refused);
+    list("idle");
+    beginWorking();
+    await settled();
+    assert.equal(list("idle"), undefined);
+  });
+});

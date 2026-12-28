@@ -238,13 +238,21 @@ export class LivePermissionModeReader {
   readonly #reportedCodes = new Set<string>();
   /** How many lists showed each agent working, so that a read begun before one hands out no turn. */
   readonly #worked = new Map<string, number>();
+  /** Each pane's reading key in the newest list, for a status event, which names only the pane. */
+  #paneKeys = new Map<string, string>();
   readonly #pending = new Map<string, Promise<void>>();
   readonly #inFlight = new Set<Promise<void>>();
 
   public constructor(options: PermissionReaderOptions) { this.#options = options; }
 
   public apply(event: RawFeedEvent): RawFeedEvent {
+    // A turn can begin and end between two lists, so only this event shows it.
+    if (event.event === "pane.agent_status_changed" && event.data.agent_status === "working") {
+      const key = this.#paneKeys.get(event.data.pane_id);
+      if (key !== undefined) this.#dropTurn(key);
+    }
     if (event.event !== "agent.list") return event;
+    this.#paneKeys = new Map();
     const keys = new Set<string>();
     const codexSessions = new Set<string>();
     const { codex } = this.#options;
@@ -268,6 +276,7 @@ export class LivePermissionModeReader {
         return withoutReading;
       }
       keys.add(key);
+      this.#paneKeys.set(agent.pane_id, key);
       const working = agent.agent_status === "working";
       if (working) this.#dropTurn(key);
       this.#startReading(key, read, working);
