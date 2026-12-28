@@ -23,3 +23,8 @@ export function refKey(ref: ExternalRef): string {
 export function requestKey(request: Pick<RefreshRequest, "role" | "subject" | "scope">): string {
   return JSON.stringify([ROLE_ORDER.indexOf(request.role), refKey(request.subject), scopeKey(request.scope)]);
 }
+
+declare const issueKey: unique symbol;
+/** `refKey` of an issue, as a type of its own so that a plan's or a member's key does not pass for one. */
+export type IssueKey = string & { readonly [issueKey]: true };
+export const issueKeyOf = (issueRef: ExternalRef): IssueKey => refKey(issueRef) as IssueKey;

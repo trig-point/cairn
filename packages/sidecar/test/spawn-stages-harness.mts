@@ -70,7 +70,8 @@ export async function drainMicrotasks(): Promise<void> {
   }
 }
 
-export async function startStageRun(configure?: (harness: SpawnHarness) => void): Promise<StageRun> {
+export async function startStageRun(configure?: (harness: SpawnHarness) => void,
+  options: Partial<ConstructorParameters<typeof SpawnHandler>[0]> = {}): Promise<StageRun> {
   const clock = new SteppedClock();
   const harness = spawnHarness(SPAWN_NODE_ID, { clock: clock.clock, timer: clock.timer });
   configure?.(harness);
@@ -84,6 +85,7 @@ export async function startStageRun(configure?: (harness: SpawnHarness) => void)
     clock: clock.clock,
     delay: clock.delay,
     timer: clock.timer,
+    ...options,
   });
   const delivered: AgentSpawnDeliveredMessage[] = [];
   const frames: ServerMessage[] = [];
