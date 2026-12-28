@@ -28,6 +28,9 @@ export const AGENT_EFFORT_LEVELS_BY_KIND: Readonly<
   gemini: CLAUDE_EFFORT_LEVELS,
 };
 
+/** The effort levels each Codex model accepts, from the machine's own catalog. A model not listed is unknown. */
+export type CodexModelEfforts = readonly Readonly<{ model: string; efforts: readonly AgentEffortLevel[] }>[];
+
 export function isAgentEffortLevel(candidate: string): candidate is AgentEffortLevel {
   return (AGENT_EFFORT_LEVELS as readonly string[]).includes(candidate);
 }

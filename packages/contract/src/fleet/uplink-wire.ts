@@ -63,14 +63,13 @@ export type { FleetDefaults, FleetSettings } from "./model-settings.ts";
  * The connector leg is not the browser wire. Observation frames carry the five frame facts plus
  * the reason an epoch opened, while the control leg carries typed actions and authority fences.
  */
-import { isAgentEffortLevel, type AgentEffortLevel } from "../agent-effort.ts";
+import { isAgentEffortLevel, type AgentEffortLevel, type CodexModelEfforts } from "../agent-effort.ts";
 import {
   SUPPORTED_AGENT_KINDS,
   herdrAgentKindFor,
   supportedAgentKindFor,
   type AgentCliPresence,
   type LaunchModels,
-  type CodexModelEfforts,
   type SupportedAgentKind,
 } from "../agent-kinds.ts";
 import { agentFeedStatusSchema } from "../generated/validators.ts";
