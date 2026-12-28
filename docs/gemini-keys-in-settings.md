@@ -36,8 +36,14 @@ The Codex row adds an OpenAI API key, billed per use. It needs a gateway set up 
 
 To set up the gateway, work on the host:
 
-- **You have no gateway.** Follow [Add a model gateway](wiki/install/day-two.md#add-a-model-gateway). At `Which model gateways (claude, codex, gemini or none)?`, answer `gemini`. Your Claude and Codex agents keep their own sign-in. New Gemini agents use the gateway, so [add a Google account or key](wiki/install/reference.md#gateway-sign-in) for them.
-- **Your gateway lacks Gemini.** Run `cairn setup`. Answer `n` at `Continue with host <node ID>?` and `y` at `Change the answers?`. At `Which model gateways (claude, codex, gemini or none)?`, add `gemini` to the ones listed and keep your other answers. When setup ends, run `cairn setup` on each other member.
+- **You have no gateway.** Follow [Add a model gateway](wiki/install/day-two.md#add-a-model-gateway). At `Which model gateways (claude, codex, gemini or none)?`, answer `claude, codex, gemini`, naming every agent kind you use. A kind you leave out stops starting on every machine, and only uninstalling and installing again undoes this. New Gemini agents use the gateway too.
+- **Your gateway lacks Gemini.** Run `cairn setup`. Answer `n` at `Continue with host <node ID>?` and `y` at `Change the answers?`. At `Which model gateways (claude, codex, gemini or none)?`, add `gemini` to the ones listed and keep your other answers.
+
+Finish in this order:
+
+1. If a member runs the gateway and the host's setup waits at `Finish setup on <member>.`, run `cairn setup --join <host address>` on that member.
+2. [Add an account](wiki/install/reference.md#gateway-sign-in) for each kind you named, and for Gemini a Google account or key. Agents of a kind can't work until it has one.
+3. Run `cairn setup` on each other member.
 
 Then open Settings, Providers, and add the key under Codex.
 

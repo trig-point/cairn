@@ -99,13 +99,13 @@ void test("nothing is sent without codex-lb, to another machine, to an older con
     uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
   });
   const request = { balancer: "codex", op: "list" } as const;
-  assert.deepEqual(await dispatch(undefined, ["pane.read"], ["claude"])(request, () => true), { status: "unavailable", reason: "not-configured" });
+  assert.deepEqual(await dispatch(undefined, ["pane.read"], ["claude"])(request, () => true), { status: "unavailable", reason: "not-in-gateway" });
   assert.deepEqual(await dispatch("other-node", ["balancer.accounts"])(request, () => true), { status: "unavailable", reason: "wrong-machine" });
   assert.deepEqual(await dispatch(undefined, ["pane.read"])(request, () => true), { status: "unavailable", reason: "unsupported" });
   assert.deepEqual(await dispatch(undefined, [])(request, () => true), { status: "unavailable", reason: "unreachable" });
   assert.equal(await dispatch(undefined, ["balancer.accounts"])(request, () => false), undefined);
   const claude = { balancer: "claude", op: "list" } as const;
-  assert.deepEqual(await dispatch(undefined, ["balancer.accounts"], ["codex"])(claude, () => true), { status: "unavailable", reason: "not-configured" });
+  assert.deepEqual(await dispatch(undefined, ["balancer.accounts"], ["codex"])(claude, () => true), { status: "unavailable", reason: "not-in-gateway" });
   assert.deepEqual(sent, []);
   // codex-lb's usage machine does not hold back TeamClaude's list.
   await assert.rejects(dispatch("other-node", ["balancer.accounts"], ["claude"])(claude, () => true), /unexpected send/u);

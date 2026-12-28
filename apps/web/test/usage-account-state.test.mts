@@ -53,6 +53,7 @@ function settingsMarkup(reading: UsageReading, codexList?: ProviderAccountsResul
 }
 const providerRows = (markup: string): string[] => markup.split("<li class=\"grid gap-2 border-t").slice(1);
 const links = (markup: string) => [...markup.matchAll(/<a [^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/gu)].map((match) => [match[2], match[1]]);
+const lines = (row: string) => [...row.matchAll(/<(?:p|div) role="status"[^>]*>([^<]*)/gu)].map((match) => match[1]);
 const docs = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/`;
 const claudeSetup = ["Set up shared accounts", `${docs}claude-accounts-in-settings.md#set-up-shared-accounts`];
 const codexSetup = ["Set up shared accounts", `${docs}codex-accounts-in-settings.md#set-up-shared-accounts`];
@@ -133,7 +134,6 @@ void test("a Settings row with no account to show says which case applies", () =
     if (list !== undefined) for (const balancer of ["claude", "codex"]) client.setQueryData(["settings", "provider-accounts", balancer], list);
     return providerRows(settingsMarkup({ kind: "ready", providers: { claude: usage, codex: usage } }, undefined, client, accessSession)).slice(0, 2);
   };
-  const lines = (row: string) => [...row.matchAll(/<(?:p|div) role="status"[^>]*>([^<]*)/gu)].map((match) => match[1]);
   const empty: ProviderAccountsResult = { status: "available", observedAt, accounts: [] };
   for (const [usage, list, codexLines, claudeLines] of [
     [waiting, empty, ["No accounts"], ["No accounts"]],
@@ -178,9 +178,31 @@ void test("Codex's paid key says what it needs without a gateway that has Gemini
   const bare = codexRow({ status: "unavailable", reason: "not-configured" });
   assert.match(bare, />Needs a gateway that includes Gemini</u);
   assert.deepEqual(links(bare), [paidSetup]);
+  assert.deepEqual(links(codexRow({ status: "unavailable", reason: "unreachable" })), []);
   const held = codexRow({ status: "paid", names: [] });
   assert.doesNotMatch(held, /Needs a gateway/u);
   assert.deepEqual(links(held), []);
+});
+
+void test("a gateway without Claude or Codex says so on that row, and never that all is well", () => {
+  const client = new QueryClient();
+  for (const balancer of ["claude", "codex"]) client.setQueryData(["settings", "provider-accounts", balancer], { status: "unavailable", reason: "not-in-gateway" });
+  const reading: UsageReading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } };
+  const rows = providerRows(settingsMarkup(reading, undefined, client)).slice(0, 2);
+  assert.deepEqual(rows.map((row) => lines(row)), [["Gateway doesn&#x27;t include Claude"], ["Gateway doesn&#x27;t include Codex"]]);
+  assert.deepEqual(rows.map((row) => links(row).map(([text, href = ""]) => [text, href.slice(docs.length)])), [
+    [["Add it to the gateway", "claude-accounts-in-settings.md#add-claude-to-the-gateway"]],
+    [["Add it to the gateway", "codex-accounts-in-settings.md#add-codex-to-the-gateway"]],
+  ]);
+});
+
+void test("the Gemini accounts stay hidden without a gateway and with one that leaves Gemini out", () => {
+  const reading: UsageReading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } };
+  for (const [reason, shown] of [["not-configured", false], ["not-in-gateway", false], ["unreachable", true]] as const) {
+    const client = new QueryClient();
+    client.setQueryData(["settings", "provider-accounts", "gemini"], { status: "unavailable", reason });
+    assert.equal(settingsMarkup(reading, undefined, client).includes("gemini-accounts-heading"), shown, reason);
+  }
 });
 
 void test("each Settings setup link points at a heading of its page", () => {
@@ -191,8 +213,11 @@ void test("each Settings setup link points at a heading of its page", () => {
   const reading: UsageReading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } };
   const rendered = links(settingsMarkup(reading, undefined, client));
   const login = links(settingsMarkup(reading, { status: "unavailable", reason: "no-login" }));
-  const targets = new Set([...rendered, ...login].map(([, href = ""]) => href));
-  assert.equal(targets.size, 4);
+  const lacking = new QueryClient();
+  for (const balancer of ["claude", "codex"]) lacking.setQueryData(["settings", "provider-accounts", balancer], { status: "unavailable", reason: "not-in-gateway" });
+  const added = links(settingsMarkup(reading, undefined, lacking));
+  const targets = new Set([...rendered, ...login, ...added].map(([, href = ""]) => href));
+  assert.equal(targets.size, 6);
   for (const href of targets) {
     const [page = "", anchor] = href.slice(docs.length).split("#");
     const headings = readFileSync(new URL(`../../../docs/${page}`, import.meta.url), "utf8").match(/^#{1,6} .+$/gmu) ?? [];

@@ -14,8 +14,9 @@ import { CodexSignIn, type Flow } from "./CodexSignIn.tsx";
 import { listLine } from "./listLine.ts";
 
 export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
-  // These two have their own lines, see UsageRows.
+  // These three have their own lines, see UsageRows.
   "not-configured": null,
+  "not-in-gateway": null,
   "no-login": null,
   "wrong-machine": "usage is read from another machine",
   "port-mismatch": "usage port differs from codex-lb",
@@ -168,6 +169,8 @@ export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonl
   const note = !empty ? undefined
     : reason === "not-configured" ? { text: "Agents use their machine's own sign-in", link: "Set up shared accounts",
       path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#set-up-shared-accounts` }
+    : reason === "not-in-gateway" ? { text: `Gateway doesn't include ${kind}`, link: "Add it to the gateway",
+      path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#add-${kind.toLowerCase()}-to-the-gateway` }
     : reason === "no-login" ? { text: "No codex-lb login for Cairn", link: "Set up the login", path: "docs/codex-accounts-in-settings.md#set-it-up" }
     : undefined;
   return (

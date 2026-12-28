@@ -203,6 +203,14 @@ function geminiHost() {
 
 const half = (stale = false, readAt: string = observedAt) => ({ status: "read", rows: [], readAt, stale });
 
+void test("a Gemini balancer that is not there reads as not installed, with a gateway or without", async () => {
+  for (const reason of ["not-configured", "not-in-gateway"] as const) {
+    const { world, settled } = geminiHost();
+    world.answer = () => Promise.resolve({ status: "unavailable", reason });
+    assert.deepEqual(await settled(), { status: "not-installed" }, reason);
+  }
+});
+
 void test("the Gemini balancer is read at most once a minute, and only when asked", async () => {
   const { world, settled } = geminiHost();
   assert.equal(world.sent, 0);
