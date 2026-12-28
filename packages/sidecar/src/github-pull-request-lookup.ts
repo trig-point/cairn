@@ -64,7 +64,10 @@ function interpretPullRequest(entry: unknown, errors: readonly Fields[], reposit
 function headChecks(pull: Fields, errors: readonly Fields[]): unknown {
   const nodes = record(pull.commits)?.nodes;
   const commit = Array.isArray(nodes) && nodes.length === 1 ? record(record(nodes[0])?.commit) : undefined;
-  return commit === undefined || commit.oid !== pull.headRefOid ? { state: "unknown" } : headChecksOf(commit.statusCheckRollup, errors);
+  if (commit === undefined || commit.oid !== pull.headRefOid) return { state: "unknown" };
+  // The hover card has no place for why the runs were not read; the board names it.
+  const checks = headChecksOf(commit.statusCheckRollup, errors);
+  return Object.fromEntries(Object.entries(checks).filter(([key]) => key !== "runsUnread"));
 }
 
 export type PullRequestRoute = Readonly<{ lookUp: LookUpPullRequest; diagnostics: (message: unknown) => void }>;

@@ -1,3 +1,4 @@
+import type { CorpusToolsReport } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { LaneCopies } from "./lane-copies/lane-copies.ts";
@@ -435,6 +436,7 @@ export type FleetConnectorOptions = Readonly<{
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
   gatewaysMoving?: ActionExecutorOptions["gatewaysMoving"];
+  gatewaysClosed?: ActionExecutorOptions["gatewaysClosed"];
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
   providerKeys?: BalancerKeys;
@@ -462,6 +464,8 @@ export type FleetConnectorOptions = Readonly<{
   }>;
   /** This release's build, sent in every hello; absent sends the explicit unknown value. */
   releaseBuild?: string;
+  /** Said in the control hello; absent reports nothing. */
+  corpusTools?: CorpusToolsReport;
   /**
    * The vendor readers transcript.read serves from, with the configured clip and reply frame
    * bytes. The hello advertises transcript.read only while at least one reader is registered.
@@ -559,10 +563,11 @@ function heldToSafeLink(accounts: BalancerAccounts, uplinkUrl: string): Balancer
   return accounts.gemini === undefined || isSecretSafeLink(uplinkUrl) ? accounts : { ...accounts, gemini: refusingSignIn(accounts.gemini) };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysMoving" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysClosed" | "gatewaysMoving" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
     ...(options.gatewaysMoving === undefined ? {} : { gatewaysMoving: options.gatewaysMoving }),
+    ...(options.gatewaysClosed === undefined ? {} : { gatewaysClosed: options.gatewaysClosed }),
     ...(options.providerAccounts === undefined ? {} : { providerAccounts: heldToSafeLink(options.providerAccounts, options.uplinkUrl) }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
     // A key travels only where it cannot be read on the way.
@@ -884,7 +889,8 @@ export class FleetConnector {
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
           agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
             ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
-          cancelMissingSwitch: async (id, assertWanted) => await this.restartSweep?.cancelSwitch(id, assertWanted) ?? "not-missing",
+          cancelMissingSwitch: async (id, assertWanted, keepClosed) =>
+            await this.restartSweep?.cancelSwitch(id, assertWanted, keepClosed) ?? "not-missing",
           ...livePermissionOptions(options),
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
@@ -1035,6 +1041,7 @@ export class FleetConnector {
     const control = this.controlLink;
     this.controlLink = undefined;
     this.reviewHistory.close();
+    budget.attempt(() => this.options.reviewHistory?.close?.());
     this.activeControlToken = undefined;
     this.receiptAdmittedLink = undefined;
     this.options.laneCredentials?.bind(undefined, undefined);
@@ -1143,7 +1150,7 @@ export class FleetConnector {
     const processReader = identities.processes?.reader;
     const switches = updateSwitch === undefined || completeSwitch === undefined || processReader === undefined ? undefined : {
       update: async (switchId: string, change: Parameters<typeof updateSwitch>[1]) => await updateSwitch(switchId, change),
-      complete: async (switchId: string) => await completeSwitch(switchId),
+      complete: async (switchId: string, launched: Parameters<typeof completeSwitch>[1]) => await completeSwitch(switchId, launched),
       readBirth: async (pid: number) => await processReader.readBirth(pid),
       read: async (switchId: string) => {
         const store = await identities.port.read();
@@ -1166,7 +1173,8 @@ export class FleetConnector {
       read: async () => await identities.port.read(),
       write: (decision) => identities.hintWriter.write([decision]),
       idle: async () => await identities.hintWriter.idle(),
-      closeSwitch: async (switchId, assertWanted) => await identities.port.cancelSwitch?.(switchId, assertWanted, true) ?? { kind: "not-found" },
+      closeSwitch: async (switchId, assertWanted, keepClosed) =>
+        await identities.port.cancelSwitch?.(switchId, assertWanted, true, keepClosed) ?? { kind: "not-found" },
       ready: () => this.resumeReady(),
       resume: async (target) => await this.resumeInPane(target),
       processInfo: async (paneId) =>
@@ -2199,10 +2207,14 @@ export class FleetConnector {
     return this.options.updateNeedsPassword === true ? { updateNeedsPassword: true } : {};
   }
 
+  private corpusToolsField(): { corpusTools?: CorpusToolsReport } {
+    return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools };
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
-      ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(),
+      ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(), ...this.corpusToolsField(),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
       ...this.googleSignInHello(control),

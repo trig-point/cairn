@@ -54,6 +54,7 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "gateway.move.agents.request",
   // The named director's only; it names the caller's pane and the target.
   "director.role.request",
+  "director.pane-size.request",
   // The named director's only; it names the caller's pane and the crew.
   "director.crew.request",
   // The host records a rename only after GitHub confirms it.

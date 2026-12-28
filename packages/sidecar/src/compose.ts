@@ -1,3 +1,4 @@
+import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
@@ -83,7 +84,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -199,7 +200,7 @@ import {
   type FeedLeaseRouterControllerOptions,
   type RouterHandlerContext,
 } from "./router/index.ts";
-import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions } from "./resize/index.ts";
+import { directorPaneSizeDisposition, PaneResizeHandler, PaneSizeReconciler, PinnedSizes, type PaneSizeReconcilerOptions } from "./resize/index.ts";
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
@@ -1096,6 +1097,7 @@ async function composeStartedSidecar(
   const machineUpdates: { current?: MachineUpdates | undefined } = {};
   // The uplink listens before the updates exist, and a hello from that time still settles a run.
   const reportedBuilds = new Map<string, string>();
+  const reportedCorpusTools = new Map<string, CorpusToolsReport>();
   const releaseFleetStateLock = closeRevocationStore;
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
     github, config, statePath, diagnostics, policy: lanePolicyFor(config),
@@ -1199,8 +1201,13 @@ async function composeStartedSidecar(
         },
         saveMachineReport: (nodeId, generation, report) => {
           // A refused connector dials again several times a second, so only a change goes to the pages.
-          if (machineReports.record(nodeId, generation, report)) restateHost();
+          const changed = machineReports.record(nodeId, generation, report);
+          const said = () => JSON.stringify([reportedBuilds.get(nodeId), reportedCorpusTools.get(nodeId)]);
+          const before = said();
           reportedBuilds.set(nodeId, report.build);
+          // A refused connector's report names no tools, so the last full hello's stay.
+          if (report.corpusTools !== undefined) reportedCorpusTools.set(nodeId, report.corpusTools);
+          if (changed || before !== said()) restateHost();
           machineUpdates.current?.reported(nodeId, report.build);
         },
         joinDestination: hostJoinDestination(config),
@@ -1380,6 +1387,9 @@ async function composeStartedSidecar(
     harnessFor: harnessStatus.harnessFor,
     harnessReadFor: harnessStatus.harnessRead,
     updateFor,
+    // A hello that named no commit is kept as a placeholder word, which is not a build to show.
+    buildFor: nodeId => [reportedBuilds.get(nodeId)].find(build => /^[a-f0-9]{40}$/u.test(build ?? "")),
+    corpusToolsFor: nodeId => reportedCorpusTools.get(nodeId),
     updateBlockedFor: nodeId => machineUpdates.current?.updateBlocked(nodeId),
     hostUpdateFor: (nodeId) => {
       const proof = nodeId === config.daemon.nodeId ? provenBuilds?.newest() : undefined;
@@ -1633,7 +1643,18 @@ async function composeStartedSidecar(
     observationLines: config.input.observationLines,
     activity: feedSessionActivity(consumer),
   });
+  const pinnedSizes = new PinnedSizes({
+    path: `${statePath}.pinned-sizes.sqlite`,
+    authority: machineAuthority,
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
+    onDiagnostic: (message) => diagnostics(message),
+    // Columns are known only from this record, for the host's own panes.
+    onSent: (nodeId, paneId, outcome) => {
+      if (nodeId === config.daemon.nodeId) void localAppliedPaneGeometry?.track(paneId, PINNED_PANE_SIZE, outcome);
+    },
+  });
   const paneSizing = composedPaneSizing({
+    pinned: pinnedSizes,
     machineAuthority,
     leases,
     consumer,
@@ -1704,6 +1725,9 @@ async function composeStartedSidecar(
     feed: consumer,
     leases,
     port: restartPort,
+    switchPort: restartPort,
+    expectedRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.claude?.route === "configured"
+      ? uplink.managedRoutesFor(nodeId)?.claude : undefined,
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
@@ -1835,6 +1859,7 @@ async function composeStartedSidecar(
     resizeDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
     fenceTimer: options.fenceReadinessTimer,
+    sizeFor: (nodeId, paneId, asked) => pinnedSizes.sizeFor(nodeId, paneId, asked),
     forgetSizes: (nodeId, paneId) => {
       paneSizing.forgetPane(nodeId, paneId);
       if (nodeId === config.daemon.nodeId) localAppliedPaneGeometry?.forget(paneId);
@@ -1941,7 +1966,8 @@ async function composeStartedSidecar(
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
-    opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
+    opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
+    runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true });
   paneProtection.useRunHolds({
     holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
     mayClose: terminalId => askRuns.mayClose(terminalId) || updates.mayClose(terminalId),
@@ -2043,6 +2069,8 @@ async function composeStartedSidecar(
         diagnostics,
       }),
       "director.role.request": directorRoleDisposition(directorRoleOptions),
+      "director.pane-size.request": directorPaneSizeDisposition({ ...directorRoleOptions, pinned: pinnedSizes,
+        sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
         crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew, onError: error => diagnostics(error) }),
       "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory,
@@ -2288,6 +2316,7 @@ async function composeStartedSidecar(
     controller.close();
     removeDaemonAvailabilitySubscription();
     paneSizing.removeSubscriptions();
+    pinnedSizes.close();
     removeAuthorityCapabilitySubscription?.();
     removeAuthorityLeaseSubscription?.();
     transcripts.removeSubscription();
@@ -2393,6 +2422,7 @@ async function composeStartedSidecar(
           consumer.close();
           turnCheckpoint.close();
           sessionTickets.close();
+          pinnedSizes.close();
           await sentImages?.close();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.
@@ -2477,7 +2507,8 @@ function composedPaneSizing(options: Readonly<{
   callDeadlineMs: number;
   onDiagnostic: NonNullable<PaneSizeReconcilerOptions["onDiagnostic"]>;
   onResizeStarted: NonNullable<PaneSizeReconcilerOptions["onResizeStarted"]>;
-}>): Readonly<{ resizeHandler: PaneResizeHandler; forgetPane: PaneSizeReconciler["forgetPane"]; removeSubscriptions: () => void }> {
+  pinned: PinnedSizes;
+}>): Readonly<{ resizeHandler: PaneResizeHandler; forgetPane: PaneSizeReconciler["forgetPane"]; sizeChanged: PaneSizeReconciler["sizeChanged"]; removeSubscriptions: () => void }> {
   const { machineAuthority, leases, consumer } = options;
   const offeredCapabilitiesFor = (nodeId: string): readonly string[] =>
     options.uplink?.offeredCapabilitiesFor(nodeId) ?? [];
@@ -2489,8 +2520,11 @@ function composedPaneSizing(options: Readonly<{
     callDeadlineMs: options.callDeadlineMs,
     onDiagnostic: options.onDiagnostic,
     onResizeStarted: options.onResizeStarted,
+    sizeFor: (nodeId, paneId, asked) => options.pinned.sizeFor(nodeId, paneId, asked),
   });
   const removers = [
+    // Ahead of the reconciler, so a reading is known to the setting before a size is decided from it.
+    consumer.subscribe((message) => options.pinned.observeFeed(message)),
     consumer.subscribe((message) => reconciler.observeFeed(message)),
     leases.onLeaseEvent((event) => {
       if (event.kind === "transferred") {
@@ -2498,11 +2532,12 @@ function composedPaneSizing(options: Readonly<{
         reconciler.leaseChanged(event.toKey);
       } else reconciler.leaseChanged(event.key);
     }),
-    machineAuthority.onFenceAcknowledged((nodeId) => reconciler.readinessChanged(nodeId)),
-    machineAuthority.onControlAdmitted((nodeId) => reconciler.readinessChanged(nodeId)),
+    machineAuthority.onFenceAcknowledged((nodeId) => { reconciler.readinessChanged(nodeId); options.pinned.retry(nodeId); }),
+    machineAuthority.onControlAdmitted((nodeId) => { reconciler.readinessChanged(nodeId); options.pinned.retry(nodeId); }),
   ];
   return {
     resizeHandler: new PaneResizeHandler({ leases, feed: consumer, offeredCapabilitiesFor, reconciler }),
+    sizeChanged: (nodeId, paneId) => reconciler.sizeChanged(nodeId, paneId),
     forgetPane: (nodeId, paneId) => reconciler.forgetPane(nodeId, paneId),
     removeSubscriptions: () => {
       for (const remove of removers) {
