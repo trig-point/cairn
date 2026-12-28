@@ -2033,7 +2033,7 @@ void test("a switch whose record does not take the mark is not started", async (
   const made = await switchRig(context, goneSwitch(), { switches: {
     update: () => Promise.resolve(), complete: () => Promise.resolve(), readBirth: () => Promise.resolve(undefined),
     read: () => Promise.resolve(goneSwitch()), readPane: () => Promise.resolve(shellPane()),
-    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"),
+    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"), rename: () => Promise.resolve(),
   } });
   await made.list([shellPane()]);
   assert.deepEqual(made.state.started, []);
