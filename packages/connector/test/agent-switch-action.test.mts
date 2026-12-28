@@ -43,7 +43,7 @@ async function scratch(t: test.TestContext, over: Partial<AgentSwitchDependencie
       herdrSession: "default",
       read: async () => await readAgentIdentities(path),
       saveSwitch: async (candidate, checks) => await saveAgentSwitch(path, candidate, checks),
-      cancelSwitch: async (switchId, assertWanted) => await cancelAgentSwitch(path, switchId, assertWanted),
+      cancelSwitch: async (switchId, assertWanted, unmark, keepClosed) => await cancelAgentSwitch(path, switchId, assertWanted, unmark, keepClosed),
       updateSwitch: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
     },
     listAgents: () => Promise.resolve(agents),
@@ -119,7 +119,7 @@ void test("end reads back its reservation before sending and a lost reply never 
   await settleAgentSwitches(settle);
   await settleAgentSwitches({ ...settle, list: 2 });
   const reply = await runAgentSwitch(end, { ...ending, end: { ...ending.end!, writes: new Map() } });
-  assert.equal(reply.switch.state, "waiting");
+  assert.equal(reply.switch.state, "starting");
   assert.deepEqual(effects, [11]);
   const stored = await readAgentIdentities(path);
   assert.equal(stored.kind === "ok" && stored.records[0]?.switch?.goneAtMs, deps.nowMs());
@@ -302,19 +302,21 @@ async function wired(t: test.TestContext, over?: {
   const directory = await mkdtemp(join(tmpdir(), "cairn-switch-wired-"));
   const path = join(directory, "agent-identities.json");
   const state = { now: 0, held: undefined as Promise<void> | undefined, reads: 0 };
+  const diagnostics: string[] = [];
   const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv: ["claude"] }] };
   const reader = new AgentProcessReader({
     readProcessInfo: () => Promise.resolve(info),
     readStartedAtMs: async () => { state.reads += 1; await state.held; return 100; },
   });
   const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
-    onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
+    onDiagnostic: (message) => { diagnostics.push(message); }, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
   const listed = { ...agent, cwd: directory, workspace_id: "w1", agent: "claude", agent_status: "idle",
     agent_session: { ...agent.agent_session, value: over?.agentSession ?? save.sessionId } };
   const sockets = fakeSockets();
   let feed: FeedEventListener | undefined;
   const connector = shutdownFixture({
     socketFactory: sockets.factory, reconnectDelayTimer: new ManualTimer(), actionClock: () => state.now, allowBypass: true,
+    onDiagnostic: (message: string) => { diagnostics.push(message); },
     feedSource: { nodeId: "gateway", subscribe: (listener) => { feed = listener; return () => { feed = undefined; }; } },
     agentIdentities: { ...identities, hintWriter: new IdentityHintWriter(async (updates) => await rewriteIdentityHints(path, updates), () => undefined) },
     ...(over === undefined ? {} : {
@@ -374,10 +376,11 @@ async function wired(t: test.TestContext, over?: {
     assert.ok(read.kind === "ok");
     return read.records[0]?.switch;
   };
-  return { path, state, ask, stored, list: () => feed?.({ event: "agent.list", agents: [] }) };
+  return { path, state, diagnostics, ask, stored, list: () => feed?.({ event: "agent.list", agents: [] }) };
 }
 
 void test("save and cancel go through the connector, and a refusal's words cross the wire", async (t) => {
+  t.mock.method(process, "kill", () => true);
   const made = await wired(t);
   const named = { ...save, paidKey: "secret-key-name", expectedRoute: { label: "Gemini gateway", revision: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" } };
   const saved = await made.ask(named);
@@ -402,6 +405,10 @@ void test("end refuses a changed pane conversation, a draft or unconfirmed trust
     const reply = await made.ask(end);
     assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause });
     assert.deepEqual(await made.stored(), before);
+    // Three comparisons share one answer, so the log says which one it was.
+    const named = made.diagnostics.filter((line) => line.startsWith("switch switch-1: conversation changed"));
+    assert.equal(named.length, cause === "Conversation changed" ? 1 : 0);
+    assert.doesNotMatch(named.join(), /[0-9a-z-]{13,}/u);
   }
   assert.deepEqual(signal.mock.calls, []);
 });
@@ -491,7 +498,7 @@ void test("what a list alone decides about an open switch reaches the store thro
   ]);
 });
 
-void test("cancel of an agent that a restart ended goes through the connector to the not-back list's dismissal", async (t) => {
+void test("cancel of an agent that a restart ended is refused while its switch waits, and dismisses it once stopped", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "cairn-switch-missing-"));
   const path = join(directory, "agent-identities.json");
   await writeFile(join(directory, "config.toml"), "");
@@ -499,23 +506,83 @@ void test("cancel of an agent that a restart ended goes through the connector to
   await saveAgentSwitch(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default", agentKind: "claude", tuple,
     lastBoundTerminalId: "old-1", lastBoundPaneId: "w1:p1",
     switch: { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: "session-1", process: { pid: 11, startedAtMs: 100 },
-      home: { paneId: "w1:p1", terminalId: "old-1", cwd: "/work" }, deadlineAtMs: 5, goneAtMs: 5 } });
-  await rewriteIdentityHints(path, [{ cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", attached: { cwd: "/work" } }]);
+      home: { paneId: "w1:p1", terminalId: "old-1", cwd: directory }, deadlineAtMs: 5, goneAtMs: 5 } });
+  await rewriteIdentityHints(path, [{ cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", attached: { cwd: directory } }]);
   const made = connectorLists(path, {
     restartResume: { executable: join(directory, "herdr"), configPath: join(directory, "config.toml"), installConfigDirectory: directory },
     herdrUpgradeStateRoot: directory,
   });
   t.after(async () => { await made.connector.stop(); await rm(directory, { recursive: true, force: true }); });
-  await made.list([], [{ paneId: "w1:p1", terminalId: "new-1", cwd: "/work" }]);
+  // A pane whose folder is unread keeps the switch waiting.
+  await made.list([], [{ paneId: "w1:p1", terminalId: "new-1" }]);
   made.sockets.latest().receive(serializeFrame({ type: "connector.action.request", requestId: "cancel-missing", nodeId: "gateway",
     action: "agent.switch", budgetMs: 10_000, fence: 0, daemonGeneration: 1, payload: { step: "cancel", switchId: "switch-1" } }));
   const reply = () => made.sockets.latest().sent.map((frame) => parseConnectorFrame(frame))
     .find((frame) => frame.type === "connector.action.reply");
   assert.equal(await waitUntil(() => reply() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS), true);
-  assert.equal(reply()?.type === "connector.action.reply" && (reply() as { outcome: string }).outcome, "ok");
+  const outcomeOf = (frame: unknown) => (frame as { outcome?: string; reason?: { cause?: string } } | undefined);
+  assert.deepEqual([outcomeOf(reply())?.outcome, outcomeOf(reply())?.reason?.cause], ["refused", "The switch is still running"]);
+  const kept = await readAgentIdentities(path);
+  assert.ok(kept.kind === "ok");
+  // The mark and the switch are all that start the agent again.
+  assert.deepEqual([kept.records[0]?.switch?.state, kept.records[0]?.attached !== undefined], ["waiting", true]);
+  await updateAgentSwitch(path, "switch-1", (saved) => ({ ...saved, state: "stopped", reason: "start-unconfirmed" }));
+  made.sockets.latest().receive(serializeFrame({ type: "connector.action.request", requestId: "cancel-stopped", nodeId: "gateway",
+    action: "agent.switch", budgetMs: 10_000, fence: 0, daemonGeneration: 1, payload: { step: "cancel", switchId: "switch-1" } }));
+  const second = () => made.sockets.latest().sent.map((frame) => parseConnectorFrame(frame))
+    .find((frame) => frame.type === "connector.action.reply" && (frame as { requestId: string }).requestId === "cancel-stopped");
+  assert.equal(await waitUntil(() => second() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS), true);
   const read = await readAgentIdentities(path);
   assert.ok(read.kind === "ok");
   assert.deepEqual([read.records[0]?.switch?.reason, read.records[0]?.attached], ["cancelled", undefined]);
+});
+
+void test("the run's own cancel leaves a closed switch for its row to say why, and the row's Dismiss removes it", async (t) => {
+  const { deps, path } = await scratch(t);
+  await runAgentSwitch(save, deps);
+  await updateAgentSwitch(path, save.switchId, (saved) => ({ ...saved, state: "closed", reason: "other-mode" }));
+  const reason = async () => {
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    return read.records[0]?.switch?.reason;
+  };
+  await runAgentSwitch({ step: "cancel", switchId: save.switchId, onlyOpen: true }, deps);
+  assert.equal(await reason(), "other-mode");
+  await runAgentSwitch({ step: "cancel", switchId: save.switchId }, deps);
+  assert.equal(await reason(), undefined);
+});
+
+void test("no caller takes a switch away once its process is dead, also before that is written", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-switch-dead-"));
+  const path = join(directory, "agent-identities.json");
+  await writeFile(join(directory, "config.toml"), "");
+  const tuple = { agent: "claude", source: "herdr:claude", kind: "id", value: "session-1" };
+  await saveAgentSwitch(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default", agentKind: "claude", tuple,
+    lastBoundTerminalId: "old-1", lastBoundPaneId: "w1:p1",
+    switch: { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: "session-1", process: { pid: 2 ** 30, startedAtMs: 100 },
+      home: { paneId: "w1:p1", terminalId: "old-1", cwd: directory }, deadlineAtMs: Number.MAX_SAFE_INTEGER } });
+  const made = connectorLists(path, {
+    restartResume: { executable: join(directory, "herdr"), configPath: join(directory, "config.toml"), installConfigDirectory: directory },
+    herdrUpgradeStateRoot: directory,
+  });
+  t.after(async () => { await made.connector.stop(); await rm(directory, { recursive: true, force: true }); });
+  await made.list([], [{ paneId: "w1:p1", terminalId: "new-1" }]);
+  // The row and the host's run ask by the same step; `cairn lane not-back dismiss` asks for the list's dismissal.
+  for (const [name, action, payload] of [
+    ["the row", "agent.switch", { step: "cancel", switchId: "switch-1" }],
+    ["the host's run", "agent.switch", { step: "cancel", switchId: "switch-1", onlyOpen: true }],
+    ["not-back dismiss", "agent.restarts", { dismiss: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d" }],
+  ] as const) {
+    made.sockets.latest().receive(serializeFrame({ type: "connector.action.request", requestId: name, nodeId: "gateway",
+      action, budgetMs: 10_000, fence: 0, daemonGeneration: 1, payload } as Parameters<typeof serializeFrame>[0]));
+    const reply = () => made.sockets.latest().sent.map((frame) => parseConnectorFrame(frame))
+      .find((frame) => frame.type === "connector.action.reply" && (frame as { requestId: string }).requestId === name);
+    assert.equal(await waitUntil(() => reply() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS), true, name);
+    assert.match(JSON.stringify(reply()), /The switch is still running/u, name);
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    assert.equal(read.records[0]?.switch?.state, "waiting", name);
+  }
 });
 
 const SAVED = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: "session-2", process: { pid: process.pid, startedAtMs: 100 },
@@ -628,7 +695,7 @@ void test("start puts only a stopped switch back to waiting", async (t) => {
   // Without the proof that its process is gone, Start invents none.
   assert.equal((await runAgentSwitch(step, deps)).switch.state, "stopped");
   await updateAgentSwitch(path, "switch-1", (saved) => ({ ...saved, goneAtMs: 5 }));
-  assert.deepEqual(await runAgentSwitch(step, deps), { switch: { id: "switch-1", permissionMode: "bypass", state: "waiting" } });
+  assert.deepEqual(await runAgentSwitch(step, deps), { switch: { id: "switch-1", permissionMode: "bypass", state: "starting" } });
   await updateAgentSwitch(path, "switch-1", (saved) => ({ ...saved, state: "closed", reason: "cancelled" }));
   assert.equal((await runAgentSwitch(step, deps)).switch.state, "closed");
 });
@@ -680,5 +747,33 @@ void test("a second Start answers with the switch as the store holds it", async 
   const late = { ...deps, identities: { ...deps.identities, read: () => Promise.resolve(before) } };
   const start = { step: "start", switchId: save.switchId } as const;
   await runAgentSwitch(start, deps);
-  assert.equal((await runAgentSwitch(start, late)).switch.state, "waiting");
+  assert.equal((await runAgentSwitch(start, late)).switch.state, "starting");
+});
+
+void test("the run's own cancel leaves a stopped switch, so the row keeps its Start", async (t) => {
+  const { deps, path } = await scratch(t);
+  await runAgentSwitch(save, deps);
+  await updateAgentSwitch(path, save.switchId, (saved) => ({ ...saved, state: "stopped", reason: "start-refused" }));
+  await runAgentSwitch({ step: "cancel", switchId: save.switchId, onlyOpen: true }, deps);
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok");
+  assert.equal(read.records[0]?.switch?.state, "stopped");
+});
+
+void test("a Claude that leaves while its start is read is proved gone, and the cancel keeps its switch", async (t) => {
+  const { path } = await switchedStore(t, []);
+  let alive = true;
+  t.mock.method(process, "kill", () => {
+    if (!alive) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    return true;
+  });
+  await saveAgentSwitch(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default", agentKind: "claude",
+    tuple: conversation("session-1"), switch: { ...SAVED, sessionId: "session-1", process: { pid: 4242, startedAtMs: 100 } } });
+  const reader = new AgentProcessReader({
+    readProcessInfo: () => Promise.resolve(undefined),
+    readStartedAtMs: () => { alive = false; return Promise.resolve(undefined); },
+  });
+  const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
+    onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
+  assert.equal((await identities.port.cancelSwitch!(SAVED.id, () => undefined)).kind, "in-effect");
 });

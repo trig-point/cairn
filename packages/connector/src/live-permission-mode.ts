@@ -260,6 +260,8 @@ export class LivePermissionModeReader {
       const { live_permission_mode: previousMode, last_turn: previousTurn, ...withoutReading } = agent;
       void previousMode;
       void previousTurn;
+      // While a switch is open the process may be replaced, so no reading of this row outlives it.
+      if (agent.agent_switch !== undefined && agent.agent_switch.state !== "closed") return withoutReading;
       const session = agent.agent_session;
       const readGemini = this.#options.readGeminiProcessInfo;
       let key: string;

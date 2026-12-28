@@ -494,6 +494,7 @@ export type SaveSwitchOutcome =
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
 export type CancelSwitchOutcome =
+  | Readonly<{ kind: "kept"; switch: SavedSwitch }>
   | Readonly<{ kind: "cancelled"; switch: SavedSwitch }>
   | Readonly<{ kind: "in-effect" }>
   | Readonly<{ kind: "not-found" }>
@@ -553,20 +554,32 @@ export function switchOpen(saved: SavedSwitch): boolean {
   return saved.state === "waiting" || saved.state === "starting" || saved.state === "stopped";
 }
 
-/** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
+/** From a sent end until the switch has stopped, the switch cannot be taken back. */
 export function switchInEffect(saved: SavedSwitch): boolean {
-  return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.endSettled !== true && saved.goneAtMs === undefined);
+  if (saved.state !== "waiting") return saved.state === "starting";
+  // With its process gone the switch is all that starts the agent again.
+  return saved.goneAtMs !== undefined || (saved.endSentAtMs !== undefined && saved.endSettled !== true);
 }
 
 /** A closed switch is dismissed, an open one closed. `unmark` also removes the restore mark, for a missing agent. */
 export async function cancelAgentSwitch(path: string, switchId: string,
-  assertWanted: () => void = () => undefined, unmark = false): Promise<CancelSwitchOutcome> {
+  assertWanted: () => void = () => undefined, unmark = false, keepClosed = false,
+  processGone: (target: ProcessIdentity) => Promise<boolean> = () => Promise.resolve(false)): Promise<CancelSwitchOutcome> {
   let outcome: CancelSwitchOutcome = { kind: "not-found" };
+  const stored = await readAgentIdentities(path);
+  const standing = stored.kind === "ok" ? stored.records.find((record) => record.switch?.id === switchId)?.switch : undefined;
+  // Looked at last before the write: a switch whose process is gone is all that starts the agent again.
+  if (standing?.state === "waiting" && standing.goneAtMs === undefined && await processGone(standing.process)) return { kind: "in-effect" };
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     const saved = found?.[1].switch;
     if (found === undefined || saved === undefined) return false;
     const [id, record] = found;
+    // The host takes away only a waiting one: a closed row says why, and a stopped one's Start is the person's.
+    if (keepClosed && (saved.state === "closed" || saved.state === "stopped")) {
+      outcome = { kind: "kept", switch: saved };
+      return false;
+    }
     if (switchInEffect(saved)) {
       outcome = { kind: "in-effect" };
       return false;
@@ -598,7 +611,9 @@ function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
 }
 
 /** What a row may show: nothing the machine needs for itself. */
-export function shownSwitch({ id, permissionMode, state, reason, detail }: SavedSwitch): AgentSwitch {
+export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail }: SavedSwitch): AgentSwitch {
+  // A row offers Cancel while it says "waiting", which ends with the process.
+  const state = saved === "waiting" && goneAtMs !== undefined ? "starting" : saved;
   return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
 }
 
@@ -620,17 +635,22 @@ export function without<T extends object, K extends keyof T>(value: T, ...keys: 
   return copy;
 }
 
+/** Where the switched agent was found running. */
+export type SwitchedLaunch = Readonly<{ paneId: string; terminalId: string; process: ProcessIdentity }>;
+
 /** The switch is done: it goes, and the record says the mode the agent now runs in, in one write. */
-export async function completeAgentSwitch(path: string, switchId: string): Promise<void> {
+export async function completeAgentSwitch(path: string, switchId: string, launched: SwitchedLaunch): Promise<void> {
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     if (found?.[1].switch === undefined) return false;
     const { permissionMode } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
     const chosen = permissionMode === "bypass" ? { permissionMode } : { defaultModeSession: found[1].switch.sessionId };
+    // The Bypass mark follows the launch's process, which a start the sweep only found has not written.
+    const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
     // A record that has moved on keeps its own conversation's mode.
     records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
-      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...chosen });
+      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
     return true;
   });
 }
