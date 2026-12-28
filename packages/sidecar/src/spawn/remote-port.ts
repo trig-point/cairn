@@ -216,7 +216,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const outcome = await this.whenFenceReady(nodeId, deadline,
       () => this.#authority.dispatch(nodeId, spawnCaller(nodeId, requester), "lane.copy", payload, { deadline, mutation: true }));
     // Nothing was sent, so a make has changed nothing and a removal has left the copy where it is.
-    if (outcome === undefined || outcome.kind === "refused") return { kind: "refused", line: "The machine could not be asked for the lane's own copy." };
+    if (outcome === undefined || outcome.kind === "refused") return { kind: "unsent", line: "The machine could not be asked for the lane's own copy." };
     const { settlement } = await outcome.settled;
     return settlement.outcome === "ok" ? settlement.result : { kind: "refused", line: unmadeCopyLine(settlement) };
   }

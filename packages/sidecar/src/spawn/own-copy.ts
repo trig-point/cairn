@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { SPAWN_RELAY_TIMEOUT_MS, type LaneCopyActionPayload, type LaneCopyActionResult } from "@cairn/contract/fleet";
 
-/** `unoffered`: the machine makes no copies. A call that got no result answers `refused` with the reason. */
-export type LaneCopyAnswer = LaneCopyActionResult | "unoffered";
+/** `unoffered`: the machine makes no copies. `unsent`: it was never asked. A call with no result answers `refused`. */
+export type LaneCopyAnswer = LaneCopyActionResult | "unoffered" | Readonly<{ kind: "unsent"; line: string }>;
 /** What the relay keeps of its time to answer, and to read a startup screen that stalled. */
 export const RELAY_REPLY_RESERVE_MS = 5_000;
 export const STARTUP_READ_BUDGET_MS = 4_000;
@@ -38,6 +38,8 @@ export async function makeOwnCopy(ask: AskForCopy, start: OwnCopyStart, budgetMs
   if (answer === "unoffered") return { kind: "none" };
   if (answer.kind === "copy") return { kind: "copy", folder: answer.startFolder, branch: answer.branch, mainCheckout: answer.mainCheckout, others: answer.others };
   if (answer.kind === "as-today") return { kind: "none", line: answer.line };
+  // Nothing was made, and asking again would only wait for the same machine.
+  if (answer.kind === "unsent") return { kind: "refused", line: answer.line };
   const line = answer.kind === "refused" ? answer.line : "Could not make the lane's own copy.";
   // A refused or lost make may still have left a copy. The machine takes one call at a time for an attempt, so this waits.
   const stayed = await dropOwnCopy(ask, start.attemptId, undefined, left(), startId);

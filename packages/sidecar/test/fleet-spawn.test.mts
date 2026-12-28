@@ -2066,3 +2066,17 @@ void test("a copy that took the answer's time leaves the start only what is left
   assert.equal(response.type, "error", JSON.stringify(response));
   assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
 });
+
+void test("a make that was never sent is asked once, and its line stands alone", async () => {
+  const time = manualSpawnTime();
+  const harness = spawnHarness(SPAWN_NODE_ID, time);
+  harness.offered.add("lane.copy");
+  // A fence that was never acknowledged, so the wait for it runs out.
+  harness.authority.credentialGenerationChanged([SPAWN_NODE_ID]);
+  const asked: string[] = [];
+  const made = makeOwnCopy((payload, budgetMs) => { asked.push(payload.op); return harness.port.laneCopy(SPAWN_NODE_ID, payload, SPAWN_REQUESTER, budgetMs); },
+    { attemptId: "attempt", lane: "a", ticket: "CAI-1", kind: "codex", workingDirectory: "/repo" }, 1_000, () => 10_000);
+  time.advanceTo(2_000);
+  assert.deepEqual(await made, { kind: "refused", line: "The machine could not be asked for the lane's own copy." });
+  assert.deepEqual([asked, harness.dispatcher.actions], [["make"], []]);
+});
