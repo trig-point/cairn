@@ -28,7 +28,7 @@ const rollupOf = (reply: Reply) => commitOf(reply).statusCheckRollup as { state:
 /** The combined result GitHub gave for #1110 at 71a94eba: three guardrails runs failed there before a newer one passed. */
 const replaced = JSON.parse(readFileSync(new URL("./fixtures/github-checks-replaced-captured.json", import.meta.url), "utf8")) as Fields;
 type WorkflowRuns = { total_count: number; workflow_runs: Fields[] };
-/** GitHub's REST answer for the same commit's workflow runs, with repository and people's names replaced. */
+/** GitHub's REST answer for the same commit's workflow runs, shortened to the fields the reader takes. */
 const replacedRuns = JSON.parse(readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8")) as WorkflowRuns;
 const nodesOf = (reply: Reply) => rollupOf(reply).contexts.nodes as Fields[];
 const changed = (change: (reply: Reply) => void, from: Reply = captured.merged): Reply => {
