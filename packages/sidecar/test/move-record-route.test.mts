@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { MOVE_RECORD_PATH, readMoveAnswer, saveMoveQuestion, writeHostMove } from "@cairn/contract/host-move";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
-import { openProgramRun, readProgramRun, saveProgramRun } from "@cairn/contract/program-run";
+import { openProgramRun, readProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
 import WebSocket from "ws";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { createMoveRecordRoute } from "../src/move-record-route.ts";
@@ -74,6 +74,25 @@ void test("only the asked machine gets the question, with the host's entries for
   assert.equal((await readMoveAnswer(environment))?.machine, "new");
   // A host that restarted reads the same files.
   assert.deepEqual((await createMoveRecordRoute(environment)("new"))?.message, { question: null });
+});
+
+void test("a late answer to an ended question leaves the newer answer where it is", async (context) => {
+  const { environment, record } = await host(context);
+  await record([ENTRY]);
+  const route = createMoveRecordRoute(environment);
+  await saveMoveQuestion({ question: 41, machine: "old", save: null }, environment);
+  const late = await route("old");
+  await saveMoveQuestion({ question: 42, machine: "new", save: null }, environment);
+  await (await route("new"))?.take(JSON.stringify({ question: 42, entries: [ENTRY] }));
+  await late?.take(JSON.stringify({ question: 41, entries: [] }));
+  assert.equal((await readMoveAnswer(environment))?.question, 42);
+});
+
+void test("a journal that can't be read is a fault and not a closed move", async (context) => {
+  const { environment, record } = await host(context);
+  await record([ENTRY]);
+  await writeFile(resolveProgramRunPath("role-move", environment), "{");
+  await assert.rejects(createMoveRecordRoute(environment)("new"), /Can't read/u);
 });
 
 void test("the uplink serves a move only to its machines by their credential, and takes the answer on the same socket", async (context) => {

@@ -19,6 +19,8 @@ export function createMoveRecordRoute(environment: ConfigEnvironment): MoveRecor
       async take(answer) {
         const parsed = moveAnswerMessageSchema.parse(JSON.parse(answer));
         if (parsed.question !== question) throw new Error("The answer is to another question.");
+        // A late answer must not replace the one to the question asked since.
+        if ((await readMoveQuestion(environment))?.question !== question) return;
         await saveMoveAnswer({ ...parsed, machine: nodeId }, environment);
       },
     };

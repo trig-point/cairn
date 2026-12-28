@@ -6,7 +6,7 @@ import { SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveProvenBuildsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
-import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME } from "@cairn/contract/host-move";
+import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME } from "@cairn/contract/host-move";
 import { HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_RECORD_FILE_NAME } from "@cairn/contract/host-record";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
@@ -39,7 +39,8 @@ const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, "setup-lock.db", ...withJournals("
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
   resolveArchitectureStorePath("fleet-revocation.json"), resolveMachineReportsPath("fleet-revocation.json"),
   resolveProvenBuildsPath("fleet-revocation.json"),
-  HOST_RECORD_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME];
+  HOST_RECORD_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME,
+  MOVE_QUESTION_FILE_NAME, MOVE_ANSWER_FILE_NAME];
 // The atomic writer's staging name, left only when a write was cut off.
 const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
 const isCutOffWrite = (name: string, files: readonly string[]) => files.some((file) => name.startsWith(file) && WRITER_STAGE.test(name.slice(file.length)));
@@ -224,7 +225,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
   const entries: StateEntry[] = [
     ...[...STATE_TREES, ...scratch].map((name) => ({ path: join(cairnState, name), kind: "tree" as const })),
     ...corpusScratch,
-    ...[...STATE_FILES, ...stateNames.filter((name) => REVOCATION_SIDE_FILE.test(name) || isCutOffWrite(name, [HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME]))].map((name) => ({ path: join(cairnState, name), kind: "file" as const })),
+    ...[...STATE_FILES, ...stateNames.filter((name) => REVOCATION_SIDE_FILE.test(name) || isCutOffWrite(name, [HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_QUESTION_FILE_NAME, MOVE_ANSWER_FILE_NAME]))].map((name) => ({ path: join(cairnState, name), kind: "file" as const })),
     ...withJournals("corpus-write-lock.db").map((name) => ({ path: join(accountState, name), kind: "file" as const })),
     ...["review-admission", ...(await directoryNames(accountState)).filter((name) => /^\.review-admission-[A-Za-z0-9]{6}$/u.test(name))]
       .map((name) => ({ path: join(accountState, name), kind: "tree" as const })),

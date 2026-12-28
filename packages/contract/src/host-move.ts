@@ -80,17 +80,18 @@ export type MoveQuestion = Omit<z.infer<typeof questionSchema>, "version">;
 export type MoveAnswer = Omit<z.infer<typeof answerSchema>, "version">;
 
 /** The move program asks here and the sidecar answers: one question at a time, each with a number of its own. */
-const QUESTION_FILE_NAME = "move-question.json";
-const ANSWER_FILE_NAME = "move-answer.json";
+export const MOVE_QUESTION_FILE_NAME = "move-question.json";
+export const MOVE_ANSWER_FILE_NAME = "move-answer.json";
 export const saveMoveQuestion = (question: MoveQuestion, environment: ConfigEnvironment = process.env): Promise<void> =>
-  save(QUESTION_FILE_NAME, questionSchema, question, environment);
+  save(MOVE_QUESTION_FILE_NAME, questionSchema, question, environment);
 export const readMoveQuestion = (environment: ConfigEnvironment = process.env): Promise<MoveQuestion | undefined> =>
-  readHostFile(pathOf(QUESTION_FILE_NAME, environment), questionSchema);
-export const removeMoveQuestion = (environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(pathOf(QUESTION_FILE_NAME, environment));
+  readHostFile(pathOf(MOVE_QUESTION_FILE_NAME, environment), questionSchema);
+export const removeMoveQuestion = (environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(pathOf(MOVE_QUESTION_FILE_NAME, environment));
 export const saveMoveAnswer = (answer: MoveAnswer, environment: ConfigEnvironment = process.env): Promise<void> =>
-  save(ANSWER_FILE_NAME, answerSchema, answer, environment);
+  save(MOVE_ANSWER_FILE_NAME, answerSchema, answer, environment);
 export const readMoveAnswer = (environment: ConfigEnvironment = process.env): Promise<MoveAnswer | undefined> =>
-  readHostFile(pathOf(ANSWER_FILE_NAME, environment), answerSchema);
+  readHostFile(pathOf(MOVE_ANSWER_FILE_NAME, environment), answerSchema);
+export const removeMoveAnswer = (environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(pathOf(MOVE_ANSWER_FILE_NAME, environment));
 
 /**
  * The machines of the open move, from its entry while one is running and else from its plan: before the first entry,
@@ -98,6 +99,8 @@ export const readMoveAnswer = (environment: ConfigEnvironment = process.env): Pr
  */
 export async function readMoveMachines(environment: ConfigEnvironment = process.env): Promise<readonly string[]> {
   const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+  // A journal that can't be read may be an open move, so it is a fault and not "closed".
+  if (reading.kind === "unreadable") throw new Error(`Can't read ${reading.path}: ${reading.cause}`);
   if (reading.kind !== "run" || reading.run.end !== null) return [];
   const entry = await readRunningMove(environment);
   if (entry !== undefined) return [entry.machine, ...entry.previousMachine === null ? [] : [entry.previousMachine]];

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { readMoveQuestion, saveMoveAnswer, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+import { readMoveAnswer, readMoveQuestion, saveMoveAnswer, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import type { HostRecordEntry } from "@cairn/contract/host-record";
 import { MachineNotReached } from "../src/move-record.ts";
 import { remoteRecordCopy } from "../src/move-record-remote.ts";
@@ -31,11 +31,12 @@ async function program(context: TestContext, turn: (question: MoveQuestion) => M
 
 const answer = ({ question, machine }: MoveQuestion, entries: HostRecordEntry[]): MoveAnswer => ({ question, machine, entries });
 
-void test("another machine's entries are the ones it answers after the question, and the question is then gone", async (context) => {
+void test("another machine's entries are the ones it answers after the question, and both files are then gone", async (context) => {
   const { copy, asked, environment } = await program(context, (question) => answer(question, [ENTRY]));
   assert.deepEqual(await copy.read(), [ENTRY]);
   assert.deepEqual(asked.map(({ machine, save }) => ({ machine, save })), [{ machine: "new", save: null }]);
   assert.equal(await readMoveQuestion(environment), undefined);
+  assert.equal(await readMoveAnswer(environment), undefined);
 });
 
 void test("an answer to an earlier question leaves a machine that is now silent not reached", async (context) => {

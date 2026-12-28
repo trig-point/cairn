@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import { MOVE_ANSWER_WITHIN_MILLISECONDS, readMoveAnswer, removeMoveQuestion, saveMoveQuestion, type MoveQuestion } from "@cairn/contract/host-move";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, readMoveAnswer, removeMoveAnswer, removeMoveQuestion, saveMoveQuestion, type MoveQuestion } from "@cairn/contract/host-move";
 import { followRecord, type HostRecordEntry } from "@cairn/contract/host-record";
 import { MachineNotReached, type RecordCopy } from "./move-record.ts";
 
@@ -26,6 +26,7 @@ export function remoteRecordCopy(machine: string, environment: ConfigEnvironment
       throw new MachineNotReached(`no answer in ${String(MOVE_ANSWER_WITHIN_MILLISECONDS / 1_000)} seconds`);
     } finally {
       await removeMoveQuestion(environment);
+      await removeMoveAnswer(environment);
     }
   }
   return {
