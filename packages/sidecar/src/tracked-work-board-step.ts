@@ -150,7 +150,8 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
   function stop(type: StopType, known: Facts = {}, seen: Facts = {}, notJudged: readonly NotJudged[] = []): Judged {
     const cause = JSON.stringify([issue, type, known]);
     const { group, action, unread } = BOARD_STOPS[type];
-    if (group !== "waits" && !unread && !RETURNING_STOPS.has(type) && settings.clearedCauses.has(cause)) {
+    // "No lane" returns whenever a named agent ends, yet still counts only after its five minutes.
+    if (group !== "waits" && !unread && type !== "no-lane" && !RETURNING_STOPS.has(type) && settings.clearedCauses.has(cause)) {
       return { kind: "stop", type: "same-stop-again", ...groupAndAction("same-stop-again"), facts: { ...known, ...seen, stop: type }, cause, notJudged };
     }
     return { kind: "stop", type, group, action, facts: { ...known, ...seen }, cause, notJudged };
@@ -274,7 +275,8 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
   function sendToLane(without: "findings-without-lane" | "failed-checks-without-lane", { id, head }: PullRequest, lane: Lane | undefined, what: Pick<Target, "round" | "checks">): Judged {
     const workers = workersOf(input, id);
     const to = lane ?? workers?.agents[0];
-    if (to !== undefined) return step("send-findings-back", { pullRequest: id, commit: head, lane: laneRef(to), ...what });
+    // An agent named for the pull request stays out of the target, so naming another one does not start the step again.
+    if (to !== undefined) return step("send-findings-back", { pullRequest: id, commit: head, ...lane && { lane: laneRef(lane) }, ...what });
     if (workers?.state === "not-known") return stop("lanes-not-read", {}, { doubt: workers.reason, pullRequest: id, head, ...what });
     return stop(without, { pullRequest: id, ...what }, { head });
   }

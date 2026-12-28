@@ -209,13 +209,16 @@ void test("the pull requests and tickets of Dec 24 get the step or stop that was
 void test("who works on an open pull request decides where its findings go, and nobody gets a stop only in place of a review", () => {
   const held = pull(round("HOLD", "A", "medium"));
   const sent = answer({ ...held, agents: [workers("orchestrator", ["boss"])] });
-  assert.deepEqual(sent.kind === "step" && [sent.step, sent.target.lane], ["send-findings-back", { node: "host-a", name: "boss" }]);
+  assert.deepEqual(sent.kind === "step" && [sent.step, sent.target.lane], ["send-findings-back", undefined]);
   const failed = pull(round("SHIP", "A", "none"), { checks: "failed" });
   assert.equal(nameOf(answer({ ...failed, agents: [workers("worker", ["other"])] })), "send-findings-back");
   const unknown = answer({ ...held, agents: [{ ...workers("not-known"), reason: "a machine is not connected" }] });
   assert.deepEqual(unknown.kind === "stop" && [unknown.type, unknown.facts.doubt], ["lanes-not-read", "a machine is not connected"]);
   assert.equal(nameOf(answer({ ...pull(null), agents: [workers("not-known")] })), "start-review-round");
   const nobody = [workers("nobody")];
+  const unattended = { ...pull(null), agents: nobody };
+  const stopped = answer(unattended);
+  assert.equal(stopped.kind === "stop" && nameOf(answer(unattended, { clearedCauses: new Set([stopped.cause]) })), "no-lane");
   assert.equal(nameOf(answer({ ...pull(round("SHIP", "A", "none")), agents: nobody })), "clear-to-merge");
   assert.equal(nameOf(answer({ ...pull(null), ...IDLE, agents: nobody })), "start-review-round");
   const two = [workers("worker", ["first"]), workers("nobody", [], "o/r#8")];

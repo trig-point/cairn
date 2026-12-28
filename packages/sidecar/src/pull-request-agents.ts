@@ -164,7 +164,7 @@ export class PullRequestAgents {
     return answer(state, agents, reason);
   }
 
-  /** The same rules for the board, from what is stored: no GitHub read and no write. One reader reads the links once. */
+  /** The same rules for the board, from what is stored: it names nobody and asks GitHub nothing. One reader reads the links once. */
   reader(): (pull: Pull) => PullRequestWorkers {
     const fleet = this.#options.fleet();
     let links: ReadonlyMap<string, Tickets> | undefined;

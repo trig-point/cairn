@@ -159,12 +159,13 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
       lanes: { seen: seen.map(({ nodeId: node, message: { name, state, activeRun } }) => ({ node, name, state, onRun: waitingOnRun(state === "waiting", activeRun) !== undefined })),
         doubt, lastSeenOn: machines(true), silent: machines(false) },
       questions: questions === undefined ? { doubt: "not-read" } : { value: questions.filter((question) => ticketsNamed.isNameOf(issueRef, question.ticket)).map(({ id }) => id), readAt: null },
-      agents: pullRequests.open.flatMap(({ id }) => agentsOf(id)),
+      // A finished ticket's open pull requests come only with its delivery.
+      agents: ("value" in delivery ? delivery.value.open : pullRequests.open.map(({ id }) => id)).flatMap(agentsOf),
       pullRequests, delivery, approach: approachOf(key), requirements: requirements.get(issueRef.externalId) ?? "not-recorded",
     };
   }
 
-  function agentsOf(id: string): BoardInput["agents"] {
+  function agentsOf(id: string): BoardInput["agents"][number][] {
     const match = PULL_REQUEST_REF.exec(id);
     if (match === null || sources.workersOf === undefined) return [];
     return [{ pullRequest: id, ...sources.workersOf({ repository: `${match[1]!}/${match[2]!}`, number: Number(match[3]) }) }];

@@ -671,3 +671,34 @@ void test("a row says who works on its open pull request, and follows a change w
   await it.pass();
   assert.deepEqual(rows(), [[1, "clear-to-merge", "not-known"]]);
 });
+
+void test("findings sent to the agent named for a pull request stay one entry when another agent is named", async (context) => {
+  const it = board(context);
+  const failed = () => it.run.commit(pull(7), { role: "pr-status" }, { snapshot: { repositoryRef: { connectionId: "github", externalId: "o/r" }, state: "open", draft: false, checks: "failed", headOid: "a".repeat(40) } });
+  it.reads = () => { it.run.poll(); it.run.links("CAI-1", 7); failed(); it.run.reviews(7); };
+  const rows = () => it.raw.prepare("SELECT entry_id, first_seen_ms, answer FROM board_entries ORDER BY entry_id").all().map((row) => {
+    const { step, agents } = JSON.parse(String(row.answer)) as { step: string; agents: { agents: { name: string }[] }[] };
+    return [row.entry_id, row.first_seen_ms, step, ...agents.flatMap((each) => each.agents.map(({ name }) => name))];
+  });
+  const named = (name: string) => () => ({ state: "orchestrator" as const, agents: [{ name, node: "box" }] });
+  it.workers = named("first");
+  await it.pass(3);
+  const [first] = rows();
+  assert.deepEqual(first?.slice(2), ["send-findings-back", "first"]);
+  it.workers = named("second");
+  await it.pass(3);
+  assert.deepEqual(rows(), [[first![0], first![1], "send-findings-back", "second"]]);
+});
+
+void test("a stored agent line that does not parse reads as not known", async (context) => {
+  const it = board(context);
+  it.reads = () => { it.run.poll(); it.run.links("CAI-1", 7); it.run.status(7); it.run.reviews(7); };
+  it.workers = () => ({ state: "nobody", agents: [] });
+  await it.pass(3);
+  const writer = it.run.openRows();
+  writer.prepare("UPDATE board_entries SET answer = json_set(answer, '$.agents', json('[{\"state\":7}]'))").run();
+  const read = it.store.boardList(undefined, assert.ifError);
+  assert.ok(read.kind === "read");
+  const [project] = read.draft.slice(9).projects;
+  assert.deepEqual(project?.named && project.entries.map(({ pullRequests }) => pullRequests), [[{ pullRequest: "?", state: "not-known", agents: [] }]]);
+});
