@@ -1,4 +1,4 @@
-/** What the operator has to see of one handed-in workflow change, read from GitHub by the host itself. */
+/** What the operator needs to see of a handed-in workflow change, read from GitHub by the host. */
 import { createHash } from "node:crypto";
 import type { WorkflowChangeView, WorkflowText } from "@cairn/contract/workflow-change-view";
 import { createRepositoryLookUp, readRepository, type Fields, type LookUpOptions, type Read, type Refused } from "./github-lookup.ts";
@@ -9,7 +9,7 @@ const WORKFLOWS = ".github/workflows";
 const ACTIONS = ".github/actions";
 const FILE_MODES: ReadonlySet<number> = new Set([0o100644, 0o100755]);
 
-// A tree query does not go down by itself. A folder below the nesting here is compared by its own id.
+// A tree query does not recurse; a folder below this depth is compared by its id.
 const QUERY = `query WorkflowChangeView($owner: String!, $name: String!, $branch: String!,
     $headWorkflows: String!, $headActions: String!, $mainWorkflows: String!, $mainActions: String!) {
   rateLimit { cost limit remaining resetAt }
@@ -75,7 +75,7 @@ function interpret(entry: unknown, errors: readonly Fields[], repository: string
     repositoryNumber: found.databaseId,
     defaultBranch: { name: main.name, commit },
     branchCommit: branchCommit as string | undefined,
-    // Without the branch, its empty folders would read as files GitHub does not have.
+    // Without the branch, its empty folders would look like missing files.
     head: branchCommit === undefined ? { workflows: undefined, actions: undefined } : side(found.headWorkflows, found.headActions),
     main: side(found.mainWorkflows, found.mainActions),
   } };
@@ -188,7 +188,7 @@ function buildView(change: StoredWorkflowChange, facts: Facts | string): Workflo
   if (read !== undefined) {
     const unlisted = [[read.head, "on the branch"], [read.main, "on the default branch"]] as const;
     for (const [side, where] of unlisted) {
-      // A gone branch is already named.
+      // A deleted branch is already named.
       if (side === read.head && read.branchCommit === undefined) continue;
       if (side.workflows === undefined) missing.push(`${WORKFLOWS} could not be read ${where}.`);
       if (side.actions === undefined) missing.push(`${ACTIONS} could not be read ${where}.`);

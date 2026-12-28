@@ -24,7 +24,7 @@ export type WorkflowChangeList = z.infer<typeof workflowChangeListSchema>;
 
 export const workflowChangeViewRequestSchema = z.strictObject({ id: z.string().min(1), version: z.int().positive() });
 
-/** GitHub having no such file and a file that could not be read are different answers. */
+/** A file GitHub does not have and a file that could not be read are different answers. */
 const textSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("text"), text: z.string() }),
   z.strictObject({ kind: z.literal("absent") }),

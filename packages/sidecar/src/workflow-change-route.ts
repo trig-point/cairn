@@ -46,7 +46,7 @@ export function createWorkflowChangeRoute({ origin, changes, lookUp, diagnostics
     if (change === undefined) return gone();
     const settle = await lookUp(change);
     if (!live()) return signIn();
-    // It may have been withdrawn or handed in again while GitHub was read.
+    // It may have been withdrawn or handed in again during the GitHub read.
     if (changes.read(change.id, change.version) === undefined) return gone();
     replySettings(response, 200, settle());
   }
