@@ -3,9 +3,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findInstallRun, findSlotBuilds, readInstallEvidence, readPublisherListing, buildRepository, runRepository } from "../ci/install-watch-evidence.mts";
+import { findInstallRun, findSlotCommits, readCi, readInstallEvidence, readProofRuns, readPublisherListing, buildRepository, runRepository } from "../ci/install-watch-evidence.mts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
-import { buildPublication, newestBuildsLimit, runInstallTick, runWatcherEntry, unpublishedBuildFile, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
+import { buildPublication, isProofWritten, newestBuildsLimit, runInstallTick, runWatcherEntry, unpublishedBuildFile, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
 import { confirmedAbsent, outside } from "../ci/outside-read.mts";
 import { publisherState } from "../packages/journeys/support/install-build.mts";
 import { RELEASE_ASSET_HOSTS } from "../packages/journeys/support/install-download.mts";
@@ -15,6 +15,8 @@ const build = "b".repeat(40), run = { id: "42", harness: "a".repeat(40) };
 const unavailable = () => Promise.reject(new Error("HTTP 429"));
 const peer = (extra: Partial<Watcher> = {}): Watcher => ({ head: start => Promise.resolve(new Date(start).toISOString().endsWith("T07:00:00.000Z") ? build : run.harness),
   earlier: () => Promise.resolve([]), published: () => Promise.resolve(true), findRun: () => Promise.resolve(confirmedAbsent), dispatch: () => Promise.resolve(undefined), readRun: unavailable,
+  nightCi: () => Promise.resolve(() => Promise.resolve({ state: "passed" })), buildCi: () => Promise.resolve({ state: "passed" }),
+  proofWritten: () => Promise.resolve(false), proofRuns: () => Promise.resolve("going"),
   updatePassed: () => Promise.resolve(false), startProof: () => assert.fail("Proof started"), ...extra });
 const installs = (outcomes: Partial<Record<InstallPlatform, "passed" | "failed">> = {}): Partial<Watcher> => ({ findRun: () => Promise.resolve(run), readRun: () => Promise.resolve(platform =>
   Promise.resolve({ kind: "found", value: outcomes[platform] === "failed" ? { outcome: "failed", stage: "health" } : { outcome: "passed" } })) });
@@ -276,10 +278,10 @@ void test("a newest build still on its way is waited for until the publication d
 
 void test("the newest commits are read in one listing up to the named limit", async () => {
   const asked: string[] = [];
-  const builds = await findSlotBuilds(args => { asked.push(args[1]!);
+  const commits = await findSlotCommits(args => { asked.push(args[1]!);
     return Promise.resolve([build, ...older].map(commit => `${commit}\t2026-11-26T06:00:00Z`).join("\n")); },
   Date.parse("2026-11-26T07:00:00Z"), newestBuildsLimit);
-  assert.deepEqual(builds, [build, ...older]);
+  assert.deepEqual(commits, [build, ...older].map(commit => ({ build: commit, committed: Date.parse("2026-11-26T06:00:00Z") })));
   assert.match(asked[0]!, new RegExp(`per_page=${newestBuildsLimit}$`, "u"));
 });
 
@@ -423,4 +425,139 @@ void test("the watcher reads the night's own update run and starts the proof in 
   assert.equal(await passes([{ ...row, id: 82 }, row]), true, "a newer green run without a result");
   assert.deepEqual(calls.at(-1), ["api", "--include", "--method", "POST", "repos/trig-point/cairn/actions/workflows/build-proof.yml/dispatches", "-f", "ref=main", "-f", `inputs[commit]=${build}`]);
   assert.match(await readFile(new URL("../.github/workflows/build-proof.yml", import.meta.url), "utf8"), /\n {2}workflow_dispatch:\n {4}inputs:\n {6}commit:/u);
+});
+
+type CiState = Awaited<ReturnType<Watcher["buildCi"]>>;
+const canceled: CiState = { state: "ended", run: "7", conclusion: "cancelled" };
+const ciOf = (states: Record<string, CiState | "unread">) => (commit: string): Promise<CiState> => {
+  const state = states[commit] ?? { state: "none" };
+  return state === "unread" ? unavailable() : Promise.resolve(state);
+};
+const noting = (lines: string[]): Partial<Watcher> => ({ note: line => { lines.push(line); } });
+
+void test("the night takes the newest published build whose CI passed or still runs", async () => {
+  const [second, third] = older as [string, string];
+  const passed: CiState = { state: "passed" }, going: CiState = { state: "going" };
+  for (const [name, states, time, taken, notes] of [
+    ["the newest one passed", { [build]: passed, [second]: passed }, "07:00", build, []],
+    ["the newest one still runs", { [build]: going, [second]: passed }, "07:00", build, []],
+    ["canceled and never started", { [build]: canceled, [third]: going }, "07:00", third, []],
+    ["none qualifies", { [second]: canceled }, "07:00", build, [`BUILD_WITHOUT_CI ${build}`]],
+    ["unread before the deadline", { [build]: "unread", [second]: passed }, "07:29", undefined, []],
+    ["unread at the deadline", { [build]: "unread", [second]: passed }, "07:30", second, []],
+    ["all unread at the deadline", { [build]: "unread", [second]: "unread", [third]: "unread" }, "07:30", build, [`BUILD_CI_UNAVAILABLE ${build}`]],
+  ] as const) await slot(async tick => {
+    const noted: string[] = [];
+    await tick("07:00", peer({ published: () => Promise.resolve("pending") }));
+    const read = await tick(time, peer({ ...noting(noted), earlier: () => Promise.resolve(older), nightCi: () => Promise.resolve(ciOf(states)) }));
+    assert.deepEqual([read?.published ? read.build : undefined, read?.newestWithoutBuild, noted], [taken, undefined, notes], name);
+  });
+});
+
+void test("a CI list that cannot be read holds the choice until the deadline, then today's build is taken and named", () => slot(async tick => {
+  const noted: string[] = [];
+  const io = peer({ ...noting(noted), nightCi: unavailable });
+  assert.deepEqual([(await tick("07:00", io))?.published, noted], [false, []]);
+  const taken = await tick("07:30", io);
+  assert.deepEqual([taken?.published, taken?.build, noted], [true, build, [`BUILD_CI_UNAVAILABLE ${build}`]]);
+}));
+
+void test("the proof waits for the build's CI, and a CI that cannot pass is named", () => slot(async tick => {
+  const started: string[] = [], noted: string[] = [];
+  let ci: CiState | "unread" = { state: "going" };
+  const io = peer({ ...installs(), ...noting(noted), updatePassed: () => Promise.resolve(true), buildCi: commit => ciOf({ [build]: ci })(commit),
+    startProof: proven => { started.push(proven); return Promise.resolve(undefined); } });
+  await tick("07:00", io);
+  assert.deepEqual([started, noted], [[], []]);
+  for (const [time, state] of [["07:50", canceled], ["07:55", { state: "none" }], ["08:00", "unread"]] as const) { ci = state; await tick(time, io); }
+  assert.deepEqual([started, noted], [[], ["PROOF_CI_NOT_PASSED run 7 cancelled", "PROOF_CI_NOT_PASSED no run", "PROOF_EVIDENCE_UNAVAILABLE"]]);
+  ci = { state: "passed" };
+  await tick("08:05", io);
+  assert.deepEqual(started, [build]);
+}));
+
+void test("a proof that ended without its file is started again three times at most, and the file settles the night", async () => {
+  for (const writtenAfter of [2, Infinity]) await slot(async tick => {
+    const noted: string[] = [];
+    let started = 0, running = false, asked = 0;
+    const io = peer({ ...installs(), ...noting(noted), updatePassed: () => Promise.resolve(true), startProof: () => { started++; running = true; return Promise.resolve(undefined); },
+      proofWritten: () => { asked++; return Promise.resolve(started >= writtenAfter && !running); },
+      proofRuns: (since, starts) => { assert.deepEqual([since, starts], [Date.parse("2026-11-26T07:00:00Z"), started]); return Promise.resolve(running ? "going" : { run: String(started), conclusion: "failure" }); } });
+    await tick("07:00", io);
+    await tick("07:05", io);
+    assert.equal(started, 1, "a proof that still runs is not started again");
+    for (const time of ["08:00", "08:05", "08:10", "08:15", "08:20"]) { running = false; await tick(time, io); }
+    const restarts = writtenAfter === 2 ? 1 : 3;
+    assert.deepEqual([started, noted], [1 + restarts, Array.from({ length: restarts }, (_, index) => `PROOF_NOT_WRITTEN run ${index + 1} failure`)]);
+    const before = asked;
+    await tick("13:00", io);
+    await tick("13:05", io);
+    assert.deepEqual([asked - before, noted.slice(restarts)], writtenAfter === 2 ? [0, []] : [1, ["PROOF_NOT_WRITTEN"]]);
+  });
+});
+
+void test("an unread proof file or proof list starts nothing again", () => slot(async tick => {
+  let started = 0;
+  const noted: string[] = [];
+  const io = peer({ ...installs(), ...noting(noted), updatePassed: () => Promise.resolve(true), startProof: () => { started++; return Promise.resolve(undefined); } });
+  await tick("07:00", { ...io, proofWritten: unavailable });
+  assert.equal(started, 0);
+  await tick("07:05", io);
+  await tick("07:10", { ...io, proofRuns: unavailable });
+  assert.deepEqual([started, noted], [1, ["PROOF_EVIDENCE_UNAVAILABLE", "PROOF_EVIDENCE_UNAVAILABLE"]]);
+}));
+
+void test("one CI list answers for every commit, and only a run that has not ended has its jobs read", async () => {
+  const row = { id: 7, status: "completed", conclusion: "success", event: "push", head_branch: "main", head_sha: build };
+  const read = async (rows: object[], jobs: object[] = [], total = rows.length) => {
+    const asked: string[] = [];
+    const ci = await readCi(args => {
+      const path = args.at(-1)!;
+      asked.push(path.split("?")[0]!);
+      const [field, listed, count] = path.includes("/jobs?") ? ["jobs", jobs.map((job, id) => ({ id: id + 1, ...job })), jobs.length] as const : ["workflow_runs", rows, total] as const;
+      return Promise.resolve(JSON.stringify([{ total_count: count, [field]: listed }]));
+    }, { head_sha: build });
+    return { state: await ci(build), asked };
+  };
+  const list = "repos/trig-point/cairn/actions/workflows/ci.yml/runs", jobList = "repos/trig-point/cairn/actions/runs/7/jobs";
+  const queued = { ...row, status: "queued", conclusion: null }, done = { status: "completed", conclusion: "success" }, waiting = { status: "queued", conclusion: null };
+  for (const [name, rows, jobs, state, asked] of [
+    ["a push", [row], [], { state: "passed" }, [list]],
+    ["a start by hand", [{ ...row, event: "workflow_dispatch" }], [], { state: "passed" }, [list]],
+    ["another branch, event or commit", [{ ...row, head_branch: "other" }, { ...row, id: 8, event: "pull_request" }, { ...row, id: 9, head_sha: run.harness }], [], { state: "none" }, [list]],
+    ["no run", [], [], { state: "none" }, [list]],
+    ["canceled", [{ ...row, conclusion: "cancelled" }], [], canceled, [list]],
+    ["queued", [queued], [done, { ...done, conclusion: "skipped" }, waiting], { state: "going" }, [list, jobList]],
+    ["queued with a canceled job", [queued], [waiting, { ...done, conclusion: "cancelled" }], canceled, [list, jobList]],
+    ["running with a failed job", [{ ...queued, status: "in_progress" }], [{ ...done, conclusion: "failure" }], { ...canceled, conclusion: "failure" }, [list, jobList]],
+    ["canceled, then passed", [{ ...row, id: 8, conclusion: "cancelled" }, row], [], { state: "passed" }, [list]],
+  ] as const) assert.deepEqual(await read([...rows], [...jobs]), { state, asked }, name);
+  await assert.rejects(read([row], [], 2), { message: "GITHUB_LIST_INCOMPLETE" });
+  await assert.rejects(read([{ ...row, conclusion: null }]), { message: "GITHUB_RUN_INVALID" });
+  await assert.rejects(read([queued], [{ status: "completed", conclusion: null }]), { message: "GITHUB_JOB_INVALID" });
+});
+
+void test("the newest proof run of the night decides once every start is listed and has ended", async () => {
+  const failed = { id: 5, status: "completed", conclusion: "failure" };
+  const read = (rows: object[], starts: number) => {
+    const asked: string[] = [];
+    return readProofRuns(args => { asked.push(args.at(-1)!); return Promise.resolve(JSON.stringify([{ total_count: rows.length, workflow_runs: rows }])); },
+      "build-proof.yml", Date.parse("2026-11-26T07:00:00Z"), starts).then(answer => ({ answer, query: new URLSearchParams(asked[0]!.split("?")[1]) }));
+  };
+  const { answer, query } = await read([failed, { ...failed, id: 6, conclusion: "cancelled" }], 2);
+  assert.deepEqual([answer, query.get("created"), query.get("event")], [{ run: "6", conclusion: "cancelled" }, ">=2026-11-26T07:00:00Z", "workflow_dispatch"]);
+  assert.equal((await read([failed], 2)).answer, "going", "a start GitHub does not list yet");
+  assert.equal((await read([failed, { id: 6, status: "queued", conclusion: null }], 2)).answer, "going");
+  await assert.rejects(read([{ ...failed, conclusion: null }], 1), { message: "GITHUB_RUN_INVALID" });
+});
+
+void test("only the public download says whether the proof file is there", async () => {
+  const asset = `https://${RELEASE_ASSET_HOSTS[0]!}/signed`, asked: string[] = [];
+  const answer = (status: number) => isProofWritten(build, input => {
+    asked.push(input as string);
+    return Promise.resolve(status === 200 && input !== asset ? new Response(null, { status: 302, headers: { location: asset } }) : new Response(null, { status }));
+  });
+  assert.deepEqual([await answer(200), await answer(404)], [true, false]);
+  assert.equal(asked[0], `${RELEASE_DOWNLOADS}/builds/cairn-${build}.proof.json`);
+  await assert.rejects(answer(503), { message: "Cannot read the build proof (HTTP 503)" });
 });

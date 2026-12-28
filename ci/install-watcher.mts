@@ -6,12 +6,13 @@ import { debuglog, isDeepStrictEqual, promisify } from "node:util";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, GITHUB_API_ORIGIN, notificationConfigSchema } from "../packages/contract/src/config.ts";
 import { emitCommandRun } from "../packages/cli/src/command-telemetry.ts";
 import { publisherState } from "../packages/journeys/support/install-build.mts";
+import { buildProofName } from "../packages/contract/src/build-proof.ts";
 import { fetchPublishedFile } from "../packages/journeys/support/install-download.mts";
 import { writeInstallJson, type InstallPlatform, type InstallStage } from "../packages/journeys/support/install-stage-receipts.mts";
 import { publishNtfy } from "../packages/notify/src/delivery.ts";
 import type { NotificationPublish } from "../packages/notify/src/event.ts";
-import { RELEASE_DOWNLOADS, bootstrapKeys, buildPlace, publicKeys } from "../scripts/archive-names.mts";
-import { downloadInstallJson, findInstallRun, findGreenUpdateRuns, findSlotBuild, findSlotBuilds, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, buildRepository, runRepository, sha, stageName, startAndUpdate, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
+import { BUILDS_TAG, RELEASE_DOWNLOADS, bootstrapKeys, buildPlace, publicKeys } from "../scripts/archive-names.mts";
+import { downloadInstallJson, findInstallRun, findGreenUpdateRuns, findSlotBuild, findSlotCommits, installResult, listInstallArtifacts, readCi, readInstallEvidence, readProofRuns, readPublisherListing, buildRepository, runRepository, seconds, sha, stageName, startAndUpdate, workflow, type Ci, type Commit, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
 import { confirmedAbsent, outside, record, unknownRead } from "./outside-read.mts";
 
 const platforms: readonly InstallPlatform[] = ["macos", "windows"];
@@ -27,6 +28,8 @@ const causes = ["BUILD_UNPUBLISHED", "RUN_MISSING", "RESULT_MISSING", "RESULT_IN
 const dispatchRefused = "DISPATCH_REFUSED";
 /** Writes a build's proof, in the public repository. */
 const proofWorkflow = "build-proof.yml";
+/** How often a proof that ended without its file is started again. */
+const proofRestarts = 3;
 type Cause = typeof causes[number];
 type Outcome = Result | { outcome: "missing"; stage?: InstallStage | "before the first stage"; errorCode?: typeof dispatchRefused };
 type Alert = "queued" | "not sent" | "delivered";
@@ -43,11 +46,17 @@ export type Watcher = {
   /** "pending" while a publisher may still deliver the build, false when none will. */
   published: (build: string, deadline: number) => Promise<boolean | "pending">;
   earlier: (build: string, start: number) => Promise<string[]>;
+  /** Reads the CI of every commit a night may look through, in one list. */
+  nightCi: (start: number) => Promise<(build: string) => Promise<Ci>>;
+  buildCi: (build: string) => Promise<Ci>;
   findRun: (date: string, deadline: number) => Promise<Run | typeof confirmedAbsent>;
   dispatch: (date: string, build: string, budget: number) => Promise<number | undefined>;
   readRun: (run: Run) => Promise<(platform: InstallPlatform, build: string, deadline: number, expired: boolean) => Promise<Evidence>>;
   /** Whether the night's start and update run passed for this build. */
   updatePassed: (date: string, build: string) => Promise<boolean>;
+  /** Whether the build's proof file is public. */
+  proofWritten: (build: string) => Promise<boolean>;
+  proofRuns: (since: number, starts: number) => Promise<"going" | { run: string; conclusion: string }>;
   /** Starts the proof of a build; returns the status when GitHub refused. */
   startProof: (build: string) => Promise<number | undefined>;
   sendAlert?: (payload: NotificationPublish, signal: AbortSignal) => Promise<boolean>;
@@ -153,29 +162,66 @@ export async function watchInstallSlot(directory: string, io: Watcher, clock = D
   return slot && (saved ?? slot);
 }
 
-/** GitHub's own timer starts the proof hours late, so the watcher starts it once when everything the night tests has passed. */
-async function startNightProof(directory: string, { date, build, results }: Slot, io: Watcher, clock: () => number): Promise<void> {
-  if (!build || platforms.some(platform => results[platform]?.outcome !== "passed")) return;
-  const late = clock() >= easternInstant(date, timeouts.resultHour) + timeouts.proofAfterResult * minute;
-  // The night is settled: its proof was started, or the time for it ran out.
-  const settled = join(directory, `${date}.proof`);
-  const earlier = await outside(() => lstat(settled), missingFile);
-  if (earlier.kind === "found") return;
+/** Undefined when the proof can start, otherwise the line for the log, empty when there is nothing to say yet. */
+async function firstStartBlocked(build: string, date: string, io: Watcher, late: boolean): Promise<string | undefined> {
+  io.step?.("Read CI");
+  const ci = await outside(() => io.buildCi(build));
+  if (ci.kind !== "found") return "PROOF_EVIDENCE_UNAVAILABLE";
+  if (ci.value.state === "going") return late ? "PROOF_CI_NOT_FINISHED" : "";
+  if (ci.value.state === "none") return "PROOF_CI_NOT_PASSED no run";
+  if (ci.value.state === "ended") return `PROOF_CI_NOT_PASSED run ${ci.value.run} ${ci.value.conclusion}`;
   io.step?.("Read update run");
   const passed = await outside(() => io.updatePassed(date, build));
-  if (passed.kind !== "found") io.note?.("PROOF_EVIDENCE_UNAVAILABLE");
-  const start = passed.kind === "found" && passed.value && !late;
-  if (!start && !late) return;
-  if (!await writeFile(settled, "", { flag: "wx", mode: 0o600, flush: true }).then(() => true, alreadyExists)) return;
-  if (passed.kind === "found" && !passed.value) io.note?.("PROOF_UPDATE_NOT_PASSED");
-  if (!start) return;
+  if (passed.kind !== "found") return "PROOF_EVIDENCE_UNAVAILABLE";
+  if (passed.value) return undefined;
+  return late ? "PROOF_UPDATE_NOT_PASSED" : "";
+}
+
+async function restartBlocked(date: string, io: Watcher, starts: number): Promise<string | undefined> {
+  if (starts > proofRestarts) return "";
+  io.step?.("Read build proof runs");
+  const last = await outside(() => io.proofRuns(easternInstant(date, 2), starts));
+  if (last.kind !== "found") return "PROOF_EVIDENCE_UNAVAILABLE";
+  if (last.value === "going") return "";
+  // Even a green run counts: without the file it proved another build.
+  io.note?.(`PROOF_NOT_WRITTEN run ${last.value.run} ${last.value.conclusion}`);
+  return undefined;
+}
+
+/** GitHub's own timer starts the proof hours late, so the watcher starts it when everything the night tests has passed. */
+async function startNightProof(directory: string, { date, build, results }: Slot, io: Watcher, clock: () => number): Promise<void> {
+  if (!build || platforms.some(platform => results[platform]?.outcome !== "passed")) return;
+  // The night is settled: its proof file exists, or the time for it ran out.
+  const settled = join(directory, `${date}.proof`);
+  const settle = () => writeFile(settled, "", { flag: "wx", mode: 0o600, flush: true }).then(() => true, alreadyExists);
+  const files = await readdir(directory);
+  if (files.includes(`${date}.proof`)) return;
+  const startMark = `${date}.proof-start-`, starts = files.filter(file => file.startsWith(startMark)).length;
+  const late = clock() >= easternInstant(date, timeouts.resultHour) + timeouts.proofAfterResult * minute;
+  io.step?.("Look for the build proof");
+  const written = await outside(() => io.proofWritten(build));
+  if (written.kind === "found" && written.value) { await settle(); return; }
+  if (late) {
+    const reason = written.kind !== "found" ? "PROOF_EVIDENCE_UNAVAILABLE" : starts > 0 ? "PROOF_NOT_WRITTEN" : await firstStartBlocked(build, date, io, late);
+    if (await settle() && reason) io.note?.(reason);
+    return;
+  }
+  const blocked = written.kind !== "found" ? "PROOF_EVIDENCE_UNAVAILABLE"
+    : starts > 0 ? await restartBlocked(date, io, starts) : await firstStartBlocked(build, date, io, late);
+  if (blocked) io.note?.(blocked);
+  if (blocked === undefined) await startProof(join(directory, `${startMark}${starts + 1}`), build, io);
+}
+
+async function startProof(mark: string, build: string, io: Watcher): Promise<void> {
+  // Another tick that runs now has made this start.
+  if (!await writeFile(mark, "", { flag: "wx", mode: 0o600, flush: true }).then(() => true, alreadyExists)) return;
   io.step?.("Start build proof");
   try {
     const status = await io.startProof(build);
     if (status !== undefined) throw new Error(`HTTP ${status}`);
   } catch (error) {
     // Without the file the next tick tries again; a second proof of the same build writes nothing.
-    await rm(settled);
+    await rm(mark);
     throw new Error("PROOF_NOT_STARTED", { cause: error });
   }
 }
@@ -232,9 +278,15 @@ async function recordInstallSlot(directory: string, date: string, io: Watcher, c
 type Tick = { slot: Slot; build: string; io: Watcher; clock: () => number; publication: number; dispatch: number; run: number; start: number; result: number;
   save: () => Promise<void>; finish: (outcome: Final) => Promise<Slot>; intent: string; history: SlotHistory };
 
-type Publication = "built" | "pending" | "absent" | "unread";
+type Publication = "built" | "pending" | "absent" | "unread" | "no CI";
+type ReadCi = (build: string) => Promise<Ci>;
 
-async function publication(io: Watcher, build: string, deadline: number): Promise<Publication> {
+async function publication(io: Watcher, build: string, deadline: number, readBuildCi?: ReadCi): Promise<Publication> {
+  if (readBuildCi) {
+    const ci = await outside(() => readBuildCi(build));
+    if (ci.kind !== "found") return "unread";
+    if (ci.value.state === "none" || ci.value.state === "ended") return "no CI";
+  }
   const state = await outside(async () => {
     const value = await io.published(build, deadline);
     return value === false ? confirmedAbsent : value;
@@ -246,24 +298,35 @@ async function publication(io: Watcher, build: string, deadline: number): Promis
 type Choice = { build?: string; newestWithoutBuild: boolean; unread: boolean };
 
 /**
- * Main's newest published build, newest first. Before the deadline a commit that may still have one, pending or
- * unread, is never passed over: undefined asks again on the next tick.
+ * Main's newest published build, newest first; with `readBuildCi`, only one whose CI passed or still runs. Before the
+ * deadline a commit that may still have one, pending or unread, is never passed over: undefined asks again on the next tick.
  */
-async function choosePublished({ io, start, publication: deadline }: Tick, newest: string, due: boolean): Promise<Choice | undefined> {
+async function choosePublished({ io, start, publication: deadline }: Tick, newest: string, due: boolean, readBuildCi?: ReadCi): Promise<Choice | undefined> {
   const builds = [newest];
   const choice: Choice = { newestWithoutBuild: false, unread: false };
   for (const [index, build] of builds.entries()) {
-    const state = await publication(io, build, deadline);
+    const state = await publication(io, build, deadline, readBuildCi);
     if (state === "built") return { ...choice, build };
-    if (state !== "absent" && !due) return undefined;
+    if (state !== "absent" && state !== "no CI" && !due) return undefined;
     choice.unread ||= state === "unread";
     if (index > 0) continue;
-    choice.newestWithoutBuild = state !== "unread";
+    choice.newestWithoutBuild = state === "absent" || state === "pending";
     const listed = await outside(() => io.earlier(newest, start));
     if (listed.kind === "found") builds.push(...listed.value);
     else if (!due) return undefined;
     else choice.unread = true;
   }
+  return choice;
+}
+
+/** Without a build that can still get its proof, the night tests main's newest published build and says so. */
+async function chooseBuild(tick: Tick, newest: string, due: boolean): Promise<Choice | undefined> {
+  const ci = await outside(() => tick.io.nightCi(tick.start));
+  if (ci.kind !== "found" && !due) return undefined;
+  const withCi = ci.kind === "found" ? await choosePublished(tick, newest, due, ci.value) : undefined;
+  if (withCi?.build || (ci.kind === "found" && withCi === undefined)) return withCi;
+  const choice = await choosePublished(tick, newest, due);
+  if (choice?.build) tick.io.note?.(`${withCi === undefined || withCi.unread ? "BUILD_CI_UNAVAILABLE" : "BUILD_WITHOUT_CI"} ${choice.build}`);
   return choice;
 }
 
@@ -273,7 +336,7 @@ async function followSlot(tick: Tick): Promise<Slot> {
   if (!slot.published) {
     io.step?.("Check build publication");
     const due = clock() >= publication;
-    const choice = await choosePublished(tick, build, due);
+    const choice = await chooseBuild(tick, build, due);
     if (!choice) return slot;
     if (!choice.build) return due
       ? finish(final({ outcome: "not tested" }, choice.unread ? "EVIDENCE_UNAVAILABLE" : "BUILD_UNPUBLISHED")) : slot;
@@ -478,6 +541,15 @@ export async function unpublishedBuildFile(downloads: string, build: string, sig
   return "";
 }
 
+/** Read from the public download, which GitHub does not count against the account's request limit. */
+export async function isProofWritten(build: string, request: typeof fetch = fetch): Promise<boolean> {
+  const signal = AbortSignal.timeout(15_000);
+  const response = await fetchPublishedFile(`${RELEASE_DOWNLOADS}/${BUILDS_TAG}/${buildProofName(build)}`, (input, init) => request(input, { ...init, signal }));
+  await response.body?.cancel();
+  if (response.status !== 200 && response.status !== 404) throw new Error(`Cannot read the build proof (HTTP ${response.status})`);
+  return response.status === 200;
+}
+
 /** Starts a workflow on main; returns the status when GitHub refused, and throws when its answer is not known. */
 async function startWorkflow(command: typeof github, repository: string, file: string, inputs: Record<string, string>, limit: number): Promise<number | undefined> {
   try {
@@ -498,37 +570,45 @@ async function readRunResults(command: typeof github, run: Run): ReturnType<Watc
   const download = (name: string, file: string) => downloadInstallJson(command, run, name, file, `${githubHost}/${runRepository}`);
   return (platform, build, deadline, expired) => readInstallEvidence(download, run, artifacts, platform, build, deadline, expired);
 }
-const githubWatcher = (downloads: string, step: Watcher["step"], command: typeof github = github): Watcher => ({
-  ...(step && { step }),
-  head: start => findSlotBuild(command, start),
-  published: async (build, deadline) => {
-    const until = Date.now() + 15_000, signal = AbortSignal.timeout(15_000);
-    const missing = await unpublishedBuildFile(downloads, build, signal, String(Date.now()));
-    return buildPublication(missing, await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, downloads }, signal, fetch,
-      url => readPublisherListing(args => command(args, Math.max(1, until - Date.now())), url, deadline)));
-  },
-  earlier: async (build, start) => {
-    const builds = await findSlotBuilds(command, start, newestBuildsLimit);
-    return builds.slice(builds.indexOf(build) + 1);
-  },
-  dispatch: (date, build, budget) => startWorkflow(command, runRepository, workflow, { slot: date, "install-build": build }, Math.min(budget, 30_000)),
-  findRun: (date, deadline) => findInstallRun(command, date, deadline),
-  readRun: run => readRunResults(command, run),
-  updatePassed: async (date, build) => {
-    let unread = false;
-    for (const run of await findGreenUpdateRuns(command, date)) {
-      const read = await readRunResults(command, run);
-      const results = await Promise.all(startAndUpdate.platforms.map(platform => read(platform, build, Infinity, false)));
-      if (results.every(result => result.kind === "found" && result.value.outcome === "passed")) return true;
-      unread ||= results.some(result => result.kind === "unknown");
-    }
-    if (unread) throw new Error("UPDATE_RESULT_UNAVAILABLE");
-    return false;
-  },
-  startProof: build => startWorkflow(command, buildRepository, proofWorkflow, { commit: build }, 30_000),
-  note: line => { console.error(line); },
-  sendAlert: sendPhoneAlert,
-});
+function githubWatcher(downloads: string, step: Watcher["step"], command: typeof github = github): Watcher {
+  let listed: Promise<Commit[]> | undefined;
+  const commits = (start: number) => listed ??= findSlotCommits(command, start, newestBuildsLimit);
+  return {
+    ...(step && { step }),
+    head: start => findSlotBuild(command, start),
+    published: async (build, deadline) => {
+      const until = Date.now() + 15_000, signal = AbortSignal.timeout(15_000);
+      const missing = await unpublishedBuildFile(downloads, build, signal, String(Date.now()));
+      return buildPublication(missing, await publisherState(build, { repository: buildRepository, apiUrl: GITHUB_API_ORIGIN, downloads }, signal, fetch,
+        url => readPublisherListing(args => command(args, Math.max(1, until - Date.now())), url, deadline)));
+    },
+    earlier: async (build, start) => {
+      const builds = (await commits(start)).map(commit => commit.build);
+      return builds.slice(builds.indexOf(build) + 1);
+    },
+    nightCi: async start => readCi(command, { created: `>=${seconds(Math.min(...(await commits(start)).map(({ committed }) => committed)))}` }),
+    buildCi: async build => (await readCi(command, { head_sha: build }))(build),
+    proofWritten: build => isProofWritten(build),
+    proofRuns: (since, starts) => readProofRuns(command, proofWorkflow, since, starts),
+    dispatch: (date, build, budget) => startWorkflow(command, runRepository, workflow, { slot: date, "install-build": build }, Math.min(budget, 30_000)),
+    findRun: (date, deadline) => findInstallRun(command, date, deadline),
+    readRun: run => readRunResults(command, run),
+    updatePassed: async (date, build) => {
+      let unread = false;
+      for (const run of await findGreenUpdateRuns(command, date)) {
+        const read = await readRunResults(command, run);
+        const results = await Promise.all(startAndUpdate.platforms.map(platform => read(platform, build, Infinity, false)));
+        if (results.every(result => result.kind === "found" && result.value.outcome === "passed")) return true;
+        unread ||= results.some(result => result.kind === "unknown");
+      }
+      if (unread) throw new Error("UPDATE_RESULT_UNAVAILABLE");
+      return false;
+    },
+    startProof: build => startWorkflow(command, buildRepository, proofWorkflow, { commit: build }, 30_000),
+    note: line => { console.error(line); },
+    sendAlert: sendPhoneAlert,
+  };
+}
 
 function watchErrorCode(error: unknown): string {
   if (error instanceof SlotReadError) return error.message;

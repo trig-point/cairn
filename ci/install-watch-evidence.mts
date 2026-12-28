@@ -5,6 +5,7 @@ import { INSTALL_NOT_STARTED, isSafeAccessCode } from "../packages/journeys/supp
 import { PUBLISH_JOB, RELEASE_JOB } from "../packages/journeys/support/install-build.mts";
 import { installStages, isInstallMachine, isReadyCheck, parseReceiptJson, parseStageReceipt, readInstallBundle, readReceiptFile, type InstallPlatform, type InstallStage, type ReadyCheck } from "../packages/journeys/support/install-stage-receipts.mts";
 import { REPOSITORY } from "../scripts/archive-names.mts";
+import { CI_WORKFLOW, isMainCiRun } from "../scripts/main-ci-runs.mts";
 import { installRepository } from "./install-repository.mts";
 import { completeList, confirmedAbsent, idNumber, outside, record, unknownRead, type Command, type Read } from "./outside-read.mts";
 
@@ -20,7 +21,10 @@ const installTitle = (date: string) => `Install runs ${date}`;
 export const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
 export const stageName = (value: unknown): value is InstallStage => installStages.some(stage => stage === value);
 const timestamp = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value) ? Date.parse(value) : NaN;
-const publisherStatuses: ReadonlySet<unknown> = new Set(["queued", "requested", "waiting", "pending", "in_progress", "completed"]);
+const runStatuses: ReadonlySet<unknown> = new Set(["queued", "requested", "waiting", "pending", "in_progress", "completed"]);
+
+/** GitHub's search takes a time without milliseconds. */
+export const seconds = (at: number) => `${new Date(at).toISOString().slice(0, 19)}Z`;
 
 export type Run = { id: string; harness: string };
 export type Artifact = { name: string; created: number };
@@ -28,20 +32,68 @@ export type Result = { outcome: "passed" | "failed" | "not tested"; stage?: Inst
 type Download = (name: string, file: string) => Promise<unknown>;
 export type Evidence = Read<Result> & { lastStage?: InstallStage };
 
+export type Commit = { build: string; committed: number };
+
 /** The newest `count` commits main had at `start`, newest first. */
-export async function findSlotBuilds(command: Command, start: number, count: number): Promise<string[]> {
+export async function findSlotCommits(command: Command, start: number, count: number): Promise<Commit[]> {
   const query = new URLSearchParams({ sha: "main", until: new Date(start).toISOString(), per_page: String(count) });
   const rows = (await command(["api", `repos/${buildRepository}/commits?${query}`, "--jq", ".[] | [.sha,.commit.committer.date] | @tsv"])).trimEnd().split("\n");
   return rows.map(row => {
     const [build, date] = row.split("\t");
     const committed = timestamp(date);
     if (!sha(build) || !Number.isFinite(committed) || committed > start) throw new Error("MAIN_REF_INVALID");
-    return build;
+    return { build, committed };
   });
 }
 
 export async function findSlotBuild(command: Command, start: number): Promise<string> {
-  return (await findSlotBuilds(command, start, 1))[0]!;
+  return (await findSlotCommits(command, start, 1))[0]!.build;
+}
+
+/** `ended` can no longer pass; `none` means that the complete list has no run. */
+export type Ci = { state: "passed" | "going" | "none" } | { state: "ended"; run: string; conclusion: string };
+
+/** How the first job that did not pass ended. GitHub can show a run as queued long after its jobs were canceled. */
+async function brokenJob(command: Command, run: string): Promise<string | undefined> {
+  for (const job of await completeList(command, `repos/${buildRepository}/actions/runs/${run}/jobs?per_page=100`, "jobs")) {
+    if (!runStatuses.has(job.status)) throw new Error("GITHUB_JOB_INVALID");
+    if (job.status !== "completed" || job.conclusion === "success" || job.conclusion === "skipped" || job.conclusion === "neutral") continue;
+    if (typeof job.conclusion !== "string") throw new Error("GITHUB_JOB_INVALID");
+    return job.conclusion;
+  }
+  return undefined;
+}
+
+/** Reads the CI runs that `filter` selects in one list. Only a run that has not ended needs a second read, of its jobs. */
+export async function readCi(command: Command, filter: { created: string } | { head_sha: string }): Promise<(build: string) => Promise<Ci>> {
+  const query = new URLSearchParams({ branch: "main", per_page: "100", ...filter });
+  const rows = (await completeList(command, `repos/${buildRepository}/actions/workflows/${CI_WORKFLOW}/runs?${query}`, "workflow_runs")).map(row => {
+    const { id, status, event, head_branch, head_sha, conclusion } = row;
+    if (!runStatuses.has(status) || typeof event !== "string" || typeof head_branch !== "string" || !sha(head_sha)
+      || (status === "completed" && typeof conclusion !== "string")) throw new Error("GITHUB_RUN_INVALID");
+    return { run: String(id), build: head_sha, event, head_branch, conclusion: status === "completed" ? String(conclusion) : undefined };
+  });
+  return async build => {
+    const runs = rows.filter(row => row.build === build && isMainCiRun(row));
+    if (runs.some(({ conclusion }) => conclusion === "success")) return { state: "passed" };
+    let ended: Ci | undefined;
+    for (const { run, conclusion = await brokenJob(command, run) } of runs) {
+      if (conclusion === undefined) return { state: "going" };
+      ended ??= { state: "ended", run, conclusion };
+    }
+    return ended ?? { state: "none" };
+  };
+}
+
+/** How the proofs started since `since` stand: the newest one's ending, or "going" while one runs or fewer than `starts` are listed. */
+export async function readProofRuns(command: Command, file: string, since: number, starts: number): Promise<"going" | { run: string; conclusion: string }> {
+  const query = new URLSearchParams({ branch: "main", event: "workflow_dispatch", created: `>=${seconds(since)}`, per_page: "100" });
+  const rows = await completeList(command, `repos/${buildRepository}/actions/workflows/${file}/runs?${query}`, "workflow_runs");
+  if (rows.some(({ status }) => !runStatuses.has(status))) throw new Error("GITHUB_RUN_INVALID");
+  if (rows.length < starts || rows.some(({ status }) => status !== "completed")) return "going";
+  const { id, conclusion } = rows.toSorted((left, right) => Number(right.id) - Number(left.id))[0]!;
+  if (typeof conclusion !== "string") throw new Error("GITHUB_RUN_INVALID");
+  return { run: String(id), conclusion };
 }
 
 export async function readPublisherListing(command: Command, endpoint: URL | string, deadline: number): Promise<unknown> {
@@ -52,7 +104,7 @@ export async function readPublisherListing(command: Command, endpoint: URL | str
   const rows = await completeList(command, url.pathname.slice(1) + url.search, field);
   const textFields = jobs ? ["name"] : ["head_sha", "head_branch", "event"];
   return { [field]: rows.map(row => {
-    if (!publisherStatuses.has(row.status) || textFields.some(key => typeof row[key] !== "string") || (!jobs && !idNumber(row.run_attempt)))
+    if (!runStatuses.has(row.status) || textFields.some(key => typeof row[key] !== "string") || (!jobs && !idNumber(row.run_attempt)))
       throw new Error("PUBLISHER_INVALID");
     if (!jobs || row.status !== "completed") return row;
     if (typeof row.conclusion !== "string") throw new Error("PUBLISHER_INVALID");

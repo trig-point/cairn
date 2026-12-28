@@ -12,11 +12,11 @@ import { completeList, idNumber, outside, record, type Command } from "../ci/out
 import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds, type BuildProof, type UpdatedFrom } from "../packages/contract/src/build-proof.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
 import { archiveName, bootstrapName } from "./archive-names.mts";
+import { CI_WORKFLOW } from "./main-ci-runs.mts";
 import { isMainModule } from "./main-module.mts";
 import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readMainRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
 
 const INSTALL: PrivateWorkflow = { file: INSTALL_WORKFLOW, platforms: ["windows", "macos"] };
-const CI_WORKFLOW = "ci.yml";
 /** Private result files are deleted after 7 days. */
 const RUN_DAYS = 7;
 const DAY_MS = 86_400_000;

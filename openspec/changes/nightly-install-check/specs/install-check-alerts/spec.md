@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One watcher owns each night's slot
-A watcher on a fleet machine, outside GitHub Actions, SHALL be the only thing that starts the nightly Install check; the workflow's own schedule trigger SHALL be removed in the same change that turns the watcher on. Each night has one slot identifier, the night's date in Eastern time. At 2:00 AM Eastern time the watcher SHALL select the newest commit of main whose build is published completely, and dispatch the Install check with that commit and the slot identifier as inputs. It SHALL look through main's newest commits, the head first, up to one named limit (`newestBuildsLimit`). Before 2:30 AM it SHALL NOT pass over a commit whose build may still come or whose state could not be read: it asks again on its next tick. From 2:30 AM it SHALL take the newest one read as published. When it takes an older commit and read that the head had no build, it SHALL record that in the slot. The workflow SHALL show the slot identifier in its run name, SHALL hold one concurrency group per slot identifier, and SHALL end as a duplicate, before any machine starts, when an earlier run for the same slot identifier exists.
+A watcher on a fleet machine, outside GitHub Actions, SHALL be the only thing that starts the nightly Install check; the workflow's own schedule trigger SHALL be removed in the same change that turns the watcher on. Each night has one slot identifier, the night's date in Eastern time. At 2:00 AM Eastern time the watcher SHALL select the newest commit of main whose build is published completely and whose CI on main has passed or still runs, and dispatch the Install check with that commit and the slot identifier as inputs. It SHALL look through main's newest commits, the head first, up to one named limit (`newestBuildsLimit`). Before 2:30 AM it SHALL NOT pass over a commit whose build may still come or whose state could not be read: it asks again on its next tick. From 2:30 AM it SHALL take the newest one read as published. When it takes an older commit and read that the head had no build, it SHALL record that in the slot. A commit whose CI ended without passing, has a job that did, or never started is passed over at once. When no commit within the limit qualifies, or from 2:30 AM the CI list cannot be read, the watcher SHALL take the newest published build and name it in its log. The workflow SHALL show the slot identifier in its run name, SHALL hold one concurrency group per slot identifier, and SHALL end as a duplicate, before any machine starts, when an earlier run for the same slot identifier exists.
 
 #### Scenario: A dispatch has been attempted
 - **WHEN** the watcher has claimed the slot's one dispatch attempt
@@ -12,7 +12,15 @@ A watcher on a fleet machine, outside GitHub Actions, SHALL be the only thing th
 - **THEN** the second run ends as a duplicate before any machine starts, and the watcher keeps the first
 
 ### Requirement: The watcher starts the proof of a night that passed
-GitHub starts the hourly build proof hours late. When both platforms' final outcomes are "passed" and the night's start and update run passed for the same build, the watcher SHALL start the build proof once with that build's commit. It SHALL start none after 8:00 AM Eastern time. The build proof still reads every run itself; the watcher only decides when it starts.
+GitHub starts the hourly build proof hours late. When both platforms' final outcomes are "passed" and the night's start and update run passed for the same build, the watcher SHALL start the build proof with that build's commit once its CI on main has passed. It SHALL start none after 8:00 AM Eastern time. A proof that ended without its proof file SHALL be started again on the next tick, at most three times. The night is settled when the proof file is public or 8:00 AM has passed. A list that cannot be read is never taken for a missing or a passed run. The build proof still reads every run itself; the watcher only decides when it starts.
+
+#### Scenario: The build's CI has not passed yet
+- **WHEN** the build's CI still runs after its install, start and update runs passed
+- **THEN** each tick reads it again, and the proof starts on the first tick that reads it as passed
+
+#### Scenario: The build's CI ended without passing
+- **WHEN** the CI run was canceled or failed, or one of its jobs was while the run still shows as queued
+- **THEN** no proof starts, and the watcher's log names the run and how it ended
 
 #### Scenario: The proof does not start
 - **WHEN** GitHub refuses the start, or its answer is lost
