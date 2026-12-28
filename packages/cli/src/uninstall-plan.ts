@@ -280,7 +280,8 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   const bootstrap = bootstrapPaths(context.environment, context.platform, inputs.paths.home);
   // Keep restoration evidence while unrelated named state is removed.
   const heldHelperRecord = bootstrap !== undefined && (inputs.bootstrap?.unresolvedHelpers.length ?? 0) > 0 ? join(bootstrap.root, HELPER_RECORD) : undefined;
-  const kept = [...layout.kept, ...await keptNote(inputs.personal, layout.entries)];
+  // A restore's copy of a person's store is named in the "Kept:" list.
+  const kept = [...layout.kept.map((entry): KeptPath => inputs.personal.guarded.includes(entry.path) ? { ...entry, listed: true } : entry), ...await keptNote(inputs.personal, layout.entries)];
   const dockers = codexLoginDockers(recordedGateways(inputs, context), context.docker);
   for (const held of await heldCodexLogins(inputs.paths.cairnState, dockers)) if (!await inputs.retained.protects(held.path)) kept.push(held);
   for (const path of uninstallLockFiles(inputs)) {

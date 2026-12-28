@@ -9,6 +9,8 @@ import {
   type AgentEffortLevel,
   type AgentRole,
   type SupportedAgentKind,
+  isSetupCheckAgentName,
+  SETUP_CHECK_CORPUS_TOOL,
 } from "@cairn/contract";
 
 import { createHash } from "node:crypto";
@@ -356,6 +358,14 @@ export function codexOwnPaneFlags(corpusFlags: readonly string[], paneId: string
     process: definesServer || profileStart ? ["--no-daemon"] : [],
     pane: definesServer && !paneId.includes("'") ? ["-c", `${server}.env.HERDR_PANE_ID='${paneId}'`] : [],
   };
+}
+
+/** A check's agent may call the one tool the check asks for, so no permission prompt stops it. */
+export function setupCheckToolFlags(kind: string, name: string): readonly string[] {
+  if (!isSetupCheckAgentName(name)) return [];
+  // One token with "=", because Claude's flag would otherwise take the arguments after it.
+  if (kind === "claude") return [`--allowedTools=mcp__${CORPUS_MCP_SERVER_NAME}__${SETUP_CHECK_CORPUS_TOOL}`];
+  return kind === "codex" ? ["-c", `mcp_servers.${CORPUS_MCP_SERVER_NAME}.tools.${SETUP_CHECK_CORPUS_TOOL}.approval_mode='approve'`] : [];
 }
 
 /** One server as `codex mcp list --json` names it. The list carries no disabled_tools key. */

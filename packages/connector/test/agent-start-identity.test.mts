@@ -305,6 +305,18 @@ function codexPayload(extra: Readonly<Record<string, unknown>> = {}) {
   return claudePayload({ kind: "codex", name: "lane-c", ...extra });
 }
 
+for (const [kind, payload, flag] of [
+  ["Claude", claudePayload, "--allowedTools=mcp__cairn-corpus__index_status"],
+  ["Codex", codexPayload, "mcp_servers.cairn-corpus.tools.index_status.approval_mode='approve'"],
+] as const) {
+  void test(`${kind}: a check's agent is started with Cairn's status tool allowed`, async (t) => {
+    const harness = await world(t);
+    harness.receive(payload({ name: "setup-check-0123456789abcdef0123" }));
+    await harness.replied();
+    assert.ok((harness.daemon.starts[0]?.args as readonly string[]).includes(flag), JSON.stringify(harness.daemon.starts[0]?.args));
+  });
+}
+
 void test("Claude: the record is written before agent.start, which launches with the recorded session id", async (t) => {
   const harness = await world(t);
   harness.receive(claudePayload({ model: "sonnet", effort: "high" }));
@@ -785,3 +797,16 @@ for (const syscall of ["open"] as const) {
     assert.ok(codex.log.indexOf("thread-reap") < codex.log.indexOf(archived), codex.log.join(" "));
   });
 }
+
+void test("a start records the role its session was given, and none where that is unknown", async (t) => {
+  for (const [payload, startedRole] of [
+    [{ name: "night-orch" }, "orchestrator"],
+    [{ agentRole: "director" }, "director"],
+    [{ name: "cairn-director" }, undefined],
+  ] as const) {
+    const harness = await world(t);
+    harness.receive(claudePayload(payload));
+    await harness.replied();
+    assert.equal((await harness.records())[0]?.launchSettings?.startedRole, startedRole, JSON.stringify(payload));
+  }
+});

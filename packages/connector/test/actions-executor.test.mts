@@ -350,7 +350,7 @@ function actionWorld(
     platform?: NodeJS.Platform;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
-    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "onEffortKey">;
+    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "commandShell" | "onEffortKey">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
     reading?: Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes">;
@@ -419,6 +419,7 @@ function actionWorld(
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     ...options.attachments,
     geminiHome: options.geminiHome,
+    commandShell: ["/bin/zsh", "-l"],
     ...options.terminals,
   });
   return {
@@ -5451,7 +5452,7 @@ void test("a disposable launch preserves the reserved roster entry and identity 
 });
 
 const terminalPane = { pane_id: "pane-t", terminal_id: "term-a", workspace_id: "ws-t" };
-const createdTerminal = { result: { type: "workspace_created", workspace: { workspace_id: "ws-t" }, root_pane: terminalPane } };
+const createdTerminal = { result: { type: "workspace_created", workspace: { workspace_id: "ws-t" }, tab: { tab_id: "tab-own" }, root_pane: terminalPane } };
 
 void test("terminal.open succeeds with the relay down and starts held, while an agent workspace is still refused", async context => {
   const root = mkdtempSync(join(tmpdir(), "cairn-terminal-hold-"));
@@ -5754,6 +5755,42 @@ void test("GH_CONFIG_DIR is set only when the pane would miss the Windows login"
   }
 });
 
+void test("a terminal for a command answers with the shell that replaced the person's own, in the same folder and environment", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-command-shell-"));
+  context.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const login = join(root, "GitHub CLI");
+  mkdirSync(login);
+  for (const [platform, commandShell, env] of [["darwin", ["/bin/zsh", "-l"], undefined], ["win32", ["powershell.exe"], { GH_CONFIG_DIR: login }]] as const) {
+    const client = new FakeDaemonClient();
+    client.enqueue("workspace.create", createdTerminal);
+    client.enqueue("layout.apply", { result: { type: "layout_apply", layout: { workspace_id: "ws-t", tab_id: "tab-new", root: { type: "pane", pane_id: "pane-new" } } } });
+    client.enqueue("pane.get", { result: { pane: { ...terminalPane, pane_id: "pane-new", terminal_id: "term-new" } } });
+    const world = actionWorld(client, { platform, terminals: { commandShell, environment: { XDG_CONFIG_HOME: join(root, "xdg"), APPDATA: root } } });
+    world.executor.receive(actionRequest("terminal.open", { id: "one", workingDirectory: "/work", forCommand: true }, platform), world.link);
+    await flushActionWork();
+    assert.deepEqual(successfulResult(world.link), { workspaceId: "ws-t", paneId: "pane-new", terminalId: "term-new" }, platform);
+    const replaced = client.calls.find(call => call.method === "layout.apply")?.params;
+    assert.deepEqual(replaced, { tab_id: "tab-own", focus: false,
+      root: { type: "pane", cwd: "/work", command: commandShell, ...(env === undefined ? {} : { env }) } }, platform);
+    assert.deepEqual(client.calls[0]?.params.env, env, platform);
+  }
+});
+
+void test("a command's shell that does not start refuses the open, and an ordinary terminal keeps the person's shell", async () => {
+  for (const forCommand of [true, undefined]) {
+    const client = new FakeDaemonClient();
+    client.enqueue("workspace.create", createdTerminal);
+    const failure = new HerdrDaemonResponseError("layout_apply_failed", "no such file");
+    client.enqueue("layout.apply", { error: failure });
+    const diagnosticCalls: [message: string, error?: unknown][] = [];
+    const world = actionWorld(client, { platform: "darwin", diagnosticCalls });
+    world.executor.receive(actionRequest("terminal.open", { id: "one", workingDirectory: "/work", ...(forCommand === undefined ? {} : { forCommand }) }, "open"), world.link);
+    await flushActionWork();
+    if (forCommand === true) assert.deepEqual([refusalReason(world.link), diagnosticCalls], [{ code: "daemon-refused" }, [["The command's shell did not start: layout_apply_failed", failure]]]);
+    else assert.deepEqual([successfulResult(world.link), client.calls.length], [{ workspaceId: "ws-t", paneId: "pane-t", terminalId: "term-a" }, 1]);
+  }
+});
+
 void test("a matching terminal_id lets read, close and resize through", async () => {
   for (const [action, payload, write] of changedPaneWrites.slice(2)) {
     const client = new FakeDaemonClient();
@@ -5956,6 +5993,11 @@ void test("the terminalRun hello flag stands for both actions and no capability 
   const { terminals, capabilities } = actionWorld(new FakeDaemonClient()).executor.advertisedHelloActions(true);
   assert.equal(terminals.terminalRun, true);
   assert.deepEqual(capabilities.filter(name => name.startsWith("terminal.")), []);
+});
+
+void test("a machine without a shell for commands opens terminals and offers no command", () => {
+  const world = actionWorld(new FakeDaemonClient(), { terminals: { commandShell: undefined } });
+  assert.deepEqual(world.executor.advertisedHelloActions(true).terminals, { terminals: true, terminalClose: true });
 });
 
 void test("a pinned Codex resume with no model is left to its pin, not refused for the missing model", async context => {

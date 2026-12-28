@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { selectRepo } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
+import { readRepoLinks } from "./repository-links.ts";
 import { canonicalReviewSeatId } from "./round/payload.ts";
 import { countFindings, noComparisonReason, ratio, readLiveScorecard } from "./scorecard.ts";
 import { scorecardSeatPool } from "./scorecard-seat-metadata.ts";
@@ -69,7 +70,7 @@ function readLegacyScores(database: DatabaseSync, filters: ScorecardFilters): Le
     parameters.push(filters.to);
   }
   // A legacy row already recorded live for the same seat, round and repository would count twice.
-  const displayBySpelling = JSON.stringify(Object.fromEntries(repoDisplaySpellings(storedRepoCounts(database))));
+  const displayBySpelling = JSON.stringify(Object.fromEntries(repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database))));
   parameters.push(displayBySpelling, displayBySpelling);
   clauses.push(`NOT EXISTS (SELECT 1 FROM review_round live_round
     JOIN review_seat live_seat ON live_seat.round_key = live_round.round_key

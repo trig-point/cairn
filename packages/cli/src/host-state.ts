@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
@@ -12,7 +12,7 @@ import { parse as parseToml } from "smol-toml";
 import { LANE_CANARY_NAME } from "@cairn/connector";
 import { isHerdrService } from "./host-install-record.ts";
 import { sessionTable } from "./member-herdr-restore.ts";
-import { checkUnchanged, ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, tableDefinitions, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
+import { ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, storeChanges, tableDefinitions, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
 import { HERDR_CONFIG_VARIABLE, HERDR_SOCKET_VARIABLE, type UserEnvironment } from "./windows-user-environment.ts";
 
 type Unread = Readonly<{ agent: string; reason: string }>;
@@ -122,12 +122,22 @@ async function withLiveStore<Result>({ entry, live }: StateFile, claim: string, 
     store.exec(claim);
     return await action(store);
   } catch (error) {
-    if (((error as { errcode?: number }).errcode ?? 0) % 256 === SQLITE_BUSY) throw new StoreBusyError(`${entry.name} is still open in another program.`, { cause: error });
+    if (((error as { errcode?: number }).errcode ?? 0) % 256 === SQLITE_BUSY) throw new StoreBusyError(`${entry.name} is still open in another program. Stop Cairn's tasks first.`, { cause: error });
     throw error;
   } finally { store.close(); }
 }
 
 class StoreBusyError extends Error {}
+
+/** Throws when another program has the store open. Returns why it cannot be opened at all: a damaged store is no reason to stop. */
+async function checkClosed(file: StateFile): Promise<string | undefined> {
+  try { await withLiveStore(file, file.entry.inPlace === true ? "BEGIN IMMEDIATE; ROLLBACK;" : ALONE, () => undefined); }
+  catch (error) {
+    if (error instanceof StoreBusyError) throw error;
+    return String(error);
+  }
+  return undefined;
+}
 
 async function saveDatabase(file: StateFile, target: string): Promise<void> {
   // Review runs share the in-place ones; nobody may still write one that its own service has closed.
@@ -264,27 +274,59 @@ function corpusOwner(path: string): string | null | undefined {
 }
 
 /** The config would go back without the corpus that somebody set up after the save. */
-function corpusChanged(set: SavedSet, folder: string): boolean {
-  const file = set.files.find(({ saved }) => entryOf(saved)?.name === "config");
-  const now = file === undefined ? undefined : corpusOwner(file.live);
-  return file !== undefined && now !== undefined && now !== null && now !== corpusOwner(join(folder, file.saved));
+function corpusChanged({ live, saved }: StateFile, folder: string): boolean {
+  const now = corpusOwner(live);
+  return now !== undefined && now !== null && now !== corpusOwner(join(folder, saved));
 }
 
-function changedSince(set: SavedSet, folder: string, output: Output): number {
-  const { paths } = set;
+/** Leaves out what is never written back, so nothing here mistakes such a file for a missing or changed one. */
+const savedFiles = (set: SavedSet): StateFile[] => set.files.map(({ live, saved }) => ({ live, saved, entry: entryOf(saved)! })).filter(({ entry }) => entry.after !== "kept");
+
+/** What was there at the save and is gone. In a folder that stays, its own service removes single files; only an empty one is missing. */
+function missingFiles(set: SavedSet): StateFile[] {
+  const held = new Set(hostStateFiles(set.paths).map(({ entry }) => entry.name));
+  return savedFiles(set).filter(({ entry, live }) => !existsSync(live) && !(entry.after === "stays" && entry.kind === "folder" && held.has(entry.name)));
+}
+
+/** `files` hold what a person or an agent entered after the save. `unclear`: nobody can tell, so nothing may go back. */
+type Changes = Readonly<{ files: ReadonlySet<string>; lines: readonly string[]; unclear: readonly string[] }>;
+
+async function changesSince(set: SavedSet, folder: string): Promise<Changes> {
+  const files = new Set<string>(), lines: string[] = [], unclear: string[] = [], saved = savedFiles(set);
   // What only came after the save has nothing to go back to, so it stays.
   const compares = ({ name, after }: HostStateEntry): boolean => after === "refuses" && !set.absent.includes(name);
-  const asSaved = ({ live, saved }: StateFile): boolean => existsSync(live) && existsSync(join(folder, saved)) && readFileSync(live).equals(readFileSync(join(folder, saved)));
-  // The saved files too: one that is gone was taken away, and must not come back without a word.
-  const known = [...hostStateFiles(paths), ...set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! }))];
-  const changed = corpusChanged(set, folder) ? "config" : !set.absent.includes("fleet-registry") && !sameMachines(paths.fleetStatePath, join(folder, "fleet-registry")) ? "fleet-registry"
-    : known.find((file) => compares(file.entry) && file.entry.kind === "folder" && !asSaved(file))?.entry.name;
-  if (changed !== undefined) {
-    output.warn(`Restore blocked by changes in ${changed}.`);
-    return RESTORE_CHANGED_EXIT_CODE;
+  const changed = (what: string, ...lives: string[]): void => {
+    lines.push(`Restore blocked by changes in ${what}.`);
+    lives.forEach((live) => files.add(live));
+  };
+  for (const file of saved) {
+    if (file.entry.name === "config" && corpusChanged(file, folder)) changed("config", file.live);
+    if (file.entry.name === "fleet-registry" && !sameMachines(file.live, join(folder, file.saved))) {
+      changed("fleet-registry", file.live);
+      lines.push("If the saved machine list comes back, a machine that was removed since can connect again.");
+    }
   }
-  const compared = HOST_STATE.filter((entry) => compares(entry) && entry.kind === "sqlite");
-  return checkUnchanged(compared.map(({ name, path }) => ({ name: name as Parameters<typeof checkUnchanged>[0][number]["name"], livePath: paths.fleetStatePath + path })), folder, output);
+  const asSaved = ({ live, saved: copy }: StateFile): boolean => existsSync(live) && existsSync(join(folder, copy)) && readFileSync(live).equals(readFileSync(join(folder, copy)));
+  // The saved files too: one that is gone was taken away, and must not come back without a word.
+  const known = new Map([...hostStateFiles(set.paths), ...saved].map((file) => [file.live, file]));
+  for (const entry of HOST_STATE.filter((each) => compares(each) && each.kind === "folder")) {
+    const others = [...known.values()].filter((file) => file.entry === entry && !asSaved(file)).map(({ live }) => live);
+    if (others.length > 0) changed(`${entry.name}: ${others.map((live) => basename(live)).sort().join(", ")}`, ...others);
+  }
+  const stores = saved.filter(({ entry }) => compares(entry) && entry.kind === "sqlite"), empty = stores.filter(({ live }) => existsSync(live) && statSync(live).size === 0);
+  unclear.push(...empty.map(({ entry, live }) => `The ${entry.name} store is empty, and what it held is not known: ${live}`));
+  const compared = stores.filter((file) => !empty.includes(file)).map(({ entry, live }) => ({ name: entry.name as Parameters<typeof storeChanges>[0][number]["name"], livePath: live }));
+  for (const change of storeChanges(compared, folder)) {
+    if ("tables" in change) {
+      change.tables.forEach((table) => { changed(`${change.name}.${table}`, change.livePath); });
+      if (change.rest !== undefined) lines.push(`The other tables of ${change.name} cannot be compared: ${change.rest}`);
+    } else if (change.damaged) {
+      await checkClosed(stores.find(({ live }) => live === change.livePath)!);
+      lines.push(`Restore blocked: the ${change.name} store is damaged (${change.problem})`);
+      files.add(change.livePath);
+    } else unclear.push(`Cannot compare the ${change.name} store: ${change.problem}`);
+  }
+  return { files, lines, unclear };
 }
 
 async function stage({ entry, live, saved }: StateFile, folder: string): Promise<void> {
@@ -342,15 +384,14 @@ const names = (files: readonly StateFile[]): string[] => [...new Set(files.map((
 
 /** What goes back. Reads only. */
 async function filesToRestore(set: SavedSet, folder: string): Promise<Files> {
-  const saved: StateFile[] = set.files.map(({ live, saved: copy }) => ({ live, saved: copy, entry: entryOf(copy)! }));
+  const saved = savedFiles(set), missing = missingFiles(set);
   const stays = ({ entry }: StateFile): boolean => entry.after === "stays" || entry.name === "fleet-registry";
   const present = saved.filter(({ live }) => existsSync(live));
   const held = new Set(hostStateFiles(set.paths).map(({ entry }) => entry.name));
-  // In a folder that stays, its own service removes single files; only an empty one is missing.
-  const missing = saved.filter((file) => !existsSync(file.live) && !(stays(file) && file.entry.kind === "folder" && held.has(file.entry.name)));
   const changed: StateFile[] = [];
   for (const file of present) {
-    if ((stays(file) || file.entry.inPlace === true) && await formOf(file) !== await formOf({ ...file, live: join(folder, file.saved) })) changed.push(file);
+    if (file.entry.name === "fleet-registry" && !sameMachines(file.live, join(folder, file.saved))) changed.push(file);
+    else if ((stays(file) || file.entry.inPlace === true) && await formOf(file) !== await formOf({ ...file, live: join(folder, file.saved) })) changed.push(file);
   }
   const reformed = names(changed);
   const back = present.filter((file) => file.entry.inPlace !== true && (stays(file) ? reformed.includes(file.entry.name)
@@ -372,12 +413,8 @@ async function checkFree(set: SavedSet, files: Files, { system, renamer = nodeRe
   if (problem !== undefined) throw new Error(problem);
   const stores = hostStateFiles(set.paths).filter(({ entry }) => entry.kind === "sqlite" && entry.inPlace !== true);
   for (const file of [...stores, ...files.inPlace]) {
-    try { await withLiveStore(file, file.entry.inPlace === true ? "BEGIN IMMEDIATE; ROLLBACK;" : ALONE, () => undefined); }
-    catch (error) {
-      if (error instanceof StoreBusyError) throw error;
-      // A damaged store is no reason to stop.
-      damaged.push(`${file.entry.name}: ${String(error)}`);
-    }
+    const problem = await checkClosed(file);
+    if (problem !== undefined) damaged.push(`${file.entry.name}: ${problem}`);
   }
   for (const { entry, live } of [...files.back, ...files.extra].filter((file) => existsSync(file.live))) {
     // Windows lets a file move onto itself exactly when it can also move aside.
@@ -466,7 +503,7 @@ const movedLines = ({ back, extra, inPlace }: Moved, settings: readonly string[]
 
 /** Every file that the plan moves has its digest here, or a later run could not tell that somebody changed it. */
 function planFor(set: SavedSet, system: HostSystem | undefined, { back, extra, inPlace }: Moved, tasks: Plan["tasks"], settings: readonly string[], lines: readonly string[]): Plan {
-  const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry }) => entry.after !== "stays" && entry.inPlace !== true);
+  const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry }) => entry.after !== "stays" && entry.after !== "kept" && entry.inPlace !== true);
   const plain = (each: readonly StateFile[]) => each.map(({ live, saved }) => ({ live, saved }));
   const herdr = tasks.changed.some(isHerdrService) || back.some(({ entry, live }) => entry.name === "service-launchers" && isHerdrService(parse(live).name));
   return {
@@ -487,14 +524,18 @@ async function planRestore(set: SavedSet, folder: string, host: Host, earlier: P
 /** A file and its side files, null for one that is not there. */
 const digests = (live: string): (string | null)[] => ["", ...SIDE_SUFFIXES].map((side) => existsSync(live + side) ? sha256(live + side) : null);
 
+const savedDigest = (set: SavedSet, live: string, folder: string): string | undefined => {
+  const file = set.files.find((each) => each.live === live);
+  return file === undefined ? undefined : file.sha256 ?? sha256(join(folder, file.saved));
+};
+
 /** The files that are neither as the stopped restore found them nor as it puts them back: somebody else was here since. */
 function changedSinceStop(set: SavedSet, { back, extra, found }: Pick<Plan, "back" | "extra" | "found">, folder: string): string[] {
   const moves = new Set([...back, ...extra].map(({ live }) => live));
   return Object.entries(found).filter(([live, before]) => {
     // Only a file that this restore moves can be missing because of the stop.
     if (!moves.has(live) && before[0] !== null && !existsSync(live)) return true;
-    const file = set.files.find((each) => each.live === live);
-    const saved = file === undefined ? undefined : file.sha256 ?? sha256(join(folder, file.saved));
+    const saved = savedDigest(set, live, folder);
     return digests(live).some((now, part) => now !== null && now !== before[part] && !(part === 0 && now === saved));
   }).map(([live]) => live);
 }
@@ -504,30 +545,82 @@ const otherRelease = (set: SavedSet, plan: Plan, system: HostSystem | undefined)
   return release !== undefined && release !== plan.from && release !== set.release;
 };
 
-/** The same plan, going on over what was changed since. Such a file moves beside, under a name of its own. */
-async function planOver(set: SavedSet, folder: string, host: Host, earlier: Plan): Promise<Plan> {
-  const now = await lookAround(set, folder, host, earlier);
+const isCommand = ({ entry }: Pick<StateFile, "entry">): boolean => entry.root === "launcher" || entry.root === "commands";
+const isRelease = (file: StateFile): boolean => isCommand(file) || file.entry.name === "service-launchers" || isHostOnly(file.entry);
+
+/** Goes back without a look for a person's words in it, and is not as it was saved. */
+function goesUnread(set: SavedSet, folder: string, file: StateFile): boolean {
+  if (isRelease(file) || file.entry.kind === "sqlite" && file.entry.after === "refuses") return false;
+  const saved = savedDigest(set, file.live, folder);
+  return digests(file.live).some((now, part) => now !== null && (part > 0 || now !== saved));
+}
+
+type Picture = Readonly<{ from: string; to: string }>;
+const picturesFolder = (own: string): string => `${own}.sent-images`;
+
+/**
+ * The pictures of what was entered after the save. The next start deletes each one that the store it opens does not name,
+ * so a store that is kept takes its own along. The asks code looks for them under this name.
+ */
+function picturesSince(set: SavedSet, kept: Readonly<Record<string, string>>): Picture[] {
+  const { fleetStatePath } = set.paths, known = new Set(set.files.map(({ live }) => live));
+  return hostStateFiles(set.paths).filter(({ entry, live }) => entry.name === "images" && !known.has(live)).flatMap(({ live }) => {
+    const path = relative(picturesFolder(fleetStatePath), live), store = dirname(path) === "ask-answers" ? "operator-asks" : "sender-identity";
+    const own = kept[normalize(hostStatePath("fleet", fleetStatePath, HOST_STATE.find(({ name }) => name === store)!.path))];
+    return own === undefined ? [] : [{ from: live, to: join(picturesFolder(own), path) }];
+  });
+}
+
+/** Whole under its name or not there, so a second run can go on. */
+function linkOrCopy({ from, to }: Picture): void {
+  if (existsSync(to)) return;
+  mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+  try { linkSync(from, to); }
+  catch (unlinked) {
+    // Another disk, or one without links.
+    try {
+      copyFileSync(from, stagedPath({ livePath: to }));
+      renameSync(stagedPath({ livePath: to }), to);
+    } catch (error) { throw new Error(`${from} cannot be kept: ${(error as Error).message} (${(unlinked as Error).message})`, { cause: error }); }
+  }
+}
+
+const NOTHING_YET: Omit<Plan, "tasks" | "from"> = { back: [], extra: [], inPlace: [], settings: [], lines: [], found: {} };
+
+/** The plan over what was changed since the save, or since `stopped`. Such a file moves beside, under a name of its own. */
+async function planOver(set: SavedSet, folder: string, host: Host, stopped: Plan | undefined, since: ReadonlySet<string>): Promise<Plan> {
+  const now = await lookAround(set, folder, host, stopped), earlier = stopped ?? NOTHING_YET;
   const merged = (one: Plan["back"], other: readonly StateFile[]): StateFile[] => [...new Map([...planned(one), ...other].map((file) => [file.live, file])).values()];
   const all = { back: merged(earlier.back, now.files.back), extra: merged(earlier.extra, now.files.extra), inPlace: merged(earlier.inPlace, now.files.inPlace) };
   const before = new Set([...earlier.back, ...earlier.extra, ...earlier.inPlace].map(({ live }) => live)), named = new Set<string>();
   // A file that the first run did not know came since.
   const found = { ...Object.fromEntries([...all.back, ...all.extra].filter(({ entry }) => !isHostOnly(entry)).map(({ live }) => [live, [null, null, null, null]])), ...earlier.found };
-  const changed = new Set(changedSinceStop(set, { ...earlier, found }, folder)), kept = new Map(Object.entries(earlier.kept ?? {})), lines = [...earlier.lines];
-  if (otherRelease(set, earlier, host.system)) lines.push("The current release was changed since. The saved one is back.");
-  for (const { live, entry } of [...all.back, ...all.extra]) {
-    const there = ["", ...SIDE_SUFFIXES].some((side) => existsSync(live + side));
-    if (there ? !changed.has(live) : before.has(live) || isHostOnly(entry)) continue;
+  const kept = new Map(Object.entries(earlier.kept ?? {})), lines = [...earlier.lines];
+  const changed = new Set([...stopped === undefined ? since : changedSinceStop(set, { ...stopped, found }, folder),
+    ...[...all.back, ...all.extra].filter((file) => !kept.has(file.live) && goesUnread(set, folder, file)).map(({ live }) => live)]);
+  const keep = (live: string): void => {
     named.add(live);
-    if (!there) {
-      lines.push(`${live} was deleted since. The saved one is back.`);
-      continue;
-    }
     let count = 1;
     while (existsSync(`${live}.changed-${String(count)}`)) count += 1;
     const own = `${live}.changed-${String(count)}`;
     kept.set(live, own);
     lines.push(`${live} was changed since. It is kept as ${own}`);
+  };
+  if (stopped !== undefined && otherRelease(set, stopped, host.system)) lines.push("The current release was changed since. The saved one is back.");
+  for (const { live, entry } of [...all.back, ...all.extra]) {
+    const there = ["", ...SIDE_SUFFIXES].some((side) => existsSync(live + side));
+    if (there ? !changed.has(live) : before.has(live) || isHostOnly(entry)) continue;
+    if (there) keep(live);
+    else {
+      named.add(live);
+      lines.push(`${live} was deleted since. The saved one is back.`);
+    }
   }
+  now.files.inPlace.filter(({ live }) => !kept.has(live)).forEach(({ live }) => { keep(live); });
+  const pictures = picturesSince(set, Object.fromEntries(kept));
+  lines.push(...[...kept.values()].map(picturesFolder).filter((own) => pictures.some(({ to }) => to.startsWith(own))).map((own) => `Pictures from after the save are kept in ${own}`));
+  const moved = new Set([...all.back, ...all.extra].map(({ live }) => live));
+  lines.push(...[...since].filter((live) => !moved.has(live)).map((live) => `${live} came after the save. It stays.`));
   const fresh = (files: readonly StateFile[]): StateFile[] => files.filter(({ live }) => !before.has(live) && !named.has(live));
   lines.push(...movedLines({ back: fresh(all.back), extra: fresh(all.extra), inPlace: fresh(all.inPlace) }, now.settings.filter((name) => !earlier.settings.includes(name))), ...now.notes);
   return { ...planFor(set, host.system, all, now.tasks, both(earlier.settings, now.settings), lines), kept: Object.fromEntries(kept), step: "begun" };
@@ -545,7 +638,6 @@ async function savePlan(folder: string, plan: Plan): Promise<Plan> {
   return plan;
 }
 
-const isCommand = ({ entry }: StateFile): boolean => entry.root === "launcher" || entry.root === "commands";
 const planned = (files: Plan["back"]): StateFile[] => files.map((file) => ({ ...file, entry: entryOf(file.saved)! }));
 
 /** A file that somebody changed goes to its `own` name once; what is there afterwards is this restore's. */
@@ -553,6 +645,16 @@ async function moveAside(live: string, own: string | undefined, renamer: Renamer
   for (const side of ["", ...SIDE_SUFFIXES].filter((each) => existsSync(live + each))) {
     await renamer.renameTemporaryDocument(live + side, own === undefined || existsSync(own + side) ? live + side + ORIGINAL_SUFFIX : own + side);
   }
+}
+
+/** Programs that use this file hold it open, so it is copied. One that SQLite cannot open is copied as it is. */
+async function copyBeside(file: StateFile, own: string): Promise<void> {
+  if (existsSync(own)) return;
+  const copy = stagedPath({ livePath: file.live });
+  rmSync(copy, { force: true });
+  if (await checkClosed(file) === undefined) await withLiveStore(file, "", (store) => backup(store, copy));
+  else for (const side of ["-wal", "-journal", ""]) if (existsSync(file.live + side)) copyFileSync(file.live + side, side === "" ? copy : own + side);
+  renameSync(copy, own);
 }
 
 async function putSettingsBack(set: SavedSet, system: HostSystem): Promise<void> {
@@ -565,13 +667,16 @@ async function putSettingsBack(set: SavedSet, system: HostSystem): Promise<void>
 
 async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<void> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
+  picturesSince(set, plan.kept ?? {}).forEach(linkOrCopy);
   for (const file of back) await stage(file, folder);
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {
     await moveAside(file.live, plan.kept?.[file.live], renamer);
     if (back.includes(file)) await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
   }
-  for (const { live, saved } of plan.inPlace) {
+  for (const file of planned(plan.inPlace)) {
+    const { live, saved } = file, own = plan.kept?.[live];
+    if (own !== undefined) await copyBeside(file, own);
     // The same file, whose identity its users have pinned.
     const source = new DatabaseSync(join(folder, saved), { readOnly: true });
     try { await backup(source, live); } finally { source.close(); }
@@ -607,12 +712,31 @@ async function startLines(set: SavedSet, { put }: Plan["tasks"], system: HostSys
     `${idle.length === ours.length ? "Cairn is" : `${idle.join(", ")} ${idle.length === 1 ? "is" : "are"}`} not started. In PowerShell: ${idle.map((name) => `'${name}'`).join(", ")} | ${each}`];
 }
 
-/** With `replaceChanged`, a stopped restore goes on over what somebody changed since. It does nothing for a first run. */
+type InTheWay = Readonly<{ since: ReadonlySet<string>; refusal?: Readonly<{ code: number; says: readonly string[]; wayOn?: string }> }>;
+
+/** What was changed since the save, or since the earlier run stopped. Only the option goes over it, and never over what cannot be compared. */
+async function inTheWay(set: SavedSet, folder: string, system: HostSystem | undefined, earlier: Plan | undefined, replaceChanged: boolean): Promise<InTheWay> {
+  if (earlier === undefined || earlier.step === undefined && !replaceChanged) {
+    const { files, lines, unclear } = await changesSince(set, folder);
+    if (unclear.length === 0 && (lines.length === 0 || replaceChanged)) return { since: files };
+    const says = [...lines, ...missingFiles(set).map(({ live }) => `${live} was deleted since. The saved one would come back.`), ...unclear];
+    return { since: files, refusal: unclear.length === 0 ? { code: RESTORE_CHANGED_EXIT_CODE, says }
+      : { code: 1, says, wayOn: `Stop every program that uses it and run this again. If it stays, get help, and delete neither that file nor "${folder}".` } };
+  }
+  const since = new Set<string>();
+  if (replaceChanged) return { since };
+  const changed = [...otherRelease(set, earlier, system) ? ["the current release"] : [], ...changedSinceStop(set, earlier, folder)];
+  return changed.length === 0 ? { since } : { since, refusal: { code: 1, says: [`Changed since this restore stopped: ${changed.join(", ")}`] } };
+}
+
+/** With `replaceChanged`, it goes on over what somebody changed since the save, or since it stopped, and keeps that beside. */
 export async function restoreHostState(host: Host, folder: string, replaceChanged = false): Promise<number> {
   const { system, output } = host, planPath = join(folder, PLAN_FILE), again = `${host.program} host-state restore "${folder}"`;
   const earlier = existsSync(planPath) ? JSON.parse(readFileSync(planPath, "utf8")) as Plan : undefined;
   let tasks: "may be off" | "are off" | "are registered again" | undefined, wayOn = `Run it again: ${again}${replaceChanged ? " --replace-changed" : ""}`;
-  const over = `To put the saved files back and keep the changed ones beside them, run: ${again} --replace-changed`;
+  const over = `To put the saved files back and keep the changed ones beside them, where Cairn does not read them, run: ${again} --replace-changed`;
+  // A refusal of a first run has a way on; its other failures say all there is.
+  let hasWay = earlier !== undefined;
   const finish = async (plan: Plan, set: SavedSet): Promise<number> => {
     tasks = "may be off";
     // An install that stopped in its own switch can leave no link at all.
@@ -640,21 +764,14 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
     }
     return whileSidecarStopped(set.paths.fleetStatePath, output, async () => {
       if (earlier !== undefined && await stillRunning(host, [...earlier.tasks.off, ...earlier.tasks.gone])) return 1;
-      if (earlier === undefined || earlier.step === undefined && !replaceChanged) {
-        const refused = changedSince(set, folder, output);
-        if (refused !== 0) {
-          wayOn = over;
-          return refused;
-        }
-      } else if (!replaceChanged) {
-        const changed = [...otherRelease(set, earlier, system) ? ["the current release"] : [], ...changedSinceStop(set, earlier, folder)];
-        if (changed.length > 0) {
-          output.warn(`Changed since this restore stopped: ${changed.join(", ")}`);
-          wayOn = over;
-          return 1;
-        }
+      const { since, refusal } = await inTheWay(set, folder, system, earlier, replaceChanged);
+      if (refusal !== undefined) {
+        refusal.says.forEach(output.warn);
+        wayOn = refusal.wayOn ?? over;
+        hasWay = true;
+        return refusal.code;
       }
-      const plan = earlier !== undefined && replaceChanged ? await planOver(set, folder, host, earlier) : earlier?.step === undefined ? await planRestore(set, folder, host, earlier) : earlier;
+      const plan = replaceChanged ? await planOver(set, folder, host, earlier, since) : earlier?.step === undefined ? await planRestore(set, folder, host, earlier) : earlier;
       if (plan !== earlier && await stillRunning(host, [...plan.tasks.off, ...plan.tasks.gone])) return 1;
       await savePlan(folder, plan);
       tasks = "may be off";
@@ -674,7 +791,7 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
   if (code === 0) return 0;
   if (tasks !== undefined) output.warn(`Cairn's tasks ${tasks}.`);
   else if (earlier !== undefined) output.warn("An earlier run of this restore stopped. Nothing more was changed, and Cairn's tasks may be off.");
-  else if (code === RESTORE_CHANGED_EXIT_CODE) output.warn("Nothing was changed. To stay on this release, start Cairn's tasks.");
-  if (tasks !== undefined || earlier !== undefined) output.warn(wayOn);
+  else if (hasWay) output.warn(`Nothing was changed.${code === RESTORE_CHANGED_EXIT_CODE ? " To stay on this release, start Cairn's tasks." : ""}`);
+  if (tasks !== undefined || hasWay) output.warn(wayOn);
   return code;
 }

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
+import { LEFT_BY_A_RESTORE } from "@cairn/contract/host-state-list";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveProvenBuildsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME } from "@cairn/contract/host-move";
@@ -50,18 +51,29 @@ const CONFIG_TREES = ["final-check", "macos-screen-recording", "logs"];
 const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|\.(?:architecture|machine-reports|proven-builds)\.json\.\d+\.[0-9a-f-]{36}\.tmp|(?:\.lock)?\.reclaim|\.lock(?:\.reclaim)?\.(?:claim-[0-9a-f-]{36}|stale-\d+-\d+-[0-9a-f-]{36}))$/u;
 const MODELS_SIDE_FILE = /^models\.env(?:\.installed\.json)?(?:\.lock(?:\.break)?)?(?:\.\d+)?\.[0-9a-f-]{36}\.(?:installing|tmp|stale)$/u;
 
+const LEFT_BESIDE = new RegExp(`${LEFT_BY_A_RESTORE}$`, "u");
+export const KEPT_PICTURES = /\.changed-\d+\.sent-images$/u;
+/** What a host restore left beside these files: it holds the same keys and settings, so it goes with them. */
+async function leftBeside(files: readonly string[]): Promise<string[]> {
+  const found = await Promise.all([...new Set(files.map((path) => dirname(path)))].map(async (folder) => (await directoryNames(folder)).map((name) => join(folder, name))));
+  return found.flat().filter((path) => LEFT_BESIDE.test(path) && files.includes(path.replace(LEFT_BESIDE, "")));
+}
+
 /** The vector database, embedding model and cockpit handoffs, which rebuild; also the review history, which does not and stays (`personalData`). */
 export function cacheFolder(home: string): string { return join(home, ".cache", "cairn"); }
 
 /** Where the config points writers outside Cairn's folders. */
 export type ConfiguredState = Readonly<{ roster?: string | undefined; notifications?: string | undefined; fleetState?: string | undefined; spawnRoot?: string | undefined }>;
 
+const keptByRestore = (path: string): KeptPath => ({ path, reason: "a restore of the host's state kept it", removable: true });
+
 /** The files Cairn writes at configured paths; a configured folder is never planned, only named once it would be empty. */
-async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]): Promise<StateEntry[]> {
+async function configuredEntries(configured: ConfiguredState, kept: KeptPath[], planned: readonly string[]): Promise<StateEntry[]> {
   const groups: [setting: string, folder: string, files: string[], trees?: string[]][] = [];
   if (configured.roster !== undefined && isAbsolute(configured.roster)) {
     const identities = join(dirname(configured.roster), "agent-identities.json");
     groups.push(["fleet.dispatchRosterPath", dirname(configured.roster), [configured.roster, `${configured.roster}.lock`, identities, `${identities}.lock`]]);
+    kept.push(...(await leftBeside([join(dirname(configured.roster), "agent-parent-links.json")])).map(keptByRestore));
   }
   const notifications = configured.notifications;
   if (notifications !== undefined && isAbsolute(notifications)) {
@@ -70,12 +82,17 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]):
   if (configured.fleetState !== undefined && isAbsolute(configured.fleetState)) {
     const stores = [resolveArchitectureStorePath(configured.fleetState), resolveMachineReportsPath(configured.fleetState), resolveProvenBuildsPath(configured.fleetState)];
     const folder = dirname(configured.fleetState);
-    const staged = (await directoryNames(folder)).filter((name) => isCutOffWrite(name, stores.map((store) => basename(store))));
-    groups.push(["sidecar.fleet.statePath", folder, [...stores, ...staged.map((name) => join(folder, name)), ...runLockFiles(configured.fleetState)], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`]]);
+    const names = await directoryNames(folder), going = [...planned, ...await leftBeside(stores)];
+    const pictures = names.filter((name) => name.startsWith(basename(configured.fleetState!)) && KEPT_PICTURES.test(name)).map((name) => join(folder, name));
+    kept.push(...names.filter((name) => name.startsWith(basename(configured.fleetState!)) && /\.changed-\d+(?:-wal|-shm|-journal)?$/u.test(name))
+      .map((name) => join(folder, name)).filter((path) => !going.includes(path)).map(keptByRestore));
+    const staged = names.filter((name) => isCutOffWrite(name, stores.map((store) => basename(store))));
+    groups.push(["sidecar.fleet.statePath", folder, [...stores, ...staged.map((name) => join(folder, name)), ...runLockFiles(configured.fleetState)], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`, ...pictures]]);
   }
   const entries: StateEntry[] = [];
-  for (const [setting, folder, files, trees = []] of groups) {
+  for (const [setting, folder, own, trees = []] of groups) {
     try { await qualifyPath(folder, []); } catch { continue; }
+    const files = [...own, ...await leftBeside(own)];
     entries.push(...files.map((path) => ({ path, kind: "file" as const })), ...trees.map((path) => ({ path, kind: "tree" as const })));
     const names = await directoryNames(folder);
     if (names.length > 0 && names.every((name) => [...files, ...trees].includes(join(folder, name)))) kept.push({ path: folder, reason: `your config's ${setting}; now empty`, removable: true });
@@ -222,7 +239,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
   const accountState = join(home, ".local", "state", "cairn");
   const namespaces = (await directoryNames(join(home, ".cm"))).filter((name) => MCP_NAMESPACE.test(name));
   const entries: StateEntry[] = [
-    ...[...STATE_TREES, ...scratch].map((name) => ({ path: join(cairnState, name), kind: "tree" as const })),
+    ...[...STATE_TREES, ...scratch, ...stateNames.filter((name) => name.startsWith("fleet-revocation.json") && KEPT_PICTURES.test(name))].map((name) => ({ path: join(cairnState, name), kind: "tree" as const })),
     ...corpusScratch,
     ...[...STATE_FILES, ...stateNames.filter((name) => REVOCATION_SIDE_FILE.test(name) || isCutOffWrite(name, [HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME]))].map((name) => ({ path: join(cairnState, name), kind: "file" as const })),
     ...withJournals("corpus-write-lock.db").map((name) => ({ path: join(accountState, name), kind: "file" as const })),
@@ -241,7 +258,9 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     ...namespaces.map((name) => ({ path: join(home, ".cm", name), kind: "tree" as const })),
     ...recordedPaths.map((path) => ({ path, kind: "tree" as const })),
   ];
-  entries.push(...await configuredEntries(configured, kept));
+  const removed = [paths.configPath, `${paths.configPath}.pre-upgrade`, ...entries.map(({ path }) => path)];
+  entries.push(...(await leftBeside(removed.filter((path) => [cairnState, config, dirname(paths.publisherConfigPath)].includes(dirname(path))))).map((path) => ({ path, kind: "file" as const })));
+  entries.push(...await configuredEntries(configured, kept, entries.map(({ path }) => path)));
   // Only the check's own folder: the spawn root and everything else in it are the person's.
   if (configured.spawnRoot !== undefined && isAbsolute(configured.spawnRoot)) {
     try {

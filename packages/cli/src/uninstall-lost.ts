@@ -1,16 +1,16 @@
 import { readdir, readlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { resolveFleetStatePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { HOST_STATE } from "@cairn/contract/host-state-list";
+import { HOST_STATE, LEFT_BY_A_RESTORE } from "@cairn/contract/host-state-list";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import { dockerAvailable } from "./model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { resolveReviewStorePath } from "@cairn/review-store";
-import { contains, entryAt, entryPlace, pathErrorReason } from "./uninstall-files.ts";
+import { contains, directoryNames, entryAt, entryPlace, pathErrorReason } from "./uninstall-files.ts";
 import { BALANCER_SIGN_OUT, previewGateway } from "./uninstall-gateway.ts";
-import { cacheFolder, SENT_IMAGES_SUFFIX, withJournals } from "./uninstall-layout.ts";
+import { cacheFolder, KEPT_PICTURES, SENT_IMAGES_SUFFIX, withJournals } from "./uninstall-layout.ts";
 import { removalCommand, type KeptPath, type PersonalPaths, type StateEntry, type StatePlan } from "./uninstall-state.ts";
 import type { ReplayPlan } from "./uninstall-receipt.ts";
 import { appKeysGo, savedKeys, type SavedKey } from "./uninstall-vaults.ts";
@@ -23,7 +23,7 @@ type Place = Readonly<{ path: string; links: readonly string[]; behind: boolean;
 
 type Places = Readonly<{ histories: readonly string[]; fleetStates: readonly string[] }>;
 type Store = Readonly<{ name: string; places: readonly Place[] }>;
-type Fleet = Readonly<{ path: string; stores: readonly Store[]; images: Place }>;
+type Fleet = Readonly<{ path: string; stores: readonly Store[]; /** The folder itself, then what a restore kept of it with a changed store. */ images: readonly Place[] }>;
 
 /**
  * What a person entered, worked out once before anything is planned. The plan, both lists and the delete command use it,
@@ -63,6 +63,17 @@ async function placeAt(path: string, aboveHome: readonly string[] = []): Promise
       ahead = [...namesOf(target), ...rest];
     }
   } catch (error) { return end(join(at, ...ahead), "unread", pathErrorReason(error)); }
+}
+
+const RESTORED = new RegExp(`^(?:-wal|-shm|-journal)?${LEFT_BY_A_RESTORE}$`, "u");
+
+/** The files beside `path` whose name goes on with `end`. A folder that can't be read is an unread place. */
+async function beside(path: string, end: RegExp, aboveHome: readonly string[]): Promise<Place[]> {
+  const folder = dirname(path), name = basename(path);
+  try {
+    const names = (await directoryNames(folder)).filter((each) => each.startsWith(name) && end.test(each.slice(name.length)));
+    return await Promise.all(names.map((each) => placeAt(join(folder, each), aboveHome)));
+  } catch (error) { return [{ path: folder, links: [], behind: false, real: folder, state: "unread", reason: pathErrorReason(error) }]; }
 }
 
 /** Whether something of the person's is there, or may be behind a link that leads nowhere now. A store is a file, never a folder. */
@@ -112,17 +123,17 @@ export async function personalData(environment: ConfigEnvironment & NodeJS.Proce
   const places: Places = { histories: [...new Set([...named.histories, usual[0], ...noted.histories.filter(isAbsolute)])],
     fleetStates: [...new Set([...named.fleetStates, usual[1], ...noted.fleetStates.filter(isAbsolute)])] };
   const aboveHome = (await placeAt(home)).links;
-  const storeAt = async (name: string, path: string): Promise<Store> => ({ name, places: await Promise.all(withJournals(path).map((file) => placeAt(file, aboveHome))) });
+  const storeAt = async (name: string, path: string): Promise<Store> => ({ name, places: [...await Promise.all(withJournals(path).map((file) => placeAt(file, aboveHome))), ...await beside(path, RESTORED, aboveHome)] });
   const histories = await Promise.all(places.histories.map((path) => storeAt("review history", path)));
-  const fleets = await Promise.all(places.fleetStates.map(async (path) => ({ path, images: await placeAt(`${path}${SENT_IMAGES_SUFFIX}`, aboveHome),
+  const fleets = await Promise.all(places.fleetStates.map(async (path) => ({ path, images: [await placeAt(`${path}${SENT_IMAGES_SUFFIX}`, aboveHome), ...await beside(path, KEPT_PICTURES, aboveHome)],
     stores: await Promise.all(FLEET_STORES.map((entry) => storeAt(FLEET_NAMES.get(entry.name) ?? OTHER_RECORDS, `${path}${entry.path}`))) })));
   const keys = await savedKeys(cairnState);
-  const linked = ({ images }: Fleet) => images.links.length > 0 && images.state !== "absent" ? [images] : [];
+  const linked = ({ images }: Fleet) => images.filter(({ links, state }) => links.length > 0 && state !== "absent");
   const kept = (stores: readonly Store[]) => stores.flatMap((store) => store.places).filter(holds);
   const files = [...histories, ...fleets.flatMap(({ stores }) => stores)].flatMap((store) => store.places);
   const custom = [...kept(histories.filter(({ places: [main] }) => main!.path !== usual[0])),
     ...fleets.filter(({ path }) => path !== usual[1]).flatMap((fleet) => [...kept(fleet.stores), ...linked(fleet).filter(({ behind }) => behind)])];
-  return { histories: distinct(histories, ({ places: [main] }) => main!.real), fleets: distinct(fleets, ({ images }) => images.real), keys,
+  return { histories: distinct(histories, ({ places: [main] }) => main!.real), fleets: distinct(fleets, ({ images: [main] }) => main!.real), keys,
     // Side files that appear after this are the person's too. What can't be read is kept by the links that lead there.
     guarded: [...files.filter(({ state }) => state !== "folder" && state !== "unread").flatMap(({ path, real }) => [path, real]), ...keys.map(({ path }) => path)],
     links: [...new Set([...files.filter(holds), ...fleets.flatMap(linked)].flatMap(({ links }) => links))],
@@ -210,7 +221,7 @@ export async function keptAndLostLines(personal: PersonalData, state: StatePlan,
     listKept("Review history", history.places[0]!.path, history.places.filter(isThere), lists);
   }
   for (const fleet of personal.fleets) listFleet(fleet, lists);
-  for (const { images } of personal.fleets) await listImages(images, [...state.remove, ...replay.state.remove], lists);
+  for (const place of personal.fleets.flatMap(({ images }) => images)) await listImages(place, [...state.remove, ...replay.state.remove], lists);
   if (files.length > 0 && noteArrives(state.kept) && !personal.note.place.behind) files.push(personal.note.place.path);
   if (files.length > 0) kept.push(`  To delete them for good: ${removalCommand([...new Set(files)], platform)}`);
   for (const key of personal.keys) kept.push(`  ${key.name}: ${key.path}`);

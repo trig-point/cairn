@@ -309,7 +309,7 @@ async function intact(paths: readonly string[], output: readonly string[]) {
   for (const path of paths) assert.equal(await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => error.code), "planted\n", `${path}\n${output.join("\n")}`);
 }
 
-const fleetStores = (fleet: string) => [`${fleet}.operator-asks`, `${fleet}.operator-rulings`, `${fleet}.tracked-work`, `${fleet}.operator-ask-output`, `${fleet}.director-inbox.sqlite`];
+const fleetStores = (fleet: string) => [`${fleet}.operator-asks`, `${fleet}.operator-rulings`, `${fleet}.tracked-work`, `${fleet}.operator-ask-output`, `${fleet}.director-inbox.sqlite`, `${fleet}.agent-messages.sqlite`];
 
 void test("CAI-7539: without an install record, a history the config puts in the cache folder stays", async () => sandbox(async (fixture) => {
   const cache = join(fixture.paths.home, ".cache", "cairn"), history = join(cache, "mine", "history.db"), rebuilt = join(cache, "aidb-vec.db");
@@ -460,6 +460,25 @@ void test("CAI-7539: history, fleet store and images stay with the links that le
     });
   }
 });
+
+void test("CAI-7539: what a host restore kept beside a store stays and is named with its files, and the pictures it kept are named as deleted", async () => sandbox(async (fixture) => {
+  const cache = join(fixture.paths.home, ".cache", "cairn"), usual = join(fixture.paths.cairnState, "fleet-revocation.json"), custom = join(cache, "fleet.json");
+  await configure(fixture, join(cache, "reviews.db"), custom);
+  const kept = [`${usual}.operator-asks.changed-1`, `${usual}.operator-asks.changed-1-wal`, `${custom}.operator-rulings.changed-2`, `${custom}.tracked-work.original`, join(cache, "reviews.db.changed-1")];
+  const pictures = [usual, custom].map((fleet) => `${fleet}.operator-asks.changed-1.sent-images`);
+  for (const path of [...kept, ...pictures.map((folder) => join(folder, "one.png"))]) await put(path, "planted\n");
+  for (const run of ["first", "second"]) {
+    fixture.output.length = 0;
+    assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+    await intact(kept, fixture.output);
+    const command = fixture.output.find((line) => line.startsWith("  To delete them for good: ")) ?? "";
+    for (const path of kept) assert.ok(command.includes(`'${path}'`) && !fixture.output.some((line) => line.startsWith(`Kept ${path}`)), `${run} ${path}\n${fixture.output.join("\n")}`);
+    for (const folder of pictures) {
+      await assert.rejects(lstat(folder), { code: "ENOENT" }, folder);
+      assert.equal(fixture.output.indexOf(`  Chat and answer images: ${folder}`) > fixture.output.indexOf("Deleted for good:"), run === "first", fixture.output.join("\n"));
+    }
+  }
+}));
 
 void test("CAI-7539: uninstall changes nothing when a path to a person's data is not a full one", async () => {
   for (const name of ["reviewHistory.databasePath", "sidecar.fleet.statePath", "CAIRN_REVIEW_DB"]) await sandbox(async (fixture) => {

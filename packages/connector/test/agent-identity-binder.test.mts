@@ -996,3 +996,15 @@ void test("a session made inside a paid Codex pane is recorded and marked once i
     await connector.stop();
   }
 });
+
+void test("only the agent still in its launch carries the role that launch was started with", () => {
+  const launch = record(CLAUDE_ID, "claude", CLAUDE_SESSION,
+    { ...PROCESS_LAUNCH, launchSettings: { permissionMode: "bypass", startedRole: "lane" } });
+  const started = (listed: RawAgentSnapshot) => {
+    const stamped = stampFeedEvent({ event: "agent.list", agents: [listed] }, { kind: "ok", records: [launch] }, "default", () => undefined);
+    assert.ok(stamped.event.event === "agent.list");
+    return stamped.event.agents.map((row) => row.started_role);
+  };
+  assert.deepEqual(started(agent("term-1", "w1:p1", "claude", CLAUDE_SESSION)), ["lane"]);
+  assert.deepEqual(started(agent("term-9", "w9:p1", "claude", CLAUDE_SESSION)), [undefined]);
+});

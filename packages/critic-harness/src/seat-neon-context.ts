@@ -1,6 +1,6 @@
 import { readdirSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 
 const PLACES_PER_NAME = 15;
 const USES_LIMIT_BYTES = 80 * 1024;
@@ -31,7 +31,7 @@ function changedNames(patch: string): string[] {
 function listFiles(root: string, folder = root): string[] {
   return readdirSync(folder, { withFileTypes: true }).flatMap(entry => {
     const path = join(folder, entry.name);
-    if (!AGENT_CONFIG_NAMES.has(entry.name.toLowerCase())) return entry.isDirectory() ? listFiles(root, path) : [relative(root, path)];
+    if (!AGENT_CONFIG_NAMES.has(entry.name.toLowerCase())) return entry.isDirectory() ? listFiles(root, path) : [relative(root, path).replaceAll(sep, "/")];
     rmSync(path, { recursive: true, force: true });
     return [];
   });
