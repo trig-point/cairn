@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { GlossaryDefineMessage, GlossaryDefinitionMessage } from "@cairn/contract";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, type GlossaryDefineMessage, type GlossaryDefinitionMessage } from "@cairn/contract";
 import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_ITSELF } from "@cairn/contract/command-help";
 import {
   createGlossary,
@@ -17,6 +17,7 @@ import {
   type GlossaryModelRequest,
 } from "../src/glossary/index.ts";
 
+const GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/`;
 const SEARCH_EBUSY = "https://www.google.com/search?q=EBUSY";
 
 function request(term = "EBUSY", context = "rename failed with EBUSY on Windows"): GlossaryDefineMessage {
@@ -217,7 +218,7 @@ void test("a Cairn command with a subcommand and flags shows its own help and as
     const reply = await make({ model, cachePath, diagnostics: () => undefined })
       .define(request("cairn lane start reviewer --machine build", "run it"));
     assert.deepEqual([reply.definition, reply.learnMoreUrl, reply.learnMoreLabel],
-      [CAIRN_COMMANDS.get("lane start")?.[0], `https://github.com/trig-point/cairn/blob/main/docs/wiki/${CAIRN_COMMANDS.get("lane start")?.[1]}`, "Open in the Cairn guide"]);
+      [CAIRN_COMMANDS.get("lane start")?.[0], `${GUIDE}${CAIRN_COMMANDS.get("lane start")?.[1]}`, "Open in the Cairn guide"]);
     assert.equal(model.requests.length, 0);
   });
 });
@@ -231,6 +232,8 @@ void test("a command Cairn lacks reads as not a Cairn command, and a group or a 
     assert.equal(await definitionOf("cairn lane"), CAIRN_COMMAND_GROUPS.get("lane")?.[0]);
     assert.equal(await definitionOf("cairn guide ask"), CAIRN_COMMANDS.get("guide")?.[0]);
     assert.equal(await definitionOf("cairn"), CAIRN_ITSELF[0]);
+    for (const term of ["cairn <command>", "cairn --help"]) assert.equal(await definitionOf(term), CAIRN_ITSELF[0], term);
+    for (const term of ["cairn lane ...", "cairn lane start|stop", "cairn lane *"]) assert.equal(await definitionOf(term), CAIRN_COMMAND_GROUPS.get("lane")?.[0], term);
   });
 });
 
@@ -258,6 +261,6 @@ void test("a word only Cairn uses shows the guide's sentence and asks no model",
     const model = answering({ definition: "A guess." });
     const reply = await make({ model, cachePath, diagnostics: () => undefined }).define(request("waits-for-task", ""));
     assert.deepEqual([reply.definition, reply.learnMoreUrl, model.requests.length],
-      ["An earlier task in the plan is still open.", "https://github.com/trig-point/cairn/blob/main/docs/wiki/tracked-work-states.md#whether-a-lane-may-start", 0]);
+      ["An earlier task in the plan is still open.", `${GUIDE}tracked-work-states.md#whether-a-lane-may-start`, 0]);
   });
 });

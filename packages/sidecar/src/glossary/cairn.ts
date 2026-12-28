@@ -4,6 +4,8 @@ import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_GUIDE_TERMS, CAIRN_ITSELF, 
 export type CairnAnswer = Readonly<{ definition: string; learnMoreUrl: string; learnMoreLabel: string }>;
 
 const NOT_A_COMMAND: CommandHelp = ["Not a Cairn command.", "README.md"];
+// Only such a word can name a command; a flag, a placeholder or a sign ends the command.
+const PLAIN_WORD = /^\p{L}[\p{L}-]*$/u;
 
 const answer = ([definition, page]: CommandHelp): CairnAnswer => ({
   definition,
@@ -17,14 +19,16 @@ export function cairnAnswer(term: string): CairnAnswer | undefined {
   if (explained !== undefined) return answer(explained);
   const [program, ...words] = term.trim().split(/\s+/u);
   if (program === undefined || !CAIRN_PROGRAMS.includes(program)) return undefined;
-  if (words.length === 0 || words[0]?.startsWith("-") === true) return answer(CAIRN_ITSELF);
-  for (let length = words.length; length > 0; length -= 1) {
-    const path = words.slice(0, length).join(" ");
+  const end = words.findIndex((word) => !PLAIN_WORD.test(word));
+  const named = end === -1 ? words : words.slice(0, end);
+  if (named.length === 0) return answer(CAIRN_ITSELF);
+  for (let length = named.length; length > 0; length -= 1) {
+    const path = named.slice(0, length).join(" ");
     const command = CAIRN_COMMANDS.get(path);
     if (command !== undefined) return answer(command);
     const group = CAIRN_COMMAND_GROUPS.get(path);
-    // A group answers for itself and its flags; another word behind it names a command Cairn lacks.
-    if (group !== undefined && (words[length]?.startsWith("-") ?? true)) return answer(group);
+    // Another plain word behind a group names a command Cairn lacks.
+    if (group !== undefined && length === named.length) return answer(group);
   }
   return answer(NOT_A_COMMAND);
 }
