@@ -243,7 +243,8 @@ async function runSplitFixture(first: PartRun, second: PartRun) {
       const timedOut = part.timedOut ?? false;
       return Promise.resolve({
         exitCode: timedOut ? null : part.exitCode ?? 0, timedOut, output: "", ...(part.files === undefined ? {} : { finishedFiles: part.files }),
-        counts: { tests: 3, pass: 3 - (part.fail ?? 0), fail: part.fail ?? 0, cancelled: 0, skipped: 0 },
+        // A run that was cut off never prints its closing counts.
+        counts: timedOut ? undefined : { tests: 3, pass: 3 - (part.fail ?? 0), fail: part.fail ?? 0, cancelled: 0, skipped: 0 },
       });
     },
   });
@@ -282,6 +283,7 @@ void test("a part cut off by its ceiling leaves the package timed out, still run
   assert.equal(result.exit, 1);
   assert.match(result.output, /\| @cairn\/cli \| timed out \|/u);
   assert.match(result.output, /\| @cairn\/cli part 2 of 2 \| passed \|/u);
+  assert.match(result.output, /@cairn\/cli parts: test\/a\.test\.mts finished in no part\n/u);
 });
 
 void test("the Nightly's second try runs a file that failed in one part once and explains the package's red with it", async (context) => {

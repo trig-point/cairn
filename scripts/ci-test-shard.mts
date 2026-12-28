@@ -34,7 +34,7 @@ export function reportsEmptyShard(output: string): boolean {
   return new RegExp(`^${EMPTY_SHARD_PREFIX} [1-9]\\d*/[1-9]\\d*\\r?$`, "mu").test(output);
 }
 
-/** Packages that outgrew the macOS Nightly's limit for one run, with the number of shards that run one after the other. */
+/** Packages that outgrew the macOS Nightly's limit for one run, mapped to the number of sequential shards. */
 const MACOS_NIGHTLY_SHARDS: ReadonlyMap<string, number> = new Map([["@cairn/cli", 2]]);
 
 /** Empty when the package runs in one go. A job that already runs one shard is never split again. */

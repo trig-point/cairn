@@ -179,7 +179,7 @@ export function renderClosing(results: readonly PackageResult[]): string {
   return `\n${String(passed)} of ${String(results.length)} passed.\n`;
 }
 
-/** Runs a package's test files in shards, one after the other, each with its own ceiling. `files` is every file they must finish. */
+/** Runs a package's test files in sequential shards, each with its own ceiling. `files` is every file they must finish. */
 type Split = Readonly<{ shards: readonly TestShard[]; files: readonly string[] }>;
 export type Launch = Readonly<{ command: string; args: readonly string[]; shell: boolean; cwd?: string; env?: NodeJS.ProcessEnv; split?: Split }>;
 export type Ceiling = (expire: () => void) => () => void;
@@ -275,7 +275,7 @@ type ReportOptions = RunOptions & Readonly<{
   finish?: (text: string) => Promise<void>;
 }>;
 
-/** Undefined when tests ran but no finished file was named, so the reporter's lines are missing and not the files. */
+/** Undefined when tests ran but named no finished file: the reporter's lines are missing, not the files. */
 function finishedFilesOf(run: RunOutput, counts: TestCounts | undefined): readonly string[] | undefined {
   const files = run.finishedFiles ?? [];
   return files.length === 0 && counts !== undefined && counts.tests > 0 ? undefined : files;
@@ -394,7 +394,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
   return { touchedNightlyOnly, task, selection, ceilingMinutes, budgetMinutes, excluded, only, allowEmpty };
 }
 
-/** Every file the package's own test script names, read from the disk and not from the shards that are checked against it. */
+/** Every file the package's own test script names, read from disk rather than from the shards checked against it. */
 export function packageTestFiles(packageName: string, root = process.cwd()): string[] {
   const directory = readPackages(root).find(entry => entry.name === packageName)?.directory;
   if (directory === undefined) throw new Error(`${packageName} is not a workspace package`);
