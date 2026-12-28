@@ -18,6 +18,7 @@ import { SpawnRelay } from "./spawn-relay.ts";
 import { fleetMachines } from "./spawn-relay-fleet.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type AgentConfigHead, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
+import { createMuseUsage } from "./connector-uplink/muse-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
 import { createGatewayAccountRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
 import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
@@ -2082,6 +2083,28 @@ async function composeStartedSidecar(
     },
     acceptingUsage: () => acceptingUsage,
     readUsageSnapshot: () => providerUsage.read(),
+    readMuseUsage: createMuseUsage({
+      onDiagnostic: diagnostics,
+      machines: () => {
+        const names = fleetDefaultMachineNames(machineRegistry.snapshot.admitted, hostNodeId);
+        return (uplink?.controlNodeIds() ?? [])
+          .filter((nodeId) => uplink?.actionCapabilitiesFor(nodeId).includes("muse.usage"))
+          .map((nodeId) => ({ nodeId, name: names.get(nodeId) ?? nodeId }));
+      },
+      dispatch: async (nodeId) => {
+        const outcome = machineAuthority.dispatch(
+          nodeId,
+          { sessionKey: { nodeId, sessionId: "muse-usage" }, ownerId: "sidecar-muse-usage", epoch: 0 },
+          "muse.usage",
+          {},
+          { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
+        );
+        if (outcome.kind === "refused") throw new Error("Muse usage read refused.");
+        const { settlement } = await outcome.settled;
+        if (settlement.outcome !== "ok") throw new Error("Muse usage read failed.");
+        return settlement.result;
+      },
+    }),
     readGeminiUsage: createGeminiUsage({
       onDiagnostic: diagnostics,
       gateway: () => {

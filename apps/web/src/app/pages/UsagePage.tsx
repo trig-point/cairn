@@ -2,7 +2,7 @@ import { useLocation, useNavigate, useRouteContext } from "@tanstack/react-route
 import type { UsageProviderState } from "@cairn/contract";
 
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
-import { GeminiAccounts, ProviderAccounts, usageStatusText, useUsageReading } from "../../features/usage/index.tsx";
+import { GeminiAccounts, MuseAccount, ProviderAccounts, usageStatusText, useUsageReading } from "../../features/usage/index.tsx";
 import { Button } from "../../shared/ui/button.tsx";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.ts";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
@@ -39,7 +39,8 @@ export function UsagePage(): React.JSX.Element {
 
   // Every provider without a gateway: nothing is wrong, so one line stands for the whole page.
   const noShared = reading.kind === "ready" && reading.providers.claude.status === "unconfigured"
-    && reading.providers.codex.status === "unconfigured" && (reading.gemini?.status ?? "not-installed") === "not-installed";
+    && reading.providers.codex.status === "unconfigured" && (reading.gemini?.status ?? "not-installed") === "not-installed"
+    && (reading.muse === undefined || (reading.muse.status === "unavailable" && ["no-machine", "not-installed"].includes(reading.muse.reason)));
 
   return (
     <Shell backToAgents railless center={(
@@ -55,6 +56,10 @@ export function UsagePage(): React.JSX.Element {
             <section className="grid min-w-0 gap-3" aria-label="Gemini">
               <h2 className="m-0 text-step-1 font-semibold">Gemini</h2>
               <GeminiAccounts gemini={reading.gemini} />
+            </section>
+            <section className="grid min-w-0 gap-3" aria-label="Muse">
+              <h2 className="m-0 text-step-1 font-semibold">Muse</h2>
+              <MuseAccount muse={reading.muse} />
             </section>
           </>
         ) : <p role="status" className="m-0 text-ink-2">{usageStatusText(reading, fleet.data?.transport.state === "live")}</p>}

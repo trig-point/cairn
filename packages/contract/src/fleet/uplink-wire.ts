@@ -1,6 +1,7 @@
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
 import { paidKeyName } from "../provider-keys.ts";
+import { museReadingSchema, type MuseReading } from "./muse-usage.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
 import { providerKeysRequestSchema, providerKeysResultSchema, type ProviderKeysRequest, type ProviderKeysResult } from "../provider-keys.ts";
@@ -282,6 +283,7 @@ export const UPLINK_ACTION_NAMES = [
   "balancer.accounts",
   "balancer.gatewayEndpoints",
   "balancer.providerKeys",
+  "muse.usage",
   "terminal.open",
   "terminal.list",
   "terminal.close",
@@ -1464,6 +1466,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "balancer.accounts"; payload: ProviderAccountsRequest }>
   | Readonly<{ action: "balancer.gatewayEndpoints"; payload: ProviderEndpointsRequest }>
   | Readonly<{ action: "balancer.providerKeys"; payload: ProviderKeysRequest }>
+  | Readonly<{ action: "muse.usage"; payload: Readonly<Record<string, never>> }>
   | Readonly<{ action: "terminal.open"; payload: TerminalOpenActionPayload }>
   | Readonly<{ action: "terminal.list"; payload: TerminalListActionPayload }>
   | Readonly<{ action: "terminal.close"; payload: TerminalCloseActionPayload }>
@@ -1796,6 +1799,7 @@ type UplinkSuccessfulActionReply =
   | (UplinkActionReplyBase & Readonly<{ action: "balancer.accounts"; outcome: "ok"; result: ProviderAccountsResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "balancer.gatewayEndpoints"; outcome: "ok"; result: ProviderEndpointsResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "balancer.providerKeys"; outcome: "ok"; result: ProviderKeysResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "muse.usage"; outcome: "ok"; result: MuseReading }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.open"; outcome: "ok"; result: TerminalOpenActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.list"; outcome: "ok"; result: TerminalListActionResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "terminal.close"; outcome: "ok"; result: TerminalCloseActionResult }>)
@@ -4021,6 +4025,9 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: providerEndpointsRequestSchema.parse(record.payload) };
     case "balancer.providerKeys":
       return { ...base, action, payload: providerKeysRequestSchema.parse(record.payload) };
+    // Whatever the frame carried, nothing of it reaches the program.
+    case "muse.usage":
+      return { ...base, action, payload: {} };
   }
 }
 
@@ -5671,6 +5678,8 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: providerEndpointsResultSchema.parse(record.result), ...replyTiming };
     case "balancer.providerKeys":
       return { type: "connector.action.reply", requestId, action, outcome, result: providerKeysResultSchema.parse(record.result), ...replyTiming };
+    case "muse.usage":
+      return { type: "connector.action.reply", requestId, action, outcome, result: museReadingSchema.parse(record.result), ...replyTiming };
   }
 }
 

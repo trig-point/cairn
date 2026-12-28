@@ -16,7 +16,7 @@ import { createClientRequestId } from "./hello.ts";
 type Providers = UsageSnapshot["providers"];
 export type UsageReading =
   | { readonly kind: "loading" | "disconnected" | "unavailable" | "denied" }
-  | { readonly kind: "ready"; readonly providers: Providers; readonly gemini?: UsageSnapshot["gemini"] };
+  | { readonly kind: "ready"; readonly providers: Providers; readonly gemini?: UsageSnapshot["gemini"]; readonly muse?: UsageSnapshot["muse"] };
 
 export interface UsageReader {
   read: () => UsageReading;
@@ -95,7 +95,7 @@ export function createUsageReader(send: (text: string) => boolean, now = () => D
     if (!due && gemini === reading.gemini) return;
     const { claude, codex } = reading.providers;
     if (due) clearFreshness();
-    publish(ready(due ? { claude: expireProvider(claude), codex: expireProvider(codex) } : reading.providers, gemini));
+    publish(ready(due ? { claude: expireProvider(claude), codex: expireProvider(codex) } : reading.providers, gemini, reading.muse));
   }
 
   function scheduleFreshness(deadline: number): void {
@@ -155,9 +155,9 @@ export function createUsageReader(send: (text: string) => boolean, now = () => D
     failRead();
   }
 
-  /** A host without the Gemini part leaves no key behind. */
-  const ready = (providers: Providers, gemini: UsageSnapshot["gemini"]): UsageReading =>
-    ({ kind: "ready", providers, ...(gemini === undefined ? {} : { gemini }) });
+  /** A host without the Gemini or Muse part leaves no key behind. */
+  const ready = (providers: Providers, gemini: UsageSnapshot["gemini"], muse: UsageSnapshot["muse"]): UsageReading =>
+    ({ kind: "ready", providers, ...(gemini === undefined ? {} : { gemini }), ...(muse === undefined ? {} : { muse }) });
 
   function accept(snapshot: UsageSnapshot, startedAt: number): void {
     const { providers, nextFreshnessInMs } = snapshot;
@@ -167,14 +167,14 @@ export function createUsageReader(send: (text: string) => boolean, now = () => D
     if (deadline !== undefined && now() >= deadline) {
       expire();
       if (reading.kind !== "ready") {
-        publish(ready({ claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) }, gemini));
+        publish(ready({ claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) }, gemini, snapshot.muse));
         scheduleGemini();
       }
       return;
     }
     clearFreshness();
     cutoff = deadline;
-    publish(ready(providers, gemini));
+    publish(ready(providers, gemini, snapshot.muse));
     scheduleGemini();
     if (deadline !== undefined) scheduleFreshness(deadline);
   }

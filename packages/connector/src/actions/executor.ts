@@ -220,6 +220,8 @@ import type { GatewayKeyActionName, GatewayKeyActions } from "../model-gateway/k
 import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
+import type { MuseReading } from "@cairn/contract/fleet";
+import { readMuseUsage } from "../muse-usage.ts";
 import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysRequest, ProviderKeysResult } from "@cairn/contract";
 import { otherProvidersKey } from "@cairn/contract";
 import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
@@ -632,6 +634,7 @@ type ActionResult =
   | StartAttemptActionResult
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
+  | MuseReading
   | ProviderEndpointsResult
   | ProviderKeysResult
   | GatewayKeyStoreActionResult
@@ -942,6 +945,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "balancer.accounts": new Map(),
   "balancer.gatewayEndpoints": new Map(),
   "balancer.providerKeys": new Map(),
+  "muse.usage": new Map(),
   "terminal.open": new Map(),
   "terminal.list": new Map(),
   "terminal.close": new Map(),
@@ -960,6 +964,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "balancer.accounts",
   "balancer.gatewayEndpoints",
   "balancer.providerKeys",
+  "muse.usage",
   "pane.read",
   "agent.settings.read",
   "agent.paid-model.read",
@@ -1773,6 +1778,9 @@ export class ActionExecutor {
       case "balancer.gatewayEndpoints":
         if (this.providerEndpoints === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway endpoints");
         return await this.executeBalancerEndpoints(this.providerEndpoints, entry.request.payload, entry);
+      case "muse.usage":
+        return await readMuseUsage({ environment: this.environment, platform: this.platform,
+          signal: AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]) });
       case "balancer.providerKeys": {
         if (this.providerKeys === undefined) throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys list");
         return await this.executeProviderKeys(this.providerKeys, entry.request.payload, entry);

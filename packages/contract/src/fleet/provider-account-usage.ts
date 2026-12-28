@@ -1,6 +1,8 @@
 import { z as zod } from "zod";
 import { PAID_KEY_PREFIX } from "../provider-keys.ts";
 import { geminiUsageSchema } from "./gemini-usage.ts";
+import { museUsageSchema } from "./muse-usage.ts";
+import { measurementSchema, planeWindowSchema, unavailableWindowSchema, usageTimestampSchema as timestampSchema } from "./usage-window.ts";
 
 export const PROVIDER_USAGE_VERSION = 2;
 export const MAX_PROVIDER_USAGE_ACCOUNTS = 256;
@@ -34,7 +36,6 @@ const MAX_MEASUREMENT_SKEW_MS = 30_000;
 const encoder = new TextEncoder();
 
 const providerSchema = zod.enum(["claude", "codex"]);
-const timestampSchema = zod.iso.datetime({ precision: 3 }).length(24);
 const displayLabelSchema = zod.string().min(1).max(2 * MAX_DISPLAY_LABEL_CHARACTERS).refine((label) => {
   if (label.trim() !== label || /[@\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(label)) return false;
   let characters = 0;
@@ -49,18 +50,7 @@ function positiveZero(value: number): number {
   return value === 0 ? 0 : value;
 }
 
-const measurementSchema = zod.strictObject({
-  status: zod.literal("available"),
-  percentUsed: zod.number().min(0).max(100).transform(positiveZero),
-  resetAt: timestampSchema.nullable(),
-  measuredAt: timestampSchema.nullable(),
-});
-const unavailableWindowSchema = zod.strictObject({ status: zod.literal("unavailable") });
 const sourceWindowSchema = zod.discriminatedUnion("status", [measurementSchema, unavailableWindowSchema]);
-const planeWindowSchema = zod.discriminatedUnion("status", [
-  measurementSchema.extend({ stale: zod.boolean() }),
-  unavailableWindowSchema,
-]);
 
 const accountStateSchema = zod.enum(["active", "sign-in-required", "refused", "off", "unknown"]);
 
@@ -129,6 +119,7 @@ const usageSnapshotSchema = zod.strictObject({
   nextFreshnessInMs: zod.int().min(0).max(MAX_USAGE_FRESHNESS_MS).transform(positiveZero).nullable(),
   providers: zod.strictObject({ claude: providerStateSchema, codex: providerStateSchema }),
   gemini: geminiUsageSchema.optional(),
+  muse: museUsageSchema.optional(),
 }).refine(({ providers: { claude, codex }, nextFreshnessInMs }) => {
   const claudeFresh = claude.status === "fresh";
   const codexFresh = codex.status === "fresh";

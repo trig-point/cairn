@@ -613,7 +613,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Read every account's usage",
 		description: "Returns the host's account usage snapshot as JSON, the same as cairn usage --json: " +
 			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read; " +
-			"for Gemini, each Google account and key with its requests that worked and failed since the balancer last started, and its state.",
+			"for Gemini, each Google account and key with its requests that worked and failed since the balancer last started, and its state; " +
+			"for Muse, the plan's tier, its 5-hour and weekly windows and the machine that read them.",
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
 	registrar.registerTool("gateway_keys_read", {

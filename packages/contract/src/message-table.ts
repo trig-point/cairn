@@ -680,6 +680,7 @@ const actionCapabilitiesField = {
       "balancer.accounts",
       "balancer.gatewayEndpoints",
       "balancer.providerKeys",
+      "muse.usage",
       "terminal.run",
     ],
   },

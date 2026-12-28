@@ -372,9 +372,12 @@ export function startWindowsScriptProcess(script: string, options: { readonly st
     spawn(program, [...(options.sta ? ["-STA"] : []), ...arguments_], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }));
 }
 
-type WindowsCliVersionOptions = Readonly<{ cwd?: string; path: string; shell?: string; executionPolicy?: string; budgetMs: number; signal: AbortSignal }>;
+type WindowsCliVersionOptions = Readonly<{ command?: "usage"; cwd?: string; path: string; shell?: string; executionPolicy?: string; budgetMs: number; signal: AbortSignal }>;
 
-/** Runs the selected copy under the policy that selected it, with bounded tree cleanup. */
+/**
+ * Runs the selected copy under the policy that selected it, with bounded tree cleanup.
+ * `usage` runs `muse usage --json` instead and hands the parser both streams, whatever the exit code.
+ */
 export async function readWindowsCliVersion(path: string, options: WindowsCliVersionOptions,
   environment: NodeJS.ProcessEnv, parseVersion: (text: string) => string | undefined): Promise<HarnessReading<HarnessVersion>> {
   if (options.signal.aborted) return { status: "unknown", reason: "timed-out" };
@@ -392,14 +395,16 @@ export async function readWindowsCliVersion(path: string, options: WindowsCliVer
   const isNative = /\.exe$/iu.test(path);
   const executable = isNative ? path : shell !== undefined && win32.isAbsolute(shell)
     && /^(?:powershell|pwsh)\.exe$/iu.test(win32.basename(shell)) ? shell : windowsScriptExecutable(POWERSHELL);
-  const source = `$ErrorActionPreference = 'Stop'; $global:LASTEXITCODE = 0; & ${quote(path)} --version; exit $global:LASTEXITCODE`;
-  const args = isNative ? ["--version"] : ["-NoProfile", "-NonInteractive",
+  const usage = options.command === "usage";
+  const words = usage ? ["usage", "--json"] : ["--version"];
+  const source = `$ErrorActionPreference = '${usage ? "Continue" : "Stop"}'; $global:LASTEXITCODE = 0; & ${quote(path)} ${words.join(" ")}; exit $global:LASTEXITCODE`;
+  const args = isNative ? words : ["-NoProfile", "-NonInteractive",
     ...(policy === undefined ? [] : ["-ExecutionPolicy", policy]), "-EncodedCommand", Buffer.from(source, "utf16le").toString("base64")];
   const taskkill = win32.join(environment.SystemRoot ?? process.env.SystemRoot ?? "", "System32", "taskkill.exe");
   if (!win32.isAbsolute(taskkill)) return failed;
   return await new Promise(resolve => {
     const child = spawn(executable, args, { cwd: options.cwd, env: { ...env, PATH: options.path },
-      stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+      stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const output: Buffer[] = [];
     let bytes = 0;
     let stopping = false;
@@ -414,6 +419,7 @@ export async function readWindowsCliVersion(path: string, options: WindowsCliVer
       if (child.pid === undefined) { finish({ status: "unknown", reason }); return; }
       execFile(taskkill, ["/PID", String(child.pid), "/T", "/F"], { timeout: 2_000, windowsHide: true }, error => {
         child.stdout.destroy();
+        child.stderr.destroy();
         const reading = error === null ? { status: "unknown", reason } as const : failed;
         if (child.exitCode !== null || child.signalCode !== null) { finish(reading); return; }
         const ceiling = setTimeout(() => { child.kill(); finish(failed); }, 2_000);
@@ -427,15 +433,18 @@ export async function readWindowsCliVersion(path: string, options: WindowsCliVer
     child.on("error", () => { if (!stopping) finish(failed); });
     child.on("close", code => {
       if (stopping) return;
-      const version = code === 0 ? parseVersion(Buffer.concat(output).toString("utf8")) : undefined;
+      const version = code === 0 || usage ? parseVersion(Buffer.concat(output).toString("utf8")) : undefined;
       finish(version !== undefined ? { status: "read", value: { version } } : code === 0 ? { status: "unknown", reason: "unparsed" } : failed);
     });
-    child.stdout.on("data", (chunk: Buffer) => {
+    const collect = (chunk: Buffer) => {
       if (stopping) return;
       bytes += chunk.length;
       if (bytes > 64 * 1024) stop("unparsed");
       else output.push(chunk);
-    });
+    };
+    child.stdout.on("data", collect);
+    // A signed-out program may say so on stderr; a version read drains it unused.
+    child.stderr.on("data", usage ? collect : () => undefined);
     if (options.signal.aborted) abort();
   });
 }

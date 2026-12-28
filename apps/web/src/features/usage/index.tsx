@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { GeminiAccountUsage, GeminiKeyUsage, GeminiUsage, PlaneUsageWindow, ProviderAccountState, UsageProviderState } from "@cairn/contract";
+import type { GeminiAccountUsage, GeminiKeyUsage, GeminiUsage, MuseUsage, PlaneUsageWindow, ProviderAccountState, UsageProviderState } from "@cairn/contract";
 
 import { listenForPageWake, type UsageReader, type UsageReading } from "../transport/index.ts";
 
@@ -159,6 +159,30 @@ export function GeminiAccounts({ gemini }: { gemini: GeminiUsage | undefined }):
         </ul>
       )}
     </>
+  );
+}
+
+const museReasonText: Record<Extract<MuseUsage, { status: "unavailable" }>["reason"], string> = {
+  reading: "Reading", "no-machine": "Not read: no machine", "not-installed": "Not installed",
+  "signed-out": "Not read: signed out", failed: "Read failed",
+};
+
+export function MuseAccount({ muse }: { muse: MuseUsage | undefined }): React.JSX.Element {
+  if (muse === undefined || muse.status === "unavailable") {
+    return <p role="status" className="m-0 text-ink-2">{museReasonText[muse?.reason ?? "no-machine"]}</p>;
+  }
+  return (
+    <div className="grid min-w-0 gap-3 rounded border border-border p-4 sm:grid-cols-[minmax(0,1fr)_2fr]">
+      <div className="min-w-0">
+        <h3 className="m-0 break-words text-step-0 font-semibold">{muse.tier}</h3>
+        <p className="m-0 break-words text-step--1 text-ink-2">Read by {muse.machine}</p>
+      </div>
+      <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3 text-step--1">
+        <div><dt className="font-semibold">5-hour</dt><dd className="m-0"><Window value={muse.fiveHour} /></dd></div>
+        <div><dt className="font-semibold">Weekly</dt><dd className="m-0"><Window value={muse.weekly} /></dd></div>
+        <div><dt className="font-semibold">Last read</dt><dd className="m-0"><Time value={muse.measuredAt} />{muse.stale && <span className="ml-2 text-caution">Stale</span>}</dd></div>
+      </dl>
+    </div>
   );
 }
 
