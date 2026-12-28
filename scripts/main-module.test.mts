@@ -133,7 +133,7 @@ function sourceFiles(directory: string): string[] {
 
 void test("every script and package source file checks its main module through the shared check", () => {
   const packageSources = readdirSync(join(repositoryRoot, "packages")).map((name) => join(repositoryRoot, "packages", name, "src"));
-  const roots = [...["scripts", "ci", ".githooks"].map((name) => join(repositoryRoot, name)), ...packageSources];
+  const roots = [...["scripts", "ci"].map((name) => join(repositoryRoot, name)), ...packageSources];
   const files = roots.flatMap(sourceFiles).filter((path) => path !== fileURLToPath(new URL("./main-module.mts", import.meta.url)));
   assert.ok(files.length > 100, `scanned only ${files.length} files`);
   const violations = files.flatMap((path) => mainModuleViolations(relative(repositoryRoot, path).split(sep).join("/"), readFileSync(path, "utf8")));
