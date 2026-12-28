@@ -50,7 +50,7 @@ import type { ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { blockerStateReader, planHolds, projectStatus, type BlockerState, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredInitiative, StoredObservation } from "./tracked-work-store.ts";
 import { buildTokensOf } from "./tracked-work-build-tokens.ts";
-import { namesOfReviews, presentAddress, repositoryNames, type RepositoryNames } from "./repository-names.ts";
+import { namesOfReviews, presentAddress, type RepositoryNames } from "./repository-names.ts";
 import { medianOf, pullKey, reviewedAtMergeOf, reviewTokensOf, type MergedPull, type MergedWindow } from "./tracked-work-review-tokens.ts";
 
 /** The V1 tiers in display order. Registration accepts only these; a stored item on any other tier is listed after them. */

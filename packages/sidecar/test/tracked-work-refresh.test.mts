@@ -559,7 +559,7 @@ function githubReply(variables: Record<string, unknown>, aliases: readonly strin
   for (const alias of aliases) {
     const [number, repository, owner] = [Number(variables[`number${alias}`]), String(variables[`name${alias}`]), String(variables.owner)];
     const pullRequest = pullRequestOf(number, states.get(`${owner}/${repository}#${number}`) ?? "open");
-    entries.push([`pr${alias}`, { nameWithOwner: `${owner}/${repository}`, isArchived: states.get(`${owner}/${repository}#${number}`) === "archived", pullRequest }]);
+    entries.push([`pr${alias}`, { nameWithOwner: `${owner}/${repository}`, databaseId: RENAMED_LINK.githubId, isArchived: states.get(`${owner}/${repository}#${number}`) === "archived", pullRequest }]);
     if (pullRequest === null) errors.push({ type: "NOT_FOUND", path: [`pr${alias}`, "pullRequest"], message: "Could not resolve to a PullRequest" });
   }
   return Response.json({ data: Object.fromEntries(entries), ...errors.length === 0 ? {} : { errors } });
@@ -704,7 +704,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const state = () => deriveTrackedWork({ item: store.item(itemId)!, evidence: loadItemEvidence(store, store.item(itemId)!), evaluatedAt: clock.getTime(), policy: derive });
   const page = (shown = itemId) => buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: clock.getTime(), mergeReader: true,
     items: [{ item: store.item(shown)!, evidence: loadItemEvidence(store, store.item(shown)!) }], startedPrReads: loadStartedPrReads(store, [store.item(shown)!.projectRef]), neglectWindowMs: new Map(), claims: [],
-    policyFor: () => ({ derive, staleAfterMs: null }), outsideTickets: (connectionId) => store.outsideTickets(connectionId) });
+    policyFor: () => ({ derive, staleAfterMs: null }), outsideTickets: (connectionId) => store.outsideTickets(connectionId), reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }) });
   return { pass, outside, descriptions, driver, store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linkWait, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
     membership, fireDue, delayReply: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
 }
@@ -3959,11 +3959,11 @@ const RENAMED_LINK = { githubId: 7, present: "new-owner/engine", first: "trig-po
 /** A review store that answers each read with the next reply; a read past the last one fails. */
 function linkedReviews(...replies: (readonly (typeof RENAMED_LINK)[])[]) {
   const answered: number[] = [];
-  const read: HostReviewRead = async () => {
+  const read: HostReviewRead = () => {
     const links = replies[answered.length];
     answered.push(answered.length);
-    return links === undefined ? { outcome: "data-host-unreachable" } as unknown as Awaited<ReturnType<HostReviewRead>>
-      : { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ pullRequests: [], tickets: [], links }) }] } };
+    return Promise.resolve(links === undefined ? { outcome: "data-host-unreachable" } as unknown as Awaited<ReturnType<HostReviewRead>>
+      : { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ pullRequests: [], tickets: [], links }) }] } });
   };
   return { read, answered };
 }
@@ -3993,4 +3993,81 @@ void test("a reviews row stored before links were sent still reads, with no name
   const row = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
   assert.ok("latest" in row && row.confirmed?.outcome === "read");
   assert.equal(storedRepositoryNames(store).present("trig-point/cairn"), "trig-point/cairn");
+});
+
+/** Stores a reviews answer as an earlier read left it. */
+function storeReviews(store: TrackedWorkStore, links: readonly (typeof RENAMED_LINK)[]): void {
+  const begun = store.beginRefresh(REVIEWS_SUBJECT, { role: "reviews" }, NOW.toISOString());
+  assert.ok(begun.kind === "begun");
+  store.commitRefresh(begun.ticket, { outcome: "read", snapshot: { pullRequests: [], tickets: [], links: [...links] }, readAt: NOW.toISOString(), sourceChangedAt: null });
+}
+
+for (const [title, refused, expected] of [
+  ["a repository moved to another owner is read with no access for the old owner", "trig-point", ["read", ["new-owner"]]],
+  ["no access for a moved repository's new owner is recorded and named as that owner's", "new-owner", ["no-access", []]],
+] as const) {
+  void test(title, async () => {
+    const run = mergeSetup();
+    storeReviews(run.store, [RENAMED_LINK]);
+    run.owners.set(refused, { kind: "none" } as never);
+    run.link("done", ["new-owner/engine#1"]);
+    await run.refresher.refreshItem(run.itemId);
+    const [row] = run.rows("trig-point/cairn#1");
+    assert.deepEqual([row?.latest.outcome === "read" ? "read" : row?.latest.failure, run.calls.map(({ owner }) => owner)], expected);
+    const { selection } = run.page();
+    assert.deepEqual(selection.kind === "project" ? selection.detail.noAccess : selection.kind, refused === "new-owner" ? ["new-owner"] : undefined);
+    await run.refresher.stop();
+  });
+}
+
+/** One refresher over `store` with no connection, after the read at start has ended. */
+async function startedWith(store: TrackedWorkStore, reviews: ReturnType<typeof linkedReviews>): Promise<void> {
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map()), now: () => NOW, schedule: steppedSchedule().schedule, readReviewHistory: reviews.read, diagnostics: () => {} });
+  await refresher.start();
+  await nextTick();
+  await refresher.stop();
+}
+
+void test("a failed read at start is not stored, so the last answer stands", async () => {
+  const store = openStore();
+  storeReviews(store, [RENAMED_LINK]);
+  const before = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
+  const offline = linkedReviews();
+  await startedWith(store, offline);
+  assert.deepEqual([offline.answered.length, store.readObservation(REVIEWS_SUBJECT, { role: "reviews" })], [1, before]);
+});
+
+void test("a name that leaves the links takes the pull request statuses filed under that link with it", async () => {
+  const store = openStore();
+  storeReviews(store, [RENAMED_LINK]);
+  const prs = ["trig-point/cairn#1", "new-owner/engine#2", "other/app#3"].map((externalId) => ({ connectionId: "github-work", externalId }));
+  for (const prRef of prs) {
+    const begun = store.beginRefresh(prRef, { role: "pr-status" }, NOW.toISOString());
+    assert.ok(begun.kind === "begun");
+    store.commitRefresh(begun.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null,
+      snapshot: { repositoryRef: { connectionId: "github-work", externalId: prRef.externalId.split("#")[0]! }, state: "merged", draft: false, checks: "passed", headOid: "a".repeat(40) } });
+  }
+  const stored = () => prs.map((prRef) => "latest" in store.readObservation(prRef, { role: "pr-status" }));
+  await startedWith(store, linkedReviews([RENAMED_LINK]));
+  assert.deepEqual(stored(), [true, true, true]);
+  await startedWith(store, linkedReviews([]));
+  assert.deepEqual(stored(), [false, false, true]);
+});
+
+void test("an address removed before the ticket was completed again does not vouch for itself", async () => {
+  const run = mergeSetup();
+  const address = "trig-point/cairn#1";
+  const read = async (minutes: number, prs: string[]) => {
+    Object.assign(run.members[0]!, { prs, completedAt: new Date(NOW.getTime() + minutes * MINUTE).toISOString() });
+    await run.pass(minutes);
+    const links = run.store.listObservations("links", { connectionId: "linear-work", externalId: "done" })
+      .flatMap(({ confirmed }) => confirmed?.outcome === "read" ? [confirmed] : []).sort((left, right) => Date.parse(right.readAt) - Date.parse(left.readAt));
+    return links[0]!.snapshot.links.map(({ prRef }) => prRef.externalId);
+  };
+  run.link("done", [address]);
+  assert.deepEqual(await read(1, [address]), [address]);
+  assert.deepEqual(await read(2, []), []);
+  storeReviews(run.store, [RENAMED_LINK]);
+  assert.deepEqual(await read(3, [address]), ["trig-point/cairn~waiting#1"]);
+  await run.refresher.stop();
 });

@@ -45,11 +45,17 @@ void test("an address a ticket already holds is not asked about again, joined or
 void test("an address of a repository with no link is left as it is and not asked about", async () => {
   const { asked, ask } = answering(8);
   const given = [addressed("other/app#1")];
-  assert.deepEqual([await joinLinks(given, [], names, ask), await joinLinks(given, [], repositoryNames(), ask), asked], [given, given, []]);
+  const [beside] = await joinLinks([...given, addressed("now/app#2")], [], names, ask);
+  assert.deepEqual([beside, await joinLinks(given, [], repositoryNames(), ask), asked], [given[0], given, []]);
 });
 
 void test("an address filed by translation does not vouch for the same address under the filing name", async () => {
   const held = await joinLinks([addressed("now/app#42")], [], names, answering(8).ask);
   const joined = await joinLinks([addressed("now/app#42"), addressed("was/app#42")], held, names, answering(8).ask);
   assert.deepEqual(ids(joined).map((id) => readUnjoined(id)?.why), [undefined, "mismatch"]);
+});
+
+void test("a list with no linked repository is handed back as it came, repeats included", async () => {
+  const given = [addressed("other/app#1"), addressed("other/app#1")];
+  assert.deepEqual(await joinLinks(given, [], names, answering(7).ask), given);
 });

@@ -57,9 +57,10 @@ export async function readReviewTokens(read: HostReviewRead, asked: NonNullable<
   const readAt = now().toISOString();
   if (good.length === 0) return { outcome: "failed", failure: failure ?? "stopped", readAt };
   const kept = [...failure === undefined || previous === null ? [] : [previous], ...good];
-  const answers = new Map(kept.flatMap(({ pullRequests }) => pullRequests.map((counts) => [pullKey(counts), counts])));
+  const filed = ({ repository, number }: Readonly<{ repository: string; number: number }>) => pullKey({ repository: firstName(repository), number });
+  const answers = new Map(kept.flatMap(({ pullRequests }) => pullRequests.map((counts) => [filed(counts), counts])));
   // Batches of one repository each count its unnamed rounds, so they are kept by repository and never added up.
   const unnamed = new Map(kept.flatMap(({ unnamedRounds }) => unnamedRounds.map((entry) => [firstName(entry.repository).toLowerCase(), entry])));
-  return { outcome: "read", readAt, sourceChangedAt: null, snapshot: { pullRequests: asked.pullRequests.flatMap((pull) => answers.get(pullKey(pull)) ?? []),
+  return { outcome: "read", readAt, sourceChangedAt: null, snapshot: { pullRequests: asked.pullRequests.flatMap((pull) => answers.get(filed(pull)) ?? []),
     unnamedRounds: [...unnamed.values()], ...failure === undefined ? {} : { failure } } };
 }

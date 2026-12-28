@@ -69,7 +69,9 @@ export function createRepositoryLookUp<Asked extends Readonly<{ repository: stri
     if (key.kind !== "ready") return settle(repository, () => refused(key.reason === GITHUB_NO_ACCESS ? "no-access" : "failed"));
     const id = lookup.id(repository, asked);
     // Keeping nothing also means joining nothing: a running read may predate the change being asked about.
-    const shared = lookup.keptMilliseconds === 0 ? `${id} ${String(ownReads += 1)}` : id;
+    // A recorded or forgotten rename must not get the answer from before it.
+    const kept = `${id} ${present} ${link?.githubId ?? ""}`;
+    const shared = lookup.keptMilliseconds === 0 ? `${kept} ${String(ownReads += 1)}` : kept;
     const answer = await reads.read({ holder: owner, context: key.generation }, shared, async (signal) => {
       const variables = { owner, name, ...lookup.variables(asked) };
       const value = await readOne(reader, key, owner, { query: lookup.query, variables }, signal,

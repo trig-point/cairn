@@ -10,6 +10,8 @@ type Ask = (repository: string, presentRepository: string) => Promise<number | u
  * recorded number under exactly that name. An address the ticket already holds is not asked about again.
  */
 export async function joinLinks(links: readonly Link[], held: readonly Link[], names: RepositoryNames, ask: Ask): Promise<Link[]> {
+  // With nothing to translate, the tracker's list reaches the store's own checks as it came.
+  if (!links.some(({ prRef }) => names.linkOf(prRef.externalId.split("#")[0]!) !== undefined)) return [...links];
   // The addresses as the tracker gave them: a filed id may be a translation, and says nothing about its own spelling.
   const joined = new Set(held.filter(({ prRef }) => readUnjoined(prRef.externalId) === undefined)
     .flatMap(({ prRef, addresses = [prRef.externalId] }) => addresses));

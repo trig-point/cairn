@@ -112,7 +112,11 @@ const describeCost = ({ requests, points }: ReadCost): string => `${requests} re
 const outsideRead = (connectionId: string): string => `outside-tickets:${connectionId}`;
 const requirementsRead = (connectionId: string): string => `ticket-requirements:${connectionId}`;
 
-const ownerOf = (prRef: ExternalRef): string | undefined => PULL_REQUEST_REF.exec(prRef.externalId)?.[1]?.toLowerCase();
+/** The owner whose key reads it: the present one, for a moved repository. */
+const ownerOf = (prRef: ExternalRef, names: RepositoryNames): string | undefined => {
+  const match = PULL_REQUEST_REF.exec(prRef.externalId);
+  return match === null ? undefined : names.present(`${match[1]!}/${match[2]!}`).split("/")[0]!.toLowerCase();
+};
 
 function statusSlotAt(scheduledAt: number, observedAt: number): number {
   return scheduledAt + Math.floor(Math.max(0, observedAt - scheduledAt) / PR_STATUS_INTERVAL_MS) * PR_STATUS_INTERVAL_MS;
@@ -236,7 +240,7 @@ export class TrackedWorkRefresher {
       this.#armOwnRead("rounds", () => this.#readReviewsInTurn(history));
       this.#armOwnRead("review-tokens", () => this.#refreshReviewTokens(history));
       // A rename recorded before this start counts from the first read on, not after a whole interval.
-      this.readRepositoryNames();
+      this.readRepositoryNames(true);
     }
     if (builds !== undefined) this.#armOwnRead("build-tokens", () => this.#refreshBuildTokens(builds));
     this.#armBoardPass();
@@ -247,14 +251,14 @@ export class TrackedWorkRefresher {
   }
 
   /** Asks the review store now, so a rename that was just recorded or removed counts at once. */
-  readRepositoryNames(): void {
+  readRepositoryNames(atStart = false): void {
     const history = this.#readReviewHistory;
-    if (history !== undefined) void this.#readReviewsInTurn(history);
+    if (history !== undefined) void this.#readReviewsInTurn(history, atStart);
   }
 
   /** One at a time: a slow read begun before a rename must not land after the one made for it. */
-  #readReviewsInTurn(history: HostReviewRead): Promise<void> {
-    const run = () => this.#refreshReviews(history).catch(this.#diagnostics);
+  #readReviewsInTurn(history: HostReviewRead, atStart = false): Promise<void> {
+    const run = () => this.#refreshReviews(history, atStart).catch(this.#diagnostics);
     // With none running the read starts in the same turn, as a timer's read does.
     const read = this.#reviewsRead === undefined ? run() : this.#reviewsRead.then(run);
     this.#reviewsRead = read;
@@ -955,8 +959,10 @@ export class TrackedWorkRefresher {
   /** The one place a tracker's addresses are filed under a renamed repository's first linked name. */
   async #joinNames<Role extends "links" | "open-links">(issue: ExternalRef, names: RepositoryNames, result: RefreshResult<Role>, signal: AbortSignal): Promise<RefreshResult<Role>> {
     if (result.outcome !== "read") return result;
-    const held = [...this.#store.listObservations("links", issue), ...this.#store.listObservations("open-links", issue)]
-      .flatMap(({ confirmed }) => confirmed?.outcome === "read" ? confirmed.snapshot.links : []);
+    // Only the newest completion's links: an address removed long ago must not vouch.
+    const [completed] = this.#store.listObservations("links", issue).flatMap(({ confirmed }) => confirmed?.outcome === "read" ? [confirmed] : [])
+      .sort((left, right) => Date.parse(right.readAt) - Date.parse(left.readAt));
+    const held = [...completed?.snapshot.links ?? [], ...openLinksFor(this.#store, issue)];
     const links = await joinLinks(result.snapshot.links, held, names,
       async (repository, present) => this.#merges?.repositoryNumber(repository, present, signal));
     return { ...result, snapshot: { ...result.snapshot, links } };
@@ -1006,9 +1012,10 @@ export class TrackedWorkRefresher {
     const reader = this.#merges;
     if (reader === undefined || signal.aborted) return;
     const groups = [...this.#mergeGroups(projectRef).values()].filter((group) => only === undefined || only.has(refKey(group.prRef)));
-    const refused = await this.#recordRefusals(reader, groups, itemId, signal);
+    const names = storedRepositoryNames(this.#store);
+    const refused = await this.#recordRefusals(reader, groups, itemId, signal, names);
     if (signal.aborted) return;
-    const ordered = groups.filter((group) => (refused.get(ownerOf(group.prRef) ?? "")?.kind ?? "allowed") === "allowed").flatMap((group) => {
+    const ordered = groups.filter((group) => (refused.get(ownerOf(group.prRef, names) ?? "")?.kind ?? "allowed") === "allowed").flatMap((group) => {
       const rank = only === undefined ? this.#mergeRank(group, intervalMs) : 0;
       return rank === null ? [] : [{ group, rank }];
     }).sort((left, right) => left.rank - right.rank || right.group.completedAt - left.group.completedAt);
@@ -1063,13 +1070,13 @@ export class TrackedWorkRefresher {
    * attempt does not already hold it, due or not. A deferral writes nothing and is not asked again until the next tick.
    * Returns each owner's decision.
    */
-  async #recordRefusals(reader: MergePhase, groups: readonly MergeGroup[], itemId: string, signal: AbortSignal): Promise<Map<string, AccessDecision>> {
+  async #recordRefusals(reader: MergePhase, groups: readonly MergeGroup[], itemId: string, signal: AbortSignal, names: RepositoryNames): Promise<Map<string, AccessDecision>> {
     const refused = new Map<string, AccessDecision>();
-    for (const owner of new Set(groups.flatMap((group) => ownerOf(group.prRef) ?? []))) refused.set(owner, await reader.accessDecision(owner));
+    for (const owner of new Set(groups.flatMap((group) => ownerOf(group.prRef, names) ?? []))) refused.set(owner, await reader.accessDecision(owner));
     if (signal.aborted) return refused;
     const startedAt = this.#now().toISOString();
     for (const group of groups) {
-      const decision = refused.get(ownerOf(group.prRef) ?? "");
+      const decision = refused.get(ownerOf(group.prRef, names) ?? "");
       if (decision?.kind === "deferred") this.#suppress(itemId, group);
       if (decision?.kind !== "refused") continue;
       for (const scope of group.scopes) {
@@ -1394,7 +1401,9 @@ export class TrackedWorkRefresher {
   }
 
   /** Not among the reads `stop` waits for: an answer after the stop is dropped before the store is touched. */
-  async #refreshReviews(read: HostReviewRead): Promise<void> {
+  async #refreshReviews(read: HostReviewRead, atStart: boolean): Promise<void> {
+    // A read that waited its turn may start after the stop has closed the store.
+    if (this.#shutdown.signal.aborted) return;
     // Asked even with nothing to ask for: the answer carries the repository links, and an empty list removes them.
     const asked = await this.#reviewsToRead();
     if (this.#shutdown.signal.aborted) return;
@@ -1402,10 +1411,14 @@ export class TrackedWorkRefresher {
     const startedAt = this.#now().toISOString();
     const result = await readReviews(read, asked, this.#now);
     if (this.#shutdown.signal.aborted) return;
-    if (result.outcome === "failed") this.#diagnostics(`Tracked work: review rounds and approach checks: ${result.failure}.`);
+    if (result.outcome === "failed") {
+      this.#diagnostics(`Tracked work: review rounds and approach checks: ${result.failure}.`);
+      // At start the data host is usually not connected yet, so the last answer stands.
+      if (atStart) return;
+    }
     const begun = this.#begin(REVIEWS_SUBJECT, { role: "reviews" }, startedAt);
     if (begun.kind === "begun") this.#commit(begun.ticket, result);
-    this.#forgetNameFailures([...linksBefore, ...this.#storedLinks()], !isDeepStrictEqual(linksBefore, this.#storedLinks()));
+    this.#forgetNameFailures(linksBefore, this.#storedLinks());
     // Queued behind the connection's pass, so one connection never has two of these reads at once.
     for (const [connectionId] of this.#registry.connections()) void this.#enqueue(connectionId, () => this.#readTicketRequirements(connectionId));
   }
@@ -1416,9 +1429,14 @@ export class TrackedWorkRefresher {
   }
 
   /** A read that failed because of a repository's old name does not keep waiting once the links change. */
-  #forgetNameFailures(links: readonly RepositoryLink[], changed: boolean): void {
-    if (!changed) return;
-    const named = new Set(links.flatMap(({ names }) => names.map((name) => name.toLowerCase())));
+  #forgetNameFailures(before: readonly RepositoryLink[], after: readonly RepositoryLink[]): void {
+    if (isDeepStrictEqual(before, after)) return;
+    const lower = ({ names }: RepositoryLink) => names.map((name) => name.toLowerCase());
+    const named = new Set([...before, ...after].flatMap(lower));
+    // Whoever has a removed name now must not get a status read for the link, and a merged one is never read again.
+    const kept = new Set(after.flatMap(lower));
+    const lost = before.map(lower).filter((names) => names.some((name) => !kept.has(name)));
+    if (lost.length > 0) this.#store.dropPrStatuses(new Set(lost.flat()));
     for (const failures of [this.#mergeFailures, this.#statusTicks]) {
       for (const key of failures.keys()) {
         const [, externalId] = JSON.parse(key) as [string, string];
@@ -1504,7 +1522,8 @@ export class TrackedWorkRefresher {
       return state !== "merged" && state !== "closed" && this.#statusDue(key, tickAt) && (found === undefined || found.has(key));
     }).sort(([left], [right]) => failures(left) - failures(right));
     const startedAt = this.#now().toISOString();
-    await Promise.all([...Map.groupBy(due, ([, { ref }]) => ownerOf(ref))].map(async ([, asked]) => {
+    const names = storedRepositoryNames(this.#store);
+    await Promise.all([...Map.groupBy(due, ([, { ref }]) => ownerOf(ref, names))].map(async ([, asked]) => {
       const { reads } = await reader.readPrStatuses(asked.map(([, { ref }]) => ref), signal);
       if (signal.aborted) return;
       // An item can end or drop the link while the read waits, so each answer goes under an item that links it now.

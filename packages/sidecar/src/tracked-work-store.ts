@@ -876,6 +876,17 @@ export class TrackedWorkStore {
       });
   }
 
+  /** Drops the stored status of every pull request filed under one of these lower-case repository names. */
+  public dropPrStatuses(repositories: ReadonlySet<string>): void {
+    writeTransaction(this.#database, () => {
+      const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND external_id = ?");
+      for (const { external_id } of this.#database.prepare("SELECT external_id FROM observations WHERE role = ?").all(evidenceRoleSchema.enum["pr-status"])) {
+        const externalId = text(external_id);
+        if (repositories.has(externalId.split("#")[0]!.toLowerCase())) drop.run(evidenceRoleSchema.enum["pr-status"], externalId);
+      }
+    });
+  }
+
   /** Shares each role's rows for one synchronous read. */
   public withObservationRows<Value>(read: () => Value): Value {
     const previous = this.#observationRead;

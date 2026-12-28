@@ -46,3 +46,9 @@ export function presentAddress(externalId: string, names: RepositoryNames): stri
   const [repository = "", number] = externalId.split("#");
   return names.linkOf(repository) === undefined ? externalId : `${names.present(repository)}#${number}`;
 }
+
+/** The id a pull request is looked up by: the first linked name, whichever name the row holds. */
+export function filedAddress(externalId: string, names: RepositoryNames): string {
+  const [repository = "", number] = externalId.split("#");
+  return names.linkOf(repository) === undefined ? externalId : `${names.first(repository)}#${number}`;
+}
