@@ -1,7 +1,9 @@
 import { LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND } from "@cairn/contract";
 import { loadConfig } from "@cairn/contract/config";
+import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import type { DashboardBrowser } from "./dashboard-browser.ts";
+import { bindInstallProgress, installWait } from "./install-progress.ts";
 
 const REQUEST_LIMIT_MS = 10_000;
 
@@ -40,20 +42,24 @@ async function open(context: Context): Promise<number> {
     context.print("The host has no fixed port.");
     return 1;
   }
-  const token = sidecar.authToken.isConfigured() ? sidecar.authToken.reveal() : undefined;
+  if (!sidecar.authToken.isConfigured()) {
+    context.print("Set sidecar.authToken in the config");
+    return 1;
+  }
+  const token = sidecar.authToken.reveal();
   const host = sidecar.bindHost === "::1" ? "[::1]" : "127.0.0.1";
   let response: Response;
   try {
-    response = await fetch(`http://${host}:${sidecar.port}${LOCAL_SIGN_IN_CODE_PATH}`, {
+    response = await installWait({ progress: bindInstallProgress() }, "asking the host", admissionClock, () => fetch(`http://${host}:${sidecar.port}${LOCAL_SIGN_IN_CODE_PATH}`, {
       method: "POST", redirect: "error", signal: AbortSignal.any([context.signal, AbortSignal.timeout(REQUEST_LIMIT_MS)]),
-      ...(token === undefined ? {} : { headers: { authorization: `Bearer ${token}` } }),
-    });
+      headers: { authorization: `Bearer ${token}` },
+    }));
   } catch (error: unknown) {
-    context.print("Cairn's host is not running on this computer.");
-    context.warn(String(error));
+    const code = (error as { cause?: { code?: unknown } }).cause?.code;
+    context.print(`Cairn's host is not answering on this computer${typeof code === "string" ? ` (${code})` : ""}.`);
     return 1;
   }
-  const reply = await response.json().catch((error: unknown) => ({ error: `The host's answer could not be read: ${String(error)}` })) as { code?: unknown; origin?: unknown; error?: unknown };
+  const reply = await response.json().catch((error: unknown) => ({ error: `The host's answer could not be read (${error instanceof Error ? error.name : "unknown"})` })) as { code?: unknown; origin?: unknown; error?: unknown };
   if (!response.ok || typeof reply.code !== "string" || typeof reply.origin !== "string") {
     context.print(typeof reply.error === "string" ? reply.error : `The host refused the sign-in (HTTP ${response.status}).`);
     return 1;

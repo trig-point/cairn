@@ -2901,6 +2901,9 @@
     "packages/sidecar/src/credential-vault.ts#linearWebhooksVault": {
       "reason": "linearWebhooksVault starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/credential-vault.ts#writeOwnerOnlyFile": {
+      "reason": "writeOwnerOnlyFile starts PowerShell inside and hands callers data only"
+    },
     "packages/sidecar/src/sent-images.ts#SentImageStore": {
       "reason": "SentImageStore starts PowerShell inside and hands callers data only"
     },

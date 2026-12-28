@@ -10,7 +10,7 @@ export const LOCAL_SIGN_IN_HEADER = "x-cairn-sign-in";
 export const LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX = "cairn.sign-in.";
 
 /** In the hello when the host signs browsers in itself. */
-export const LOCAL_SIGN_IN_CAPABILITY = "sign-in.local";
+export const LOCAL_SIGN_IN_CAPABILITY = "local-sign-in";
 
 /** The one name shown for a local sign-in. */
 export const LOCAL_OPERATOR_NAME = "local operator";

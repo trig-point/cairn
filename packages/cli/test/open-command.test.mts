@@ -28,7 +28,7 @@ async function world(context: TestContext, answer: { status: number; body: objec
     browser: { open: url => { opened.push(url); return Promise.resolve(opens); }, highlight: text => text },
     print: line => { printed.push(line); }, warn: line => { printed.push(line); },
   });
-  return { run, asked, opened, printed };
+  return { run, asked, opened, printed, stop: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }) };
 }
 
 const granted = { status: 200, body: { code: "one-time-code", origin: "http://localhost:4319" } };
@@ -51,4 +51,11 @@ void test("cairn open prints address and code on separate lines when no browser 
   assert.equal(await refused.run(), 1);
   assert.deepEqual(refused.printed, ["Another program answers on this port at localhost"]);
   assert.deepEqual(refused.opened, []);
+});
+
+void test("cairn open names a host that does not answer by its error code only", async context => {
+  const gone = await world(context, granted, true);
+  await gone.stop();
+  assert.equal(await gone.run(), 1);
+  assert.deepEqual(gone.printed, ["Cairn's host is not answering on this computer (ECONNREFUSED)."]);
 });

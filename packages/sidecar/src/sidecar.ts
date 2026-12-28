@@ -269,7 +269,9 @@ export async function startSidecar(
     if (localSignIns !== undefined) {
       const signIn = request.headers[LOCAL_SIGN_IN_HEADER];
       // Reading is what a poll does, so only a change counts as use.
-      if (typeof signIn === "string" && request.method !== "GET" && request.method !== "HEAD") localSignIns.use(signIn);
+      if (typeof signIn === "string" && request.method !== "GET" && request.method !== "HEAD") {
+        response.once("finish", () => { if (response.statusCode < 400) localSignIns.use(signIn); });
+      }
       if (localSignIns.handleHttp(request, response)) return;
     }
     const path = requestPath(request.url);
@@ -305,7 +307,7 @@ export async function startSidecar(
   };
   let closing = false;
   const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
-    void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, cloudflareVerifier, localSignIns, options.authenticateSetupHost, () => closing);
+    void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, cloudflareVerifier, localSignIns, localOrigin, options.authenticateSetupHost, () => closing);
   };
   const server = createServer(handleRequest);
   server.on("upgrade", upgrade);
@@ -318,6 +320,7 @@ export async function startSidecar(
   }
 
   let second: Server | undefined;
+  let pendingListener = (): Promise<unknown> | undefined => undefined;
   if (localSignIns !== undefined) {
     const port = boundAddress.port;
     const other = validatedConfig.bindHost === "127.0.0.1" ? "::1" : validatedConfig.bindHost === "::1" ? "127.0.0.1" : undefined;
@@ -340,7 +343,9 @@ export async function startSidecar(
       return undefined;
     };
     let taking: Promise<string | undefined> | undefined;
-    claimLocalOrigin = () => taking ??= takeOther().finally(() => { taking = undefined; });
+    claimLocalOrigin = () => closing ? Promise.resolve("The host is stopping")
+      : taking ??= takeOther().finally(() => { taking = undefined; });
+    pendingListener = () => taking;
     const reason = await claimLocalOrigin();
     if (reason !== undefined) options.localSignIns?.onDiagnostic?.(`Local sign-in is off: ${reason}`);
   }
@@ -353,7 +358,12 @@ export async function startSidecar(
     },
     close(): Promise<void> {
       closing = true;
-      closePromise ??= closeServers(server, webSocketServer, second);
+      closePromise ??= localSignIns === undefined ? closeServers(server, webSocketServer)
+        : (async () => {
+          await pendingListener();
+          const servers = closeServers(server, webSocketServer, second);
+          await Promise.all([servers, localSignIns.close()]);
+        })();
       return closePromise;
     },
   };
@@ -554,6 +564,7 @@ async function handleUpgrade(
   webSocketServer: WebSocketServer,
   accessVerifier: AccessAssertionVerifier | undefined,
   localSignIns: LocalSignIns | undefined,
+  localOrigin: string | undefined,
   authenticateSetupHost: StartSidecarOptions["authenticateSetupHost"],
   closing: () => boolean,
 ): Promise<void> {
@@ -566,9 +577,8 @@ async function handleUpgrade(
     rejectUpgrade(socket, 503, "Sidecar is restarting");
     return;
   }
-  const port = request.socket.localPort;
   const authDecision = await authorizeUpgrade(request.headers, request.url ?? "", {
-    allowedOrigins: localSignIns === undefined ? config.allowedOrigins : [...config.allowedOrigins, `http://localhost:${String(port)}`],
+    allowedOrigins: localOrigin === undefined ? config.allowedOrigins : [...config.allowedOrigins, localOrigin],
     authToken: config.authToken.isConfigured() ? config.authToken : undefined,
     accessVerifier,
     localSignIns,
