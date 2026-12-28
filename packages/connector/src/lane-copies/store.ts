@@ -44,29 +44,30 @@ export class LaneCopyStore {
     return database;
   }
 
+  /** Only a file that is not there means none; one that cannot be looked at throws. */
+  private missing(): boolean {
+    try { statSync(this.path); return false; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      throw error;
+    }
+  }
+
   public read(attemptId: string): LaneCopy | undefined {
     const row = this.open().prepare("SELECT state FROM lane_copies WHERE attempt = ?").get(attemptId);
     return row === undefined ? undefined : JSON.parse(String(row.state)) as LaneCopy;
   }
 
-  /** Every copy that is not removed, oldest first. A machine that has none gets no file from asking. */
-  public list(): readonly LaneCopy[] {
-    if (this.database === undefined) {
-      // Only a file that is not there is an empty list; one that cannot be looked at is an error.
-      try { statSync(this.path); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-        throw error;
-      }
-    }
-    return this.open().prepare("SELECT state FROM lane_copies").all()
-      .map(row => JSON.parse(String(row.state)) as LaneCopy)
-      .filter(copy => copy.phase !== "removed")
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-  }
-
   public write(copy: LaneCopy): void {
     this.open().prepare("INSERT INTO lane_copies (attempt, state) VALUES (?, ?) ON CONFLICT(attempt) DO UPDATE SET state = excluded.state")
       .run(copy.attemptId, JSON.stringify(copy));
+  }
+
+  /** Every copy not removed, oldest first. A machine that never made one gets no database file. */
+  public list(): readonly LaneCopy[] {
+    if (this.database === undefined && this.missing()) return [];
+    return this.open().prepare("SELECT state FROM lane_copies ORDER BY rowid").all()
+      .map(row => JSON.parse(String(row.state)) as LaneCopy).filter(copy => copy.phase !== "removed");
   }
 
   public close(): void {

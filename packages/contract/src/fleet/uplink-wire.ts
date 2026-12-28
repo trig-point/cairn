@@ -681,13 +681,14 @@ export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
 
 type StartAttemptActionPayload = Readonly<{ attemptId: string; revoke: boolean }>;
 
-/** A lane's own Git worktree. `attemptId` names the start: the same one gives the same copy. */
+/** A lane's own Git worktree. `attemptId` names the copy, the same over a repeat; `startId` names the launch that may have been written. */
 export type LaneCopyActionPayload = Readonly<{ op: "make"; attemptId: string; lane: string; ticket: string; kind: string; workingDirectory: string }>
-  | Readonly<{ op: "remove"; attemptId: string }>;
+  | Readonly<{ op: "remove"; attemptId: string; startId?: string }>;
 /** `line` is one sentence for the person who started the lane; it never carries Git's text. */
 export type LaneCopyActionResult =
-  | Readonly<{ kind: "copy"; root: string; startFolder: string; mainCheckout: string; branch: string }>
-  | Readonly<{ kind: "as-today" | "refused" | "kept"; line: string }>
+  | Readonly<{ kind: "copy"; root: string; startFolder: string; mainCheckout: string; branch: string; others: readonly string[] }>
+  | Readonly<{ kind: "as-today" | "refused"; line: string }>
+  | Readonly<{ kind: "kept"; line: string; folder: string }>
   | Readonly<{ kind: "removed" }>;
 
 /** One lane's own copy as its machine sees it now. `push` is there only where no agent runs in it. */
@@ -3026,7 +3027,7 @@ function requiredStartAttemptId(payload: Record<string, unknown>, key: string): 
 function parseLaneCopyPayload(value: unknown): LaneCopyActionPayload {
   const payload = asRecord(value, "Lane copy request");
   const attemptId = requiredString(payload, "attemptId");
-  if (payload.op === "remove") return { op: "remove", attemptId };
+  if (payload.op === "remove") return { op: "remove", attemptId, ...(payload.startId === undefined ? {} : { startId: requiredString(payload, "startId") }) };
   if (payload.op !== "make") throw new UplinkWireError("Invalid lane copy operation");
   const ticket = requiredString(payload, "ticket");
   if (!isLaneTicketKey(ticket)) throw new UplinkWireError("Uplink lane.copy ticket is not a ticket key");
@@ -3038,9 +3039,14 @@ function parseLaneCopyResult(value: unknown): LaneCopyActionResult {
   const result = asRecord(value, "Lane copy result");
   switch (result.kind) {
     case "removed": return { kind: "removed" };
-    case "as-today": case "refused": case "kept": return { kind: result.kind, line: requiredString(result, "line") };
-    case "copy": return { kind: "copy", root: requiredString(result, "root"), startFolder: requiredString(result, "startFolder"),
-      mainCheckout: requiredString(result, "mainCheckout"), branch: requiredString(result, "branch") };
+    case "as-today": case "refused": return { kind: result.kind, line: requiredString(result, "line") };
+    case "kept": return { kind: "kept", line: requiredString(result, "line"), folder: requiredString(result, "folder") };
+    case "copy": {
+      const { others } = result;
+      if (!Array.isArray(others) || !others.every(folder => typeof folder === "string")) throw new UplinkWireError("Invalid lane copy result");
+      return { kind: "copy", root: requiredString(result, "root"), startFolder: requiredString(result, "startFolder"),
+        mainCheckout: requiredString(result, "mainCheckout"), branch: requiredString(result, "branch"), others };
+    }
     default: throw new UplinkWireError("Invalid lane copy result");
   }
 }

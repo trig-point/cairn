@@ -1,5 +1,5 @@
 import { z as zod } from "zod";
-import { directorInboxReportSchema, directorInboxStatusSchema } from "../director-inbox.ts";
+import { directorInboxReportSchema, directorInboxStatusSchema, directorInboxEntryBodySchema } from "../director-inbox.ts";
 import { boardSettingChangeRequestSchema } from "../tracked-work.ts";
 import type { FleetHealthGetMessage, FleetHealthSnapshotMessage, TerminalOpenMessage, TerminalKeysMessage, TerminalKeysAcceptedMessage, TerminalCloseMessage, TerminalListSubscribeMessage, TerminalOpenedMessage, TerminalClosedMessage, TerminalListMessage, TerminalRecentReadMessage, TerminalRecentMessage, FleetRailGroupsRequestMessage, FleetRailGroupsSnapshotMessage, AgentRolesRequestMessage, AgentRolesSnapshotMessage, DirectorRoleRequestMessage, DirectorRoleResultMessage, DirectorPaneSizeRequestMessage, DirectorPaneSizeResultMessage, DirectorCrewRequestMessage, DirectorCrewResultMessage, RepositoryRenameRequestMessage, RepositoryRenameResultMessage, DirectorInboxRequestMessage, DirectorInboxResultMessage, WorkflowChangeRequestMessage, WorkflowChangeResultMessage, OperatorRulingRequestMessage, OperatorRulingResultMessage, OperatorAskRequestMessage, OperatorAskRunMessage, OperatorAskOutputMessage, MachineUpdateRunMessage, MachineUpdateOutputMessage, MachineUpdateSubscribeMessage, MachineUpdateResultMessage, MachineUpdateListMessage, OperatorAskResultMessage, UsageGetMessage, UsageSnapshotMessage, TrackedWorkPageGetMessage, TrackedWorkPageSnapshotMessage, TrackedWorkSummaryGetMessage, TrackedWorkSummarySnapshotMessage, TrackedWorkSliceGetMessage, TrackedWorkSliceSnapshotMessage, TrackedWorkMayStartGetMessage, TrackedWorkMayStartResultMessage, TrackedWorkRegisterMessage, TrackedWorkRegisteredMessage, TrackedWorkRemoveMessage, TrackedWorkRemovedMessage, TrackedWorkOrchestratorSetMessage, TrackedWorkOrchestratorSavedMessage, DirectorStartupAsksRequestMessage, DirectorStartupAsksResultMessage, DirectorGatewayRequestMessage, DirectorGatewayResultMessage, GatewayPauseRequestMessage, GatewayPauseResultMessage, GatewayMoveAgentsRequestMessage, GatewayMoveAgentsResultMessage, TrackedWorkDirectorRequestMessage, TrackedWorkDirectorResultMessage, TrackedWorkBoardSettingRequestMessage, TrackedWorkBoardSettingResultMessage, GlossaryDefineMessage, GlossaryDefinitionMessage, FleetJoinAnswerMessage, FleetJoinResultMessage, FleetJoinRequestsMessage, HelloMessage, TransportDropMessage, AgentFeedSubscribeMessage, AgentFeedUnsubscribeMessage, PaneAttachMessage, PaneResizeMessage, PaneDetachMessage, PaneRecentReadMessage, AgentCommandRequestMessage, LaneCopiesRequestMessage, AgentRestartsRequestMessage, AgentSessionsListMessage, TranscriptReadMessage, TranscriptItemReadMessage, LeaseClaimMessage, LeaseRenewMessage, LeaseReleaseMessage, SessionInputMessage, SessionKeysMessage, OccurrenceKeysMessage, SessionPromptMessage, ReportStatusGetMessage, AgentSpawnMessage, AgentSpawnManagedMessage, AgentSpawnReleaseMessage, AgentSpawnStuckListMessage, AgentSpawnPlacementMessage, DirectoryListMessage, DirectoryResolveMessage, CorpusReadMessage, CorpusCancelMessage, CorpusListMessage, CorpusPrefixesMessage, CorpusStatusMessage, CorpusPublicationMessage, CorpusInboxMessage, CorpusApprovalMessage, ProfileReadMessage, ProfileProposeMessage, ProfileResultMessage, CorpusPromoteMessage, CorpusDiscardMessage, AgentKillMessage, AgentParentSetMessage, AgentTicketSetMessage, FleetMachineNameSavedMessage, FleetMachineNameSetMessage, AgentRenameMessage, AgentRestartMessage, AgentForgetMessage, AgentQuestionAnswerMessage, ErrorMessage, TransportDropAckMessage, HelloAckMessage, AgentFeedStatusMessage, AgentStateMessage, AgentGoneMessage, PaneAttachedMessage, PaneSnapshotMessage, PaneOutputMessage, PaneResyncRequiredMessage, PaneResizedMessage, PaneDetachedMessage, PaneRecentMessage, AgentCommandResultMessage, LaneCopiesResultMessage, AgentRestartsResultMessage, AgentSessionsListedMessage, TranscriptPageMessage, TranscriptItemChunkMessage, LeaseGrantedMessage, LeaseRejectedMessage, LeaseReleasedMessage, LeaseTransferredMessage, InputAcceptedMessage, KeysAcceptedMessage, PromptAcceptedMessage, PromptDeliveredMessage, ReportStatusMessage, PromptPendingMessage, QuestionAnswerAcceptedMessage, AgentSpawnedMessage, AgentSpawnDeliveredMessage, AgentSpawnPendingMessage, AgentSpawnReleaseResultMessage, AgentSpawnStuckListedMessage, DirectoryListingMessage, DirectoryResolvedMessage, CorpusDocumentMessage, CorpusListingMessage, CorpusPrefixListingMessage, CorpusStateMessage, CorpusPublicationStateMessage, CorpusApprovalResultMessage, CorpusInboxListingMessage, CorpusPromotedMessage, CorpusDiscardedMessage, AgentKillAckMessage, AgentKillStalledMessage, AgentKillReportMessage, AgentForgetResultMessage, AgentParentSetResultMessage, AgentTicketSetResultMessage, AgentRenameResultMessage, AgentRestartResultMessage, ClientMessage, ClientMessageType, ServerMessage, ServerMessageType, WireMessage, WireMessageType } from "./types.ts";
 
@@ -341,7 +341,7 @@ export const directorInboxResultSchema = zod.object({
         "value": zod.string().min(1),
       }).strip(),
       "postedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")),
-      "body": directorInboxReportSchema,
+      "body": directorInboxEntryBodySchema,
       "acknowledgedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).nullable(),
       "askId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).nullable(),
       "readAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
@@ -362,7 +362,7 @@ export const directorInboxResultSchema = zod.object({
         "value": zod.string().min(1),
       }).strip(),
       "postedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")),
-      "body": directorInboxReportSchema,
+      "body": directorInboxEntryBodySchema,
       "acknowledgedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).nullable(),
       "askId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).nullable(),
       "readAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
@@ -1079,6 +1079,10 @@ export const trackedWorkMayStartResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("waits-for-event"),
     "event": zod.string().min(1),
+    "heldBy": zod.enum(["plan", "ticket"]).optional(),
+  }).strict(), zod.object({
+    "kind": zod.literal("waits-for-blocker"),
+    "blockers": zod.array(zod.string().min(1)).max(50),
   }).strict(), zod.object({
     "kind": zod.literal("not-in-plan"),
     "repository": zod.string().min(1),
@@ -1831,6 +1835,13 @@ export const agentSpawnPlacementSchema = zod.object({
     "groupingReason": zod.string().min(1).optional(),
     "trustSeeded": zod.enum(["seeded", "already-trusted", "outside-spawn-root", "not-applicable", "failed"]).optional(),
     "route": zod.enum(["gateway", "own-login"]).optional(),
+    "ownCopy": zod.object({
+      "folder": zod.string().min(1),
+      "branch": zod.string().min(1),
+      "mainCheckout": zod.string().min(1),
+      "others": zod.array(zod.string().min(1)),
+    }).strip().optional(),
+    "ownCopyLine": zod.string().min(1).optional(),
     "occurrenceId": zod.string().min(1),
     "cairnAgentId": zod.string().min(1).optional(),
     "cairnAgentIdStatus": zod.enum(["recorded", "unrecorded", "store-unreadable"]).optional(),
@@ -3449,6 +3460,13 @@ export const agentSpawnedSchema = zod.object({
   "groupingReason": zod.string().min(1).optional(),
   "trustSeeded": zod.enum(["seeded", "already-trusted", "outside-spawn-root", "not-applicable", "failed"]).optional(),
   "route": zod.enum(["gateway", "own-login"]).optional(),
+  "ownCopy": zod.object({
+    "folder": zod.string().min(1),
+    "branch": zod.string().min(1),
+    "mainCheckout": zod.string().min(1),
+    "others": zod.array(zod.string().min(1)),
+  }).strip().optional(),
+  "ownCopyLine": zod.string().min(1).optional(),
   "occurrenceId": zod.string().min(1),
   "cairnAgentId": zod.string().min(1).optional(),
   "cairnAgentIdStatus": zod.enum(["recorded", "unrecorded", "store-unreadable"]).optional(),
