@@ -122,6 +122,7 @@ const USAGE = [
   "  cairn review-report [YYYY-MM-DD]",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
+  "  cairn review-repair --help",
   "  cairn --version",
 ].join("\n");
 
@@ -385,6 +386,10 @@ async function runCli(): Promise<number> {
       warn: line => { process.stderr.write(`${line}\n`); },
     });
     case "review-panel": return reviewPanel(argumentList.slice(1));
+    case "review-repair": {
+      const { runReviewRepairCommand } = await import("./review-panel/repair.ts");
+      return runReviewRepairCommand(argumentList.slice(1));
+    }
     case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
       environment: process.env, stdin: process.stdin,

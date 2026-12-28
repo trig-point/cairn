@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
+import { recordRepairWithin } from "./repair-checks.ts";
 import { recordRiskAnswerWithin, type StoredRiskAnswer } from "./risk/answers.ts";
 import { inspectReviewHistory, requireWritableHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
@@ -15,7 +16,7 @@ import type { RepositoryLinkChange, RepositoryLinkResult } from "./repository-li
 import { projectValidatedReviewRound, validateReviewRound, validateReviewRoundInput } from "./round/projection.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { roundKey } from "./round/payload.ts";
-import { isISO8601DateTime } from "@cairn/contract/review-panel";
+import { isISO8601DateTime, type ReviewCompany } from "@cairn/contract/review-panel";
 import { judgeWriteRequest } from "@cairn/contract/judge-history";
 import type { ReviewRecordResult } from "./types.ts";
 import { dispositionProblems, normalizeDispositionInput, recordDispositionWithin } from "./write-disposition.ts";
@@ -231,7 +232,7 @@ function recordWithin(database: DatabaseSync, input: ReviewRoundInput, timestamp
 }
 
 function writeReceipted(
-  database: DatabaseSync, identity: ReviewOperationIdentity, request: ReceiptedReviewOperation,
+  database: DatabaseSync, identity: ReviewOperationIdentity, request: ReceiptedReviewOperation, requiredCompanies?: readonly ReviewCompany[],
 ): ReceiptedReviewResult {
   const { operation, timestamp } = request;
   switch (operation) {
@@ -266,6 +267,9 @@ function writeReceipted(
     case "panel-run":
       verifyWriterSchema(database);
       return recordPanelRunWithin(database, identity.callerNodeId, request.input, timestamp);
+    case "repair-check":
+      verifyWriterSchema(database);
+      return recordRepairWithin(database, identity.callerNodeId, request.input, timestamp, requiredCompanies);
     case "legacy-reactivate": {
       const { targetBatchId } = request;
       if (!validLegacyBatchId(targetBatchId)) return invalidLegacyReactivation();
@@ -374,7 +378,7 @@ export function openReviewRoundWriter(options: WriterOptions): ReviewRoundWriter
       verifyWriterSchema(database);
       return changeRepositoryLinkWithin(database, change);
     }),
-    writeWithReceipt: (identity, request) => withWriteLock(database, checkIdentity, () => writeReceipted(database, identity, request)),
+    writeWithReceipt: (identity, request) => withWriteLock(database, checkIdentity, () => writeReceipted(database, identity, request, options.requiredCompanies)),
     writeJudge(callerNodeId, request) {
       if (options.judgeWrites !== true) return judgeRefusal("JUDGE_WRITES_DISABLED", "Judge writes are disabled");
       const parsed = judgeWriteRequest.safeParse(request);

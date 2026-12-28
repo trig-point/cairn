@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { approachRecorded, type ApproachRecord, type PanelRunRecord } from "@cairn/contract/review-history-tools";
+import { approachRecorded, type ApproachRecord, type PanelRunRecord, type RepairRecord } from "@cairn/contract/review-history-tools";
 import type { PanelRunWriteResult } from "./panel-runs.ts";
+import type { RepairWriteResult } from "./repair-checks.ts";
 import type { ApproachWriteResult } from "./approach-checks.ts";
 import { ReviewHistoryError } from "./history-path.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
@@ -21,14 +22,15 @@ export type ReceiptedReviewOperation =
   | { readonly operation: "cluster-disposition"; readonly input: ClusterDispositionInput; readonly timestamp: string }
   | { readonly operation: "approach-check"; readonly input: ApproachRecord; readonly timestamp: string }
   | { readonly operation: "panel-run"; readonly input: PanelRunRecord; readonly timestamp: string }
+  | { readonly operation: "repair-check"; readonly input: RepairRecord; readonly timestamp: string }
   | { readonly operation: "legacy-reactivate"; readonly targetBatchId: number; readonly timestamp: string };
 
 export type ReceiptedReviewResult = ReviewRecordResult | ClusterDispositionResult | LegacyReactivationResult | ApproachWriteResult
-  | PanelRunWriteResult
+  | PanelRunWriteResult | RepairWriteResult
   | { readonly ok: false; readonly code: "OPERATION_CONFLICT" };
 
-/** A panel run is keyed by its own table, so it takes no receipt. */
-type Operation = Exclude<ReceiptedReviewOperation["operation"], "panel-run">;
+/** A panel run and a repair check are keyed by their own tables, so they take no receipt here. */
+type Operation = Exclude<ReceiptedReviewOperation["operation"], "panel-run" | "repair-check">;
 type Success = Extract<ReceiptedReviewResult, { ok: true }>;
 
 const receiptTable = "review_operation_receipt";

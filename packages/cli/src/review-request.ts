@@ -367,6 +367,18 @@ export const sendPanelRun: PanelSend = async (operation, signal) => {
   }
 };
 
+/** Asks the review store one question and returns its JSON; anything but an answer is thrown with the store's own words. */
+export async function askReviewStore(operation: ReviewHistoryOperation): Promise<unknown> {
+  let body = "", refused = "";
+  const io = installedRequestIO(Readable.from([JSON.stringify(operation)]), text => { body += text; });
+  const exitCode = await runReviewRequest([], { ...io, warn: line => { refused = line; } });
+  if (exitCode !== 0) throw new Error(`the host gave no answer: ${refused || "no reply"}`);
+  const { isError, content } = JSON.parse(body) as { isError?: boolean; content: { text?: string }[] };
+  const text = content[0]?.text ?? "";
+  if (isError === true) throw new Error(`the host refused: ${text}`);
+  return JSON.parse(text);
+}
+
 export async function runInstalledReviewRequest(args: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;

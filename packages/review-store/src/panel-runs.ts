@@ -40,7 +40,7 @@ const pageSize = 20;
 const ranAt = (seats: readonly { startedAt: string }[]) => new Date(Math.max(...seats.map((seat) => Date.parse(seat.startedAt)))).toISOString();
 
 /** The names a repository's runs are stored under, as the writer resolves them; a rename leaves runs under the old one. */
-function runRepositories(database: DatabaseSync, repo: string): string[] {
+export function runRepositories(database: DatabaseSync, repo: string): string[] {
   const stored = database.prepare(`SELECT DISTINCT repository FROM main.${table}`).all() as { repository: string }[];
   const known = [...new Set([...stored.map((row) => row.repository), ...storedRepoCounts(database).keys()])];
   const resolution = resolveRepoSpellings(repo, known, readRepoLinks(database));
@@ -101,13 +101,18 @@ export function roundRunProblems(database: DatabaseSync, { repo, targetRef, runs
   ];
 }
 
-/** The rounds no later record replaced that judged runs of this commit. */
-function roundsOf(database: DatabaseSync, commit: string): CountRound[] {
+/** The payloads of the rounds of this commit that no later record replaced. */
+export function roundPayloads(database: DatabaseSync, commit: string): Record<string, unknown>[] {
   const rows = database.prepare(`SELECT payload_json FROM review_round AS round WHERE instr(target_ref, ?) > 0
     AND ${activeReviewRoundClause("round")}`)
     .all(commit) as { payload_json: string }[];
-  return rows.map(({ payload_json }) => {
-    const { runs = [], declinedHolds = [], findings } = JSON.parse(payload_json) as
+  return rows.map(({ payload_json }) => JSON.parse(payload_json) as Record<string, unknown>);
+}
+
+/** The rounds that judged runs of this commit. */
+function roundsOf(database: DatabaseSync, commit: string): CountRound[] {
+  return roundPayloads(database, commit).map((payload) => {
+    const { runs = [], declinedHolds = [], findings } = payload as
       { runs?: CountRound["runs"]; declinedHolds?: DeclinedHold[]; findings?: unknown };
     return { runs, declinedHolds, findings: findings === undefined ? null : storedFindingMarks.parse(findings) };
   });
@@ -142,6 +147,16 @@ function countCommit(database: DatabaseSync, rows: readonly Row[], commit: strin
   });
 }
 
+/** The commit's rows in the order the host received them. */
+function commitRows(database: DatabaseSync, repository: string, commit: string): Row[] {
+  return tableExists(database) ? database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
+    WHERE repository IN (SELECT value FROM json_each(?)) AND commit_id = ? ORDER BY received_at, node_id, run_id`)
+    .all(JSON.stringify(runRepositories(database, repository)), commit) as Row[] : [];
+}
+
+export const countOf = (database: DatabaseSync, repository: string, commit: string, required: readonly ReviewCompany[], targetBranch?: string) =>
+  countCommit(database, commitRows(database, repository, commit), commit, targetBranch, required);
+
 /** A page of the runs of one commit without their texts and the count of the commit, or one run with its texts and brief. */
 export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, required: readonly ReviewCompany[] = []) {
   const exists = tableExists(database);
@@ -154,9 +169,7 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, requ
       brief: { ...brief, text: gunzipSync(row.brief_gzip).toString("utf8") } } };
   }
   const page = asked.page ?? 1;
-  const rows = exists ? database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
-    WHERE repository IN (SELECT value FROM json_each(?)) AND commit_id = ? ORDER BY received_at, node_id, run_id`)
-    .all(JSON.stringify(runRepositories(database, asked.repository)), asked.commit) as Row[] : [];
+  const rows = commitRows(database, asked.repository, asked.commit);
   let count: ReviewCount;
   try {
     count = countCommit(database, rows, asked.commit, asked.targetBranch, required);

@@ -44,6 +44,7 @@ const DIRECTOR_TOOLS = [
 	"paid_agents_read",
 	"repository_forget",
 	"repository_renamed",
+	"review_repair",
 	"review_report_read",
 	"review_risk_read",
 	"review_run_read",
@@ -938,6 +939,29 @@ async function storedRunsCase(context: TestContext, {call, asked}: Awaited<Retur
 		assert.match((await call({name: "review_run_read", arguments: at})).text, /^\[data-host-unavailable\] Could not reach/u);
 	});
 }
+
+void test("review_repair runs the command with the named authors and gives its answer back, a fail included", async context => {
+	const server = new McpServer({name: "repair-test", version: "1"});
+	const ran: (readonly string[])[] = [];
+	let answer = '{"result":"fail"}\n';
+	registerDirectorTools(createToolRegistrar(server, {}), {environment: {}, checkPane: () => Promise.resolve(undefined),
+		runCairn: args => { ran.push(args); return answer === "" ? Promise.reject(new Error("killed")) : Promise.resolve(answer); }});
+	const client = new Client({name: "repair-test", version: "1"});
+	const [near, far] = InMemoryTransport.createLinkedPair();
+	await server.connect(far);
+	await client.connect(near);
+	context.after(() => client.close());
+	const asked = {repo: "/work/repo", repository: "owner/repo", pr: 7, head: "a".repeat(40), authors: ["gpt-6.2-sol", "person"], moved: ["F1=ABC-1"], requestId: "repair-one"};
+	const call = (more: object = {}) => client.callTool({name: "review_repair", arguments: {...asked, ...more}});
+	assert.deepEqual((await call()).content, [{type: "text", text: '{"result":"fail"}'}]);
+	assert.deepEqual(ran, [["review-repair", "--repo=/work/repo", "--pr-repo=owner/repo", "--pr=7", `--head=${asked.head}`, "--author=gpt-6.2-sol", "--author=person", "--moved=F1=ABC-1", "--request-id=repair-one"]]);
+	assert.equal((await call({authors: []})).isError, true);
+	assert.equal((await call({repo: "repo"})).isError, true);
+	assert.equal(ran.length, 1);
+	context.mock.method(console, "error", () => undefined);
+	answer = "";
+	assert.equal((await call()).isError, true);
+});
 
 void test("repository_renamed and repository_forget send the names to the host without a pane and give its words back", async context => {
 	const sent: unknown[] = [];

@@ -40,7 +40,7 @@ for (const [name, reviewer] of Object.entries(REVIEWERS)) {
 const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEWERS, id) ? id : undefined);
 
 /** The model's name without its effort, tier, date and contributor mark. */
-function modelName(model: string): string {
+export function modelName(model: string): string {
   const mark = /(?:-contributor|-(?:low|medium|high|xhigh|max)|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4}|\[[^\]]*\])$/u;
   let name = model.toLowerCase();
   while (mark.test(name)) name = name.replace(mark, "");

@@ -243,6 +243,42 @@ export const panelRunReadToolInput = z.strictObject({
 });
 export type PanelRunRead = z.output<typeof panelRunReadInput>;
 
+/** A stored round's findings as the check of a repair reads them. */
+export const storedRepairFindings = z.array(roundInput.shape.findings.element
+  .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true }).strip());
+
+const repairQuestion = {
+  repository: z.string().toLowerCase().pipe(repositoryName), pr: z.number().int().positive(), head: z.string().toLowerCase().pipe(commitId),
+  /** Every model that wrote part of the repair by its full name, or "person". */
+  authors: z.array(trimmedText).min(1).max(20),
+  /** Findings left out of the repair on purpose, each with the ticket that has it now. */
+  moved: z.array(z.strictObject({ finding: trimmedText, ticket: trimmedText })).max(200),
+};
+export const repairStartInput = z.strictObject({ ...repairQuestion, startable: z.array(text).max(20) });
+export type RepairStart = z.output<typeof repairStartInput>;
+export const repairRecordInput = z.strictObject({
+  ...repairQuestion, reviewed: commitId, findingsDigest: text, askedModel: text, observedModel: text.optional(),
+  text: z.string().min(1).max(256 * 1024),
+});
+export type RepairRecord = z.output<typeof repairRecordInput>;
+export type RepairFinding = Readonly<{ id: string; severity: string; places: readonly string[]; summary: string; state: "open" | "optional" | "closed" }>;
+/** What the host gives a command that may start the check. */
+export type RepairReady = Readonly<{ result: "ready"; reviewed: string; mergeBase: string; targetBranch: string;
+  findings: readonly RepairFinding[]; findingsDigest: string; models: readonly string[] }>;
+export type RepairReceipt = RepairRecord & Readonly<{ targetBranch: string; result: "pass" | "fail"; machine: string; receivedAt: string }>;
+export type RepairAnswer = Readonly<{ result: "pass" | "fail"; receipt: RepairReceipt }> | Readonly<{ result: "not-needed" }>
+  | Readonly<{ result: "not-checked"; cause: string; receipt?: RepairReceipt }> | Readonly<{ result: "not-read"; cause: string }>;
+
+/** The last line of a repair check, the only part that decides; undefined for any other line. */
+export function repairClosing(answer: string) {
+  const last = answer.trim().split(/\r?\n/u).at(-1)?.trim() ?? "";
+  if (last === "REPAIR: PASS") return { result: "pass" as const, line: last };
+  const [, reason, subject = ""] = /^REPAIR: FAIL (not-fixed|new-fault|unrelated) (\S.*)$/u.exec(last) ?? [];
+  if (reason === "not-fixed") return { result: "fail" as const, line: last, finding: subject };
+  const file = reason === "new-fault" ? /^(.+):\d+$/u.exec(subject)?.[1] : reason && subject;
+  return file ? { result: "fail" as const, line: last, file } : undefined;
+}
+
 export const MAX_REVIEWS_PULL_REQUESTS = 1_000;
 export const MAX_REVIEWS_TICKETS = 1_000;
 const reviewedPullRequest = z.strictObject({ repository: trimmedText, number: z.number().int().positive() });

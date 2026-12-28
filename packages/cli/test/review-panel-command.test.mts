@@ -15,13 +15,17 @@ import { deriveLaneStartKey, startSpawnRelayListener } from "@cairn/connector";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
+import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
+import { createReviewHistory, dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter } from "@cairn/review-store";
 import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
   refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, reviewGit, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { parseRepairOptions, runReviewRepairCommand, type RepairAsk } from "../src/review-panel/repair.ts";
+import { readRepairDifference } from "../src/review-panel/repair-difference.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
 import type { PanelSend } from "../src/review-request.ts";
@@ -3138,4 +3142,140 @@ void test("no seat opens a gateway route while this machine's connector says the
   const logins = openSeatLogins({ kind: "pool", connector, gemini: connector }, seats, context.signal);
   context.after(() => logins.release());
   for (const seat of seats) assert.deepEqual(await logins.for(seat), { refusal: "Gateways are moving" });
+});
+
+/** A checkout of owner/repo whose GitHub address leads to a local folder. `on` starts a commit from another one. */
+function repairCheckout(scratch: string, name: string) {
+  const [hub, repo] = [join(scratch, `${name}-hub`), join(scratch, name)];
+  for (const [folder, ...bare] of [[hub, "--bare"], [repo]] as const) {
+    mkdirSync(folder);
+    gitIn(folder, ["init", "--quiet", "--initial-branch=main", ...bare]);
+  }
+  for (const [key, value] of [["remote.origin.url", "https://github.com/Owner/Repo.git"], [`url.${hub}.insteadOf`, "https://github.com/Owner/Repo.git"],
+    ["user.name", "Fixture"], ["user.email", "fixture@example.invalid"]] as const) gitIn(repo, ["config", key, value]);
+  const commit = (files: Record<string, string>, on?: string, merged?: string) => {
+    if (on !== undefined) gitIn(repo, ["checkout", "--quiet", "--detach", on]);
+    if (merged !== undefined) gitIn(repo, ["merge", "--quiet", "--no-commit", "--no-ff", "--strategy=ours", merged]);
+    for (const [path, text] of Object.entries(files)) writeFileSync(join(repo, path), text);
+    gitIn(repo, ["add", "--all"]);
+    gitIn(repo, ["commit", "--quiet", "--allow-empty", "-m", "step"]);
+    return gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  };
+  const push = (main: string, head: string) => gitIn(repo, ["push", "--quiet", "--force", hub, `${main}:refs/heads/main`, `${head}:refs/pull/7/head`]);
+  return { repo: realpathSync(repo), commit, push };
+}
+
+const appLines = (first: string, last = "end") => `${[first, ...Array.from({ length: 12 }, (_, index) => `line ${index}`), last].join("\n")}\n`;
+
+void test("a repair's difference holds the author's work only, and what git cannot show as text is refused", posix, async context => {
+  const { scratch } = requestSandbox(context);
+  const { repo, commit, push } = repairCheckout(scratch, "difference");
+  const base = commit({ "app.ts": appLines("start"), "main.ts": "old\n", "logo.png": "\0old", "pnpm-lock.yaml": "old\n" });
+  const reviewed = commit({ "app.ts": appLines("reviewed") });
+  const read = (head: string, from: { reviewed?: string; mergeBase?: string } = {}) => readRepairDifference(() => reviewGit(repo), repo, 7, head,
+    { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], findingsDigest: "", models: [], ...from });
+
+  const main = commit({ "main.ts": "main moved\n" }, base);
+  const head = commit({ "app.ts": appLines("reviewed", "repaired"), "main.ts": "main moved\n", "pnpm-lock.yaml": "locked\n" }, reviewed, main);
+  push(main, head);
+  const merged = await read(head);
+  assert.deepEqual([merged.files, merged.produced, merged.conflicted], [["app.ts", "pnpm-lock.yaml"], ["pnpm-lock.yaml"], []]);
+  assert.match(merged.text, /^\+repaired$/mu);
+  assert.doesNotMatch(merged.text, /main moved|locked/u);
+  await assert.rejects(read(reviewed), /the pull request's head is/u);
+  const rebased = commit({ "app.ts": appLines("reviewed", "repaired") }, main);
+  push(main, rebased);
+  assert.deepEqual((await read(rebased)).files, ["app.ts"], "a rebase onto a newer main");
+  const untouched = commit({ "main.ts": "main moved\n" }, reviewed, main);
+  push(main, untouched);
+  assert.deepEqual((await read(untouched)).text, "", "only main came in");
+
+  const crossing = commit({ "app.ts": appLines("main's own") }, base);
+  const solved = commit({ "app.ts": appLines("both") }, reviewed, crossing);
+  push(crossing, solved);
+  const conflict = await read(solved);
+  assert.deepEqual(conflict.conflicted, ["app.ts"]);
+  assert.match(conflict.text, /^-<<<<<<< /mu);
+  const picture = commit({ "logo.png": "\0reviewed" }, reviewed);
+  const pictureOnMain = commit({ "logo.png": "\0main" }, base);
+  const pictureSolved = commit({}, picture, pictureOnMain);
+  push(pictureOnMain, pictureSolved);
+  await assert.rejects(read(pictureSolved, { reviewed: picture }), /cannot show this conflict as text: CONFLICT \(binary\) in logo\.png/u);
+
+  const older = commit({ "app.ts": appLines("reviewed", "repaired") }, base);
+  push(main, older);
+  await assert.rejects(read(older, { mergeBase: main }), /older place/u);
+  push(older, older);
+  await assert.rejects(read(older), /already in main/u);
+});
+
+void test("a repair check stores one answer of a model that isn't the author, and a repeated call after a lost answer starts none", posix, async context => {
+  const { scratch, stderr, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  let reply: string | undefined = "Read.";
+  const gemini = await geminiGateway(context, scratch, ({ body }, response) => {
+    if (reply === undefined) return void response.writeHead(400).end();
+    response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(body.model, reply));
+  });
+  const { repo, commit, push } = repairCheckout(scratch, "repair");
+  const base = commit({ "app.ts": appLines("start") });
+  const reviewed = commit({ "app.ts": appLines("reviewed") });
+  const head = commit({ "app.ts": appLines("reviewed", "repaired") });
+  push(base, head);
+  const databasePath = join(scratch, "reviews", "reviews.db");
+  createReviewHistory(databasePath);
+  const writer = openReviewRoundWriter({ databasePath, environment: {} });
+  context.after(() => writer.close());
+  let lost = false;
+  const ask: RepairAsk = operation => {
+    if (lost && operation.name === "review_repair_record") return Promise.reject(new Error("the host is away"));
+    const reader = openReviewHistory({ databasePath, environment: {} });
+    try {
+      const answer = dispatchReviewHistoryTool(operation, { ...reader, write: request =>
+        writer.writeWithReceipt({ callerNodeId: "one", operationId: "operationId" in operation ? operation.operationId! : "" }, request) });
+      const told = answer.outcome === "tool-result" ? answer.result.content[0]!.text as string : assert.fail(answer.outcome);
+      return Promise.resolve(JSON.parse(told) as unknown);
+    } finally { reader.close(); }
+  };
+  const seat = (seatId: string) => ({ seatId, askedModel: seatId, cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP", startedAt: "2026-12-28T00:00:00.000Z", durationMs: 1 });
+  const store = (name: string, sent: object) => ask({ name, operationId: name, arguments: sent } as ReviewHistoryOperation);
+  await store("review_run_record", { version: 1, runId: "panel-run-1", repository: "owner/repo", commit: reviewed, tree: base, targetBranch: "main", targetCommit: base, mergeBase: base,
+    changedFiles: ["app.ts"], filesNotInPatch: [], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null, brief: { text: "Review", bytes: 6, sha256: "d".repeat(64) },
+    seats: [seat("codex-gpt-6.2-sol"), seat("sonnet")], setUp: [{ seatId: "sonnet", state: "set-up" }] });
+  await store("review_record", { correlationId: "round-one", repo: "owner/repo", pr: 7, targetRef: reviewed, changedFiles: ["app.ts"], runs: [{ machine: "one", runId: "panel-run-1" }],
+    census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "Read.", usage: null }, inspected: [] }],
+    findings: ["F-1", "F-2", "F-3"].map((id, index) => ({ id, summary: `${id} breaks`, severity: "high", locations: ["app.ts:1"], foundBy: "sonnet", corroboratedBy: [], critical: false,
+      assessment: index === 2 ? "false_positive" : "accepted" })) });
+  const run = async (id: string, ...more: string[]) => {
+    const printed: string[] = [];
+    const exit = await runReviewRepairCommand(["--pr", "7", "--pr-repo", "Owner/Repo", "--head", head, "--repo", repo, "--request-id", id,
+      "--author", "claude-opus-5-6", "--author", "claude-sonnet-5-6", "--moved", "F-2=ABC-1", ...more], text => printed.push(text), { openAdmission, ask });
+    const answer = JSON.parse(printed[0]!) as { result: string; cause?: string; model?: string };
+    const asked = gemini.requests.splice(0);
+    return { exit, ...answer, asked: asked.map(({ body }) => body.model), prompt: JSON.stringify(asked[0]?.body.messages) };
+  };
+  assert.throws(() => parseRepairOptions(["--pr", "7", "--pr-repo", "owner/repo", "--head", head, "--request-id", "no-author"]), /--author is required/u);
+  assert.match((await run("other-origin", "--pr-repo", "owner/other")).cause!, /origin is owner\/repo/u);
+
+  const vague = await run("repair-vague");
+  assert.deepEqual([vague.exit, vague.result, new Set(vague.asked)], [2, "not-checked", new Set(["gemini-4-neon"])], JSON.stringify(vague) + stderr.join(""));
+  assert.match(vague.cause!, /without a valid closing line: Read\./u);
+  reply = "REPAIR: FAIL unrelated other.ts";
+  assert.match((await run("repair-elsewhere")).cause!, /valid closing line/u, "a file outside the difference");
+  reply = undefined;
+  const silent = await run("repair-silent");
+  assert.equal(silent.result, "not-checked");
+  assert.deepEqual([...new Set(silent.asked)].slice(0, 2), ["gemini-4-neon", "gemini-4-hydrogen"], "the next one tries only when one gave no answer");
+
+  lost = true;
+  reply = "F-1 is still open.\nREPAIR: FAIL not-fixed F-1";
+  const first = await run("repair-kept");
+  assert.deepEqual([first.exit, first.result, first.model, first.asked], [3, "fail", "gemini-4-neon", ["gemini-4-neon"]], JSON.stringify(first));
+  for (const status of ["F-1 [high; open]", "F-2 [high; closed, moved to ABC-1]", "F-3 [high; closed, declared wrong]", "+repaired"]) assert.ok(first.prompt.includes(status), status);
+  const kept = async () => (await ask({ name: "review_run_read", arguments: { repository: "owner/repo", commit: head } }) as { repair: { result: string } }).repair.result;
+  assert.equal(await kept(), "not-checked");
+  lost = false;
+  assert.deepEqual((await run("repair-kept")).asked, []);
+  assert.equal(await kept(), "fail");
+  const again = await run("repair-again");
+  assert.deepEqual([again.exit, again.result, again.asked], [3, "fail", []], "a head with an answer is not checked again");
 });

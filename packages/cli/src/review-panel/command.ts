@@ -33,7 +33,17 @@ import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoo
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
 
 type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
-type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string });
+/** What a round needs before it is admitted, and the round itself. */
+interface PreparedStart {
+  key: string;
+  fingerprint: () => string | Promise<string>;
+  verifyReplay?: ((result: ReviewRequestResult) => unknown) | undefined;
+  store?: ((result: ReviewRequestResult) => Promise<string | undefined>) | undefined;
+  patchRefusal?: ((signal: AbortSignal) => ReturnType<typeof patchRefusal>) | undefined;
+  run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void, deadline: number) => Promise<PanelRun>;
+}
+export interface RepairRound { mode: "repair"; requestId: string; timeoutMs: number; start: PreparedStart }
+type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string }) | RepairRound;
 type Seat = PanelOptions["seats"][number];
 type Billing = PanelEnvelope["billing"];
 type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls"> & { readonly discarded?: SeatOutcome };
@@ -65,7 +75,7 @@ function readRoute(kind: SeatProviderRoute["kind"], baseUrl: string | undefined,
   }
 }
 
-function reviewGit(repo: string, supervised?: Parameters<typeof checkoutGit>[5]):
+export function reviewGit(repo: string, supervised?: Parameters<typeof checkoutGit>[5]):
   ((...args: string[]) => Promise<string>) & { command?: string; configured: (...args: string[]) => Promise<string> } {
   const run = (env: NodeJS.ProcessEnv, command: string, deadline: number) => (...args: string[]) =>
     checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised);
@@ -227,7 +237,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
   return { manifest, runDir, sidecarDir };
 }
 
-type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
+export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
   artifactRoot?: string; commits?: Commits; profile?: string;
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
@@ -390,12 +400,13 @@ async function emitAndStore(result: ReviewRequestResult, output: (text: string) 
   const exitCode = emit(result, output);
   const problem = await store?.(result).catch((error: unknown) => error instanceof Error ? error.message : String(error));
   if (problem === undefined) return exitCode;
-  process.stderr.write(`cairn review-panel: Approach check not stored: ${problem}\nRepeat the same request to store it; no seat runs again.\n`);
+  process.stderr.write(`cairn review-panel: Check not stored: ${problem}\nRepeat the same request to store it; no seat runs again.\n`);
   return exitCode || 1;
 }
 
 async function prepareStart(options: StartOptions, prompt: string, billing: Billing["requested"] | undefined,
-  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig) {
+  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig): Promise<PreparedStart> {
+  if (options.mode === "repair") return options.start;
   if (options.mode === "approach") {
     const root = execution.artifactRoot ?? resolveReviewRunsRoot();
     const approach = await prepareApproach(options, routes, options.briefHash, root, readSeatLogin(options.seats, config));
@@ -502,9 +513,9 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
   return { result, unwritten };
 }
 
-async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
+export async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
   execution: ReviewExecution): Promise<number> {
-  const billing = options.mode === "approach" ? undefined : requestedBilling();
+  const billing = options.mode === undefined ? requestedBilling() : undefined;
   const runId = options.requestId;
   const abort = new AbortController();
   // A process signal passes its name; a caller's abort passes an event.
