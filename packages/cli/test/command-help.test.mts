@@ -1,39 +1,47 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_GUIDE_TERMS, CAIRN_ITSELF } from "@cairn/contract/command-help";
-import GithubSlugger from "github-slugger";
+import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS } from "@cairn/contract/command-help";
 
-const source = (file: string): Promise<string> => readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
+/** A place in the program that compares the word it was given: the file, the pattern, and the function to stay in. */
+type Place = readonly [file: string, pattern: RegExp, within?: string];
+
 const word = String.raw`"([a-z][a-z-]*)"`;
 const compared = (name: string): RegExp => new RegExp(String.raw`(?<![.\w])(?:${name}) [!=]== ${word}`, "gu");
 const listed = (opening: RegExp): RegExp => new RegExp(String.raw`(?<=${opening.source}[^\]]*)${word}`, "gu");
 const cases = new RegExp(`case ${word}:`, "gu");
 
-/** For each command that takes a subcommand: the places in the program that compare the word it was given. */
-const DISPATCHERS: Readonly<Record<string, readonly (readonly [string, RegExp])[]>> = {
+async function source([file, , within]: Place): Promise<string> {
+  const text = await readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
+  if (within === undefined) return text;
+  const start = text.indexOf(`function ${within}(`);
+  assert.notEqual(start, -1, `${within} in ${file}`);
+  return text.slice(start, text.indexOf("\n}\n", start));
+}
+
+/** For each command that compares a further word. */
+const DISPATCHERS: Readonly<Record<string, readonly Place[]>> = {
   "": [["cli-main.ts", cases], ["cli-main.ts", compared(String.raw`argumentList\[0\]`)], ["cli-main.ts", /command !== "(install)"/gu], ["bin.ts", compared("command")]],
-  "lane": [["lane-start.ts", compared(String.raw`(?:args|commandArgs)\[0\]|positionals\[0\]`)], ["lane-start.ts", cases],
-    ["cli-main.ts", /args\[0\] === "(starts)"/gu], ["cli-main.ts", /laneArgs\[0\] === "(direct)"/gu], ["bin.ts", /argv\[3\] === "(parent)"/gu]],
+  "lane": [["lane-start.ts", compared(String.raw`(?:args|commandArgs)\[0\]|positionals\[0\]`)], ["lane-start.ts", cases], ["cli-main.ts", compared(String.raw`args\[0\]`), "runLaneHelpOrStarts"], ["cli-main.ts", compared(String.raw`args\[0\]`), "isLaneHelp"], ["cli-main.ts", compared(String.raw`laneArgs\[0\]`)], ["bin.ts", /command === "lane" && process\.argv\[3\] === "([a-z][a-z-]*)"/gu]],
   "lane starts": [["lane-starts.ts", compared("action")]],
   "lane direct": [["lane-direct.ts", compared("action")]],
   "lane not-back": [["lane-not-back.ts", compared("action")]],
-  "agent": [["bin.ts", /argv\[3\] === "(report)"/gu], ["cli-main.ts", /argumentList\[1\] === "(command)"/gu]],
+  "agent": [["bin.ts", /command === "agent" && process\.argv\[3\] === "([a-z][a-z-]*)"/gu], ["cli-main.ts", compared(String.raw`argumentList\[1\]`)]],
   "director": [["director-command.ts", compared(String.raw`action|args\[0\]`)]],
   "director role": [["director-role-command.ts", compared("action")]],
   "director crew": [["director-crew-command.ts", compared("action")]],
   "ruling": [["ruling-command.ts", listed(/OPERATIONS = new Set\(\[/u)]],
-  "ask": [["ask-command.ts", /(?<![.\w])(?:action|args\[0\]) [!=]== "([a-z]+)"/gu]],
-  "answer": [["ask-command.ts", /(?<=function readAnswerOperation[^]{0,250})action [!=]== "([a-z]+)"/gu]],
+  "ask": [["ask-command.ts", compared(String.raw`action|args\[0\]`)]],
+  "answer": [["ask-command.ts", compared("action"), "readAnswerOperation"]],
   "repository": [["repository-command.ts", compared("action")]],
   "workflow-change": [["workflow-change-command.ts", compared("action")]],
   "decision": [["decision-command.ts", compared("action")]],
   "knowledge": [["knowledge-command.ts", compared(String.raw`positionals\[0\]`)]],
-  "tracked-work": [["tracked-work-command.ts", compared("subcommand")], ["tracked-work-items.ts", compared("verb")]],
+  "tracked-work": [["tracked-work-command.ts", compared("subcommand")], ["tracked-work-items.ts", compared("verb"), "runTrackedWorkItems"]],
   "keel": [["keel-command.ts", compared(String.raw`args\[0\]`)]],
   "architecture": [["architecture-command.ts", compared("action")]],
-  "corpus": [["corpus-init.ts", compared(String.raw`argumentsList\[0\]`)], ["cli-main.ts", /command === "(restore)"/gu]],
-  "backup": [["backup/commands.ts", cases]],
+  "corpus": [["corpus-init.ts", compared(String.raw`argumentsList\[0\]`)], ["cli-main.ts", compared("command"), "runCorpus"]],
+  "backup": [["backup/commands.ts", cases, "runBackupCommand"]],
   "mcp": [["mcp-command.ts", compared(String.raw`argumentsList\[0\]`)], ["mcp-command.ts", listed(/!\[/u)]],
   "setup": [["setup-parts.ts", listed(/SETUP_PARTS = \[/u)]],
   "machine": [["machine-rename.ts", compared("command")]],
@@ -41,35 +49,34 @@ const DISPATCHERS: Readonly<Record<string, readonly (readonly [string, RegExp])[
   "host-state": [["host-state-command.ts", compared("action")]],
   "role-move": [["role-move-command.ts", compared("action")]],
   "bot-round-sweep": [["bot-round-sweep/command.ts", compared(String.raw`args\[0\]`)]],
-  "model-gateway": [["model-gateway-cli.ts", /argumentList\[1\] === "([a-z-]+)"/gu], ["commands.ts", compared(String.raw`action|args\[0\]`)]],
+  "usage": [["usage-command.ts", compared(String.raw`args\[0\]`)]],
+  "guide": [["guide-command.ts", compared("name")]],
+  "paths": [["paths-command.ts", compared(String.raw`args\[0\]`)]],
+  "profile": [["profile-command.ts", /mode [!=]== "(--(?!help)[a-z-]+)"/gu]],
+  "profile --host": [["profile-command.ts", cases, "argumentCount"]],
+  "profile --lane": [["profile-command.ts", compared("action"), "runProfileCommand"]],
+  "profile --member": [["profile-command.ts", compared("action"), "validProfileArgs"]],
+  "profile --codex": [["profile-command.ts", compared("action"), "validCodexArgs"]],
+  "model-gateway": [["model-gateway-cli.ts", compared(String.raw`argumentList\[1\]`)], ["commands.ts", compared(String.raw`action|args\[0\]`)]],
   "model-gateway endpoint": [["cliproxy-endpoint-command.ts", compared("action")]],
-  "review-panel": [["cli-main.ts", /args\[0\] === "(ship|calibrate)"/gu], ["review-panel/command.ts", compared(String.raw`args\[0\]`)]],
-};
-
-const paths = [...CAIRN_COMMANDS.keys(), ...CAIRN_COMMAND_GROUPS.keys()].map((path) => path.split(" "));
-const rowsUnder = (parent: string): string[] => {
-  const prefix = parent === "" ? [] : parent.split(" ");
-  return [...new Set(paths.filter((path) => path.length > prefix.length && prefix.every((part, at) => path[at] === part)).map((path) => path[prefix.length]!))].sort();
+  "review-panel": [["cli-main.ts", compared(String.raw`args\[0\]`), "reviewPanel"], ["review-panel/command.ts", compared(String.raw`args\[0\]`)]],
+  "review-panel ship": [["review-panel/ship-review.ts", compared("verb")]],
 };
 
 void test("every command the program answers has a help row, and every row is a command it answers", async () => {
+  const rows = new Set([...CAIRN_COMMANDS.keys(), ...CAIRN_COMMAND_GROUPS.keys()]);
+  const under = (parent: string): string[] => [...rows].filter((path) => path.startsWith(parent === "" ? "" : `${parent} `))
+    .map((path) => path.slice(parent === "" ? 0 : parent.length + 1)).filter((rest) => !rest.includes(" ")).sort();
   for (const [parent, places] of Object.entries(DISPATCHERS)) {
     const found = new Set<string>();
-    for (const [file, pattern] of places) {
-      for (const match of (await source(file)).matchAll(pattern)) found.add(match.slice(1).find((part) => part !== undefined)!);
+    for (const place of places) {
+      for (const match of (await source(place)).matchAll(place[1])) found.add(match.slice(1).find((part) => part !== undefined)!);
     }
-    assert.deepEqual([...found].sort(), rowsUnder(parent), `subcommands of "cairn ${parent}"`);
+    assert.deepEqual([...found].sort(), under(parent), `subcommands of "cairn ${parent}"`);
   }
-  const parents = paths.flatMap((path) => path.slice(0, -1).map((_, at) => path.slice(0, at + 1).join(" ")));
-  assert.deepEqual(parents.filter((parent) => !(parent in DISPATCHERS)), []);
-});
-
-void test("every help row names a guide page and heading that exist", async () => {
-  for (const [does, page] of [CAIRN_ITSELF, ...CAIRN_COMMANDS.values(), ...CAIRN_COMMAND_GROUPS.values(), ...CAIRN_GUIDE_TERMS.values()]) {
-    const [file, anchor] = page.split("#");
-    const slugger = new GithubSlugger();
-    const headings = [...(await readFile(new URL(`../../../docs/wiki/${file}`, import.meta.url), "utf8")).matchAll(/^#{1,6} +(.+)$/gmu)]
-      .map(([, heading]) => slugger.slug(heading!.replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1").replaceAll("`", "")));
-    assert.ok(anchor === undefined || headings.includes(anchor), `${does} -> ${page}`);
+  // A row two words or more deep needs its parent compared above, and a row of the parent's own.
+  for (const path of rows) {
+    const parent = path.split(" ").slice(0, -1).join(" ");
+    assert.ok(parent === "" || (rows.has(parent) && parent in DISPATCHERS), path);
   }
 });

@@ -268,6 +268,20 @@ void test("each kind of agent text becomes what the ordered list says", () => {
   }), OUTCOMES);
 });
 
+void test("a Cairn command keeps its hover beside its links, and only its words leave the page", () => {
+  const secret = "made-up-credential-0123";
+  const marks = (node: TreeNode): unknown[] => [...(node.data?.["glossary"] === undefined ? [] : [node.data["glossary"]]), ...(node.children ?? []).flatMap(marks)];
+  const shown = (line: string): unknown[] => {
+    const tree = paragraph(element("code", [text(line)]), text(" then "), element("code", [text("EBUSY")]));
+    rehypeLocalLinksAsText({ agentNames: ["reviewer"], teamKeys: { incomplete: null, teams: [{ key: "CAI", workspace: "example", shared: false }] } })(tree);
+    return marks(tree);
+  };
+  const command = (line: string): unknown => (shown(line)[0] as { term: string }).term;
+  assert.deepEqual(["cairn lane start x --brief brief.md", "cairn tracked-work may-start CAI-123", "cairn lane stop reviewer"].map(command),
+    ["cairn lane start x", "cairn tracked-work may-start", "cairn lane stop reviewer"]);
+  assert.ok(!JSON.stringify(shown(`cairn admit --review-research-host h -- m ${secret}`)).includes(secret));
+});
+
 const HASH = "0123456789abcdef0123456789abcdef01234567";
 const TEAMS: LinearTeamKeysResponse = {
   incomplete: null,

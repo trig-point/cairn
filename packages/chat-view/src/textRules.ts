@@ -1,6 +1,6 @@
 import { GLOSSARY_CONTEXT_MAX_CHARS, GLOSSARY_TERM_MAX_CHARS } from "@cairn/contract";
 
-import { cairnCommandTerm, codeSpanAddress, isGlossaryTerm } from "./codeSpans.ts";
+import { cairnCommandTerm, codeSpanAddress, isGlossaryTerm, withoutCairnArguments } from "./codeSpans.ts";
 
 export interface TreeNode {
   type: string;
@@ -42,6 +42,13 @@ function textOf(node: TreeNode): string {
   return node.type === "text" || node.type === "raw" ? node.value ?? "" : (node.children ?? []).map(textOf).join("");
 }
 
+/** What of a node's text may leave the page: a Cairn command in it keeps its command words only. */
+function contextText(node: TreeNode): string {
+  if (node.type === "text" || node.type === "raw") return withoutCairnArguments(node.value ?? "");
+  const command = node.tagName === "code" ? cairnCommandTerm(textOf(node).trim()) : undefined;
+  return command ?? (node.children ?? []).map(contextText).join("");
+}
+
 /** The block's text before `target`, so the context is centred on the marked span rather than the term's first match. */
 function textBefore(node: TreeNode, target: TreeNode): string | undefined {
   if (node === target) return "";
@@ -50,7 +57,7 @@ function textBefore(node: TreeNode, target: TreeNode): string | undefined {
   for (const child of node.children ?? []) {
     const inner = textBefore(child, target);
     if (inner !== undefined) return before + inner;
-    before += textOf(child);
+    before += contextText(child);
   }
   return undefined;
 }
@@ -88,7 +95,8 @@ export const DEFINITION: TextRule = {
     const command = cairnCommandTerm(text);
     if (command === undefined && !isGlossaryTerm(text)) return undefined;
     const term = command ?? clipTerm(text);
-    const context = block === undefined ? term : glossaryContext(textOf(block), term, textBefore(block, code) ?? "");
+    // A command is its own context: the rest of its line stays on the page.
+    const context = command !== undefined || block === undefined ? term : glossaryContext(contextText(block), term, textBefore(block, code) ?? "");
     return { ...code, data: { ...code.data, glossary: { term, context } } };
   },
 };
@@ -117,7 +125,22 @@ function splitRun(run: string, inCode: boolean, rules: readonly TextRule[], arou
   return null;
 }
 
+/** A Cairn command keeps its hover beside the links behind it: the text ahead of the first link carries it. */
+function commandWithLinks(code: TreeNode, rules: readonly TextRule[], around: Surroundings): TreeNode | undefined {
+  const marked = rules.includes(DEFINITION) ? DEFINITION.wrap(code, undefined) : undefined;
+  if (marked === undefined || cairnCommandTerm(textOf(code).trim()) === undefined) return undefined;
+  const [first, ...linked] = splitRun(textOf(code), true, rules, around) ?? [];
+  if (first?.type !== "text" || linked.length === 0) return marked;
+  const lead = (first.value ?? "").trimEnd();
+  return { ...code, children: [
+    { type: "element", tagName: "span", properties: {}, data: marked.data ?? {}, children: [{ type: "text", value: lead }] },
+    { type: "text", value: (first.value ?? "").slice(lead.length) }, ...linked,
+  ] };
+}
+
 function applyToCodeSpan(code: TreeNode, block: TreeNode | undefined, asWritten: boolean, rules: readonly TextRule[], around: Surroundings): TreeNode {
+  const command = asWritten ? undefined : commandWithLinks(code, rules, around);
+  if (command !== undefined) return command;
   for (const rule of rules) {
     if (rule.kind === "span") {
       const wrapped = rule.wrap(code, block);

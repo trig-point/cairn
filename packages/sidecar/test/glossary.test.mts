@@ -233,6 +233,9 @@ void test("a command Cairn lacks reads as not a Cairn command, and a group or a 
     assert.equal(await definitionOf("cairn guide ask"), CAIRN_COMMANDS.get("guide")?.[0]);
     assert.equal(await definitionOf("cairn"), CAIRN_ITSELF[0]);
     for (const term of ["cairn <command>", "cairn --help"]) assert.equal(await definitionOf(term), CAIRN_ITSELF[0], term);
+    for (const term of ["cairn setup chekc", "cairn lane not-back dismis"]) assert.equal(await definitionOf(term), "Not a Cairn command.", term);
+    assert.equal(await definitionOf("cairn lane ACTION"), CAIRN_COMMAND_GROUPS.get("lane")?.[0]);
+    assert.equal(await definitionOf("cairn profile --host restore"), CAIRN_COMMANDS.get("profile --host restore")?.[0]);
     for (const term of ["cairn lane ...", "cairn lane start|stop", "cairn lane *"]) assert.equal(await definitionOf(term), CAIRN_COMMAND_GROUPS.get("lane")?.[0], term);
   });
 });

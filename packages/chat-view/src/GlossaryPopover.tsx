@@ -52,7 +52,7 @@ function GlossaryBody({ term, shown }: { term: string; shown: Shown }): React.JS
 }
 
 /** An inline code span that opens a short definition on hover, tap, Enter, or Space. */
-export function GlossaryTerm({ source, term, context, children }: { source: GlossarySource; term: string; context: string; children: ReactNode }): React.JSX.Element {
+export function GlossaryTerm({ source, term, context, element: Element = "code", children }: { source: GlossarySource; term: string; context: string; element?: "code" | "span"; children: ReactNode }): React.JSX.Element {
   const [shown, setShown] = useState<Shown>({ kind: "pending" });
   const mounted = useRef(true);
   const container = usePopoverContainer();
@@ -96,13 +96,14 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
   return (
     <PopoverPrimitive.Root open={open}>
       <PopoverPrimitive.Anchor asChild data-slot="popover-anchor">
-        <code
+        <Element
           aria-expanded={open}
           aria-haspopup="dialog"
           aria-label={`Define ${term}`}
           className="cursor-help underline decoration-dotted underline-offset-2"
           data-glossary-term={term}
-          onClick={() => show(false)}
+          // Releasing the button after selecting the text also clicks, and must not open a box over it.
+          onClick={() => { if (window.getSelection()?.isCollapsed !== false) show(false); }}
           onKeyDown={press}
           onPointerLeave={out}
           onPointerMove={move}
@@ -111,7 +112,7 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
           tabIndex={0}
         >
           {children}
-        </code>
+        </Element>
       </PopoverPrimitive.Anchor>
       <PopoverPrimitive.Portal container={container}>
         <PopoverPrimitive.Content
