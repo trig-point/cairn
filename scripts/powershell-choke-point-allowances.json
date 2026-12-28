@@ -1905,13 +1905,21 @@
       "arguments": "launch",
       "reason": "openTeamClaudeUsage: a parameter reaches a PowerShell launch"
     },
+    "packages/connector/src/windows-command-lines.ts#readWindowsAgyProcesses": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readWindowsAgyProcesses: a parameter reaches readWindowsProcessLines"
+    },
     "packages/connector/src/windows-command-lines.ts#readWindowsCommandLines": {
       "value": [
         ""
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "readWindowsCommandLines: a parameter reaches runScript"
+      "reason": "readWindowsCommandLines: a parameter reaches readWindowsProcessLines"
     },
     "packages/connector/src/windows-gh-launcher.ts#installWindowsGitHubLauncher": {
       "value": [
@@ -3589,7 +3597,7 @@
     },
     "packages/connector/src/connector.ts": {
       "count": 29,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in geminiBack; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in startResume; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsCommandLines in agyCommandLines; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in geminiBack; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in startResume; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsAgyProcesses in agyProcesses; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3708,8 +3716,8 @@
       "reason": "readPrivateClientKey in openTeamClaudeUsage (2)"
     },
     "packages/connector/src/windows-command-lines.ts": {
-      "count": 4,
-      "reason": "a PowerShell string in module scope (2); a PowerShell string in readWindowsCommandLines; runScript in readWindowsCommandLines"
+      "count": 6,
+      "reason": "a PowerShell string in module scope (2); a PowerShell string in readWindowsProcessLines; readWindowsProcessLines in readWindowsAgyProcesses; readWindowsProcessLines in readWindowsCommandLines; runScript in readWindowsProcessLines"
     },
     "packages/connector/src/windows-gh-launcher.ts": {
       "count": 1,
