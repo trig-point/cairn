@@ -120,6 +120,7 @@ void test("send refuses what it cannot hand in, each with its own message", { ti
   await refused(/No file under \.github\/workflows\/ differs/u);
   await put(path, Uint8Array.of(0x6f, 0xff, 0x0a));
   await refused(/ci\.yml: the text is not UTF-8/u);
+  await restore();
   // Windows has neither symlinks for a plain account nor an executable bit.
   if (process.platform !== "win32") {
     await rm(join(root, path));
