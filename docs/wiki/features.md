@@ -451,8 +451,11 @@ ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>
 has not ended.
 
 After a reboot or a Herdr restart, Cairn starts the Claude, Codex and Gemini agents it has been following
-again, in their own panes and with their sessions. Gemini agents start again on macOS and Linux; on Windows
-they are listed with the command that resumes them. An install turns Herdr's own agent restore off for this, keeps the
+again, in their own panes and with their sessions. On Windows a Gemini agent waits while another agy runs
+that Cairn cannot tell apart, such as one you started yourself; it is listed as `another Gemini agent runs here`
+and starts once that agy has ended. Cairn cannot read the command line of an agy that runs as
+Administrator, so no Gemini agent starts until that one has ended. Do not open an agent's conversation with `/resume` in another agy while
+agents are coming back. An install turns Herdr's own agent restore off for this, keeps the
 earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
 non-zero with the names of those that are not back. Agents started outside Cairn come
 back as a shell.

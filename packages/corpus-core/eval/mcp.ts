@@ -9,6 +9,7 @@ import {mkdir, mkdtemp, realpath, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {cairnFolder} from "@cairn/contract/config";
 import {buildInstallConfig} from "@cairn/contract/install-config";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -108,8 +109,8 @@ export async function writeEvalHostConfig(scratch: string): Promise<string> {
 		corpus: {...base.corpus, canonicalNodeId: EVAL_NODE_ID},
 		paths: {...base.paths, corpusRoot: join(scratch, "corpus-home")},
 	};
-	await mkdir(join(configHome, "cairn"), {recursive: true});
-	await writeFile(join(configHome, "cairn", "config.json"), JSON.stringify(config, null, 2), "utf8");
+	await mkdir(cairnFolder(configHome), {recursive: true});
+	await writeFile(join(cairnFolder(configHome), "config.json"), JSON.stringify(config, null, 2), "utf8");
 	return configHome;
 }
 

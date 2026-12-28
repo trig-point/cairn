@@ -1,3 +1,5 @@
+import {homedir} from "node:os";
+import {join} from "node:path";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 
 const {ensureModelFiles, flagEmbeddingInit} = vi.hoisted(() => ({
@@ -51,6 +53,18 @@ describe("the embedder loads only the verified pinned model", () => {
 			modelName: "onnx/model.onnx",
 			maxLength: 512,
 		});
+	});
+
+	it("downloads into the home cache folder whatever XDG_CACHE_HOME says", async () => {
+		delete process.env.CAIRN_FASTEMBED_CACHE;
+		vi.stubEnv("XDG_CACHE_HOME", "/moved-cache");
+		ensureModelFiles.mockResolvedValue("/verified");
+		flagEmbeddingInit.mockResolvedValue({queryEmbed: () => Promise.resolve([3, 4])});
+		const {embedQuery} = await import("./embed.ts");
+
+		await embedQuery("a query");
+		expect(ensureModelFiles).toHaveBeenCalledWith(join(homedir(), ".cache", "cairn", "fastembed"));
+		vi.unstubAllEnvs();
 	});
 
 	it.each([
