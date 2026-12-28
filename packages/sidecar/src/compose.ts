@@ -19,7 +19,7 @@ import { fleetMachines } from "./spawn-relay-fleet.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type AgentConfigHead, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
-import { createGatewayAccountRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
+import { createGatewayAccountRefusal, createGatewayStartRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
 import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
 import { createJoinAdmitter } from "./connector-uplink/join-admission.ts";
 import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
@@ -107,7 +107,7 @@ import {
 import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
 import { gatewayMoveAgentsDisposition } from "./gateway-move-agents.ts";
-import { readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -1036,7 +1036,9 @@ async function composeStartedSidecar(
   const accountRefusalFor = createGatewayAccountRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId), hasNoAccount });
   const gatewayPause = new GatewayPause({ paused: () => readGatewayWritesPaused(options.stateEnvironment ?? process.env,
     (error) => diagnostics(new Error("The host record can't be read, so gateway writes are paused", { cause: error }))),
-    transitMilliseconds: config.sidecar.uplink.maximumTransitAllowanceMs });
+    transitMilliseconds: config.sidecar.uplink.maximumTransitAllowanceMs, unheard: () => uplink?.machinesNotHeard() ?? [] });
+  const gatewayStartRefusal = createGatewayStartRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId),
+    moving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env, (error) => diagnostics(new Error("The host record can't be read", { cause: error }))) });
   const providerAccountsDispatch = createProviderAccountsDispatch({
     pause: gatewayPause,
     relay: config.modelRelay,
@@ -1196,6 +1198,8 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
+        gatewaysMoving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env,
+          (error) => diagnostics(new Error("The host record can't be read", { cause: error }))),
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
           gatewayRefusalAlerts.current?.hear(nodeId, reports);
@@ -1687,6 +1691,7 @@ async function composeStartedSidecar(
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     accountRefusalFor,
+    gatewayStartRefusal,
     paidKeyRefusalFor,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
     launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
@@ -1707,6 +1712,7 @@ async function composeStartedSidecar(
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     accountRefusalFor,
+    gatewayStartRefusal,
     paidKeyRefusalFor,
     readPaidModel,
     reservations,
@@ -2891,6 +2897,7 @@ function composedSpawnHandler(options: Readonly<{
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  gatewayStartRefusal: ReturnType<typeof createGatewayStartRefusal>;
   paidKeyRefusalFor: (nodeId: string, name: string) => Promise<string | undefined>;
   readPaidModel: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   config: CairnConfig;
@@ -2997,6 +3004,7 @@ function composedSpawnHandler(options: Readonly<{
       return isManagedKind(kind) || kind === "gemini" ? routes?.[kind] : undefined;
     },
     accountRefusalFor: options.accountRefusalFor,
+    gatewayStartRefusal: options.gatewayStartRefusal,
     paidKeyRefusalFor: options.paidKeyRefusalFor,
     readPaidModel: options.readPaidModel,
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
