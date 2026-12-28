@@ -13,7 +13,8 @@ import { startGitHubGitRelay } from "../src/github-git-relay.ts";
 import { fetchBase, type FetchBase } from "../src/lane-copies/fetch-base.ts";
 import { copyGit, runGit } from "../src/lane-copies/git.ts";
 import { LaneCopies } from "../src/lane-copies/lane-copies.ts";
-import { describeCopies } from "../src/lane-copies/list.ts";
+import { describeCopies, type Merges } from "../src/lane-copies/list.ts";
+import type { MergedPullRequest } from "@cairn/contract/fleet";
 import { LaneCopyStore, type LaneCopy } from "../src/lane-copies/store.ts";
 
 const environment = { ...process.env, GIT_CONFIG_GLOBAL: join(tmpdir(), "cairn-no-such-gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
@@ -36,11 +37,12 @@ async function fixture(context: { after(run: () => Promise<void>): void }) {
   const commit = git(main, "rev-parse", "HEAD");
   const store = new LaneCopyStore(join(base, "copies.sqlite"));
   context.after(async () => { store.close(); await rm(base, { recursive: true, force: true }); });
-  const copies = (fetch: FetchBase = () => Promise.resolve({ base: "trunk", commit }), root = spawnRoot) =>
-    new LaneCopies({ git: copyGit("git", environment), store, spawnRoot: root, windows: process.platform === "win32", fetchBase: fetch });
+  const copies = (fetch: FetchBase = () => Promise.resolve({ base: "trunk", commit }), root = spawnRoot, merges: Merges = unread) =>
+    new LaneCopies({ git: copyGit("git", environment), store, spawnRoot: root, windows: process.platform === "win32", fetchBase: fetch, merges });
   return { base, main, commit, store, copies };
 }
 
+const unread: Merges = { pulls: () => Promise.resolve({ kind: "unread" }), fetchPull: () => Promise.reject(new Error("no remote here")) };
 const request1 = (folder: string, attemptId = "attempt-1") => ({ attemptId, lane: "lane-abc-12", ticket: "ABC-12", folder });
 const running = () => new AbortController().signal;
 const free = () => Promise.resolve(undefined);
@@ -94,6 +96,11 @@ void describe("a lane's own copy", () => {
     };
     assert.equal(await kept(() => Promise.resolve(), "untouched"), "");
     assert.equal(await kept(root => writeFile(join(root, "local.env"), "x"), "ignored"), "kept");
+    await appendFile(join(main, ".git", "info", "exclude"), "node_modules/\n");
+    assert.equal(await kept(async root => {
+      await mkdir(join(root, "node_modules"));
+      await writeFile(join(root, "node_modules", "made.js"), "x");
+    }, "rebuildable"), "kept");
     assert.equal(await kept(async root => {
       git(root, "update-index", "--assume-unchanged", "sub/file.txt");
       await appendFile(join(root, "sub", "file.txt"), "two\n");
@@ -114,13 +121,13 @@ void describe("a lane's own copy", () => {
     const line = async (panes: Parameters<LaneCopies["list"]>[0]) => (await copies().list(panes, running()))[0]!;
     const ended = await line([]);
     assert.deepEqual([ended.folder, ended.agent, ended.ticket, ended.branch, ended.why],
-      [first.root, "lane-abc-12", "ABC-12", first.branch, "No agent runs there. It holds no work."]);
+      [first.root, "lane-abc-12", "ABC-12", first.branch, "No agent runs there. It holds no work. Merge not read."]);
     const quoted = process.platform === "win32" ? `'${main}'` : `'${main.replaceAll("'", "'\\''")}'`;
     assert.equal(ended.push, `git -C ${quoted} push origin ${first.branch}`);
     assert.equal((await line([{ folders: [join(first.root, "sub")], agent: false }])).why,
       "No agent runs there. It holds no work. A terminal is still open there.");
     git(first.root, "commit", "-qm", "two", "--allow-empty");
-    assert.equal((await line([])).why, "No agent runs there. It holds changes or files.");
+    assert.equal((await line([])).why, "No agent runs there. It holds commits that exist nowhere else. Merge not read.");
     const unread = await line(undefined);
     assert.deepEqual([unread.why, unread.push], ["Cannot tell whether its agent runs.", undefined]);
     store.write({ ...first, phase: "adding" });
@@ -154,7 +161,7 @@ void describe("a lane's own copy", () => {
     }, { panes: [{ folders: [busy.root], agent: true }], signal: running(), windows: false,
       limit: () => { const limit = new AbortController(); limits.push(limit); return limit.signal; } });
     assert.deepEqual(listed.map(copy => copy.why), ["Its agent runs.",
-      "No agent runs there. Cannot tell what it holds: reading it took too long.", "No agent runs there. It holds no work."]);
+      "No agent runs there. Cannot tell what it holds: reading it took too long.", "No agent runs there. It holds no work. Merge not read."]);
     assert.equal(listed[0]!.push, undefined);
     assert.equal(calls.some(call => call.cwd === busy.root), false);
     assert.ok(calls.every(call => call.args[0] === "--no-optional-locks"));
@@ -188,11 +195,11 @@ void describe("a lane's own copy", () => {
     const reported: string[] = [];
     const gone = [{ folders: [join(base, "nowhere")], agent: false }, { folders: [join(base, "removed")], agent: true }];
     const [deleted] = await copies().list(gone, running(), { report: line => reported.push(line) });
-    assert.deepEqual([deleted!.why, reported], ["No agent runs there. It holds no work.", []]);
+    assert.deepEqual([deleted!.why, reported], ["No agent runs there. It holds no work. Merge not read.", []]);
     // A name with a zero byte fails to resolve on every system, with a code other than ENOENT.
     const broken = join(base, "bad\0folder");
     assert.equal(await why([{ folders: [broken], agent: true }]), "Cannot tell whether its agent runs.");
-    assert.equal(await why([{ folders: [broken], agent: false }]), "No agent runs there. It holds no work.");
+    assert.equal(await why([{ folders: [broken], agent: false }]), "No agent runs there. It holds no work. Merge not read.");
     assert.equal(await why([{ folders: [], agent: true }]), "Cannot tell whether its agent runs.");
   });
 
@@ -503,5 +510,135 @@ void describe("the fetch for a copy", () => {
     const refused = await copies(through).make(request1(main), running(), free).catch((error: unknown) => error);
     assert.match(String(refused), /Could not fetch/u);
     assert.doesNotMatch(inspect(refused, { depth: 8 }), new RegExp(access, "u"));
+  });
+});
+
+const NOWHERE = "It holds commits that exist nowhere else.";
+
+/** A copy whose agent committed one file, and the pull requests GitHub would name for it. */
+async function worked(context: { after(run: () => Promise<void>): void }) {
+  const made1 = await fixture(context);
+  const { main } = made1;
+  await appendFile(join(main, ".git", "info", "exclude"), "node_modules/\ndist\n.DS_Store\n");
+  const copy = await made(made1.copies(), main);
+  const commit = async (name: string) => {
+    await writeFile(join(copy.root, name), name);
+    git(copy.root, "add", name);
+    git(copy.root, "commit", "-qm", name);
+    return git(copy.root, "rev-parse", "HEAD");
+  };
+  const tip = await commit("work.txt");
+  const pull = (more: Partial<MergedPullRequest> = {}): MergedPullRequest =>
+    ({ number: 7, head: tip, base: "trunk", branch: copy.branch, createdAt: new Date(Date.parse(copy.createdAt) + 1000).toISOString(), ...more });
+  const asked: string[][] = [];
+  const why = async (pulls: readonly MergedPullRequest[] | null = [pull()], fetchPull: Merges["fetchPull"] = unread.fetchPull) => {
+    const merges: Merges = { fetchPull, pulls: (_repository, branches) => {
+      asked.push([...branches]);
+      return Promise.resolve(pulls === null ? { kind: "unread" } : { kind: "read", pulls: [...pulls] });
+    } };
+    const [line] = await made1.copies(undefined, undefined, merges).list([], running());
+    return line!.why.replace("No agent runs there. ", "");
+  };
+  return { ...made1, copy, tip, commit, pull, why, asked };
+}
+const SAFE = "Merged, nothing would be lost.";
+
+void describe("what would be lost with a lane's copy", () => {
+  void test("is nothing after a squash merge, rebuildable folders and system junk included", async context => {
+    const { main, copy, why, asked } = await worked(context);
+    git(main, "merge", "-q", "--squash", copy.branch);
+    git(main, "commit", "-qm", "squashed");
+    await mkdir(join(copy.root, "node_modules", "a"), { recursive: true });
+    await writeFile(join(copy.root, "node_modules", "a", "index.js"), "x");
+    await writeFile(join(copy.root, ".DS_Store"), "x");
+    assert.equal(await why(), SAFE);
+    assert.deepEqual(asked, [[copy.branch]]);
+  });
+
+  const holds = "It holds changes or files.";
+  const checkout = "It holds another checkout or repository.";
+  const cases: readonly (readonly [string, string, (made2: Awaited<ReturnType<typeof worked>>) => Promise<unknown>])[] = [
+    ["a changed file", holds, ({ copy }) => appendFile(join(copy.root, "work.txt"), "more")],
+    ["an untracked file", holds, ({ copy }) => writeFile(join(copy.root, "new.txt"), "x")],
+    ["an ignored file outside the rebuildable folders", holds, ({ copy }) => writeFile(join(copy.root, "local.env"), "x")],
+    ["a change Git is told to hide", holds, async ({ copy }) => {
+      git(copy.root, "update-index", "--assume-unchanged", "work.txt");
+      await appendFile(join(copy.root, "work.txt"), "more");
+    }],
+    ["an operation under way", holds, async ({ copy, tip }) =>
+      writeFile(join(git(copy.root, "rev-parse", "--absolute-git-dir"), "MERGE_HEAD"), `${tip}\n`)],
+    ["a repository inside an ignored folder", checkout, async ({ copy }) => {
+      await mkdir(join(copy.root, "node_modules", "dep"), { recursive: true });
+      git(copy.root, "init", "-q", join("node_modules", "dep", "nested"));
+    }],
+    ["a submodule's history", checkout, async ({ copy }) => {
+      const kept = join(git(copy.root, "rev-parse", "--absolute-git-dir"), "modules", "dep");
+      await mkdir(kept, { recursive: true });
+    }],
+  ];
+  for (const [name, expected, change] of cases) {
+    void test(`is ${name}, merged or not, and GitHub is not asked`, async context => {
+      const made2 = await worked(context);
+      await change(made2);
+      assert.equal(await made2.why(), expected);
+      assert.deepEqual(made2.asked, []);
+    });
+  }
+
+  void test("is a commit that no merged pull request, other branch, tag or remote ref holds", async context => {
+    const { main, tip, commit, why } = await worked(context);
+    assert.equal(await why([]), `${NOWHERE} No merged pull request holds it.`);
+    assert.equal(await why(null), `${NOWHERE} Merge not read.`);
+    const later = await commit("after-merge.txt");
+    assert.equal(await why(), `${NOWHERE} No merged pull request holds it.`);
+    for (const ref of ["refs/heads/other", "refs/tags/kept", "refs/remotes/origin/pushed"]) {
+      git(main, "update-ref", ref, later);
+      assert.equal(await why([]), "It holds no work. No merged pull request holds it.", ref);
+      git(main, "update-ref", "-d", ref);
+    }
+    assert.ok(tip);
+  });
+
+  void test("is not an amended commit, but is a commit left by a checkout from a detached head", async context => {
+    const { copy, pull, why } = await worked(context);
+    git(copy.root, "commit", "-q", "--amend", "-m", "amended");
+    const amended = git(copy.root, "rev-parse", "HEAD");
+    assert.equal(await why([pull({ head: amended })]), SAFE);
+    git(copy.root, "switch", "-q", "--detach");
+    git(copy.root, "commit", "-qm", "aside", "--allow-empty");
+    git(copy.root, "switch", "-q", copy.branch);
+    assert.equal(await why([pull({ head: amended })]), `Merged, but it holds commits that exist nowhere else.`);
+  });
+
+  void test("is proved only by a pull request into the base branch, made after the copy, from one of its branches", async context => {
+    const { copy, commit, pull, why } = await worked(context);
+    const none = `${NOWHERE} No merged pull request holds it.`;
+    assert.equal(await why([pull({ base: "other" })]), none);
+    assert.equal(await why([pull({ createdAt: new Date(Date.parse(copy.createdAt) - 1000).toISOString() })]), none);
+    assert.equal(await why([pull({ branch: "somebody-else" })]), none);
+    await commit("unpushed.txt");
+    assert.equal(await why([pull()]), none);
+  });
+
+  void test("is compared with a head fetched from the pull request when the checkout lacks it", async context => {
+    const { base, main, copy, tip, pull, why } = await worked(context);
+    const remote = join(base, "remote");
+    git(base, "clone", "-q", main, remote);
+    git(remote, "fetch", "-q", "origin", copy.branch);
+    git(remote, "switch", "-qc", "review", tip);
+    git(remote, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "on GitHub", "--allow-empty");
+    const head = git(remote, "rev-parse", "HEAD");
+    assert.equal(await why([pull({ head })], (checkout, _repository, _number, ref) =>
+      Promise.resolve(void git(checkout, "fetch", "-q", remote, `+review:${ref}`))), SAFE);
+    assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
+    assert.equal(await why([pull({ head: "0".repeat(40) })]), `${NOWHERE} Merge not read.`);
+  });
+
+  void test("asks GitHub once for a repository, whatever the number of its copies", async context => {
+    const { main, copies, why, asked } = await worked(context);
+    const second = await made(copies(), main, "attempt-2");
+    await why();
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0]!.includes(second.branch), true);
   });
 });

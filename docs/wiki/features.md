@@ -574,7 +574,15 @@ never edits your main checkout. It lies under `paths.spawnRoot` on that machine,
 copy shows its folder, agent, ticket, branch and why it is still there:
 
 - `Its agent runs.`
-- `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
+- `No agent runs there.`, then what would be lost if the copy went away, or that its folder is away.
+  Changed, untracked or ignored files count, and so does another checkout inside. Ignored files don't
+  count in folders that can be made again (`node_modules`, `dist`, `build`, `coverage` and the like)
+  or as `.DS_Store` and `Thumbs.db`.
+  - `Merged, nothing would be lost.`: a pull request made after the copy was merged into its base
+    branch and holds its commits.
+  - `It holds commits that exist nowhere else.`: no other branch, tag, remote ref or merged pull
+    request holds them.
+  - `Merge not read.`: GitHub did not answer, or the host has no key for the repository's owner.
 - `Half made: its start did not finish making it.`
 - `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
 

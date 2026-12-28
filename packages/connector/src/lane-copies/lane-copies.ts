@@ -10,8 +10,8 @@ import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "../lane-git-
 import { isSameDirectory } from "../trust/shared.ts";
 import type { FetchBase } from "./fetch-base.ts";
 import type { CopyGit } from "./git.ts";
-import { keptForContents, keptForHistory } from "./holds-nothing.ts";
-import { describeCopies, type ListLimits, type PaneFolder } from "./list.ts";
+import { keptForHistory, whatWouldBeLost } from "./holds-nothing.ts";
+import { describeCopies, type ListLimits, type Merges, type PaneFolder } from "./list.ts";
 import type { LaneCopy, LaneCopyStore } from "./store.ts";
 
 const COPIES_FOLDER = "cairn-copies";
@@ -29,6 +29,7 @@ export type RemoveCopyResult = Readonly<{ removed: true } | { removed: false; ke
 type InUse = (root: string) => Promise<string | undefined>;
 type Options = Readonly<{
   git: CopyGit; store: LaneCopyStore; spawnRoot: string | undefined; windows: boolean; fetchBase: FetchBase;
+  merges: Merges;
 }>;
 
 const exists = async (path: string): Promise<boolean> => lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
@@ -250,9 +251,9 @@ export class LaneCopies {
     });
   }
 
-  /** Every copy this machine still has, and why each is there. Changes nothing. */
+  /** Every copy this machine still has, and why each is there. Removes nothing; a merged head Git lacks is fetched. */
   public async list(panes: readonly PaneFolder[] | undefined, signal: AbortSignal, limits: ListLimits = {}): Promise<readonly LaneCopyListed[]> {
-    return await describeCopies(this.options.store.list(), this.limited(signal), { ...limits, panes, signal, windows: this.options.windows });
+    return await describeCopies(this.options.store.list(), this.limited(signal), { ...limits, panes, signal, windows: this.options.windows, merges: this.options.merges });
   }
 
   private keep(record: LaneCopy, kept: string): RemoveCopyResult {
@@ -301,8 +302,8 @@ export class LaneCopies {
     }
     // A cut-off add can end before the marker is written.
     if (!halfMade && await this.markedId(real, git) !== record.id) return "Its folder holds another checkout.";
-    const kept = await keptForContents(git, real, record.commit, record.branch, halfMade);
-    if (kept !== undefined) return kept;
+    const lost = await whatWouldBeLost(git, real, { commit: record.commit, branch: record.branch, halfMade, used: false });
+    if (lost.why !== undefined) return lost.why;
     const force = halfMade ? ["--force", "--force"] : [];
     return () => git(record.mainCheckout, ["worktree", "remove", ...force, real]);
   }
