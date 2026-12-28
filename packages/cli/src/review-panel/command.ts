@@ -27,7 +27,6 @@ import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, shar
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
 import { deliverPanelRuns, draftPanelRun, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
 import type { PanelSend } from "../review-request.ts";
-import type { PanelStopCode } from "@cairn/contract/review-history-tools";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
@@ -629,14 +628,15 @@ interface StoredRunEnd {
   readonly draft: NonNullable<Awaited<ReturnType<typeof draftStoredRun>>>;
   readonly cleanAfter: boolean;
   readonly checkout: "changed" | "unread" | undefined;
-  readonly outOfTime: boolean;
-  readonly stopped: boolean;
+  /** Read when the run's end is known, so a stop after the draft still counts. */
+  readonly budget: AbortSignal;
+  readonly signal: AbortSignal;
   readonly unwritten: boolean;
   readonly stopReason: string | undefined;
 }
 
 function saveStoredRun(end: StoredRunEnd, result: ReviewRequestResult, unwritten: boolean): void {
-  const stopCode = panelStopCode({ ...end, endedWell: result.exitCode === 0 && end.stopReason === undefined,
+  const stopCode = panelStopCode({ ...end, outOfTime: end.budget.aborted, stopped: end.signal.aborted, endedWell: result.exitCode === 0 && end.stopReason === undefined,
     unwritten: end.unwritten || unwritten });
   savePanelRun(end.draft, { cleanAfter: end.cleanAfter, stopCode });
 }
@@ -769,8 +769,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const pinned = options.expectedHead !== undefined;
     const look = context && (draft || pinned) ? await lookAtCheckout(context) : undefined;
     const checkout = pinned && look && look.state !== "unchanged" ? look.state : undefined;
-    if (draft) stored = { draft, cleanAfter: look?.state === "unchanged", checkout, outOfTime: budget.aborted,
-      stopped: signal.aborted, unwritten: sidecarErrors.length > 0, stopReason: exitWords.reason(signal) };
+    if (draft) stored = { draft, cleanAfter: look?.state === "unchanged", checkout, budget, signal,
+      unwritten: sidecarErrors.length > 0, stopReason: exitWords.reason(signal) };
     if (look?.state === "unread" && !pinned) process.stderr.write(`cairn review-panel: checkout not read after the run: ${look.why}\n`);
     if (checkout) {
       const problem = look?.state === "unread" ? `Review checkout could not be read after the run: ${look.why}` : "Review checkout changed during the run";

@@ -498,12 +498,18 @@ const REPORT_FAILURE: Readonly<Record<ReportUnavailable | ReportRefusal | "deliv
 
 const reportFailure = (code: keyof typeof REPORT_FAILURE) => ({...line(`[${code}] ${REPORT_FAILURE[code]}`), isError: true as const});
 
-function reportAnswer(reply: LocalReviewHistoryResult, data: boolean) {
+/** Why a read brought no answer from the store. */
+function readFailure(reply: LocalReviewHistoryResult) {
 	if (reply.kind === "local-unavailable") return reportFailure(reply.reason);
 	if (reply.kind === "delivery-unconfirmed") return reportFailure(reply.kind);
 	const {result} = reply;
 	if (result.outcome === "denied" || result.outcome === "unavailable") return reportFailure(result.reason);
-	if (result.outcome !== "tool-result") return reportFailure(result.outcome === "delivery-unconfirmed" ? result.outcome : "invalid-reply");
+	return reportFailure(result.outcome === "delivery-unconfirmed" ? result.outcome : "invalid-reply");
+}
+
+function reportAnswer(reply: LocalReviewHistoryResult, data: boolean) {
+	if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") return readFailure(reply);
+	const {result} = reply;
 	const parsed = reportReplyText.safeParse(result.result);
 	if (!parsed.success) return reportFailure("invalid-reply");
 	let value: unknown;
@@ -528,9 +534,7 @@ async function readStoredRuns(options: DirectorToolOptions, input: object) {
 	if (!asked.success) return {...line("Give repository and commit, or machine and runId."), isError: true as const};
 	const reply = await askReviewHistory(options, {name: "review_run_read", arguments: asked.data});
 	if (!("kind" in reply)) return reply;
-	if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") {
-		return {...line("The review store could not be read."), isError: true as const};
-	}
+	if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") return readFailure(reply);
 	const {isError, content} = reply.result.result;
 	const body = typeof content[0]?.text === "string" ? content[0].text : "";
 	return {...line(body), ...(isError === true && {isError: true as const})};

@@ -9,7 +9,9 @@ import { delimiter, dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
-import type { CairnConfig } from "@cairn/contract/config";
+import { resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
+import { deriveLaneStartKey, startSpawnRelayListener } from "@cairn/connector";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
 import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
@@ -2847,12 +2849,14 @@ void test("a run whose command ends badly after its seats is not stored as compl
 
 void test("ship run prints its result before the saved run is sent", posix, async context => {
   const fixture = await storedRunFixture(context);
-  const events: string[] = [];
+  const printed: string[] = [];
+  const printedAtSend: string[][] = [];
   const exitCode = await runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "ship-run-1", "--prompt-file", fixture.prompt,
-    "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], () => events.push("result"),
-    { ...fixture.execution, sendPanelRun: () => { events.push("send"); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
-  assert.deepEqual(events, ["result", "send"]);
+    "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], line => printed.push(line),
+    { ...fixture.execution, sendPanelRun: () => { printedAtSend.push([...printed]); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
   assert.equal(exitCode, 0);
+  assert.equal((JSON.parse(printed[0]!) as { ok: boolean }).ok, true);
+  assert.deepEqual(printedAtSend, [printed]);
 });
 
 void test("each way a run ends badly has its own stop code", () => {
@@ -2867,4 +2871,22 @@ void test("each way a run ends badly has its own stop code", () => {
     [{}, "failed"],
   ];
   for (const [end, code] of cases) assert.equal(panelStopCode({ ...ended, ...end }), code, JSON.stringify(end));
+});
+
+void test("no seat opens a gateway route while this machine's connector says the gateways move", posix, async context => {
+  const { scratch } = requestSandbox(context);
+  await geminiGateway(context, scratch, () => assert.fail("No model request is made"));
+  const good = (JSON.parse(readFileSync(join(scratch, "cairn", "config.json"), "utf8")) as CairnConfig).connector!;
+  const root = await realpath(await mkdtemp(join(tmpdir(), "c7407-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const credentialPath = join(root, "credential.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "machine", secret: "made-up-machine-secret" }), { mode: 0o600 });
+  const connector = { ...good, uplink: { ...good.uplink, credentialPath }, paths: { ...good.paths, stateRoot: root } };
+  const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(root), key: deriveLaneStartKey("made-up-machine-secret"),
+    relay: () => Promise.reject(new Error("unused")), gatewaysMoving: () => true });
+  context.after(() => listener.close());
+  const seats = [{ kind: "gemini" }, { kind: "claude" }];
+  const logins = openSeatLogins({ kind: "pool", connector, gemini: connector }, seats, context.signal);
+  context.after(() => logins.release());
+  for (const seat of seats) assert.deepEqual(await logins.for(seat), { refusal: "Gateways are moving" });
 });

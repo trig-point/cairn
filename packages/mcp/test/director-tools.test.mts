@@ -801,5 +801,7 @@ async function storedRunsCase(context: TestContext, {call, asked}: Awaited<Retur
 		const incomplete = await call({name: "review_run_read", arguments: {repository: "owner/repo"}});
 		assert.equal(incomplete.isError, true);
 		assert.equal(asked.length, before + 1);
+		answerWith({outcome: "unavailable", reason: "data-host-unavailable"});
+		assert.match((await call({name: "review_run_read", arguments: at})).text, /^\[data-host-unavailable\] Could not reach/u);
 	});
 }
