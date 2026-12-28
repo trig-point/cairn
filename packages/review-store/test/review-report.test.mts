@@ -486,14 +486,14 @@ void test("the review tokens of a pull request count all its rounds, keep unknow
   assert.deepEqual(answer.unnamedRounds, [{ repository: "owner/repo", rounds: 1 }]);
 });
 
-void test("Terra counts in a round that marks its vote, and Carbon needs no mark", (context) => {
+void test("Terra counts in a round that marks its vote, and Hydrogen needs no mark", (context) => {
   const { add, report } = store(context);
   const start = noon("2026-12-22");
   add({ pr: 1, commit: "one", seats: [{ id: "codex-gpt-6.1-terra", vote: "HOLD", start }] });
   add({ pr: 2, commit: "two", seats: [{ id: "codex-gpt-6.1-terra", vote: "SHIP", voteWeight: 1, start },
-    { id: "carbon-agy", vote: "SHIP", start }] });
+    { id: "hydrogen-agy", vote: "SHIP", start }] });
   const votes = (id: string) => report().day.seats.find((seat) => seat.seat === id)?.votes;
-  assert.deepEqual([votes("codex-gpt-6.1-terra"), votes("carbon-agy")],
+  assert.deepEqual([votes("codex-gpt-6.1-terra"), votes("hydrogen-agy")],
     [{ ship: 1, hold: 0, notRecorded: 0 }, { ship: 1, hold: 0, notRecorded: 0 }]);
 });
 

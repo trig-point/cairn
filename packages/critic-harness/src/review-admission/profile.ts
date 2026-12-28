@@ -59,7 +59,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
   { id: "neon-agy", callerId: "neon-agy", displayName: "Gemini 4 Neon (agy)", model: "gemini-4-neon", kind: "neon", transport: "cli",
     pool: null, metered: false },
-  { id: "carbon-agy", callerId: "carbon-agy", displayName: "Gemini 4 Carbon (agy)", model: "gemini-4-carbon", kind: "neon", transport: "cli",
+  { id: "hydrogen-agy", callerId: "hydrogen-agy", displayName: "Gemini 4 Hydrogen (agy)", model: "gemini-4-hydrogen", kind: "neon", transport: "cli",
     pool: null, metered: false, whenAlone: true },
 ];
 

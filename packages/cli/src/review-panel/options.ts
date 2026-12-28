@@ -39,7 +39,7 @@ Run activate once on each computer. End brief.md with this line:
   --harness-path, --harness-runner   Accepted for callers using the previous runtime
 
 Where one company alone is set up, a second model of it joins and votes:
-Opus for Claude, gpt-6.1-terra for Codex, Gemini 4 Carbon (carbon-agy) for Gemini.
+Opus for Claude, gpt-6.1-terra for Codex, Gemini 4 Hydrogen (hydrogen-agy) for Gemini.
 
 For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions with --timeout-ms up to 7200000.
 Muse also runs on Windows when named: --include musewonder-1.0.

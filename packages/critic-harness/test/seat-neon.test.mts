@@ -117,12 +117,12 @@ void test("the Neon seat reviews a checkout of any owner, or with no remote, and
   assert.equal(fixture.started(), false);
 });
 
-void test("the Carbon row asks agy for Carbon and names itself at the limit", neonSkip, async context => {
+void test("the Hydrogen row asks agy for Hydrogen and names itself at the limit", neonSkip, async context => {
   const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
-  assert.deepEqual((await fixture.launch("limit", { model: "gemini-4-carbon" })).outcome,
-    { status: "unavailable", reason: "The Carbon account is at its usage limit" });
+  assert.deepEqual((await fixture.launch("limit", { model: "gemini-4-hydrogen" })).outcome,
+    { status: "unavailable", reason: "The Hydrogen account is at its usage limit" });
   const { args } = fixture.seen();
-  assert.equal(args[args.indexOf("--model") + 1], "gemini-4-carbon-medium");
+  assert.equal(args[args.indexOf("--model") + 1], "gemini-4-hydrogen-medium");
 });
 
 void test("each Gemini row refuses an answer from the other one's model", () => {
@@ -134,7 +134,7 @@ void test("each Gemini row refuses an answer from the other one's model", () => 
     capture.record(JSON.stringify({ result: { status: "SUCCESS", response: "No finding: use.ts:1 calls the beacon that fixture.ts:1 declares.\nVERDICT: SHIP" } }));
     return capture.finish({ code: 0, diagnostic: "", droppedRow: false }).status;
   };
-  const rows = ["gemini-4-neon", "gemini-4-carbon"];
+  const rows = ["gemini-4-neon", "gemini-4-hydrogen"];
   assert.deepEqual(rows.flatMap(row => rows.map(answered => status(row, `${answered}-medium`))),
     ["reviewed", "harness_error", "harness_error", "reviewed"]);
 });

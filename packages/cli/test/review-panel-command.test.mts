@@ -2772,7 +2772,7 @@ void test("a second model joins only where its company is the one set up", posix
     { name: "only Codex", files: codex, joined: ["codex-gpt-6.1-terra:1"] },
     { name: "only Codex, Terra named", files: codex, args: namedCodex, joined: ["codex-gpt-6.1-terra:1"] },
     { name: "Claude and Codex, Terra named", files: { ...claude, ...codex }, args: namedCodex, joined: ["codex-gpt-6.1-terra:0"] },
-    { name: "only Gemini", config: gemini, joined: ["carbon-agy:1"] },
+    { name: "only Gemini", config: gemini, joined: ["hydrogen-agy:1"] },
     { name: "Gemini and Claude", files: claude, config: gemini, joined: [] },
     { name: "Gemini and Codex", files: codex, config: gemini, joined: [] },
   ];
