@@ -1564,6 +1564,54 @@ export const wireMessageTable = {
       },
     },
   },
+  "pull-request-agent.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "pull-request-agent.request" },
+      requestId: requestIdField,
+      // Absent only from the operator's own shell; the host refuses a pane it can't match.
+      paneId: { ...requiredIdentifier, optional: true },
+      repository: requiredIdentifier,
+      number: { kind: "integer", min: 1, max: 2_147_483_647 },
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          read: {},
+          // Without an agent the caller names itself.
+          name: { agent: { ...requiredIdentifier, optional: true }, machine: { ...requiredIdentifier, optional: true } },
+          opened: {},
+        },
+      },
+    },
+  },
+  "pull-request-agent.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "pull-request-agent.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          answer: {
+            // As GitHub writes it, when the host knows that.
+            repository: requiredIdentifier,
+            state: { kind: "enum", values: ["worker", "orchestrator", "nobody", "not-open", "not-known"] },
+            agents: { kind: "array", items: { kind: "object", fields: {
+              name: requiredIdentifier, node: requiredIdentifier,
+              // Absent when the agent was named for the pull request.
+              ticket: { ...requiredIdentifier, optional: true },
+            } } },
+            reason: { kind: "string", optional: true },
+          },
+          named: { repository: requiredIdentifier, name: requiredIdentifier, node: requiredIdentifier },
+          error: { code: { kind: "enum", values: ["unauthenticated", "invalid", "refused", "already-named", "unavailable"] }, detail: nonEmptyStringField },
+        },
+      },
+    },
+  },
   "operator.ruling.request": {
     direction: "client-to-server",
     fields: {

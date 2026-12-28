@@ -30,7 +30,7 @@ const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
 const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "review_risk_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
 /** Listed for every agent, ahead of the director tools. */
-const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change"];
+const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change", "pull_request_agent"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -777,6 +777,19 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
 	assert.deepEqual(await shared.call(request), {text: "[pane-proof-needed] Run `cairn director role set lane-one` instead.", isError: true});
 	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("pull_request_agent reads without a pane, names with one, and a Mac host's shared process names the CLI command", async context => {
+	const sidecar = await host(context, () => ({type: ["pull-request-agent", "result"].join("."), result: {kind: "answer", repository: "Acme/Widgets", state: "nobody", agents: []}}));
+	const {call} = await machine(context, sidecar.port);
+	const request = {name: "pull_request_agent", arguments: {number: 7, repository: "acme/widgets"}};
+	assert.deepEqual(await call(request), {text: "Acme/Widgets#7: nobody works on it\nName an agent: cairn lane pull-request 7 <agent> --repository Acme/Widgets", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "pull-request-agent.request", operation: {action: "read"}});
+	await call({...request, arguments: {...request.arguments, self: true}});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {paneId: PANE, operation: {action: "name"}});
+	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({...request, arguments: {...request.arguments, agent: "builder", machine: "m1"}}),
+		{text: "[pane-proof-needed] Run `cairn lane pull-request 7 builder --machine m1 --repository acme/widgets` instead.", isError: true});
 });
 
 void test("workflow_change lists the caller's changes for its pane, and a Mac host's shared process names the CLI command", async context => {

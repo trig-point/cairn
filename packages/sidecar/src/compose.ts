@@ -43,6 +43,8 @@ import { designDecisionDisposition } from "./design-decisions.ts";
 import { createWorkflowChangeRoute } from "./workflow-change-route.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
+import { PullRequestAgents } from "./pull-request-agents.ts";
+import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -2022,6 +2024,11 @@ async function composeStartedSidecar(
     stopping: lookupsStopping.signal, diagnostics };
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
   const lookUpCommit = createCommitLookUp(githubLookups);
+  const pullRequestAgents = new PullRequestAgents({
+    path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, hosted: configuredUplink !== undefined, feed: consumer,
+    fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
+    onError: error => diagnostics(error),
+  });
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
@@ -2030,6 +2037,7 @@ async function composeStartedSidecar(
     dispositions: {
       ...controller.createDispositionTable(inbox),
       "workflow-change.request": workflowChanges,
+      "pull-request-agent.request": pullRequestAgents.disposition,
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
         lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, onError: error => diagnostics(error) }),
@@ -2283,6 +2291,7 @@ async function composeStartedSidecar(
   } catch (error: unknown) {
     inbox.close();
     workflowChanges.close();
+    pullRequestAgents.close();
     rulings.close();
     askRuns.close();
     updates.close();
@@ -2371,6 +2380,7 @@ async function composeStartedSidecar(
         acceptingUsage = false;
         inbox.close();
         workflowChanges.close();
+        pullRequestAgents.close();
         rulings.close();
         askRuns.close();
         updates.close();

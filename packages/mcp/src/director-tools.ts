@@ -6,7 +6,7 @@ import {randomUUID} from "node:crypto";
 import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, githubRepositoryNameSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput, designDecisionResultLines, designDecisionToolInputSchema, type DesignDecisionRequestMessage, type DesignDecisionToolInput} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, githubRepositoryNameSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput, designDecisionResultLines, designDecisionToolInputSchema, type DesignDecisionRequestMessage, type DesignDecisionToolInput, githubPullRequestRequestSchema, pullRequestAgentLines, pullRequestAgentToolInputSchema, type PullRequestAgentToolInput} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
@@ -18,6 +18,7 @@ import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, lo
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
+import {askPullRequestAgent, originRepository, PullRequestAgentError} from "@cairn/host-service/pull-request-agent-client";
 
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
@@ -672,6 +673,37 @@ function designDecision(options: SessionToolOptions, {action, offset, ...fields}
 	return askAsSession(request, reply => designDecisionAnswer(reply, lost), lost, {undoable: false}, options);
 }
 
+async function pullRequestAgent(options: SessionToolOptions, {number, repository, checkout, agent, self, machine}: PullRequestAgentToolInput) {
+	const {environment} = options;
+	if (agent !== undefined && self === true) return refusedInput("give agent or self, not both");
+	const naming = agent !== undefined || self === true;
+	let paneId: string | undefined;
+	try {
+		if (repository === undefined && (checkout === undefined || !isAbsolute(checkout))) return refusedInput("give repository, or checkout as an absolute path");
+		const asked = githubPullRequestRequestSchema.safeParse({repository: repository ?? await originRepository(checkout!, environment), number});
+		if (!asked.success) return refusedInput("repository must be owner/name");
+		if (naming) {
+			// The shared server of a Mac host cannot prove who asks.
+			if (environment.MCPMUX_ENGINE === "1") {
+				const named = `${agent ?? "--self"}${machine === undefined ? "" : ` --machine ${machine}`} --repository ${asked.data.repository}`;
+				return {...line(`[pane-proof-needed] Run \`cairn lane pull-request ${number} ${named}\` instead.`), isError: true as const};
+			}
+			const caller = callerPane(environment);
+			if ("refusal" in caller) return failure(caller.refusal);
+			paneId = caller.paneId;
+		}
+		const result = await askPullRequestAgent({environment, ...asked.data, paneId, checkPane: options.checkPane,
+			operation: naming ? {action: "name", ...agent === undefined ? {} : {agent}, ...machine === undefined ? {} : {machine}} : {action: "read"},
+			signal: AbortSignal.timeout(PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS)});
+		const answer = line(pullRequestAgentLines(number, result).join("\n"));
+		return result.kind === "error" ? {...answer, isError: true as const} : answer;
+	} catch (error) {
+		if (error instanceof PullRequestAgentError) return refusedInput(error.message);
+		console.error("[cairn-mcp] no answer about a pull request:", error instanceof Error ? error.name : typeof error);
+		return failure(naming ? "unconfirmed" : "no-answer");
+	}
+}
+
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
 	const [add, setOrchestrator, , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
@@ -692,6 +724,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"with title and optionally ticket and reason; sending again for the branch replaces your change. list shows your changes. withdraw takes id.",
 		inputSchema: workflowChangeToolInputSchema,
 	}, input => workflowChange(options, input));
+	registrar.registerTool("pull_request_agent", {
+		roles: EVERY_AGENT,
+		title: "Who works on a pull request",
+		description: "Says which running agent works on a pull request, the same as cairn lane pull-request. Give number, and repository (owner/name) or checkout. " +
+			"agent or self names an agent for it: a lane only itself, an orchestrator itself and its lanes, the director anybody.",
+		inputSchema: pullRequestAgentToolInputSchema,
+	}, input => pullRequestAgent(options, input));
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
 		title: "Add a project or initiative to the Tracked work board",

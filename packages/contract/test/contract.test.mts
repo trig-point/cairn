@@ -88,6 +88,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "director.inbox.request",
   "workflow-change.request",
   "design-decision.request",
+  "pull-request-agent.request",
   "director.startup-asks.request",
   "director.gateway.request", // The gateway machine is set in config.
   "gateway.pause.request", // One answer for the whole fleet.
