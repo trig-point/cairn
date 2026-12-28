@@ -910,8 +910,8 @@ void test("the operator's web page message is kept word for word, and no other m
   assert.deepEqual(store.keptWords(minted), { sender: ASK, recordedAt: 7, missing: "answer" });
   assert.equal(store.keptWords(SEND_FOUR), undefined);
   const db = new DatabaseSync(join(dir, "sender-identity.sqlite"));
-  context.after(() => { db.close(); });
   assert.equal(db.prepare("SELECT count(*) AS total FROM prompt_deliveries WHERE operator_text IS NOT NULL").get()?.total, 1);
+  db.close();
   store.close();
   assert.throws(() => store.keptWords(SEND_ONE), /closed/u);
 });
