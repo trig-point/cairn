@@ -18,7 +18,7 @@ import type { GitGlobalConfig, UserPath } from "./uninstall-bootstrap.ts";
 import { contains, directoryNames, entryAt, plainRealpath, qualifyPath, resolvedPath } from "./uninstall-files.ts";
 import { removeLineInPlace, withoutLastCopy } from "./uninstall-lines.ts";
 import { realLauncherPath } from "./uninstall-layout.ts";
-import { applyState, keptLine, planState, refusedPath, removalGuard, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
+import { applyState, keptLine, planState, refusedPath, removalGuard, type RetainedOwnership, type KeptPath, type PersonalPaths, type StatePlan } from "./uninstall-state.ts";
 import { planTrust, previewTrust, undoTrust, type TrustUndo } from "./uninstall-trust.ts";
 import type { ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -43,7 +43,7 @@ export type ReplayContext = ProgressContext & Readonly<{
 /** What today's uninstall planned, which the replay must not undo or repeat. */
 export type ReplayBase = Readonly<{
   receiptOnly?: true;
-  protectedRoots: readonly string[]; retained?: RetainedOwnership | undefined; kept: readonly KeptPath[]; planned: readonly string[]; roots: readonly string[]; personal?: readonly string[] | undefined;
+  protectedRoots: readonly string[]; retained?: RetainedOwnership | undefined; kept: readonly KeptPath[]; planned: readonly string[]; roots: readonly string[]; personal?: PersonalPaths | undefined;
   deletedKeyIds: readonly number[]; corpusRemote: string | undefined; host: boolean;
   retainedDeployKeyIds?: readonly number[] | undefined;
   /** The install record's containers and volumes. Its owner and ID outrank the receipt and the label, which a copied container carries too. */

@@ -2,8 +2,8 @@ import { NO_LAUNCHD_JOBS } from "./support/fake-launchd.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { registerDarwinFixtureDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import assert from "node:assert/strict";
-import { chmod, link, lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { linkDirectory } from "../../../test-support/symlink.mts";
+import { chmod, link, lstat, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
 import { dirname, join, win32 } from "node:path";
 import { type ConnectorRevokeSelfReplyFrame } from "@cairn/contract/fleet";
 import { resolveHostInstallPaths, resolveMemberInstallPaths, resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
@@ -409,17 +409,81 @@ void test("CAI-7539: asks, rulings and tracked work stay when the config puts th
   assert.ok(fixture.output.includes(`  Chat and answer images: ${dirname(image)}`), fixture.output.join("\n"));
 }));
 
-void test("CAI-7539: behind linked cache and images folders the data stays reachable and nothing there is called deleted", async () => sandbox(async (fixture) => {
-  const cache = join(fixture.paths.home, ".cache", "cairn"), elsewhere = join(fixture.root, "elsewhere");
-  const image = join(elsewhere, "images", "one.png"), images = join(fixture.paths.cairnState, "fleet-revocation.json.sent-images");
-  for (const path of [join(elsewhere, "cache", "reviews.db"), image]) await put(path, "planted\n");
+void test("CAI-7539: behind a linked cache folder the history stays reachable, and is named without a command that reaches it", async () => sandbox(async (fixture) => {
+  const cache = join(fixture.paths.home, ".cache", "cairn"), elsewhere = join(fixture.root, "elsewhere", "cache");
+  await put(join(elsewhere, "reviews.db"), "planted\n");
   await rm(cache, { recursive: true, force: true });
   await mkdir(dirname(cache), { recursive: true });
-  await linkDirectory(join(elsewhere, "cache"), cache);
-  await linkDirectory(dirname(image), images);
+  await linkDirectory(elsewhere, cache);
   assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
-  await intact([join(cache, "reviews.db"), image], fixture.output);
-  assert.ok(fixture.output.includes(`  Chat and answer images: ${dirname(image)}`) && !fixture.output.includes("Deleted for good:"), fixture.output.join("\n"));
+  await intact([join(cache, "reviews.db")], fixture.output);
+  assert.ok(fixture.output.includes(`  Review history, behind a link: ${join(cache, "reviews.db")}`), fixture.output.join("\n"));
+  assert.ok(!fixture.output.some((line) => line.includes("To delete them for good")), fixture.output.join("\n"));
 }));
+
+/** One place in the cache folder, all but the usual history named only by the config; behind a link it lies in `theirs`, beside a file of the person's own. */
+const PLACES = ["usual history", "history", "fleet store", "images"] as const, WAYS = ["direct", "linked", "unreadable", "gone"] as const;
+async function plantPlace(fixture: Fixture, kind: typeof PLACES[number], way: typeof WAYS[number]) {
+  const cache = join(fixture.paths.home, ".cache", "cairn"), theirs = join(fixture.root, "theirs", "data"), fleet = join(cache, "fleet.json");
+  const usual = join(cache, "reviews.db"), history = kind === "history" ? join(cache, "mine.db") : usual;
+  await configure(fixture, history, fleet);
+  const place = { "usual history": usual, history, "fleet store": `${fleet}.operator-asks`, images: `${fleet}.sent-images` }[kind];
+  const own = join(theirs, "own.txt"), target = kind === "images" ? theirs : join(theirs, "store.db"), inside = (folder: string) => kind === "images" ? join(folder, "one.png") : folder;
+  await put(own, "planted\n");
+  // A login makes the walk compare files by identity, which follows links.
+  await put(join(fixture.paths.home, ".claude", "settings.json"), "{}");
+  await put(inside(way === "direct" ? place : target), "planted\n");
+  await mkdir(cache, { recursive: true });
+  if (way !== "direct") await (kind === "images" ? linkDirectory(target, place) : symlink(target, place));
+  if (way === "gone") await rm(inside(target));
+  if (way === "gone" && kind === "images") await rename(theirs, `${theirs}-away`);
+  return { cache, theirs, place, own: way === "gone" && kind === "images" ? join(`${theirs}-away`, "own.txt") : own, data: inside(place) };
+}
+
+void test("CAI-7539: history, fleet store and images stay with the links that lead to them, on the first and the second run", async () => {
+  for (const kind of PLACES) for (const way of WAYS) {
+    // Windows: a file link needs a right, and a folder's mode stops no read.
+    if (process.platform === "win32" && (way === "unreadable" || way !== "direct" && kind !== "images" && fileSymlinkSkip !== false)) continue;
+    await sandbox(async (fixture) => {
+      const { cache, theirs, place, own, data } = await plantPlace(fixture, kind, way);
+      const rebuilt = join(cache, "aidb-vec.db"), goes = kind === "images" && way === "direct";
+      for (const run of ["first", "second"]) {
+        await put(rebuilt, "planted\n");
+        fixture.output.length = 0;
+        if (way === "unreadable") await chmod(theirs, 0o000);
+        try { assert.equal(await uninstall(fixture), 0, `${kind} ${way} ${run}\n${fixture.output.join("\n")}`); }
+        finally { if (way === "unreadable") await chmod(theirs, 0o700); }
+        const said = `${kind} ${way} ${run}\n${fixture.output.join("\n")}`;
+        await assert.rejects(lstat(rebuilt), { code: "ENOENT" }, said);
+        if (goes) await assert.rejects(lstat(place), { code: "ENOENT" }, said);
+        else if (way !== "gone") await intact([data], fixture.output);
+        await intact([own], fixture.output);
+        if (way !== "direct") assert.ok((await lstat(place)).isSymbolicLink(), said);
+        assert.equal(fixture.output.some((line) => line.includes(", behind a link: ")), way === "linked", said);
+        assert.equal(fixture.output.some((line) => line.startsWith("Could not check ") && line.includes(place)), way === "unreadable", said);
+        const commands = fixture.output.filter((line) => line.startsWith("  To delete ")).join("\n");
+        assert.equal(commands.includes(place), way === "direct" && !goes, said);
+        assert.ok(!commands.includes(theirs), said);
+      }
+    });
+  }
+});
+
+void test("CAI-7539: uninstall changes nothing when a path to a person's data is not a full one", async () => {
+  for (const name of ["reviewHistory.databasePath", "sidecar.fleet.statePath", "CAIRN_REVIEW_DB"]) await sandbox(async (fixture) => {
+    const { paths, output, launchctl } = fixture, rebuilt = join(paths.home, ".cache", "cairn", "aidb-vec.db"), relative = ".cache/cairn/mine.db";
+    await put(rebuilt, "planted\n");
+    if (name === "reviewHistory.databasePath") await configure(fixture, relative);
+    if (name === "sidecar.fleet.statePath") await configure(fixture, rebuilt, relative);
+    const loaded = [...launchctl.loaded];
+    const environment = name === "CAIRN_REVIEW_DB" ? { ...fixture.context.environment, CAIRN_REVIEW_DB: relative } : fixture.context.environment;
+    assert.equal(await uninstall(fixture, { environment }), 1, output.join("\n"));
+    assert.ok(output.some((line) => line.startsWith(`Cairn uninstall incomplete: ${name} is not a full path: "${relative}".`)), output.join("\n"));
+    assert.ok(!output.some((line) => line.startsWith("Removed ")), output.join("\n"));
+    assert.deepEqual([...launchctl.loaded], loaded);
+    for (const path of [paths.configPath, paths.recordPath]) assert.ok((await lstat(path)).isFile(), path);
+    await intact([rebuilt], output);
+  });
+});
 
 await finishTests();

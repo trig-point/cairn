@@ -20,7 +20,7 @@ import { loginRoots, planReceiptOnlyUninstall, planUninstall, saveRetainedMember
 import { sameOwnedDefinitions } from "./uninstall-services.ts";
 import { clearTunnelStrays, recordedTunnelLaunchers } from "./tunnel-strays.ts";
 import { installedMember, printMemberRevoke, requestMemberRevoke } from "./member-revoke.ts";
-import { keptAndLostLines, writeNote } from "./uninstall-lost.ts";
+import { keptAndLostLines, personalPaths, writeNote } from "./uninstall-lost.ts";
 import { BALANCER_SIGN_OUT, codexLoginDockers, GATEWAY_KEY_NOTICE, heldCodexLogins, ownAddress, previewGateway, removeGateway } from "./uninstall-gateway.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
 import { eraseVaults } from "./uninstall-vaults.ts";
@@ -174,7 +174,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
 /** Printed past the preview's de-duplication, so no line of the two lists drops out. */
 async function printKeptAndLost(plan: UninstallPlan, context: UninstallContext, replay: ReplayPlan): Promise<void> {
   if (plan.personal === undefined) return;
-  (await keptAndLostLines(plan.personal, plan.state, replay.state.remove, gatewaysOf(plan, context), plan.paths.cairnState, context.platform)).forEach(context.print);
+  (await keptAndLostLines(plan.personal, plan.state, replay, gatewaysOf(plan, context), plan.paths.cairnState, context.platform)).forEach(context.print);
 }
 
 async function checkWindowsOwnership(manager: ServiceManager, target: ServiceTarget, definitions: readonly ServiceDefinition[]): Promise<void> {
@@ -522,7 +522,7 @@ async function replayBase(plan: UninstallPlan, context: UninstallContext): Promi
     ? [...plan.protectedRoots, plan.paths.recordPath, plan.paths.lockPath, ...Object.values(installLockDiagnosticPaths(plan.paths.lockPath)),
       ...splitAtLock(plan.state, plan.paths.lockPath)[1].filter(path => path.startsWith(plan.paths.lockPath))]
     : plan.protectedRoots;
-  return { ...(plan.receiptOnly ? { receiptOnly: true } : {}), protectedRoots, retained: plan.retained, personal: plan.personal?.guarded, kept: plan.state.kept, planned: [...plan.state.remove, ...removablePaths(plan), plan.paths.recordPath],
+  return { ...(plan.receiptOnly ? { receiptOnly: true } : {}), protectedRoots, retained: plan.retained, personal: plan.personal === undefined ? undefined : personalPaths(plan.personal, plan.state.kept), kept: plan.state.kept, planned: [...plan.state.remove, ...removablePaths(plan), plan.paths.recordPath],
     roots: replayRoots(plan.paths.home, plan.paths.configHome, plan.paths.stateHome, bootstrapRoot(context.environment, context.platform)),
     deletedKeyIds: plan.deployKeys.map((key) => key.id), retainedDeployKeyIds: plan.retainedDeployKeyIds, corpusRemote: plan.corpusRemote,
     host: plan.record.member === undefined, knownHostsLine: plan.knownHosts === undefined ? undefined : { path: plan.knownHosts.path, line: plan.knownHosts.line },
@@ -820,7 +820,7 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     if (refused !== undefined) return refused;
     if (confirmed) {
       initial.cloudflare.forEach(context.print);
-      await printKeptAndLost(initial, context, preview);
+      await installWait(context, "Checking what stays", context.clock ?? admissionClock, () => printKeptAndLost(initial, context, preview));
     }
     await writeNote(initial.personal, initial.state);
     await removeMemberCodexDefault(recordPath, context.print);

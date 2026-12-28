@@ -34,7 +34,7 @@ import type { TunnelStraySweeper } from "./tunnel-strays.ts";
 import { selectServices, serviceTargets, type UninstallService } from "./uninstall-services.ts";
 import { bootstrapPaths, corpusRecordFacts, firstCheckout, installedConfigFiles, keptNotices, keptProofs, ownedLaunchers, stateLayout, type CorpusRecordFacts, type UninstallEnvironment } from "./uninstall-layout.ts";
 import { launcherKey } from "./launcher-source.ts";
-import { keptNote, personalData, type PersonalData } from "./uninstall-lost.ts";
+import { configuredPlaces, keptNote, personalData, personalPaths, type PersonalData } from "./uninstall-lost.ts";
 import { loginsInside, planState, retainedOwnership, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { AfterExitStart } from "./uninstall-after-exit.ts";
@@ -286,7 +286,7 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   for (const path of uninstallLockFiles(inputs)) {
     if (await entryAt(path) !== undefined) kept.push({ path, reason: "shared setup or install lock" });
   }
-  const state = await planState({ ...layout, kept, retained: inputs.retained, personal: inputs.personal.guarded, entries: layout.entries.filter(({ path }) => path !== heldHelperRecord) });
+  const state = await planState({ ...layout, kept, retained: inputs.retained, personal: personalPaths(inputs.personal, kept), entries: layout.entries.filter(({ path }) => path !== heldHelperRecord) });
   await reportProtectedRoots(inputs, state);
   return state;
 }
@@ -517,7 +517,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   const parsedPublisher = publisherText === undefined ? null : parseCorpusConfig(publisherText);
   const publisherInvalid = publisherText !== undefined && parsedPublisher === null;
   if (publisherInvalid) problems.push(`invalid publisher config ${paths.publisherConfigPath}`);
-  const personal = await personalData(context.environment, paths.home, paths.cairnState, { history: config?.reviewHistory?.databasePath, fleetState: config?.sidecar.fleet?.statePath });
+  const personal = await personalData(context.environment, paths.home, paths.cairnState, configuredPlaces(configText));
   const transcripts = transcriptHomes(config);
   protectedRoots.push(...transcripts);
   const corpusRoot = config?.paths.corpusRoot ?? paths.corpusHome;

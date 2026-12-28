@@ -24,7 +24,7 @@ export type UninstallEnvironment = ConfigEnvironment & Readonly<{ LOCALAPPDATA?:
 type Paths = ReturnType<typeof resolveHostInstallPaths>;
 
 // The images the operator sent, which the sidecar keeps in a folder named after its fleet state file.
-const SENT_IMAGES_SUFFIX = ".sent-images";
+export const SENT_IMAGES_SUFFIX = ".sent-images";
 // The sidecar's run lock, its holder records and SQLite's side files, named after the fleet state file.
 function runLockFiles(statePath: string): string[] {
   const { runLockPath } = resolveFleetStateLockPaths(statePath);
@@ -83,7 +83,7 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]):
   return entries;
 }
 
-function withJournals(name: string): string[] { return [name, `${name}-wal`, `${name}-shm`, `${name}-journal`]; }
+export function withJournals(name: string): string[] { return [name, `${name}-wal`, `${name}-shm`, `${name}-journal`]; }
 
 /** The bootstrap's own folders: `tools` (Node, gh, herdr, cloudflared) and the launcher folder. */
 export function bootstrapPaths(environment: UninstallEnvironment, platform: NodeJS.Platform, home: string) {

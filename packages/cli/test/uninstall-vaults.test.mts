@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstat } from "node:fs/promises";
+import { lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { eraseUninstallVaults, type CredentialVaultOperations } from "@cairn/sidecar/credential-vault";
@@ -47,6 +47,14 @@ void test("CAI-7539: uninstall names the saved GitHub and Linear keys it leaves,
   const entries = ["cairn-github-access", "cairn-linear-connections", "cairn-linear-webhooks"].map((name) => `security delete-internet-password -s ${name}.invalid -a ${account}; `);
   assert.deepEqual(kept.slice(0, 5), ["Kept:", `  GitHub keys: ${folders[0]}`, `  Linear keys: ${folders[1]}`, `  Linear webhook keys: ${folders[2]}`,
     `  To delete the saved keys: ${entries.join("")}rm -rf ${folders.map((folder) => `'${folder}'`).join(" ")}`], fixture.output.join("\n"));
+}));
+
+void test("CAI-7539: a key folder with nothing in it is on neither list, and its Keychain entry is still erased", async () => sandbox(async (fixture) => {
+  for (const name of ["github-apps", "github-workflow-push", "github-access"]) await mkdir(join(fixture.paths.cairnState, name), { recursive: true });
+  const keychain = fakeKeychain();
+  assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
+  assert.ok(!fixture.output.includes("Kept:") && !fixture.output.includes("Deleted for good:"), fixture.output.join("\n"));
+  assert.deepEqual([...keychain.entries.keys()], ["cairn-github-access"]);
 }));
 
 void test("uninstall fails and keeps the app vault's folder when the Keychain entry cannot be erased", async () => sandbox(async (fixture) => {

@@ -264,6 +264,7 @@ void test("uninstall removes codex-lb's saved logins after its volume, also when
       await recordCodexLb(fixture, files.saved);
     }
     assert.equal(await uninstall(fixture, { docker: fakeDocker(containers, volumes, images) }), 0, fixture.output.join("\n"));
+    assert.equal(fixture.output.filter((line) => line === "  Model gateway sign-ins").length, 1, fixture.output.join("\n"));
     const order = ["Removed Docker volume codex-lb-data.", `Removed ${files.saved}.`].map((line) => fixture.output.indexOf(line));
     assert.ok(order[0]! >= 0 && order[0]! < order[1]!, fixture.output.join("\n"));
     assert.equal(fixture.output.includes(kept), false);

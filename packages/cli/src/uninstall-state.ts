@@ -3,7 +3,7 @@ import { chmod, readdir, realpath, rm, rmdir, stat, unlink } from "node:fs/promi
 import { dirname, join } from "node:path";
 import { pathIdentity, pathRulesFor } from "./path-identity.ts";
 import type { AfterExitRemoval } from "./uninstall-after-exit.ts";
-import { CheckoutRetained, contains, entryAt, isGitCheckout, isSyncRunScratch, overlaps, pathErrorReason, plainRealpath, qualifyPath, resolvedPath, SYNC_RUN_REPOSITORIES } from "./uninstall-files.ts";
+import { CheckoutRetained, contains, entryAt, entryPlace, isGitCheckout, isSyncRunScratch, overlaps, pathErrorReason, plainRealpath, qualifyPath, resolvedPath, SYNC_RUN_REPOSITORIES } from "./uninstall-files.ts";
 
 /** A path setup or install writes; a tree is removed whole except for any Git checkout inside it. */
 export type StateEntry = Readonly<{ path: string; kind: "file" | "tree" }>;
@@ -15,7 +15,9 @@ type StateFolder = Readonly<{ path: string }>;
  */
 export type StateLayout = Readonly<{ entries: readonly StateEntry[]; folders: readonly StateFolder[]; protectedRoots: readonly string[]; kept: readonly KeptPath[]; removedLater?: readonly string[];
   platform?: NodeJS.Platform; afterExit?: AfterExitRemoval | undefined; retained?: RetainedOwnership | undefined; releasedWithLock?: readonly string[]; removedEarlier?: readonly string[];
-  /** What a person entered: kept wherever it lies, and named in the "Kept:" list. */ personal?: readonly string[] | undefined }>;
+  personal?: PersonalPaths | undefined }>;
+/** What a person entered and no removal may reach: the files, and the links on the way to them by where each link lies. */
+export type PersonalPaths = Readonly<{ guarded: readonly string[]; links: readonly string[] }>;
 /** `removable` paths get a removal command in the output; a folder that also holds other files never does. */
 export type KeptPath = Readonly<{ path: string; reason: string; removable?: boolean; /** Kept only until this Docker volume is gone. */ volume?: string; /** Named in the "Kept:" list, not on a line of its own. */ listed?: true;
   /** Not there yet: this run writes it, so its folder stays. */ arriving?: true }>;
@@ -140,16 +142,18 @@ async function holdsProtected(path: string, guard: Guard, lexical = true): Promi
 }
 
 // Walks without following links; a checkout or protected root anywhere below a tree keeps the folders above it.
-async function planTree(path: string, guard: Guard, plan: StatePlan, retained: RetainedOwnership | undefined, personal: Guard): Promise<boolean> {
+async function planTree(path: string, guard: Guard, plan: StatePlan, retained: RetainedOwnership | undefined, personal: PersonalGuard): Promise<boolean> {
   const entry = await entryAt(path);
   if (entry === undefined) return false;
+  // Before any check that follows links: this one may lead where nothing can be read.
+  const links = await linksIn(path, personal);
+  if (links === "itself") { plan.kept.push({ path, reason: "it leads to your data" }); return true; }
   if (await retained?.inside(path)) { plan.kept.push({ path, reason: "existing member data" }); return true; }
   if (await insideProtected(path, personal)) { plan.kept.push({ path, reason: "your data", listed: true }); return true; }
   if (await insideProtected(path, guard)) { plan.kept.push({ path, reason: "agent CLI login or authoring root", removable: false }); return true; }
   if (plan.kept.some((kept) => kept.path === path)) return true;
   if (entry.isDirectory() && await isGitCheckout(path)) { plan.kept.push({ path, reason: "Git checkout", removable: true }); return true; }
-  if (entry.isSymbolicLink() && await leadsToData(path, plan, personal)) { plan.kept.push({ path, reason: "your data is behind this link" }); return true; }
-  const holdsKept = plan.kept.some((kept) => kept.path !== path && contains(path, kept.path)) || await holdsProtected(path, personal);
+  const holdsKept = plan.kept.some((kept) => kept.path !== path && contains(path, kept.path)) || links === "below" || await holdsProtected(path, personal);
   if (!entry.isDirectory() || !holdsKept && !await retained?.holds(path) && !await holdsProtected(path, guard) && !await holdsCheckout(path)) { plan.remove.push(path); return false; }
   const names = await readdir(path);
   let keptBelow = plan.kept.some((kept) => kept.arriving === true && dirname(kept.path) === path);
@@ -158,11 +162,14 @@ async function planTree(path: string, guard: Guard, plan: StatePlan, retained: R
   return keptBelow;
 }
 
-/** Without the link, a new install would not find what stays behind it. */
-async function leadsToData(link: string, plan: StatePlan, personal: Guard): Promise<boolean> {
-  if (plan.kept.some((kept) => kept.arriving === true && contains(link, kept.path))) return true;
-  for (const path of personal.paths) if (contains(link, path) && await entryAt(path) !== undefined) return true;
-  return false;
+type PersonalGuard = Guard & Pick<PersonalPaths, "links">;
+
+/** Whether `path` is a link on the way to the person's data, or holds one. Without it, a new install would not find what is behind. */
+async function linksIn(path: string, { links }: PersonalGuard): Promise<"itself" | "below" | undefined> {
+  if (links.length === 0) return undefined;
+  const place = await entryPlace(path), inside = links.filter((link) => contains(place, link));
+  if (inside.some((link) => contains(link, place))) return "itself";
+  return inside.length > 0 ? "below" : undefined;
 }
 
 async function holdsCheckout(path: string): Promise<boolean> {
@@ -181,12 +188,12 @@ export async function planState(layout: StateLayout): Promise<StatePlan> {
   const plan: StatePlan = { remove: [], kept: [...layout.kept], folders: [], afterExit: layout.afterExit };
   const { retained } = layout;
   const guard = await protectionGuard(layout.protectedRoots.filter(root => !retained?.paths.includes(root)));
-  const personal = await protectionGuard(layout.personal ?? []);
+  const personal: PersonalGuard = { ...await protectionGuard(layout.personal?.guarded ?? []), links: layout.personal?.links ?? [] };
   for (const { path, kind } of layout.entries) {
     // Ancestors only: no symlink and no checkout above an entry. Protected roots are checked per entry below.
     await qualifyPath(dirname(path), []);
     if (kind === "tree") await planTree(path, guard, plan, retained, personal);
-    else if (await entryAt(path) !== undefined && !await retained?.protects(path) && !await insideProtected(path, guard) && !await insideProtected(path, personal)) plan.remove.push(path);
+    else if (await entryAt(path) !== undefined && await linksIn(path, personal) === undefined && !await retained?.protects(path) && !await insideProtected(path, guard) && !await insideProtected(path, personal)) plan.remove.push(path);
   }
   const rules = pathRulesFor(layout.platform ?? process.platform);
   const key = (path: string) => pathIdentity(path, rules);
