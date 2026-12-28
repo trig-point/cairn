@@ -1,5 +1,6 @@
 import { createPrivateKey, randomBytes, randomInt } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import {
   GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema,
   CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema,
@@ -96,10 +97,11 @@ export async function createRepositoryToken(
 ): Promise<RepositoryToken> {
   const [owner = "", name = "", extra] = repository.split("/");
   if (name === "" || extra !== undefined) return { kind: "no-app" };
-  const rows = await savedApps(vault);
   const signal = dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS);
   try {
-    let row = rows.find(candidate => candidate.owner === owner.toLowerCase());
+    const rows = await savedApps(vault);
+    // GitHub frees a login after a rename, so the newest app saved under it is the right one.
+    let row = rows.findLast(candidate => candidate.owner === owner.toLowerCase());
     if (row === undefined) {
       // A renamed account keeps its number.
       const lookup = await dependencies.fetch(new URL(`/users/${encodeURIComponent(owner)}`, GITHUB_API_ORIGIN), { headers: githubHeaders(), signal, redirect: "error" });
@@ -119,9 +121,11 @@ export async function createRepositoryToken(
       method: "POST", headers: { ...headers, "content-type": "application/json" }, signal, redirect: "error", body: JSON.stringify({ repositories: [name], permissions }),
     });
     if (!created.ok) return { kind: "unverified" };
-    const { token, expires_at, repositories } = githubRepositoryTokenSchema.parse(await created.json());
+    const { token, expires_at, repositories, permissions: granted } = githubRepositoryTokenSchema.parse(await created.json());
     // The list says what the key reaches.
     if (repositories.length !== 1 || repositories[0]!.name.toLowerCase() !== name.toLowerCase()) return { kind: "unverified" };
+    // GitHub may add metadata: read by itself.
+    if (!isDeepStrictEqual({ metadata: "read", ...granted }, { metadata: "read", ...permissions })) return { kind: "unverified" };
     return { kind: "token", token, expiresAt: expires_at };
   } catch (error) {
     // The name only: a fetch or parse message can quote what it was given.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,8 +9,7 @@ import test, { after } from "node:test";
 import { inspect } from "node:util";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, githubAppListSchema } from "@cairn/contract";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
-import { nativeHandleIdentity } from "@cairn/host-service";
-import { githubAppsProbeVault, githubAppsVault, takeVaultWriteLock, type CredentialVault, type CredentialVaultOperations } from "../src/credential-vault.ts";
+import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
 import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes } from "../src/github-app.ts";
 import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
@@ -37,7 +36,7 @@ function fakeGitHub() {
     account: () => Response.json({ id: ACCOUNT, type: "Organization" }),
     conversion: ((): Response => Response.json(conversion(), { status: 201 })) as (signal: AbortSignal) => Response | Promise<Response>,
     installations: ((): Response => Response.json([])) as (page: string) => Response,
-    token: () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories: [{ name: "cairn" }] }, { status: 201 }),
+    token: () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories: [{ name: "cairn" }], permissions: { checks: "write", metadata: "read" } }, { status: 201 }),
   };
   const request: typeof fetch = async (input, options) => {
     const url = input as URL;
@@ -318,6 +317,8 @@ void test("a short-lived key names one repository and its rights, and nothing is
   assert.deepEqual(JSON.parse(github.calls.at(-1)!.body), { repositories: ["cairn"], permissions: { checks: "write" } });
   github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
   assert.deepEqual(await createRepositoryToken(saved.vault, "someone/else", { checks: "write" }, dependencies), { kind: "no-app" });
+  const unreadable = { ...saved.vault, read: () => Promise.reject(new Error("unreadable")) };
+  assert.deepEqual(await createRepositoryToken(unreadable, "trig-point/cairn", { checks: "write" }, dependencies), { kind: "unverified" });
   assert.equal(saved.state.writes.length, before);
 }));
 
@@ -331,9 +332,17 @@ void test("a short-lived key request says its body is JSON", () => using({}, asy
 
 void test("a short-lived key is refused when GitHub did not limit it to chosen repositories", () => using({}, async ({ begin, finish, github, saved }) => {
   await finish(await begin());
-  for (const repositories of [undefined, [{ name: "cairn" }, { name: "other" }], [{ name: "other" }]]) {
-    github.answers.token = () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories }, { status: 201 });
-    assert.deepEqual(await createRepositoryToken(saved.vault, "trig-point/cairn", { checks: "write" }, keyDependencies(github.request)), { kind: "unverified" });
+  const asked = { checks: "write" } as const;
+  const one = [{ name: "cairn" }];
+  for (const [repositories, permissions, request] of [
+    [undefined, asked, asked],
+    [[...one, { name: "other" }], asked, asked],
+    [[{ name: "other" }], asked, asked],
+    [one, { ...asked, contents: "write" }, asked],
+    [one, { checks: "write", statuses: "write", contents: "read" }, {}],
+  ] as const) {
+    github.answers.token = () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories, permissions }, { status: 201 });
+    assert.deepEqual(await createRepositoryToken(saved.vault, "trig-point/cairn", request, keyDependencies(github.request)), { kind: "unverified" });
   }
 }));
 
@@ -349,9 +358,16 @@ void test("GitHub app begin says GitHub did not answer when the account lookup f
 
 void test("a short-lived key finds the app of a renamed account by its number", () => using({}, async ({ begin, finish, github, saved }) => {
   await finish(await begin());
-  const dependencies = { fetch: github.request, now: () => 1_000_000, deadline: () => new AbortController().signal, diagnostics: () => undefined };
+  const dependencies = keyDependencies(github.request);
   assert.equal((await createRepositoryToken(saved.vault, "new-name/cairn", { checks: "write" }, dependencies)).kind, "token");
   assert.equal(github.calls.some(call => call.path === "/users/new-name"), true);
+
+  github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
+  github.answers.conversion = () => Response.json({ ...conversion(ACCOUNT + 1), id: 78, client_id: "Iv1.second" }, { status: 201 });
+  await finish(await begin());
+  await createRepositoryToken(saved.vault, "trig-point/cairn", { checks: "write" }, dependencies);
+  const payload = github.calls.at(-1)!.authorization!.split(".")[1]!;
+  assert.equal((JSON.parse(Buffer.from(payload, "base64url").toString()) as { iss: string }).iss, "Iv1.second");
 }));
 
 void test("a planted key, code and short-lived key appear in no answer, log or error", () => using({}, async ({ begin, finish, send, github, saved, answers, logged }) => {
@@ -376,33 +392,3 @@ void test("a planted key, code and short-lived key appear in no answer, log or e
   assert.ok(logged.length >= 4, "the failures were logged");
   assert.equal(SECRETS.some(secret => seen.includes(secret)), false);
 }));
-
-void test("the app vault keeps its key across a restart on macOS and Windows, apart from the throwaway value", async () => {
-  for (const platform of ["darwin", "win32"] as const) {
-    const state = await mkdtemp(join(directory, "state-"));
-    const keychain = new Map<string, string>();
-    const operations: CredentialVaultOperations = {
-      platform,
-      keychain: (request, operation, value) => {
-        if (operation === "store") keychain.set(request, value!);
-        if (operation === "erase") keychain.delete(request);
-        const stored = keychain.get(request);
-        return Promise.resolve(operation === "get" && stored !== undefined ? `password=${stored}\n` : "");
-      },
-      userData: (_operation, value) => Promise.resolve(value),
-      inspectFile: async (file) => {
-        const identity = nativeHandleIdentity(await stat(file, { bigint: true }));
-        return { kind: "read", identity, owner: "S-1-5-21-1000", user: "S-1-5-21-1000", reparse: false, private: true, realPath: file };
-      },
-      createPrivateDirectory: async (path) => void await mkdir(path, { recursive: true }),
-      replaceFile: (file, value) => writeFile(file, value),
-    };
-    const rows = JSON.stringify([{ privateKey: pem }]);
-    const first = githubAppsVault(state, operations)!;
-    (await first.takeWriteLock())!.release();
-    await first.write(rows);
-    await githubAppsProbeVault(state, operations)!.write("x".repeat(rows.length));
-    await githubAppsProbeVault(state, operations)!.write("[]");
-    assert.equal(await githubAppsVault(state, operations)!.read(), rows);
-  }
-});

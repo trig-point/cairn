@@ -64,4 +64,4 @@ export const githubInstallationsSchema = z.array(z.object({
   suspended_at: z.string().nullable(),
 }));
 export const githubRepositoryInstallationSchema = githubNumberSchema;
-export const githubRepositoryTokenSchema = z.object({ token: z.string().min(1), expires_at: z.string().min(1), repositories: z.array(z.object({ name: z.string() })) });
+export const githubRepositoryTokenSchema = z.object({ token: z.string().min(1), expires_at: z.string().min(1), repositories: z.array(z.object({ name: z.string() })), permissions: z.record(z.string(), z.string()) });

@@ -325,6 +325,7 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
     await removeBalancers(plan, context, reportedDockerLeftovers);
     // Stop before any file goes, so the rerun that finishes the balancers can still read config and keys.
     if (plan.problems.length > beforeGateway) stopOnProblems(plan, print);
+    await eraseVaults(plan.state, plan.paths.cairnState, context.platform, context.eraseVaultEntries, print);
     for (const path of removablePaths(plan)) { await check(path); await removeArtifact(path, print, artifactKind(plan, path)); }
     stopOnProblems(plan, print);
     if (plan.recordValid && !keepOwnershipThroughReplay(plan.record.member) && await entryAt(plan.paths.recordPath) !== undefined) {
@@ -391,7 +392,6 @@ async function applyNamedState(plan: UninstallPlan, context: UninstallContext): 
   if (root !== undefined && (plan.bootstrap?.unresolvedHelpers.length ?? 0) > 0) state.remove.splice(0, state.remove.length, ...state.remove.filter((path) => path !== join(root, HELPER_RECORD)));
   const released = await releaseStoppedRunIndexLock(resolveCorpusSyncPaths(context.environment), plan.retained);
   if (released !== undefined) context.print(released);
-  await eraseVaults(state, plan.paths.cairnState, context.platform, context.eraseVaultEntries, context.print);
   await applyState(splitAtLock(state, plan.paths.lockPath)[0], plan.protectedRoots, context.print, state.folders, plan.retained);
 }
 
@@ -441,6 +441,7 @@ async function underInstallLock(initial: UninstallPlan, context: UninstallContex
       printKept(plan.state, context);
       await removeBalancers(plan, context, replay.reportedDockerLeftovers);
       if (plan.problems.length > 0) { plan.problems.forEach(context.print); throw new Error("balancer removal unconfirmed; nothing else removed"); }
+      await eraseVaults(plan.state, plan.paths.cairnState, context.platform, context.eraseVaultEntries, context.print);
       await removeMcp(plan.mcp, context.print, plan.retained);
       await applyHerdrSigning(plan.herdrSigning, context.print);
       await removeKnownHostsLine(plan.knownHosts, context.print, plan.retained);

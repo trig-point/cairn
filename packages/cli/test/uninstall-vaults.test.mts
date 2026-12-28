@@ -41,6 +41,11 @@ void test("uninstall fails and keeps the app vault's folder when the Keychain en
   for (const extra of [{ eraseVaultEntries: keychain.eraseVaultEntries }, {}]) {
     assert.equal(await uninstall(fixture, extra), 1, fixture.output.join("\n"));
     assert.equal((await lstat(folder)).isDirectory(), true);
+    for (const path of [fixture.paths.configPath, fixture.paths.recordPath]) assert.equal((await lstat(path)).isFile(), true, path);
   }
   assert.deepEqual([...keychain.entries.keys()], ["cairn-github-apps", "cairn-github-access"]);
+  const working = fakeKeychain();
+  assert.equal(await uninstall(fixture, { eraseVaultEntries: working.eraseVaultEntries }), 0, fixture.output.join("\n"));
+  await assert.rejects(lstat(folder), { code: "ENOENT" });
+  assert.deepEqual([...working.entries.keys()], ["cairn-github-access"]);
 }));
