@@ -434,8 +434,7 @@ void test("Kill confines input until it is dismissed or confirmed", async () => 
     const cancel = dialog.getByRole("button", { name: "Cancel" });
     const confirm = dialog.getByRole("button", { name: "Confirm" });
     const focused = (button: typeof kill) => button.evaluate((element) => element === document.activeElement);
-    const composer = page.locator('[data-walk="agent-composer"]');
-    const box = await composer.boundingBox();
+    const box = await page.locator(".xterm-screen").boundingBox();
     assert.ok(box);
 
     await kill.click();
@@ -447,14 +446,12 @@ void test("Kill confines input until it is dismissed or confirmed", async () => 
 
     await dialog.focus();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    assert.equal(await focused(composer), false);
     const terminal = page.locator(".xterm-helper-textarea");
     await terminal.focus();
     assert.equal(await focused(terminal), false);
     await page.keyboard.type("blocked");
     await page.keyboard.press("Enter");
     assert.equal(await dialog.isVisible(), true);
-    assert.equal(await composer.inputValue(), "");
     assert.deepEqual(await sentOf(page, "agent.keys"), []);
     assert.deepEqual(await sentOf(page, "agent.paste"), []);
 
@@ -589,6 +586,7 @@ void test("an open working agent keeps its screen and draft while its machine is
   await stop.click();
   const keysBefore = await sentOf(page, "agent.keys");
   assert.equal(keysBefore.length, 1);
+  await page.getByRole("tab", { name: "Chat" }).click();
   await draft.fill("/");
   const picker = page.locator("#agent-slash-picker");
   await picker.waitFor();
@@ -604,6 +602,7 @@ void test("an open working agent keeps its screen and draft while its machine is
   assert.equal(await failure.count(), 0);
   assert.equal(await page.getByText("Machine feed unreachable", { exact: true }).count(), 0);
   assert.equal(await page.locator("[data-terminal-state-line]").count(), 0);
+  await page.getByRole("tab", { name: "Terminal" }).click();
   assert.equal(await screen.isVisible(), true);
   assert.equal(await draft.inputValue(), "/");
   assert.equal(await draft.isDisabled(), true);
@@ -611,8 +610,10 @@ void test("an open working agent keeps its screen and draft while its machine is
   assert.equal(await page.getByRole("button", { name: /^(kill|stop agent)$/iu }).count(), 0);
   await page.locator(".xterm-helper-textarea").press("A");
   assert.deepEqual(await sentOf(page, "agent.keys"), keysBefore);
+  await page.getByRole("tab", { name: "Chat" }).click();
   const send = page.getByRole("button", { name: "Send", exact: true });
   assert.equal(await send.isDisabled(), true);
+  await page.getByRole("tab", { name: "Terminal" }).click();
   await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: false }));
   const waiting = page.getByText("Waiting for the machine's agent list.", { exact: true }).first();
   await waiting.or(stop).waitFor();
@@ -626,6 +627,7 @@ void test("an open working agent keeps its screen and draft while its machine is
   assert.equal(await stop.isEnabled(), true);
   await stop.click();
   await nthSent(page, "agent.keys", 2);
+  await page.getByRole("tab", { name: "Chat" }).click();
   await send.click();
   assert.equal((await nthSent(page, "agent.prompt", 1)).type, "agent.prompt");
   await page.close();
@@ -664,4 +666,37 @@ void test("a complete list without the agent shows Agent not found", async () =>
   await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, false));
   await page.getByRole("region", { name: "Agent not found" }).waitFor();
   await page.close();
+});
+
+void test("the terminal view has no message box and one Stop at the top, and a change of view keeps the draft and the terminal's size", async () => {
+  const page = await mountTerminalPage({ guardedStop: true }, { path: qualifiedAgent, agentKind: "claude" });
+  try {
+    await page.evaluate(() => window.terminalPage.ask(null));
+    const box = page.getByRole("combobox", { name: "Message to the agent" });
+    const stop = page.getByRole("button", { name: "stop agent", exact: true });
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.fill("Look.");
+    const stopInBox = () => stop.evaluate((button) => button.closest("[data-composer-slot]") !== null);
+    assert.deepEqual([await stop.count(), await stopInBox()], [1, true], "the chat keeps its Stop in the box");
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+      epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+    await page.getByText("ready").first().waitFor();
+    await nthSent(page, "pane.resize", 1);
+    const terminal = await page.locator(".xterm").elementHandle();
+    assert.equal(await box.count(), 0);
+    assert.deepEqual([await stop.count(), await stopInBox()], [1, false]);
+    const sized = (await sentOf(page, "pane.resize")).length;
+    await page.getByRole("tab", { name: "Chat" }).click();
+    assert.equal(await box.inputValue(), "Look.");
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await terminal!.evaluate((element) => element === document.querySelector(".xterm")), true);
+    assert.equal((await sentOf(page, "pane.resize")).length, sized, "no size goes out for a change of view");
+    await stop.click();
+    assert.equal((await nthSent(page, "agent.keys", 1)).type, "agent.keys");
+  } finally {
+    await page.close();
+  }
 });

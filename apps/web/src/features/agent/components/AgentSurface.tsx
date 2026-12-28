@@ -249,6 +249,10 @@ interface PromptInputProps {
   onStop?: (() => boolean) | undefined;
   /** The phone sizes the text box to its text; wider screens give it the drag handle's height. */
   phone: boolean;
+  /** The terminal view shows no box; it stays mounted for its draft and notices. */
+  boxHidden: boolean;
+  /** Called when an image is added while the box is out of sight. */
+  onShowBox: () => void;
 }
 
 function handleSlashPickerKeyDown(
@@ -1086,7 +1090,10 @@ function PromptInput({
   onClearLine,
   onCancelWaiting,
   phone,
+  boxHidden,
+  onShowBox,
 }: PromptInputProps): React.JSX.Element {
+  const focusBox = useRef(false);
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(draft.notice ?? null);
   useEffect(() => {
     draft.notice = undefined;
@@ -1132,10 +1139,20 @@ function PromptInput({
       draft.route = sendRoute;
     },
     onNotice: setSubmissionNotice,
+    onAdded: () => {
+      if (!boxHidden) return;
+      focusBox.current = true;
+      onShowBox();
+    },
     sendStore,
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
+  useEffect(() => {
+    if (boxHidden || !focusBox.current) return;
+    focusBox.current = false;
+    composerFormRef.current?.querySelector("textarea")?.focus();
+  }, [boxHidden]);
   const cancelRef = useContext(CancelWaitingContext);
   const { setInputLine } = images;
   useLayoutEffect(() => {
@@ -1275,7 +1292,7 @@ function PromptInput({
   // One tree in every range, so crossing a range boundary keeps the text box and its draft.
   return (
     <form
-      className={composerClasses.form}
+      className={boxHidden ? `${composerClasses.form} ${images.inputLine === undefined ? "hidden!" : "[&>:not([data-input-line])]:hidden!"}` : composerClasses.form}
       ref={composerFormRef}
       aria-label="Message to the agent"
       data-composer-layout="row"
@@ -1577,6 +1594,10 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const regionRef = useRef<HTMLDivElement>(null);
   const paneBoxRef = useRef<HTMLDivElement>(null);
   const chatShown = (terminal.chat ?? null) !== null && viewState.view === "chat";
+  const boxHidden = (terminal.chat ?? null) !== null && viewState.view === "terminal";
+  // The box takes rows from the terminal in the chat view only, where nobody sees the pane, so its
+  // size is not sent to the agent on each change of view.
+  useLayoutEffect(() => chatShown && showPrompt ? beginLayoutMove() : undefined, [chatShown, showPrompt]);
   const pageStyle = usePaneHeightHold(regionRef, paneBoxRef, chatShown, pageRef);
   const composerDraft = useComposerDraft(agent);
   const killState: KillState = props.killState ?? "idle";
@@ -1606,7 +1627,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
         : null,
   };
 
-  const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt });
+  const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt: showPrompt && !boxHidden });
 
   const answerDraft = useAnswerDraft(agent, question, answerRecord);
   const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
@@ -1654,6 +1675,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       onClearLine={props.onClearLine}
       onCancelWaiting={props.onCancelWaiting}
       phone={phone}
+      boxHidden={boxHidden}
+      onShowBox={() => viewState.setView("chat")}
     />
   ) : promptSlot ?? null;
   const hasEffortControls = onSendEffortKey !== undefined && effortControlsSupported(agent);
@@ -1723,6 +1746,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                   takeoverAvailable,
                 }).inputDisabled}
                 noticeTarget={noticeTarget}
+                stop={boxHidden && stopIsVisible ? { pending: keyboardPendingCount > 0, press: onStop } : undefined}
               />
             </>}
             agent={props.agent ?? undefined}
@@ -1811,18 +1835,26 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, noticeTarget }: {
+export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, noticeTarget, stop }: {
   agent: AgentSurfaceProps["agent"];
   actions: CommandActions | undefined;
   modelSwitch?: AgentSurfaceProps["modelSwitch"];
   canSend: boolean;
   asking: boolean;
   noticeTarget: HTMLElement | null;
+  /** Stop for a view that has no message box to hold it. */
+  stop?: Readonly<{ pending: boolean; press: (() => boolean) | undefined }> | undefined;
 }): React.JSX.Element | null {
   const idle = agentIsIdle(agent);
   const session = JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId]);
   return (
     <>
+      {stop === undefined ? null : (
+        <Button aria-label="stop agent" className="shrink-0 in-data-[agent-header-compact]:h-[var(--spacing-5)]" data-touch-exempt="agent-header"
+          data-walk="agent-stop" disabled={stop.pending} onClick={stop.press} type="button" variant="outline">
+          Stop
+        </Button>
+      )}
       <AgentModelControl key={`model ${session}`} offer={modelSwitch}
         disabled={!canSend || !idle || asking || agent.questionId !== null} noticeTarget={noticeTarget} />
       {agent.agentKind !== "claude" ? null : (

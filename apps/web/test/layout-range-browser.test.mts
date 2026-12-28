@@ -213,6 +213,7 @@ async function openComposer(browser: Browser, width: number, touch: boolean): Pr
     document.body.replaceChildren(host);
     harness.mountComposerDraftsFixture(host);
   }, sharedWebTestServerUrl());
+  await page.getByRole("tab", { name: "Chat" }).click();
   await page.getByRole("button", { name: "Attach image" }).waitFor();
   return page;
 }

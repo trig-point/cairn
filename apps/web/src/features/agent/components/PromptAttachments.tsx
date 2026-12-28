@@ -212,6 +212,8 @@ export function useComposerImages(options: Readonly<{
   occupant: PaneOccupant;
   onRouteChosen: () => void;
   onNotice: (notice: string | null) => void;
+  /** Called after at least one image the person added is on the draft. */
+  onAdded?: () => void;
   sendStore: HeldSendStore | undefined;
   composerEmpty: boolean;
   restoreText: (text: string) => void;
@@ -223,7 +225,12 @@ export function useComposerImages(options: Readonly<{
     }
     // Adding an image is choosing where the draft goes, as typing is.
     options.onRouteChosen();
-    void addFiles(files).then(options.onNotice);
+    const list = options.draft.images;
+    const before = list.snapshot.drafts.length;
+    void addFiles(files).then((refusal) => {
+      options.onNotice(refusal);
+      if (list.snapshot.drafts.length > before) options.onAdded?.();
+    });
   };
   const handlers = imageInputHandlers(options.attachmentsAvailable, addImages);
   useViewImageEvents(options.pageRef, handlers);

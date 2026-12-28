@@ -471,6 +471,22 @@ void test("a late answer to Clear line leaves a newer notice as it is", async ()
   });
 });
 
+void test("the terminal view keeps Clear line under the terminal and shows no message box", async () => {
+  await withComposer(async (page, box) => {
+    // The box is taken out of sight by styles alone.
+    await page.evaluate(async (origin) => { await import(`${origin}/src/styles.css`); }, sharedWebTestServerUrl());
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.send("Look.");
+    await box.holds("");
+    await box.press("Hold back A's send over line text");
+    await page.locator("[data-input-line]").waitFor();
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    assert.equal(await page.getByRole("combobox", { name: "Message to the agent" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Send", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Clear line" }).isVisible(), true);
+  });
+});
+
 void test("an empty answer to Clear line takes the notice away though the line was reported again", async () => {
   await withComposer(async (page, box) => {
     await box.send("Look.");
