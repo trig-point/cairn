@@ -360,7 +360,7 @@ export type ResumeIdentityRequest = Readonly<{
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
   listLaunches(): Promise<readonly ListedLaunch[]>;
-  /** Present on macOS, where Herdr lists no Muse conversation; undefined is a reading that failed. */
+  /** Present on macOS, where the connector reads Muse conversations; undefined is a reading that failed. */
   museHeld?(conversation: string): Promise<boolean | undefined>;
   paneTerminalId(): Promise<string>;
   assertRunnable(): void;
@@ -469,8 +469,8 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   verifyPin(held?.codexProfileDigest);
   // Herdr lists a resumed session late (Claude about 5 s after ready, Codex only from its first
   // turn), so Cairn's own earlier launch is live while its terminal holds that kind with no session.
-  // Muse never lists a tuple, so this can never clear for it; muse's own sessionInUse is the backstop.
-  if (request.kind !== "muse" && held?.launchTerminalId !== undefined && launches.some((launch) => launch.terminalId === held.launchTerminalId
+  // Where no Muse conversation is read, this could never clear for one; muse's own sessionInUse is the backstop.
+  if ((request.kind !== "muse" || request.museHeld !== undefined) && held?.launchTerminalId !== undefined && launches.some((launch) => launch.terminalId === held.launchTerminalId
     && supportedAgentKindFor(launch.agentKind) === request.kind && launch.tuple === undefined)) {
     throw live();
   }

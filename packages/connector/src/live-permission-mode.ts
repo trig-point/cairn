@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, sep, win32 } from "node:path";
 import { agentKindAcceptsEffort, supportedAgentKindFor, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
 import type { RawAgentSnapshot, RawFeedEvent, RawLiveLaunch } from "@cairn/contract/fleet";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
+import { CLAUDE_PERMISSION_MODES } from "./claude-mode.ts";
 import { plausibleModel, type SettingsBypass } from "./claude-settings-launch.ts";
 import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./launch-readback.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
@@ -14,14 +15,7 @@ import { transcriptMask, type OpenMask } from "./transcript/mask.ts";
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
 
-export const CLAUDE_PERMISSION_MODES = {
-  bypassPermissions: "bypass",
-  default: "default",
-  plan: "plan",
-  acceptEdits: "accept-edits",
-  auto: "auto",
-  dontAsk: "dont-ask",
-} as const satisfies Readonly<Record<string, LivePermissionMode>>;
+export { CLAUDE_PERMISSION_MODES };
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;

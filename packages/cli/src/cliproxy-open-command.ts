@@ -1,4 +1,5 @@
-import { CLIPROXYAPI_HOST_PORT, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { BALANCER_PAGES } from "@cairn/contract";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { admissionClock } from "./admission-probe.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { copyToClipboard } from "./clipboard.ts";
@@ -72,7 +73,7 @@ async function run(action: "open" | "close", context: Context): Promise<number> 
       context.print(copy === "unconfirmed" ? "Copy not confirmed. Clear your clipboard." : "Key not copied: no clipboard here.");
       return 1;
     }
-    context.print(`Key copied. Open http://127.0.0.1:${CLIPROXYAPI_HOST_PORT}/management.html and paste it.`);
+    context.print(`Key copied. Open ${BALANCER_PAGES.gemini.url} and paste it.`);
     return 0;
   } finally {
     attempt.lock.release();
