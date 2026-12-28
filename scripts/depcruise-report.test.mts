@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { existsSync, globSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import {
@@ -68,4 +70,20 @@ void test("rejects a zero-status report that analyzed no modules", () => {
       ),
     /analyzed no modules/u,
   );
+});
+
+const withoutExtension = (path: string) => path.replace(/\.[cm]?[jt]sx?$/u, "");
+// CI runs the dependency checks before anything is built, where a missing name resolves to nothing.
+void test("the dependency checks' name list leads every exported package name to its source", () => {
+  const { paths } = (JSON.parse(readFileSync("tsconfig.depcruise.json", "utf8")) as { compilerOptions: { paths: Record<string, string[]> } }).compilerOptions;
+  const exported = globSync("{apps,packages}/*/package.json").flatMap((manifest) => {
+    const { name, exports = {} } = JSON.parse(readFileSync(manifest, "utf8")) as { name: string; exports?: Record<string, string | { import: string }> };
+    return Object.entries(exports).map(([subpath, target]) => ({ name: name + subpath.slice(1), source: withoutExtension(join(dirname(manifest), (typeof target === "string" ? target : target.import).replace("dist/", "src/")).replaceAll("\\", "/")) }));
+  });
+  assert.ok(exported.length > 100, `only ${String(exported.length)} exported names found`);
+  const wrong = exported.filter(({ name, source }) => {
+    const [target = ""] = paths[name] ?? [];
+    return withoutExtension(target) !== source || !existsSync(target);
+  });
+  assert.deepEqual(wrong, []);
 });

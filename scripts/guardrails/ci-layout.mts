@@ -51,7 +51,7 @@ function checkTouchedNightlyStep(job: string, step: GuardrailStep): void {
 }
 
 function isTestStep(step: GuardrailStep): boolean {
-  const testSteps = new Set(["Test and typecheck selected packages", "Web package tests", "PR browser checks with mocked networking", "Story tests", "Root script tests", "Test by package", "Web boundary red proofs", "Config guard and red proof"]);
+  const testSteps = new Set(["Test and typecheck selected packages", "Web package tests", "PR browser checks with mocked networking", "Story tests", "Root script tests", "Test by package", "Web boundary red proofs", "Config guard red proof"]);
   const testCommand = /\b(?:pnpm|npm)\s+(?:(?:--filter(?:=|\s+)\S+|-F\s+\S+|-r|--recursive|--[^\s]+)\s+)*(?:run\s+)?test(?::[\w-]+)?(?:\s|$)|\bturbo\s+(?![^\n]*--dry)(?:run\s+)?(?:[\w:-]+\s+)*test\b|\bvitest\b|\bplaywright\s+test\b|\bnode\b[^\n]*--test(?:\s|=|$)|scripts\/ci-test-selection\.mts\s+--run|scripts\/package-task-report\.mts[^\n]*--task\s+test\b|scripts\/check-web-boundary-fixtures\.mts|scripts\/check-config-guard\.mts[^\n]*--prove-red/u;
   return testSteps.has(step.name ?? "") || testCommand.test(step.run ?? "");
 }
@@ -123,7 +123,7 @@ function checkMainCiForm(event: MainCiEvent, jobs: Record<string, WorkflowJob>):
   }
 }
 
-type WorkflowJob = { name?: string; steps?: { if?: string }[]; needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean }; strategy?: { matrix?: Record<string, unknown> } };
+type WorkflowJob = { name?: string; steps?: { if?: string; run?: string; "continue-on-error"?: unknown }[]; needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean }; strategy?: { matrix?: Record<string, unknown> } };
 
 const windowsGroup = "ci-windows-${{ github.event.pull_request.number || github.sha }}";
 
@@ -162,6 +162,19 @@ function checkCoverageJob(job: WorkflowJob | undefined, targets: TimingTargets):
   if (timeout === undefined || !Number.isSafeInteger(timeout) || timeout <= 0 || timeout > target!) throw new Error("coverage timeout must fit its PR time target");
 }
 
+const QUICK_CHECK_COMMANDS = ["pnpm config:guard", "pnpm depcruise:baseline", "pnpm knip:baseline", "pnpm depcruise:cross-package"];
+
+/** The quick checks save runner time only when they run in route, once, and every other job stays off while route is red. */
+function checkQuickChecks(jobs: Record<string, WorkflowJob>): void {
+  for (const command of QUICK_CHECK_COMMANDS) {
+    const places = Object.entries(jobs).flatMap(([name, job]) => (job.steps ?? []).filter((step) => step.run?.split("\n").includes(command)).map((step) => ({ name, step })));
+    if (places.length !== 1 || places[0]!.name !== "route" || "continue-on-error" in places[0]!.step) throw new Error(`${command} must run once, in route, and fail it`);
+  }
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name !== "route" && !RESULT_JOBS.includes(name) && !job.if?.includes("&& needs.route.result == 'success'")) throw new Error(`${name} must stay off when route is red`);
+  }
+}
+
 export function checkCiLayout(source: string, guardrailsSource?: string, targetsSource = readFileSync(targetsPath, "utf8")): void {
   checkTestTimeouts(source, targetsSource);
   const workflow = parse(source) as { jobs: Record<string, WorkflowJob>; concurrency: { group: unknown; "cancel-in-progress": unknown }; on: { pull_request: Record<string, unknown> } & Record<string, unknown> };
@@ -181,6 +194,7 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
   if (workflow.concurrency["cancel-in-progress"] !== "${{ github.event_name == 'pull_request' }}") throw new Error("Main runs must not cancel each other");
   if (workflow.concurrency.group !== "ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}") throw new Error("Main concurrency groups must include github.sha");
   checkWindowsJob(workflow.jobs.windows);
+  checkQuickChecks(workflow.jobs);
   if (!Array.isArray(workflow.on.pull_request.types) || !workflow.on.pull_request.types.includes("ready_for_review")) throw new Error("Ready PRs must start CI");
   if (workflow.on.pull_request.types.some((event: unknown) => event === "labeled" || event === "unlabeled")) throw new Error("Label events must not rerun heavy CI");
   if ("paths-ignore" in workflow.on.pull_request) throw new Error("Docs-only PRs must produce a result");

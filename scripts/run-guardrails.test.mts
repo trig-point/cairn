@@ -21,7 +21,7 @@ void test("CI layout accepts the configured workflow and rejects missing result 
   const workflow = parse(source) as { jobs: Record<string, { needs: string[]; "timeout-minutes": number; steps: { run?: string; name?: string; uses?: string; with?: Record<string, unknown> }[] }> };
   assert.ok(!workflow.jobs.checks!.steps.some((step) => step.run === "node scripts/run-guardrails.mts"));
   assert.equal(workflow.jobs.checks!["timeout-minutes"], 35);
-  assert.equal(workflow.jobs.route!.steps.find((step) => step.uses === "actions/checkout@v4")?.with?.["fetch-depth"], "${{ github.event_name == 'pull_request' && 2 || 1 }}");
+  assert.equal(workflow.jobs.route!.steps.find((step) => step.uses === "actions/checkout@v4")?.with?.["fetch-depth"], 0);
   for (const job of ["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"]) assert.ok(workflow.jobs[job]!.steps.some((step) => step.name === "Selection mode: ${{ needs.route.outputs.mode }}"));
   workflow.jobs["ci-result"]!.needs.push("windows");
   assert.throws(() => checkCiLayout(stringify(workflow)), /must need exactly its result jobs/u);
@@ -218,4 +218,17 @@ void test("a dispatch off main reports no required check name", () => {
   assert.equal(reported("workflow_dispatch", "refs/heads/main"), "ci-result");
   assert.equal(reported("pull_request", "refs/pull/1/merge"), "ci-result");
   assert.equal(reported("workflow_dispatch", "refs/heads/agent/example"), "ci-result-off-main");
+});
+void test("CI layout keeps the quick checks in route and every other job behind it", () => {
+  type Layout = { jobs: Record<string, { if: string; steps: { run?: string; "continue-on-error"?: boolean }[] }> };
+  const refused = (change: (jobs: Layout["jobs"]) => void, expected: RegExp) => {
+    const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as Layout;
+    change(workflow.jobs);
+    assert.throws(() => checkCiLayout(stringify(workflow)), expected);
+  };
+  const knip = (jobs: Layout["jobs"]) => jobs.route!.steps.findIndex((step) => step.run === "pnpm knip:baseline");
+  refused((jobs) => { jobs.checks!.steps.push(...jobs.route!.steps.splice(knip(jobs), 1)); }, /pnpm knip:baseline must run once, in route, and fail it/u);
+  refused((jobs) => { jobs.checks!.steps.push(jobs.route!.steps[knip(jobs)]!); }, /pnpm knip:baseline must run once/u);
+  refused((jobs) => { jobs.route!.steps[knip(jobs)]!["continue-on-error"] = true; }, /pnpm knip:baseline must run once/u);
+  refused((jobs) => { jobs["web-tests"]!.if = jobs["web-tests"]!.if.replace(" && needs.route.result == 'success'", ""); }, /web-tests must stay off when route is red/u);
 });
