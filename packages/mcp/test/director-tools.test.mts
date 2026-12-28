@@ -55,7 +55,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_ready_read",
 	"tracked_work_set_orchestrator",
 ];
-/** Listed for every agent, ahead of the director tools. */
+/** Listed for every agent. */
 const EVERY_AGENT_TOOL = "workflow_change";
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
