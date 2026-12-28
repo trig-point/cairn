@@ -12,7 +12,7 @@ export const ASK_AGAIN_AT = 100;
 const bot = /bot|cubic|coderabbit|sourcery|greptile|devin|aikido|copilot|macroscope|^caller:/iu;
 const quick: ReadonlySet<string> = new Set(RISK_RULES.quickSeats);
 // Only what can pass later: no answer from GitHub, a time limit, a server error, a rate limit or a busy store.
-const passing = /GitHub answered (5\d\d|429|403 \(rate limit\))|GitHub token for [^:]+: unavailable|ran out of time|TimeoutError|fetch failed|database is locked/u;
+const passing = /GitHub answered (5\d\d|429|403 \(rate limit\))|GitHub token for [^:]+: unavailable|ran out of time|TimeoutError|fetch failed|terminated|Review history lock is busy|^changed$/u;
 const refused = /GitHub answered (401|404|403(?! \(rate limit\)))|GitHub token for [^:]+: (?!unavailable)/u;
 export const riskCausePasses = (causes: readonly string[]) => causes.some((cause) => passing.test(cause));
 /** The lists over all days show this many, the newest. */
@@ -49,7 +49,7 @@ function round(stored: ReportRound, payload: Payload): Round {
   return {
     at: stored.at, commit: commitIn(stored.commit), label: stored.label, found: held.length,
     reviewed: seats.filter((seat) => seat.status === "reviewed" && !bot.test(seat.id)).map((seat) => seat.id),
-    selected: (selected ?? seats.map((seat) => seat.id)).filter((id) => !bot.test(id)).length,
+    selected: (selected?.map(canonicalReviewSeatId) ?? seats.map((seat) => seat.id)).filter((id) => !bot.test(id)).length,
     serious: held.filter(({ finding }) => finding.severity === "high" || finding.critical === true)
       .map(({ finding, by }) => ({ text: String(finding.summary).replaceAll(/\s+/gu, " ").slice(0, 200), accepted: finding.assessment === "accepted", by })),
   };
@@ -73,6 +73,8 @@ const quickSeatMissing = (judged: Round) => RISK_RULES.quickSeats.some((id) => !
 type Looked = Readonly<{ look: string; shown?: Finding | undefined }>;
 // Only a full first panel can say a choice was right.
 const onlyQuick = { look: "can't tell, only a quick panel ran" } as const;
+// One reader besides the panel's others is not enough to say nothing was there.
+const seatMissing = { look: "can't tell, a quick reviewer gave no review" } as const;
 
 function quickLook(first: Round, later: readonly Finding[]): Looked {
   const missed = first.serious.filter((finding) => missedByQuick(first, finding));
@@ -81,8 +83,9 @@ function quickLook(first: Round, later: readonly Finding[]): Looked {
   const missedLater = first.serious.length === 0 ? later[0] : undefined;
   if (known ?? missedLater) return { look: "too little", shown: known ?? missedLater };
   if (!ranFull(first)) return onlyQuick;
-  if (missed.length > 0) return { look: "can't tell, a quick reviewer gave no review", shown: missed[0] };
-  return { look: first.serious.length > 0 ? "right, a quick reader found it" : "right, the full panel found no more" };
+  if (missed.length > 0) return { ...seatMissing, shown: missed[0] };
+  if (first.serious.length > 0) return { look: "right, a quick reader found it" };
+  return quickSeatMissing(first) ? seatMissing : { look: "right, the full panel found no more" };
 }
 
 function fullLook(first: Round, later: readonly Finding[]): Looked {
@@ -96,10 +99,11 @@ function fullLook(first: Round, later: readonly Finding[]): Looked {
 function noneLook(first: Round, later: readonly Finding[]): Looked {
   const serious = first.serious[0] ?? later[0];
   if (serious) return { look: "too little", shown: serious };
-  return ranFull(first) ? { look: "right" } : onlyQuick;
+  if (!ranFull(first)) return onlyQuick;
+  return quickSeatMissing(first) ? seatMissing : { look: "right" };
 }
 
-const looks = { none: noneLook, quick: quickLook, full: fullLook } as const;
+export const looks = { none: noneLook, quick: quickLook, full: fullLook } as const;
 
 function lookBack(answer: StoredRiskAnswer | undefined, level: Level, rounds: readonly Round[]): Looked {
   const [first, ...rest] = rounds;
@@ -164,7 +168,7 @@ function towardsAsking(changes: readonly Change[]) {
     if (change.rounds.some((entry) => entry.serious.length > 0)) {
       count = 0;
       reset = change;
-    } else if (change.rounds[0] && ranFull(change.rounds[0])) count += 1;
+    } else if (change.look === "right") count += 1;
   }
   return { count, of: ASK_AGAIN_AT, reset };
 }

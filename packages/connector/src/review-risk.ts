@@ -11,7 +11,7 @@ const MAX_WAITING = 100;
 // A report retries this many at a time, so a day of failures asks GitHub in small parts.
 const RETRY_AT_ONCE = 25;
 // Trees and blobs are asked for by object ID, so an answer never changes. One tree can be over a megabyte.
-const KEPT = { trees: 4, blobs: 200 } as const;
+export const KEPT = { trees: 4, blobs: 200 } as const;
 const fixedObject = /\/git\/(trees|blobs)\/[0-9a-f]{40}(\?|$)/u;
 const NOTE = "recording only, this is no permission to skip a panel";
 
@@ -59,15 +59,9 @@ function untilAborted<Value>(work: Promise<Value>, signal: AbortSignal): Promise
 const commitIn = (target: string) => /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/iu.exec(target)?.[0].toLowerCase();
 const fullCommit = (target: string) => /(?:^|@)([0-9a-f]{40})$/iu.exec(target)?.[1]?.toLowerCase();
 
-async function presentHead(request: (endpoint: string) => Promise<unknown>, repository: string, pr: number,
-  report: ReviewRiskOptions["report"]): Promise<string | undefined> {
-  try {
-    const { head } = await request(`repos/${repository}/pulls/${pr}`) as { head?: { sha?: unknown } };
-    return typeof head?.sha === "string" ? fullCommit(head.sha) : undefined;
-  } catch (cause) {
-    report("The pull request's head was not read", cause);
-    return undefined;
-  }
+async function presentHead(request: (endpoint: string) => Promise<unknown>, repository: string, pr: number): Promise<string | undefined> {
+  const { head } = await request(`repos/${repository}/pulls/${pr}`) as { head?: { sha?: unknown } };
+  return typeof head?.sha === "string" ? fullCommit(head.sha) : undefined;
 }
 
 export async function createReviewRisk(options: ReviewRiskOptions) {
@@ -128,7 +122,17 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       let answer = await read(key.commit);
       // A commit GitHub no longer has is judged at the pull request's present head, and the answer says so.
       const gone = answer.missing !== undefined && pr !== undefined && answer.causes.some((cause) => /GitHub answered (404|422)/u.test(String(cause)));
-      const head = gone ? await presentHead(request, key.repository, pr, options.report) : undefined;
+      // A head that is the asked commit is not read twice. A head that can't be read is the cause kept.
+      let head: string | undefined;
+      if (gone) {
+        try {
+          const present = await presentHead(request, key.repository, pr);
+          if (present !== key.commit) head = present;
+        } catch (cause) {
+          options.report("The pull request's head was not read", cause);
+          answer = { ...answer, causes: [cause] };
+        }
+      }
       const fromHead = question.fromHead === true || stored?.answer.fromHead === true || head !== undefined;
       if (head !== undefined) answer = await read(head);
       if (closing.signal.aborted) return;
@@ -200,8 +204,9 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       const { repo, pr } = round;
       if (pr === undefined) return options.report("Risk answer: unread, no commit", round.targetRef);
       const limit = (options.deadline ?? timer)(BUDGET_MS);
-      void presentHead(github(repo.toLowerCase(), AbortSignal.any([limit.signal, closing.signal])), repo.toLowerCase(), pr, options.report)
-        .then((head) => head === undefined ? options.report("Risk answer: unread, no commit", round.targetRef) : ask(head, true))
+      void presentHead(github(repo.toLowerCase(), AbortSignal.any([limit.signal, closing.signal])), repo.toLowerCase(), pr)
+        .catch((cause: unknown) => options.report("The pull request's head was not read", cause))
+        .then((head) => head ? ask(head, true) : options.report("Risk answer: unread, no commit", round.targetRef))
         .finally(() => limit.clear());
     },
     /** Asks again for answers that failed on something that can pass, the longest waiting first. */

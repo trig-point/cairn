@@ -686,6 +686,8 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	const unanswered = await call(request);
 	assert.equal(unanswered.isError, true);
 	assert.match(unanswered.text, /^\[data-host-unavailable\] /u);
+	answer = {outcome: "delivery-unconfirmed"};
+	assert.match((await call(wrong)).text, /^\[delivery-unconfirmed\] /u);
 	await listener.close();
 	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
 	await writeFile(configPath, "{");

@@ -151,14 +151,23 @@ export function readWrongCalls(database: DatabaseSync): WrongCall[] {
   return database.prepare(`SELECT number, level, words, said_at AS saidAt FROM main.${wrong} ORDER BY number`).all() as WrongCall[];
 }
 
+/** Every number of the numbered change, the older first; a rename can have left it two. */
+function numbersOfChange(database: DatabaseSync, number: number): number[] {
+  if (!present(database, numbers, numbersDefinition)) return [];
+  const rows = database.prepare(`SELECT number, repo, pr FROM main.${numbers}
+    WHERE pr = (SELECT pr FROM main.${numbers} WHERE number = ?) ORDER BY number`).all(number) as { number: number; repo: string; pr: number }[];
+  const spell = repositorySpelling(database, rows.map((row) => row.repo));
+  const named = rows.find((row) => row.number === number);
+  return named === undefined ? [] : rows.filter((row) => spell(row.repo) === spell(named.repo)).map((row) => row.number);
+}
+
 /** A second call for a change replaces the first; without a level it is taken back. */
 export function recordWrongCallWithin(database: DatabaseSync, call: RiskWrongInput, saidAt: string) {
-  const { number } = call;
-  if (!present(database, numbers, numbersDefinition) || !database.prepare(`SELECT 1 FROM main.${numbers} WHERE number = ?`).get(number)) {
-    return { ok: false as const, code: "NO_SUCH_CHANGE" as const, problems: [`No change has the number ${number}`] };
-  }
+  const own = numbersOfChange(database, call.number);
+  const [number] = own;
+  if (number === undefined) return { ok: false as const, code: "NO_SUCH_CHANGE" as const, problems: [`No change has the number ${call.number}`] };
   if (!present(database, wrong, wrongDefinition)) database.exec(wrongDefinition);
-  if (call.takeBack) database.prepare(`DELETE FROM main.${wrong} WHERE number = ?`).run(number);
-  else database.prepare(`INSERT OR REPLACE INTO main.${wrong} VALUES (?, ?, ?, ?)`).run(number, call.level!, call.words!, saidAt);
+  database.prepare(`DELETE FROM main.${wrong} WHERE number IN (SELECT value FROM json_each(?))`).run(JSON.stringify(own));
+  if (!call.takeBack) database.prepare(`INSERT INTO main.${wrong} VALUES (?, ?, ?, ?)`).run(number, call.level!, call.words!, saidAt);
   return { ok: true as const, status: call.takeBack ? "taken-back" as const : "recorded" as const, number };
 }

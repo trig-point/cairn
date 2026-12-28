@@ -192,7 +192,8 @@ function addDetails(database: DatabaseSync, rounds: readonly ReportRound[], time
 export function readReportRounds(database: DatabaseSync, detailed: (at: number) => boolean, now: string,
   clock: typeof hostJudgeClock): ReportRound[] {
   const times = seatTimes(database);
-  const rounds = readRounds(database, times).sort((left, right) => left.at - right.at);
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
+  const rounds = readRounds(database, times).map(completeCorrection(database, times, display)).sort((left, right) => left.at - right.at);
   addDetails(database, rounds.filter((round) => detailed(round.at)), times, now, clock);
   return rounds;
 }

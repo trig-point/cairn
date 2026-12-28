@@ -8,7 +8,9 @@ import type { CairnConfig } from "@cairn/contract/config";
 import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryOperation } from "@cairn/contract/fleet";
 import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts } from "@cairn/review-store";
 import { RISK_RULES, type StoredRiskAnswer } from "@cairn/review-store/risk";
+import { translateHistoryBusy } from "../../review-store/src/history-path.ts";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
+import { KEPT } from "../src/review-risk.ts";
 
 const ddl = readFileSync(new URL("../../review-store/test/fixtures/revision-5-a22f0896.sql", import.meta.url), "utf8");
 const commit = (letter: string) => letter.repeat(40);
@@ -29,7 +31,7 @@ function setup(context: TestContext) {
   database.exec(`BEGIN; ${ddl}; COMMIT`);
   database.close();
   provisionReviewReceipts({ databasePath, environment: {} });
-  const github = { away: false, held: false, limited: 0, workflows: false, loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
+  const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
   const answer = (url: string): unknown => {
@@ -67,6 +69,7 @@ function setup(context: TestContext) {
     fetch: (input, init) => {
       github.asked.push({ url: (input as string), signal: init!.signal! });
       if (github.held) return new Promise(() => {});
+      if (github.headAway && (input as string).endsWith("/pulls/1")) return Promise.resolve(new Response("", { status: 502 }));
       if (github.limited) return Promise.resolve(new Response("", { status: 403, headers: github.limited === 1 ? { "x-ratelimit-remaining": "0" } : {} }));
       if (github.gone && (input as string).includes(`...${github.gone}`)) return Promise.resolve(new Response("", { status: 404 }));
       // Two workflow files are read at once: one request never answers, the other fails.
@@ -375,7 +378,8 @@ void test("only a failure that can pass is tried again, the longest waiting firs
     "Error: No GitHub token for owner: missing", "SyntaxError: the map is not valid JSON"];
   settled.forEach((cause, index) => unread(index + 1, cause));
   const passing = ["Error: GitHub answered 502", "Error: GitHub answered 429", "Error: GitHub answered 403 (rate limit)",
-    "Error: No GitHub token for owner: unavailable", "Error: Risk calculation ran out of time", "TypeError: fetch failed"];
+    "Error: No GitHub token for owner: unavailable", "Error: Risk calculation ran out of time", "TypeError: fetch failed",
+    String(translateHistoryBusy(Object.assign(new Error("SQLITE_BUSY"), { errcode: 5 }))), "TypeError: terminated", "changed"];
   for (let index = 0; index < 26; index += 1) unread(index + 10, passing[index % passing.length]!, index === 0 ? true : undefined);
   await host.send({ name: "review_report", arguments: { date: "2026-12-22" } });
   await host.until(() => host.rows().filter((row) => row.level !== null).length === 25);
@@ -404,4 +408,39 @@ void test("at most four trees are kept, so an older one is asked for again", asy
     await host.until(() => host.rows().length === index + 1);
   }
   assert.ok(host.github.asked.filter((request) => request.url.includes(`/git/trees/${mergeBase}`)).length > 1);
+});
+
+void test("a head that can't be read for a lost commit is the cause kept, so it is tried again", async (context) => {
+  const host = setup(context);
+  host.github.gone = commit("b");
+  host.github.headAway = true;
+  await host.ask({ commit: commit("b"), pr: 1 });
+  await host.until(() => host.rows().length === 1);
+  assert.deepEqual((JSON.parse(host.rows()[0]!.answer_json) as { causes: string[] }).causes, ["Error: GitHub answered 502"]);
+});
+
+void test("a lost commit that is still the head is read once and isn't marked as another commit", async (context) => {
+  const host = setup(context);
+  host.github.gone = commit("a");
+  await host.ask({ commit: commit("a"), pr: 1 });
+  await host.until(() => host.rows().length === 1);
+  assert.equal(host.github.asked.filter((request) => request.url.includes(`...${commit("a")}`)).length, 1);
+  assert.equal((JSON.parse(host.rows()[0]!.answer_json) as { fromHead?: true }).fromHead, undefined);
+});
+
+void test("a report that failed retries nothing", async (context) => {
+  const host = setup(context);
+  host.github.away = true;
+  await host.ask({ commit: commit("a") });
+  await host.until(() => host.rows().length === 1);
+  host.github.away = false;
+  const asked = host.github.asked.length;
+  const reply = await host.send({ name: "review_report", arguments: { date: "2026-02-30" } });
+  assert.ok(reply.outcome === "tool-result" && reply.result.isError === true, JSON.stringify(reply));
+  for (let turn = 0; turn < 20; turn += 1) await new Promise(setImmediate);
+  assert.equal(host.github.asked.length, asked);
+});
+
+void test("the kept counts are four trees and two hundred blobs", () => {
+  assert.deepEqual(Object.entries(KEPT), [["trees", 4], ["blobs", 200]]);
 });

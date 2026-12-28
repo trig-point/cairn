@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, type ReviewToolStore } from "../src/index.ts";
+import { looks as lookTable } from "../src/risk/daily.ts";
 import { hostJudgeClock } from "../src/judge-owner.ts";
 import { reportData } from "../src/review-report.ts";
 import type { StoredRiskAnswer } from "../src/risk/index.ts";
@@ -245,12 +246,13 @@ void test("a finding only a bot or the caller named counts in no round", (contex
 });
 
 void test("an answer read at another commit than the review's can't tell", (context) => {
-  const { round, answer, looks } = store(context);
+  const { round, answer, looks, risk } = store(context);
   answer(1, "none", { answer: { reasons: ["ordinary"], causes: [], fromHead: true } });
   answer(2, "none");
   round({ pr: 1 });
   round({ pr: 2, commit: commitOf(99) });
   assert.deepEqual(looks(), ["can't tell, read at another commit", "can't tell, read at another commit"]);
+  assert.equal(risk().asking.count, 0);
 });
 
 void test("a change gets its number when its review is recorded, answer or not", (context) => {
@@ -283,4 +285,45 @@ void test("the reset line names a change that has no number by its pull request"
   round({ pr: 1, found: [{ by: "sonnet" }] });
   answer(1, "none", { pr: null });
   assert.match(report().markdown, /The count went back to zero at \[owner\/repo#1\]/u);
+});
+
+void test("with a quick seat missing, nothing serious found is not yet right", (context) => {
+  const { round, answer, risk } = store(context);
+  const seats = ["codex-gpt-6.2-sol", "conventions", gateway];
+  answer(1, "none");
+  answer(2, "quick");
+  round({ pr: 1, seats, silent: ["sonnet"] });
+  round({ pr: 2, seats, silent: ["sonnet"] });
+  const missing = "can't tell, a quick reviewer gave no review";
+  assert.deepEqual(risk().day.map((change) => change.look), [missing, missing]);
+  assert.equal(risk().asking.count, 0);
+});
+
+void test("a word on either number of a change a rename joined replaces the one word, under the older number", (context) => {
+  const { writer, round, answer, risk, callWrong } = store(context);
+  answer(1, "quick", { repository: "owner/old" });
+  round({ pr: 1 });
+  answer(1, "quick", { commit: commitOf(2) });
+  assert.equal(writer.changeRepositoryLink({ action: "link", githubId: 7, from: "owner/old", to: "owner/repo" }).ok, true);
+  const words = () => risk().wrong.listed.map((call) => [call.number, call.words]);
+  assert.equal(callWrong({ number: 2, level: "full", words: "first word" }), false);
+  assert.deepEqual(words(), [[1, "first word"]]);
+  assert.equal(callWrong({ number: 1, level: "full", words: "second word" }), false);
+  assert.deepEqual(words(), [[1, "second word"]]);
+  assert.equal(callWrong({ number: 2, takeBack: true }), false);
+  assert.deepEqual(words(), []);
+  const reply = writer.writeWithReceipt({ callerNodeId: "host", operationId: "named" }, { operation: "risk-wrong", input: { number: 2, level: "full", words: "third" }, timestamp: later });
+  assert.match(JSON.stringify(reply), /"number":1\b/u);
+});
+
+void test("a correction without seat times is on the day of the round it corrects, in both parts", (context) => {
+  const { round, answer, report, risk } = store(context);
+  answer(1, "quick");
+  const replaces = round({ pr: 1 });
+  round({ pr: 1, at: noon("2026-12-23"), replaces });
+  assert.deepEqual([report().day.rounds, report("2026-12-23").day.rounds, risk().day.length], [1, 0, 1]);
+});
+
+void test("every level has its own look back", () => {
+  assert.deepEqual(Object.entries(lookTable).map(([level, look]) => [level, look.name]), [["none", "noneLook"], ["quick", "quickLook"], ["full", "fullLook"]]);
 });
