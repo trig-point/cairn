@@ -277,11 +277,11 @@ void test("reopen refuses each open producer row with its own reason and starts 
 });
 
 void test("a stuck lane's refusal names the Settings address when this machine knows the web app's", async context => {
-  const sandbox = await makeSandbox(context, "host", "https://cairn.example.test");
+  const sandbox = await makeSandbox(context, "host", "https://browser.example.test");
   sandbox.writeRows([producers.live(sandbox.folder)]);
   const result = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
   assert.deepEqual(result.warnings,
-    ["cairn: fix-lane is still open on node-alpha; if it is stuck, release it in Settings: https://cairn.example.test/settings#stuck-starts"]);
+    ["cairn: fix-lane is still open on node-alpha; if it is stuck, release it in Settings: https://browser.example.test/settings#stuck-starts"]);
 });
 
 void test("a failed resume refused before launch (reservations.ts:965-969) does not displace the real ended row", async context => {
