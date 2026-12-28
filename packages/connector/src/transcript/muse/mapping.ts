@@ -74,7 +74,7 @@ export class MuseTranscriptReader extends JsonlTranscriptReader<ParsedRecord, Mu
   }
 
   // One line can hold several results, so the item's id picks its own.
-  protected resultTextOf(raw: string, itemId: string, mask: TextMask): MaskedText {
+  protected fullResultOf(raw: string, itemId: string, mask: TextMask): MaskedText {
     for (const { event } of parseMuseLine({ startOffset: 0, raw }, Number.MAX_SAFE_INTEGER, mask).events) {
       if (event.kind === "result" && itemIdFor(`tool:${event.callId}`) === itemId) return event.text.text;
     }

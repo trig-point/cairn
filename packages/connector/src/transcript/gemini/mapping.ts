@@ -85,7 +85,7 @@ export class GeminiTranscriptReader extends JsonlTranscriptReader<ParsedRecord, 
     return parseGeminiRecord(record, this.options.inlineClipBytes, mask);
   }
 
-  protected resultTextOf(raw: string, _itemId: string, mask: TextMask): MaskedText {
+  protected fullResultOf(raw: string, _itemId: string, mask: TextMask): MaskedText {
     // The reread matched the index's check, so the line is the object that was indexed.
     return mask(resultTextOf(JSON.parse(raw) as Record<string, unknown>));
   }

@@ -115,7 +115,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
   protected abstract readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult>;
   protected abstract readAfter(sessionId: string, cursor: FollowCursor): Promise<ReadJsonlAfterResult>;
   /** The whole masked text of one item's result, from the line that was indexed for it. */
-  protected abstract resultTextOf(raw: string, itemId: string, mask: TextMask): MaskedText;
+  protected abstract fullResultOf(raw: string, itemId: string, mask: TextMask): MaskedText;
 
   public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
     const cursor = this.codec.decode(request.cursor);
@@ -155,7 +155,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
         refusalFor,
       );
       request.signal.throwIfAborted();
-      return outputSliceOf(this.resultTextOf(raw, item.itemId, mask), request.offset, request.maxBytes);
+      return outputSliceOf(this.fullResultOf(raw, item.itemId, mask), request.offset, request.maxBytes);
     });
   }
 
