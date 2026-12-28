@@ -638,6 +638,16 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	const reached = asked.length;
 	await refused("2026-02-30", /date/u);
 	assert.equal(asked.length, reached);
+
+	// The risk answer takes the same route.
+	answer = stored({state: "calculating"});
+	const request = {name: "review_risk_read", arguments: {repo: "owner/repo", commit: "a".repeat(40)}};
+	assert.deepEqual(await call(request), {text: JSON.stringify({state: "calculating"}), isError: false});
+	assert.deepEqual(asked.slice(reached), [{name: "review_risk_read", arguments: request.arguments}]);
+	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
+	const unanswered = await call(request);
+	assert.equal(unanswered.isError, true);
+	assert.match(unanswered.text, /^\[data-host-unavailable\] /u);
 	await listener.close();
 	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
 	await writeFile(configPath, "{");
@@ -760,15 +770,3 @@ void test("director_crew_set reports a refusal as an error with its reason, and 
 		assert.deepEqual(await call({name: "director_crew_set", arguments: {crew: "crew-orch", action: "add"}}), {text, isError: outcome === "refused"});
 	}
 });
-
-void test("the risk answer tool asks the store's route and passes its answer on, and a failure has its name", context => withNativeFileHelper(async () => {
-	let answer: StoreResult = stored({state: "calculating"});
-	const {call, asked} = await reviewMachine(context, () => answer);
-	const request = {name: "review_risk_read", arguments: {repo: "owner/repo", commit: "a".repeat(40)}};
-	assert.deepEqual(await call(request), {text: JSON.stringify({state: "calculating"}), isError: false});
-	assert.deepEqual(asked, [{name: "review_risk_read", arguments: request.arguments}]);
-	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
-	const refused = await call(request);
-	assert.equal(refused.isError, true);
-	assert.match(refused.text, /^\[data-host-unavailable\] /u);
-}));

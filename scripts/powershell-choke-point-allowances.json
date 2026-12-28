@@ -654,6 +654,14 @@
       "arguments": "launch",
       "reason": "runReviewPanelCommand: a parameter reaches runPanel"
     },
+    "packages/cli/src/review-panel/risk-question.ts#askRiskQuestion": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "askRiskQuestion: a parameter reaches askHost"
+    },
     "packages/cli/src/review-panel/seat-login.ts#openSeatLogins": {
       "value": [
         ""
@@ -3228,8 +3236,12 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 7,
-      "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
+      "count": 8,
+      "reason": "askRiskQuestion in runReservedPanel; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
+    },
+    "packages/cli/src/review-panel/risk-question.ts": {
+      "count": 3,
+      "reason": "askHost in askRiskQuestion (2); requestLocalReviewHistory in askHost"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
       "count": 4,
@@ -3692,8 +3704,8 @@
       "reason": "endTunnelProcesses in end; hasArguments in sweepTunnelStrays; knownProgram in sweepTunnelStrays; launcherRunsProgram in knownProgram; readCloudflaredProcesses in processes; readTaskJobProcesses in jobs; runScript in endTunnelProcesses; runScript in readCloudflaredProcesses; runsProgram in knownProgram; runToolProcess in endTunnelProcesses (2); runToolProcess in processes; runToolProcess in readCloudflaredProcesses (2)"
     },
     "packages/mcp/src/director-tools.ts": {
-      "count": 2,
-      "reason": "readReviewReport in registerDirectorTools; requestLocalReviewHistory in readReviewReport"
+      "count": 5,
+      "reason": "askReviewHistory in readReviewReport; askReviewHistory in readRiskAnswer; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; requestLocalReviewHistory in askReviewHistory"
     },
     "packages/mcp/src/server.ts": {
       "count": 2,
