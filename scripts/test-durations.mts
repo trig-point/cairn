@@ -143,6 +143,8 @@ export async function durationsCommand(load: () => Promise<DurationInput>, write
   try {
     const report = buildDurations(await load());
     write(report);
+    const found = report.durations.provenance.run_ids.length;
+    if (found < report.durations.provenance.requested_main_runs) error(`Only ${String(found)} of ${String(report.durations.provenance.requested_main_runs)} main runs found.`);
     const unmeasured = [...new Set(report.durations.provenance.coverage.filter((entry) => entry.measurement === "unmeasured").map((entry) => entry.job))];
     if (unmeasured.length > 0) { error(`Unmeasured test jobs: ${unmeasured.join(", ")}. Root script completion markers: CAI-3440.`); return 1; }
     return 0;

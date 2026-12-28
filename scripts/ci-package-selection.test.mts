@@ -131,6 +131,7 @@ void test("a change in the Chat View package alone starts the web tests", () => 
   assert.equal(selectionOutputs(paths, selection).web_tests, "true");
 });
 void test("a dispatched run on main selects every package", () => {
-  const paths = changedPaths("missing-checkout", "workflow_dispatch");
+  const paths = changedPaths(process.cwd(), "workflow_dispatch");
+  assert.equal(paths, null);
   assert.deepEqual(selectPackages(paths, packages), { mode: "full", packages: all, reason: "" });
 });

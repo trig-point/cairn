@@ -15,7 +15,7 @@ export const COVERAGE_STEP = "Check coverage reports";
 const TEST_STEP = "Test and typecheck selected packages";
 const REFERENCE_MS = 14 * 24 * 60 * 60 * 1000;
 const REFERENCE_COUNT = 5;
-const REFERENCE_RUN_LIMIT = 30;
+const REFERENCE_RUN_LIMIT = 100;
 type Step = { name: string; conclusion: string | null; started_at: string | null; completed_at: string | null };
 export type Job = { name: string; runner_name: string | null; labels: string[]; steps: Step[] };
 export type ReferenceRun = { id: number; created_at: string; jobs: Job[] };
@@ -103,7 +103,7 @@ async function readAddedTime(environment: NodeJS.ProcessEnv): Promise<string> {
   const actions = `repos/${environment.GITHUB_REPOSITORY}/actions`;
   const current = (await readPages<Job>(`${actions}/runs/${environment.GITHUB_RUN_ID}/attempts/${environment.GITHUB_RUN_ATTEMPT}/jobs`, "jobs")).find((job) => job.name === environment.GITHUB_JOB);
   if (!current) return `Coverage added time unknown: job ${environment.GITHUB_JOB} is missing from this run`;
-  const listed = await ghApiJson<{ workflow_runs?: Omit<ReferenceRun, "jobs">[] }>(`${actions}/workflows/ci.yml/runs`,
+  const listed = await ghApiJson<{ workflow_runs?: (Omit<ReferenceRun, "jobs"> & { event: string; head_branch: string })[] }>(`${actions}/workflows/ci.yml/runs`,
     ["-f", "branch=main", "-f", "status=success", "-f", `created=${since}..${cutover}`, "-f", `per_page=${REFERENCE_RUN_LIMIT}`]);
   if (!Array.isArray(listed.workflow_runs)) throw new Error("the workflow runs response has no workflow_runs");
   const runs: ReferenceRun[] = [];
