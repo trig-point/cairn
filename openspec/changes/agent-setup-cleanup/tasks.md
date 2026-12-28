@@ -5,6 +5,7 @@ Each task is one Linear ticket in the project "Agent setup cleanup" and lands in
 - [x] 1.1 CAI-7627: the instructions ask only for the touched test files before a push to a public repository, in one place, with a test that fails when a wider order comes back
 - [x] 1.2 CAI-7628: the benchmark of Cairn's old push check goes, with its test and its entries
 - [ ] 1.3 CAI-7755: the rules say that Cairn's push hook checks the changed files, and that nobody runs lint by hand
+  - CAI-7749 brings that hook and comes first. The link in Linear holds this ticket until then.
 
 ## 2. One key for a machine without a gateway
 
@@ -20,7 +21,8 @@ Each task is one Linear ticket in the project "Agent setup cleanup" and lands in
 
 ## 5. Whoever hands out work sees how much each AI account has left
 
-- [ ] 5.1 CAI-7754: the director and the orchestrators see the usage of every account when they start, and check it before they say that a provider runs out
+- [ ] 5.1 CAI-7754: the director and the orchestrators see the usage of every account when they start, and check it before they say that a provider runs out (depends on: 1.3)
+  - It changes the same rules file as 1.3, which has a word limit. CAI-7753 brings the list it shows and comes first too. The link in Linear holds this ticket until then.
 
 ## Keel
 

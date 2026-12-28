@@ -4,7 +4,7 @@ The agents that build Cairn work by the instructions, skills and scripts in agen
 
 ## What Changes
 
-- In a public repository whose checks run on GitHub's own machines, an agent runs only the test files it touched before it pushes. The benchmark of Cairn's old push check goes. Cairn's push hook checks the changed files, so nobody runs lint by hand.
+- In a public repository whose checks run on GitHub's own machines, an agent runs only the test files it touched before it pushes. The benchmark of Cairn's old push check goes. Once Cairn's push hook checks the changed files (CAI-7749), the rules say so, and nobody runs lint by hand.
 - One name is left for a Gemini key, for a machine without a model gateway.
 - One long skill gets shorter, and its details load only when they are needed.
 - The director and the orchestrators see the usage of every AI account when they start.
