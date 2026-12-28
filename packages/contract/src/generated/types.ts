@@ -428,6 +428,136 @@ export type WorkflowChangeResultMessage = {
   });
 };
 
+export type DesignDecisionRequestMessage = {
+  type: "design-decision.request";
+  requestId: string;
+  action: "list" | "add" | "build";
+  paneId?: string | undefined;
+  offset?: number | undefined;
+  id?: string | undefined;
+  words?: string | undefined;
+  saidAt?: string | undefined;
+  covers?: string | undefined;
+  proof?: string | undefined;
+  message?: string | undefined;
+  machine?: string | undefined;
+  ask?: string | undefined;
+  noMessageReason?: string | undefined;
+  conversation?: string | undefined;
+  tickets?: Array<string> | undefined;
+  different?: boolean | undefined;
+};
+
+export type DesignDecisionResultMessage = {
+  type: "design-decision.result";
+  requestId: string;
+  result: ({
+    kind: "saved";
+    decision: {
+      id: string;
+      words: string;
+      saidAt: string;
+      receipt: ({
+        kind: "message";
+        id: string;
+        machine: string;
+      } | {
+        kind: "ask";
+        id: string;
+      } | {
+        kind: "none";
+        reason: string;
+        conversation: string;
+      });
+      covers: string;
+      proof: string;
+      tickets: Array<{
+        key: string;
+        state: "open" | "canceled" | "done" | "not-found" | "unread";
+      }>;
+      check: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        at?: string | undefined;
+      };
+      nobodyBuilds: boolean;
+      writtenBy?: string | undefined;
+      node: string;
+      writtenAt: string;
+    };
+  } | {
+    kind: "same";
+    decision: {
+      id: string;
+      words: string;
+      saidAt: string;
+      receipt: ({
+        kind: "message";
+        id: string;
+        machine: string;
+      } | {
+        kind: "ask";
+        id: string;
+      } | {
+        kind: "none";
+        reason: string;
+        conversation: string;
+      });
+      covers: string;
+      proof: string;
+      tickets: Array<{
+        key: string;
+        state: "open" | "canceled" | "done" | "not-found" | "unread";
+      }>;
+      check: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        at?: string | undefined;
+      };
+      nobodyBuilds: boolean;
+      writtenBy?: string | undefined;
+      node: string;
+      writtenAt: string;
+    };
+  } | {
+    kind: "list";
+    decisions: Array<{
+      id: string;
+      words: string;
+      saidAt: string;
+      receipt: ({
+        kind: "message";
+        id: string;
+        machine: string;
+      } | {
+        kind: "ask";
+        id: string;
+      } | {
+        kind: "none";
+        reason: string;
+        conversation: string;
+      });
+      covers: string;
+      proof: string;
+      tickets: Array<{
+        key: string;
+        state: "open" | "canceled" | "done" | "not-found" | "unread";
+      }>;
+      check: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        at?: string | undefined;
+      };
+      nobodyBuilds: boolean;
+      writtenBy?: string | undefined;
+      node: string;
+      writtenAt: string;
+    }>;
+    nextOffset?: number | undefined;
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "invalid" | "not-found" | "unavailable" | "unreadable";
+    detail: string;
+  });
+};
+
 export type OperatorRulingRequestMessage = {
   type: "operator.ruling.request";
   requestId: string;
@@ -3490,8 +3620,8 @@ export type AgentRestartResultMessage = {
   droppedFlags?: Array<string> | undefined;
 };
 
-export type ClientMessage = FleetHealthGetMessage | TerminalOpenMessage | TerminalKeysMessage | TerminalCloseMessage | TerminalListSubscribeMessage | TerminalRecentReadMessage | FleetRailGroupsRequestMessage | AgentRolesRequestMessage | DirectorRoleRequestMessage | DirectorCrewRequestMessage | DirectorInboxRequestMessage | WorkflowChangeRequestMessage | OperatorRulingRequestMessage | OperatorAskRequestMessage | OperatorAskRunMessage | OperatorAskOutputMessage | MachineUpdateRunMessage | MachineUpdateOutputMessage | MachineUpdateSubscribeMessage | UsageGetMessage | TrackedWorkPageGetMessage | TrackedWorkSummaryGetMessage | TrackedWorkSliceGetMessage | TrackedWorkMayStartGetMessage | TrackedWorkRegisterMessage | TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage | DirectorStartupAsksRequestMessage | DirectorGatewayRequestMessage | GatewayPauseRequestMessage | GatewayMoveAgentsRequestMessage | TrackedWorkDirectorRequestMessage | TrackedWorkBoardSettingRequestMessage | GlossaryDefineMessage | FleetJoinAnswerMessage | HelloMessage | TransportDropMessage | AgentFeedSubscribeMessage | AgentFeedUnsubscribeMessage | PaneAttachMessage | PaneResizeMessage | PaneDetachMessage | PaneRecentReadMessage | AgentCommandRequestMessage | AgentRestartsRequestMessage | AgentSessionsListMessage | TranscriptReadMessage | TranscriptItemReadMessage | LeaseClaimMessage | LeaseRenewMessage | LeaseReleaseMessage | SessionInputMessage | SessionKeysMessage | OccurrenceKeysMessage | SessionPromptMessage | ReportStatusGetMessage | AgentSpawnMessage | AgentSpawnManagedMessage | AgentSpawnReleaseMessage | AgentSpawnStuckListMessage | DirectoryListMessage | DirectoryResolveMessage | CorpusReadMessage | CorpusCancelMessage | CorpusListMessage | CorpusPrefixesMessage | CorpusStatusMessage | CorpusPublicationMessage | CorpusInboxMessage | CorpusApprovalMessage | ProfileReadMessage | ProfileProposeMessage | CorpusPromoteMessage | CorpusDiscardMessage | AgentKillMessage | AgentParentSetMessage | AgentTicketSetMessage | FleetMachineNameSetMessage | AgentRenameMessage | AgentRestartMessage | AgentForgetMessage | AgentQuestionAnswerMessage;
-export type ServerMessage = FleetHealthSnapshotMessage | TerminalKeysAcceptedMessage | TerminalOpenedMessage | TerminalClosedMessage | TerminalListMessage | TerminalRecentMessage | FleetRailGroupsSnapshotMessage | AgentRolesSnapshotMessage | DirectorRoleResultMessage | DirectorCrewResultMessage | DirectorInboxResultMessage | WorkflowChangeResultMessage | OperatorRulingResultMessage | MachineUpdateResultMessage | MachineUpdateListMessage | OperatorAskResultMessage | UsageSnapshotMessage | TrackedWorkPageSnapshotMessage | TrackedWorkSummarySnapshotMessage | TrackedWorkSliceSnapshotMessage | TrackedWorkMayStartResultMessage | TrackedWorkRegisteredMessage | TrackedWorkRemovedMessage | TrackedWorkOrchestratorSavedMessage | DirectorStartupAsksResultMessage | DirectorGatewayResultMessage | GatewayPauseResultMessage | GatewayMoveAgentsResultMessage | TrackedWorkDirectorResultMessage | TrackedWorkBoardSettingResultMessage | GlossaryDefinitionMessage | FleetJoinResultMessage | FleetJoinRequestsMessage | AgentSpawnPlacementMessage | ProfileResultMessage | FleetMachineNameSavedMessage | ErrorMessage | TransportDropAckMessage | HelloAckMessage | AgentFeedStatusMessage | AgentStateMessage | AgentGoneMessage | PaneAttachedMessage | PaneSnapshotMessage | PaneOutputMessage | PaneResyncRequiredMessage | PaneResizedMessage | PaneDetachedMessage | PaneRecentMessage | AgentCommandResultMessage | AgentRestartsResultMessage | AgentSessionsListedMessage | TranscriptPageMessage | TranscriptItemChunkMessage | LeaseGrantedMessage | LeaseRejectedMessage | LeaseReleasedMessage | LeaseTransferredMessage | InputAcceptedMessage | KeysAcceptedMessage | PromptAcceptedMessage | PromptDeliveredMessage | ReportStatusMessage | PromptPendingMessage | QuestionAnswerAcceptedMessage | AgentSpawnedMessage | AgentSpawnDeliveredMessage | AgentSpawnPendingMessage | AgentSpawnReleaseResultMessage | AgentSpawnStuckListedMessage | DirectoryListingMessage | DirectoryResolvedMessage | CorpusDocumentMessage | CorpusListingMessage | CorpusPrefixListingMessage | CorpusStateMessage | CorpusPublicationStateMessage | CorpusApprovalResultMessage | CorpusInboxListingMessage | CorpusPromotedMessage | CorpusDiscardedMessage | AgentKillAckMessage | AgentKillStalledMessage | AgentKillReportMessage | AgentForgetResultMessage | AgentParentSetResultMessage | AgentTicketSetResultMessage | AgentRenameResultMessage | AgentRestartResultMessage;
+export type ClientMessage = FleetHealthGetMessage | TerminalOpenMessage | TerminalKeysMessage | TerminalCloseMessage | TerminalListSubscribeMessage | TerminalRecentReadMessage | FleetRailGroupsRequestMessage | AgentRolesRequestMessage | DirectorRoleRequestMessage | DirectorCrewRequestMessage | DirectorInboxRequestMessage | WorkflowChangeRequestMessage | DesignDecisionRequestMessage | OperatorRulingRequestMessage | OperatorAskRequestMessage | OperatorAskRunMessage | OperatorAskOutputMessage | MachineUpdateRunMessage | MachineUpdateOutputMessage | MachineUpdateSubscribeMessage | UsageGetMessage | TrackedWorkPageGetMessage | TrackedWorkSummaryGetMessage | TrackedWorkSliceGetMessage | TrackedWorkMayStartGetMessage | TrackedWorkRegisterMessage | TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage | DirectorStartupAsksRequestMessage | DirectorGatewayRequestMessage | GatewayPauseRequestMessage | GatewayMoveAgentsRequestMessage | TrackedWorkDirectorRequestMessage | TrackedWorkBoardSettingRequestMessage | GlossaryDefineMessage | FleetJoinAnswerMessage | HelloMessage | TransportDropMessage | AgentFeedSubscribeMessage | AgentFeedUnsubscribeMessage | PaneAttachMessage | PaneResizeMessage | PaneDetachMessage | PaneRecentReadMessage | AgentCommandRequestMessage | AgentRestartsRequestMessage | AgentSessionsListMessage | TranscriptReadMessage | TranscriptItemReadMessage | LeaseClaimMessage | LeaseRenewMessage | LeaseReleaseMessage | SessionInputMessage | SessionKeysMessage | OccurrenceKeysMessage | SessionPromptMessage | ReportStatusGetMessage | AgentSpawnMessage | AgentSpawnManagedMessage | AgentSpawnReleaseMessage | AgentSpawnStuckListMessage | DirectoryListMessage | DirectoryResolveMessage | CorpusReadMessage | CorpusCancelMessage | CorpusListMessage | CorpusPrefixesMessage | CorpusStatusMessage | CorpusPublicationMessage | CorpusInboxMessage | CorpusApprovalMessage | ProfileReadMessage | ProfileProposeMessage | CorpusPromoteMessage | CorpusDiscardMessage | AgentKillMessage | AgentParentSetMessage | AgentTicketSetMessage | FleetMachineNameSetMessage | AgentRenameMessage | AgentRestartMessage | AgentForgetMessage | AgentQuestionAnswerMessage;
+export type ServerMessage = FleetHealthSnapshotMessage | TerminalKeysAcceptedMessage | TerminalOpenedMessage | TerminalClosedMessage | TerminalListMessage | TerminalRecentMessage | FleetRailGroupsSnapshotMessage | AgentRolesSnapshotMessage | DirectorRoleResultMessage | DirectorCrewResultMessage | DirectorInboxResultMessage | WorkflowChangeResultMessage | DesignDecisionResultMessage | OperatorRulingResultMessage | MachineUpdateResultMessage | MachineUpdateListMessage | OperatorAskResultMessage | UsageSnapshotMessage | TrackedWorkPageSnapshotMessage | TrackedWorkSummarySnapshotMessage | TrackedWorkSliceSnapshotMessage | TrackedWorkMayStartResultMessage | TrackedWorkRegisteredMessage | TrackedWorkRemovedMessage | TrackedWorkOrchestratorSavedMessage | DirectorStartupAsksResultMessage | DirectorGatewayResultMessage | GatewayPauseResultMessage | GatewayMoveAgentsResultMessage | TrackedWorkDirectorResultMessage | TrackedWorkBoardSettingResultMessage | GlossaryDefinitionMessage | FleetJoinResultMessage | FleetJoinRequestsMessage | AgentSpawnPlacementMessage | ProfileResultMessage | FleetMachineNameSavedMessage | ErrorMessage | TransportDropAckMessage | HelloAckMessage | AgentFeedStatusMessage | AgentStateMessage | AgentGoneMessage | PaneAttachedMessage | PaneSnapshotMessage | PaneOutputMessage | PaneResyncRequiredMessage | PaneResizedMessage | PaneDetachedMessage | PaneRecentMessage | AgentCommandResultMessage | AgentRestartsResultMessage | AgentSessionsListedMessage | TranscriptPageMessage | TranscriptItemChunkMessage | LeaseGrantedMessage | LeaseRejectedMessage | LeaseReleasedMessage | LeaseTransferredMessage | InputAcceptedMessage | KeysAcceptedMessage | PromptAcceptedMessage | PromptDeliveredMessage | ReportStatusMessage | PromptPendingMessage | QuestionAnswerAcceptedMessage | AgentSpawnedMessage | AgentSpawnDeliveredMessage | AgentSpawnPendingMessage | AgentSpawnReleaseResultMessage | AgentSpawnStuckListedMessage | DirectoryListingMessage | DirectoryResolvedMessage | CorpusDocumentMessage | CorpusListingMessage | CorpusPrefixListingMessage | CorpusStateMessage | CorpusPublicationStateMessage | CorpusApprovalResultMessage | CorpusInboxListingMessage | CorpusPromotedMessage | CorpusDiscardedMessage | AgentKillAckMessage | AgentKillStalledMessage | AgentKillReportMessage | AgentForgetResultMessage | AgentParentSetResultMessage | AgentTicketSetResultMessage | AgentRenameResultMessage | AgentRestartResultMessage;
 export type WireMessage = ClientMessage | ServerMessage;
 export type ClientMessageType = ClientMessage["type"];
 export type ServerMessageType = ServerMessage["type"];

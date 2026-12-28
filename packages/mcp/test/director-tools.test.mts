@@ -30,7 +30,7 @@ const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
 const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
 /** Listed for every agent, ahead of the director tools. */
-const EVERY_AGENT_TOOL = "workflow_change";
+const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -553,7 +553,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.deepEqual(listed, ["lane_probe", EVERY_AGENT_TOOL, ...kind === "lane" ? [] : DIRECTOR_TOOLS], String(kind));
+		assert.deepEqual(listed, ["lane_probe", ...EVERY_AGENT_TOOLS, ...kind === "lane" ? [] : DIRECTOR_TOOLS], String(kind));
 	}
 });
 
@@ -589,7 +589,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => /^\[director[\],]/u.test(tool.description ?? "")).map(tool => tool.name);
-		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? [EVERY_AGENT_TOOL, ...DIRECTOR_TOOLS] : []);
+		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS] : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
@@ -761,6 +761,21 @@ void test("workflow_change lists the caller's changes for its pane, and a Mac ho
 	assert.match((await lost.call(request)).text, /^\[no-answer\]/u);
 	assert.match((await lost.call({name: "workflow_change", arguments: {action: "withdraw", id: id.toUpperCase()}})).text, /^\[unconfirmed\]/u);
 	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "workflow-change.request", operation: {action: "withdraw", id}});
+});
+
+void test("design_decision lists without a pane on a Mac host's shared process, names the command for a write and refuses an extra field", async context => {
+	const sidecar = await host(context, () => ({type: ["design-decision", "result"].join("."), result: {kind: "list", decisions: []}}));
+	const shared = await machine(context, sidecar.port, {MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({name: "design_decision", arguments: {action: "list"}}), {text: "No design decisions.", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "design-decision.request", action: "list", offset: 0});
+	const connected = sidecar.connections.length;
+	for (const action of ["add", "build"]) {
+		assert.deepEqual(await shared.call({name: "design_decision", arguments: {action}}),
+			{text: `[pane-proof-needed] Run \`cairn decision ${action}\` instead.`, isError: true});
+	}
+	const own = await machine(context, sidecar.port);
+	assert.equal((await own.call({name: "design_decision", arguments: {action: "add", result: "found"}})).isError, true);
+	assert.equal(sidecar.connections.length, connected);
 });
 
 void test("director_crew_set sends the caller's pane and the crew's name, and a Mac host's shared process names the CLI command", async context => {

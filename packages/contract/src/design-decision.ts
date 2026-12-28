@@ -1,0 +1,152 @@
+import { z } from "zod";
+
+import { PROMPT_SENDER_ID_PATTERN } from "./prompt-sender.ts";
+import { normalizeTicketKey } from "./tracked-work.ts";
+
+export const DESIGN_DECISION_MAX_WORDS_CHARS = 2_000;
+export const DESIGN_DECISION_MAX_SENTENCE_CHARS = 300;
+export const DESIGN_DECISION_MAX_NAME_CHARS = 200;
+export const DESIGN_DECISION_MAX_TICKETS = 20;
+export const DESIGN_DECISION_PAGE_SIZE = 10;
+
+export const DESIGN_DECISION_CHECKS = ["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"] as const;
+export type DesignDecisionCheck = (typeof DESIGN_DECISION_CHECKS)[number];
+export const DESIGN_DECISION_TICKET_STATES = ["open", "canceled", "done", "not-found", "unread"] as const;
+export type DesignDecisionTicketState = (typeof DESIGN_DECISION_TICKET_STATES)[number];
+
+export type DesignDecisionReceipt = Readonly<
+  | { kind: "message"; id: string; machine: string }
+  | { kind: "ask"; id: string }
+  | { kind: "none"; reason: string; conversation: string }
+>;
+
+/** What an agent says about one decision. No field carries the result of the receipt's check. */
+export type DesignDecisionDraft = Readonly<{
+  words: string; saidAt: string; covers: string; proof: string; receipt: DesignDecisionReceipt; tickets: readonly string[];
+}>;
+
+/** An entry as the host keeps it. Only the list of tickets ever changes. */
+export type StoredDesignDecision = DesignDecisionDraft & Readonly<{
+  id: string; writtenBy?: string | undefined; node: string; writtenAt: string;
+}>;
+
+export type DesignDecisionView = Omit<StoredDesignDecision, "tickets"> & Readonly<{
+  tickets: Readonly<{ key: string; state: DesignDecisionTicketState }>[];
+  check: Readonly<{ result: DesignDecisionCheck; at?: string | undefined }>;
+  nobodyBuilds: boolean;
+}>;
+
+export type DesignDecisionFields = Readonly<{
+  words?: string | undefined; saidAt?: string | undefined; covers?: string | undefined; proof?: string | undefined;
+  message?: string | undefined; machine?: string | undefined; ask?: string | undefined;
+  noMessageReason?: string | undefined; conversation?: string | undefined; tickets?: readonly string[] | undefined;
+}>;
+
+/** The keys in their stored form, or why they cannot be taken. */
+export function designDecisionTickets(given: readonly string[]): Readonly<{ keys: string[] } | { problem: string }> {
+  const keys: string[] = [];
+  for (const raw of given) {
+    const key = normalizeTicketKey(raw);
+    if (key === undefined) return { problem: "Give each ticket by its key" };
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys.length > DESIGN_DECISION_MAX_TICKETS ? { problem: `At most ${DESIGN_DECISION_MAX_TICKETS} tickets` } : { keys };
+}
+
+const missing = (value: string | undefined, longest: number) => value === undefined || value.trim() === "" || value.length > longest;
+
+function receiptOf({ message, machine, ask, noMessageReason, conversation }: DesignDecisionFields): DesignDecisionReceipt | string {
+  const given = [message, ask, noMessageReason].filter((value) => value !== undefined).length;
+  if (given !== 1) return "Name one receipt: a message ID, an ask ID, or why there is no message ID";
+  if (message !== undefined) {
+    if (!PROMPT_SENDER_ID_PATTERN.test(message)) return "A message ID is 12 to 32 hex characters";
+    if (missing(machine, DESIGN_DECISION_MAX_NAME_CHARS)) return "Name the message's machine";
+    return conversation === undefined ? { kind: "message", id: message, machine: machine! } : "Only a receipt without an ID names a conversation";
+  }
+  if (machine !== undefined) return "Only a message ID takes a machine";
+  if (ask !== undefined) {
+    if (!z.uuid().safeParse(ask).success) return "Give the ask's whole ID";
+    return conversation === undefined ? { kind: "ask", id: ask.toLowerCase() } : "Only a receipt without an ID names a conversation";
+  }
+  if (missing(noMessageReason, DESIGN_DECISION_MAX_NAME_CHARS)) return "Say why there is no message ID, in few words";
+  if (missing(conversation, DESIGN_DECISION_MAX_NAME_CHARS)) return "Name the conversation";
+  return { kind: "none", reason: noMessageReason!, conversation: conversation! };
+}
+
+/** The command, the tool and the host refuse with the same words. */
+export function readDesignDecisionDraft(fields: DesignDecisionFields): Readonly<{ draft: DesignDecisionDraft } | { problem: string }> {
+  const { words, saidAt, covers, proof } = fields;
+  if (missing(words, DESIGN_DECISION_MAX_WORDS_CHARS)) return { problem: `Give the operator's words, at most ${DESIGN_DECISION_MAX_WORDS_CHARS} characters` };
+  if (!z.iso.datetime({ offset: true }).safeParse(saidAt).success) return { problem: "Give when it was said, as 2027-01-15T18:30:00Z or with an offset" };
+  if (missing(covers, DESIGN_DECISION_MAX_SENTENCE_CHARS)) return { problem: `Say what it covers, at most ${DESIGN_DECISION_MAX_SENTENCE_CHARS} characters` };
+  if (missing(proof, DESIGN_DECISION_MAX_SENTENCE_CHARS)) return { problem: `Say what proves it, at most ${DESIGN_DECISION_MAX_SENTENCE_CHARS} characters` };
+  const receipt = receiptOf(fields);
+  if (typeof receipt === "string") return { problem: receipt };
+  const tickets = designDecisionTickets(fields.tickets ?? []);
+  if ("problem" in tickets) return tickets;
+  return { draft: { words: words!, saidAt: new Date(saidAt!).toISOString(), covers: covers!, proof: proof!, receipt, tickets: tickets.keys } };
+}
+
+const CHECK_WORDS: Readonly<Record<DesignDecisionCheck, string>> = {
+  found: "found", "not-in-words": "words not in it", "not-from-operator": "not from the operator",
+  unreadable: "could not be read", "not-checked": "not checked yet",
+};
+const TICKET_WORDS: Readonly<Record<DesignDecisionTicketState, string>> = {
+  open: "open", canceled: "canceled", done: "done, not checked against the decision",
+  "not-found": "not in Linear", unread: "could not be read",
+};
+
+function receiptWords(receipt: DesignDecisionReceipt): string {
+  if (receipt.kind === "message") return `message ${receipt.id} on ${receipt.machine}`;
+  if (receipt.kind === "ask") return `ask ${receipt.id}`;
+  return `no message ID (${receipt.reason}), conversation ${receipt.conversation}`;
+}
+
+export function designDecisionLines(entry: DesignDecisionView): string[] {
+  const checkedAt = entry.check.at === undefined ? "" : ` at ${entry.check.at}`;
+  return [
+    entry.id,
+    `  Words: ${JSON.stringify(entry.words)}`,
+    `  Said: ${entry.saidAt}`,
+    `  Receipt: ${receiptWords(entry.receipt)}: ${CHECK_WORDS[entry.check.result]}${checkedAt}`,
+    `  Covers: ${entry.covers}`,
+    `  Proof: ${entry.proof}`,
+    ...entry.tickets.map(({ key, state }) => `  Ticket: ${key} ${TICKET_WORDS[state]}`),
+    ...(entry.nobodyBuilds ? ["  Nobody builds this"] : []),
+    `  Written by ${entry.writtenBy ?? "an unnamed agent"} on ${entry.node} at ${entry.writtenAt}`,
+  ];
+}
+
+type Reply = Readonly<
+  | { kind: "saved"; decision: DesignDecisionView }
+  | { kind: "same"; decision: DesignDecisionView }
+  | { kind: "list"; decisions: readonly DesignDecisionView[]; nextOffset?: number | undefined }
+>;
+
+export function designDecisionResultLines(result: Reply): string[] {
+  if (result.kind === "saved") return designDecisionLines(result.decision);
+  if (result.kind === "same") {
+    return ["These words are already recorded; nothing was added. For another decision, add it as different.", ...designDecisionLines(result.decision)];
+  }
+  if (result.decisions.length === 0) return ["No design decisions."];
+  return [...result.decisions.flatMap(designDecisionLines), ...(result.nextOffset === undefined ? [] : [`More from offset ${result.nextOffset}`])];
+}
+
+/** Strict, so an extra field such as a check's result is refused rather than dropped. */
+export const designDecisionToolInputSchema = z.strictObject({
+  action: z.enum(["list", "add", "build"]),
+  offset: z.int().min(0).optional(),
+  id: z.uuid().optional(),
+  words: z.string().optional(),
+  saidAt: z.string().optional(),
+  covers: z.string().optional(),
+  proof: z.string().optional(),
+  message: z.string().optional(),
+  machine: z.string().optional(),
+  ask: z.string().optional(),
+  noMessageReason: z.string().optional(),
+  conversation: z.string().optional(),
+  tickets: z.array(z.string()).optional(),
+  different: z.boolean().optional(),
+});
+export type DesignDecisionToolInput = z.infer<typeof designDecisionToolInputSchema>;

@@ -38,6 +38,7 @@ import { createHostMoveRoute } from "./host-move.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { designDecisionDisposition } from "./design-decisions.ts";
 import { createWorkflowChangeRoute } from "./workflow-change-route.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
@@ -2005,6 +2006,8 @@ async function composeStartedSidecar(
       ...controller.createDispositionTable(inbox),
       "workflow-change.request": workflowChanges,
       "operator.ask.request": asks,
+      "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
+        lookUp: trackedWork.lookUpTicket, teamKeys: trackedWork.teamKeys, onError: error => diagnostics(error) }),
       ...askRuns.dispositions,
       ...updates.dispositions,
       "operator.ruling.request": rulings,

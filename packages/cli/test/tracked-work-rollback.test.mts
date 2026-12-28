@@ -361,6 +361,20 @@ void test("guarded restore accepts a transport report written after the backup, 
   assert.deepEqual(live(), before);
 });
 
+void test("CAI-7645: a new design decisions table and a check's result let the undo through, and a new entry blocks it", async (context) => {
+  const { run, asksPath, folder } = await fixture(context);
+  withDatabase(asksPath, database => database.exec("DROP TABLE design_decisions; DROP TABLE design_decision_checks"));
+  assert.equal((await run("backup", folder)).code, 0);
+  openAsks(asksPath).close();
+  withDatabase(asksPath, database => database.exec("INSERT INTO design_decision_checks VALUES ('one', 'found', '2027-01-16T00:00:00.000Z')"));
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  openAsks(asksPath).close();
+  withDatabase(asksPath, database => database.exec("INSERT INTO design_decisions VALUES ('one', '{}')"));
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), {
+    code: 2, lines: ["Restore blocked by changes in operator-asks.design_decisions."],
+  });
+});
+
 void test("guarded restore returns exit 1 when the backup schema version is ahead", async (context) => {
   const { run, storePath, folder, live } = await fixture(context);
   const migrated = TrackedWorkStore.open(storePath);

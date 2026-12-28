@@ -6,7 +6,7 @@ import {randomUUID} from "node:crypto";
 import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput, designDecisionResultLines, designDecisionToolInputSchema, type DesignDecisionRequestMessage, type DesignDecisionToolInput} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
@@ -575,9 +575,52 @@ async function workflowChange(options: SessionToolOptions, {action, checkout, br
 	return ask({action, repository, branch, head, title, ticket, reason, files: [...files]}, workflowCheckoutLines(read));
 }
 
+function designDecisionAnswer(reply: ServerMessage, lost: "no-answer" | "unconfirmed") {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? lost : "refused");
+	}
+	if (reply.type !== "design-decision.result") return failure("invalid-reply");
+	const {result} = reply;
+	if (result.kind === "error") return {...line(`[${result.code}] ${result.detail}`), isError: true as const};
+	return line(designDecisionResultLines(result).join("\n"));
+}
+
+/** A read names no pane, so a Mac host's shared server may send it. */
+async function listDesignDecisions(options: DirectorToolOptions, offset: number) {
+	const link = await connectHost(options, MAX_RESTARTS_REPLY_BYTES, REPLY_MILLISECONDS);
+	if (typeof link === "string") return failure(link);
+	try {
+		return designDecisionAnswer(await sendAndWait(link.connection, {type: "design-decision.request", requestId: randomUUID(), action: "list", offset}, link.signal), "no-answer");
+	} catch (error) {
+		console.error("[cairn-mcp] design decisions not read:", error instanceof Error ? error.name : typeof error);
+		return failure("no-answer");
+	} finally { link.connection.close("terminate"); }
+}
+
+function designDecision(options: SessionToolOptions, {action, offset, ...fields}: DesignDecisionToolInput) {
+	if (action === "list") return listDesignDecisions(options, offset ?? 0);
+	// The shared server of a Mac host cannot prove which agent heard the decision.
+	if (options.environment.MCPMUX_ENGINE === "1") {
+		return {...line(`[pane-proof-needed] Run \`cairn decision ${action}\` instead.`), isError: true as const};
+	}
+	const lost = "unconfirmed";
+	const request = (paneId: string): DesignDecisionRequestMessage => ({type: "design-decision.request", requestId: randomUUID(), paneId, action, ...fields});
+	return askAsSession(request, reply => designDecisionAnswer(reply, lost), lost, {undoable: false}, options);
+}
+
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
 	const [add, setOrchestrator, , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
+	registrar.registerTool("design_decision", {
+		roles: EVERY_AGENT,
+		title: "Record the operator's design decision",
+		description: "A design decision of the operator: how something is built. The agent that hears one records it at once; the operator accepts nothing, and no agent can change or remove an entry. " +
+			"add takes words (the operator's exact words), saidAt (with an offset or Z), covers and proof (one sentence each), one receipt " +
+			"(message with machine: the id of the [cairn-sender: operator id=...] line; or ask: an answered ask's ID; or noMessageReason with conversation) and optionally tickets. " +
+			"Set different only when the same words are another decision. build takes id and tickets. list reads them, in pages by offset. Same as cairn decision.",
+		inputSchema: designDecisionToolInputSchema,
+	}, input => designDecision(options, input));
 	registrar.registerTool("workflow_change", {
 		roles: EVERY_AGENT,
 		title: "Hand in a workflow change",

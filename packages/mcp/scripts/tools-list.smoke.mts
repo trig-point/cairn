@@ -31,6 +31,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["aidb_write", ["relative_path", "content"]],
 	["cockpit_handoff", ["summary"]],
 	["create_handoff", ["relative_path", "content", "scope", "summary"]],
+	["design_decision", ["action"]],
 	["directed_crews_read", []],
 	["director_crew_set", ["crew", "action"]],
 	["director_role_set", ["agent", "action"]],

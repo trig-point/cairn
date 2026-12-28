@@ -54,6 +54,7 @@ const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze
   "answers.record.readAt": "Opening an answer stamps it. A restore puts back the older state, and the answer shows as unread again.",
   "answers.unread": "Opening an answer clears it. A restore puts back the older state, and the answer shows as unread again.",
   "ask_runs.record": "The host writes how a run went. A new run is a new row, which is compared.",
+  design_decision_checks: "Only the host writes how a receipt's check went. A restore drops the results, and each entry shows as not checked yet.",
   transport_reports: "The sidecar records browser transport-drop reports by itself (transport-reports.ts). A restore puts back the backup's rows.",
   "update_runs.record": "The host writes how a machine's update went and which build the machine reports. A new update is a new row, which is compared.",
 });
