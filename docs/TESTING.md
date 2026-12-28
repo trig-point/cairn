@@ -189,7 +189,7 @@ On Windows the process guard counts the `powershell.exe` processes each test fil
 | `packages/model-relay` | `test/` | The model gateway relay: pairing, credentials, health, byte handling, redaction |
 | `packages/herdr-client` | `test/` | The Herdr daemon client: socket client, reconnect backoff, pane geometry, directory listing |
 | `packages/notify` | `test/` | The optional webhook router: delivery, rules, store, worker, startup |
-| `packages/movement` | `test/` | `cairn-move`: the cross-process claim lock, path rewriting, the Windows pre-push hook |
+| `packages/movement` | `test/` | `cairn-move`: the cross-process claim lock, path rewriting |
 | `packages/critic-harness` | `test/` | The review panel harness: seat launch and admission, judge rounds and evidence, calibration, Windows job launchers |
 | `packages/review-store` | `test/` | Review history, judge rounds, the scorecard and its writer |
 | `packages/readiness` | `test/` | Review record packets: encode, decode, and that a record binds the exact reviewed head |
