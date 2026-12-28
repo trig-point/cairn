@@ -456,8 +456,11 @@ ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>
 has not ended.
 
 After a reboot or a Herdr restart, Cairn starts the Claude, Codex and Gemini agents it has been following
-again, in their own panes and with their sessions. Gemini agents start again on macOS and Linux; on Windows
-they are listed with the command that resumes them. An install turns Herdr's own agent restore off for this, keeps the
+again, in their own panes and with their sessions. On Windows a Gemini agent waits while another agy runs
+that Cairn cannot tell apart, such as one you started yourself; it is listed as `another Gemini agent runs here`
+and starts once that agy has ended. Cairn cannot read the command line of an agy that runs as
+Administrator, so no Gemini agent starts until that one has ended. Do not open an agent's conversation with `/resume` in another agy while
+agents are coming back. An install turns Herdr's own agent restore off for this, keeps the
 earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
 non-zero with the names of those that are not back. Agents started outside Cairn come
 back as a shell.
@@ -495,7 +498,9 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 
 **Settings** has these sections, in order:
 
-- **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval.
+- **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval, on
+  a macOS, Linux or Windows host. With it off, the section counts any documents still waiting. If Cairn
+  can't confirm the setting, documents keep waiting and the section says why.
 - **Theme**: `System`, `Light` or `Dark`.
 - **Interface zoom**: `80%` to `150%`, for everything except the terminal.
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.

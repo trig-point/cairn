@@ -71,7 +71,11 @@ void test("role-move status names the step, what comes next and the reason, and 
   lines.length = 0;
   await rm(journal);
   assert.equal(await command("status"), 0);
-  assert.deepEqual(lines, ["No move is running."]);
+  assert.deepEqual(lines, ["Moving gateways to new (number 7) is open. No steps are saved here."]);
+  await writeFile(resolveHostRecordPaths(environment).recordPath, "{");
+  warnings.length = 0;
+  assert.equal(await command("status"), 1);
+  assert.match(warnings[1], /^See https:.*troubleshooting\.md#no-move-can-start$/u);
 });
 
 void test("role-move end removes the journal, the plan and the yes, also when one is damaged, and can be repeated", async (context) => {

@@ -355,6 +355,43 @@ void test("a Clear line waits its turn in the agent's order", async () => {
   assert.deepEqual(trace, ["earlier", "clear"]);
 });
 
+const cancelKeys = (epoch: number) => ({
+  type: "session.keys", requestId: "cancel", ...LEASE_KEY, occurrenceId: "occurrence-a", epoch, data: "\x1b[A",
+  cancelWaiting: { sendIds: ["waiting-send"] },
+} as const);
+
+for (const { title, origin, expected, sends } of [
+  { title: "the operator's Cancel answers with what the agent's record showed", origin: "operator", sends: 1,
+    expected: { type: "keys.accepted", cancel: "canceled" } },
+  { title: "an agent's Cancel is refused with no key", origin: "automation", sends: 0,
+    expected: { type: "error", code: "validation-failed", message: "Not sent" } },
+] as const) {
+  void test(title, async () => {
+    const registry = createRegistry();
+    const epoch = claimLease(registry, "desktop");
+    const port = new FakePort();
+    const sent: unknown[] = [];
+    const earlier = Promise.withResolvers<void>();
+    const trace: string[] = [];
+    port.sendKeys = (_node, _pane, keys, admission) => {
+      trace.push("cancel");
+      sent.push([keys, admission.cancelSendIds, admission.expectedTerminalId]);
+      return Promise.resolve({ cancel: "canceled" }) as unknown as Promise<void>;
+    };
+    const handler = createHandlerWithRegistry(registry, new FakeLocator(), port, new FakeObserver(), oneOccurrence);
+    const held = handler.runInAgentOrder(LEASE_KEY.nodeId, undefined, "occurrence-a", async () => {
+      await earlier.promise;
+      trace.push("earlier");
+    });
+    const response = handler.deliverKeys(cancelKeys(epoch), "desktop", origin);
+    earlier.resolve();
+    await held;
+    assert.partialDeepStrictEqual(await response, expected);
+    assert.deepEqual(sent, Array.from({ length: sends }, () => [["up"], ["waiting-send"], "agent-a"]));
+    assert.deepEqual(trace, ["earlier", ...Array.from({ length: sends }, () => "cancel")]);
+  });
+}
+
 void test("rejects an old epoch after the lease is reclaimed", async () => {
   const registry = createRegistry();
   const locator = new FakeLocator();

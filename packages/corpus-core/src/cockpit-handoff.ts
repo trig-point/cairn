@@ -24,6 +24,7 @@ import {randomUUID} from "node:crypto";
 import {homedir} from "node:os";
 import {mkdir, rename, writeFile} from "node:fs/promises";
 import path from "node:path";
+import {accountCacheFolder} from "@cairn/contract/config";
 
 /** Cap the summary so a runaway transcript can't be dumped here: the whole point
  *  is a COMPACT handoff, and the cockpit folds it into the orchestrator's argv
@@ -60,7 +61,7 @@ export interface HandoffRecord {
 }
 
 export function handoffDir(): string {
-	return path.join(homedir(), ".cache", "cairn", "cockpit", "handoff");
+	return path.join(accountCacheFolder(homedir()), "cockpit", "handoff");
 }
 
 /** Validate + persist one handoff descriptor into the pickup queue. Returns the
