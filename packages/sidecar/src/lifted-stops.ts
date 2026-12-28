@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { liftSchema, reasonsLeft, stopReasonKey, stopReasonOf, stopSubjectKey, type Lift, type StartReason, type StopSubject } from "@cairn/contract/lifted-stops";
+import { liftSchema, reasonsLeft, stopReasonKey, stopReasonOf, stopSubjectKey, type Lift, type StartReason, type StopReason, type StopSubject } from "@cairn/contract/lifted-stops";
 import { openWalStore } from "./director-inbox.ts";
 import { writeTransaction } from "./tracked-work-store.ts";
 
@@ -9,10 +9,15 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS lifts (id TEXT PRIMARY KEY NOT NULL, 
 
 /** What still holds and can be lifted, and a digest of exactly that. */
 export function stopDigest(subject: StopSubject, reasons: readonly StartReason[]): string {
-  const keys = reasons.flatMap((reason) => {
+  return digestOf(subject, reasons.flatMap((reason) => {
     const identity = reason.holds ? stopReasonOf(reason) : undefined;
-    return identity === undefined ? [] : [stopReasonKey(identity)];
-  });
+    return identity === undefined ? [] : [identity];
+  }));
+}
+
+/** The digest a lift's stored reasons had when they were shown. */
+export function digestOf(subject: StopSubject, reasons: readonly StopReason[]): string {
+  const keys = reasons.map(stopReasonKey);
   return createHash("sha256").update(JSON.stringify([stopSubjectKey(subject), [...new Set(keys)].sort()])).digest("hex");
 }
 

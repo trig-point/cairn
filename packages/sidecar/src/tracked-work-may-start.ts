@@ -1,7 +1,7 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { MAY_START_LIMIT_MS, mayStartNotRead, type LinearTicketRefusal, type MayStartAnswer } from "@cairn/contract";
 import { earlierTasks, planKeelTasks, type KeelMember } from "@cairn/contract/keel";
-import { reasonsLeft, type Lift, type StartReason, type StopSubject } from "@cairn/contract/lifted-stops";
+import { reasonsLeft, type Lift, type StartReason } from "@cairn/contract/lifted-stops";
 import { KEEL_NOT_FOUND, scopeKey, type KeelSource, type RefreshResult, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, KeelLink, ProjectLinkReads, TicketProject, TicketRead } from "./linear-ticket-lookup.ts";
@@ -10,7 +10,7 @@ import { keelFilePath, type GitHubMergeReader } from "./tracked-work-github.ts";
 import { keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
-import { START_JUDGE_LIMITS, type ReadStartReasons } from "./tracked-work-judge-start.ts";
+import { createStartReasons } from "./tracked-work-judge-start.ts";
 import { descriptionWaitOf, judgeReadiness, type ReadinessFacts, type ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { newestConfirmed } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
@@ -23,39 +23,6 @@ type Plan = StoredSnapshot<"keel">;
 type Task = Plan["tasks"][number];
 /** Runs the host's own work, so the caller can charge its time and leave out the waiting. */
 export type Meter = <Value>(work: () => Value) => Value;
-/** A waiting answer, after what the operator lifted. A ticket without a lift keeps its answer as it was. */
-export async function withLifts(key: string, answer: MayStartAnswer, readReasons: ReadStartReasons | undefined,
-  lifts: Readonly<{ list(subject?: StopSubject): readonly Lift[] }> | undefined, diagnostics: (message: unknown) => void,
-  deadline: () => AbortSignal = () => AbortSignal.timeout(START_JUDGE_LIMITS.ms)): Promise<MayStartAnswer> {
-  if (!isHold(answer) || readReasons === undefined || lifts === undefined) return answer;
-  try {
-    // No lift anywhere means no second read of Linear.
-    if (!lifts.list().some(({ takenBack }) => takenBack === undefined)) return answer;
-    const facts = await readReasons(key, deadline());
-    if (facts.issue === undefined) return answer;
-    const { left, lifted } = reasonsLeft(facts.reasons.filter(({ holds }) => holds), lifts.list({ kind: "start", ...facts.issue }));
-    const by = lifted.at(-1)?.lift;
-    if (by === undefined) return answer;
-    if (left.length > 0) return stillWaits(answer, left);
-    if (facts.unread.length > 0) return mayStartNotRead(`Lifted, but not everything could be read: ${facts.unread.map(({ kind }) => kind).join(", ")}`);
-    return { kind: "ready", lifted: { id: by.id, by: by.by } };
-  } catch (error: unknown) {
-    diagnostics(error);
-    return answer;
-  }
-}
-
-/** Names something that still holds, never what was lifted. */
-function stillWaits(answer: MayStartAnswer, left: readonly StartReason[]): MayStartAnswer {
-  const blockers = left.flatMap((reason) => reason.kind === "blocker" ? [reason.ticket] : []);
-  if (blockers.length > 0) return { kind: "waits-for-blocker", blockers };
-  const [first] = left;
-  if (first?.kind === "wait") return { kind: "waits-for-event", event: first.words, heldBy: first.where === "plan" ? "plan" : "ticket" };
-  if (first?.kind !== "plan-task") return answer;
-  if (answer.kind === "waits-for-task" && answer.task === first.task) return answer;
-  return { kind: "waits-for-task", task: first.task, ticket: first.ticket ?? null, title: first.ticket ?? first.task };
-}
-
 /** `busy` when too many questions are being read. */
 export type MayStart = (key: string, meter: Meter) => Promise<MayStartAnswer | "busy">;
 
@@ -79,7 +46,54 @@ export type MayStartOptions = Readonly<{
   shutdown: AbortSignal;
   schedule: LeaseScheduler;
   diagnostics: (message: unknown) => void;
+  lifts?: Readonly<{ list(): readonly Lift[] }> | undefined;
 }>;
+
+/** What the operator lifted of this ticket's own reasons, which the judgement takes as done. */
+type Lifted = Readonly<{ reasons: readonly StartReason[]; by: Lift }>;
+
+/**
+ * Reads the ticket's reasons only when a lift names this key. A ticket asked under a new key after a team move keeps
+ * waiting here; the judged start finds its lift by the issue.
+ */
+async function liftedOf(options: MayStartOptions, key: string, signal: AbortSignal): Promise<Lifted | undefined> {
+  try {
+    const lifts = options.lifts?.list().filter(({ takenBack }) => takenBack === undefined) ?? [];
+    if (!lifts.some(({ ticket }) => ticket === key)) return undefined;
+    const { issue, reasons } = await createStartReasons(options)(key, signal);
+    const mine = lifts.filter(({ subject }) => subject.connectionId === issue?.connectionId && subject.issueId === issue.issueId);
+    const { lifted } = reasonsLeft(reasons.filter(({ holds }) => holds), mine);
+    const by = lifted.at(-1)?.lift;
+    return by === undefined ? undefined : { reasons: lifted.map(({ reason }) => reason), by };
+  } catch (error: unknown) {
+    options.diagnostics(error);
+    return undefined;
+  }
+}
+
+/** The ticket's own blockers and description wait, without the lifted ones. */
+function unliftedFacts(facts: NonNullable<OwnFacts>, lifted: Lifted): NonNullable<OwnFacts> {
+  const blockers = new Set(lifted.reasons.flatMap((reason) => reason.kind === "blocker" ? [reason.ticket] : []));
+  const words = new Set(lifted.reasons.flatMap((reason) => reason.kind === "wait" && reason.where === "description" ? [reason.words] : []));
+  return {
+    descriptionWait: facts.descriptionWait != null && words.has(facts.descriptionWait.words) ? null : facts.descriptionWait,
+    blockers: facts.blockers?.filter((ticket) => !blockers.has(ticket)),
+  };
+}
+
+/** A lifted plan task counts as finished, and a lifted wait of the held task is gone. */
+function unliftedPlan(plan: Plan, held: Task, source: KeelSource, lifted: Lifted | undefined): Readonly<{ plan: Plan; held: Task }> {
+  const here = (lifted?.reasons ?? []).flatMap((reason) =>
+    (reason.kind === "plan-task" || reason.kind === "wait" && reason.where === "plan")
+    && reason.repository === source.repository && reason.change === source.changeId ? [reason] : []);
+  if (here.length === 0) return { plan, held };
+  const done = new Set(here.flatMap((reason) => reason.kind === "plan-task" ? [reason.task] : []));
+  const waited = here.some((reason) => reason.kind === "wait" && reason.task === held.task && reason.words === held.waitsFor);
+  const { waitsFor, ...unheld } = held;
+  const row: Task = waited || waitsFor === undefined ? unheld : held;
+  const tasks = plan.tasks.map((task) => task === held ? row : done.has(task.task) ? { ...task, ticket: null, checked: true } : task);
+  return { plan: { ...plan, tasks }, held: row };
+}
 
 /** Answers from the plan and Linear as they are now, never from a stored state, and stores nothing. */
 export function createMayStart(options: MayStartOptions): MayStart {
@@ -120,7 +134,10 @@ async function answer(options: MayStartOptions, key: string, { scope, reader }: 
   if (category === "started") return { kind: "already-started" };
   // A ticket in triage is judged by its plan alone, though the page also weighs its own holds on a plan row.
   const own = category === "triage" ? undefined : { descriptionWait: descriptionWaitOf(read.start?.descriptionWait), blockers: read.start?.blockers };
-  return answerFromPlans(options, key, { scope, reader }, read, own, meter, signal, known);
+  const lifted = await liftedOf(options, key, signal);
+  const facts = own === undefined || lifted === undefined ? own : unliftedFacts(own, lifted);
+  const found = await answerFromPlans(options, key, { scope, reader }, read, facts, meter, signal, known, lifted);
+  return found.kind === "ready" && lifted !== undefined ? { ...found, lifted: { id: lifted.by.id, by: lifted.by.by } } : found;
 }
 
 /** What the ticket itself says it waits for; undefined for a ticket that is not judged. */
@@ -128,7 +145,7 @@ type OwnFacts = Pick<ReadinessFacts, "descriptionWait" | "blockers"> | undefined
 type ReadTicket = Extract<TicketRead, { kind: "read" }>;
 type Known = { hold?: MayStartAnswer };
 
-async function answerFromPlans({ store, github }: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, read: ReadTicket, facts: OwnFacts, meter: Meter, signal: AbortSignal, known: Known): Promise<MayStartAnswer> {
+async function answerFromPlans({ store, github }: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, read: ReadTicket, facts: OwnFacts, meter: Meter, signal: AbortSignal, known: Known, lifted: Lifted | undefined): Promise<MayStartAnswer> {
   const { category } = read.ticket.status;
   const board = meter(() => boardOf(store(), scope.holder, read.project));
   if (board === undefined) return mayStartNotRead("Tracked work is not available");
@@ -139,12 +156,14 @@ async function answerFromPlans({ store, github }: MayStartOptions, key: string, 
   if (github === undefined || !readsOutsideTickets(reader) || !readsProjectLinks(reader)) return mayStartNotRead("Plans are not read on this host");
   if (own === "unknown") return mayStartNotRead("The project's Keel link names no plan");
   const keys = new Set([key, read.ticket.key, ...read.earlierKeys]);
-  const judge: Judge = (plan) => {
+  const judge: Judge = (plan, source) => {
     const [held, second] = plan.tasks.filter(({ ticket }) => ticket !== null && keys.has(ticket));
     if (second !== undefined) return Promise.resolve(mayStartNotRead(`Tasks ${held!.task} and ${second.task} both name this ticket`));
     // A plan row is judged in a project off the board too.
     if (held !== undefined && facts !== undefined) keepHold(known, facts);
-    return held === undefined ? undefined : judgeTask(plan, held, { identifier: held.ticket!, category }, facts, reader, meter, signal);
+    if (held === undefined) return undefined;
+    const open = unliftedPlan(plan, held, source, lifted);
+    return judgeTask(open.plan, open.held, { identifier: held.ticket!, category }, facts, reader, meter, signal);
   };
   const readPlans = (plans: readonly PlacedPlan[], found?: MayStartAnswer) => judgePlans(plans, github, judge, meter, signal, found);
   const ownPlans = typeof own === "object" ? [{ project: read.ticket.project ?? "", plan: own, item: ownItem }] : [];
@@ -183,7 +202,7 @@ function keepHold(known: Known, facts: NonNullable<OwnFacts>): void {
   if (verdict.kind === "held") known.hold = heldAnswer(verdict);
 }
 
-type Judge = (plan: Plan) => Promise<MayStartAnswer> | undefined;
+type Judge = (plan: Plan, source: KeelSource) => Promise<MayStartAnswer> | undefined;
 
 const isHold = ({ kind }: MayStartAnswer): boolean => kind === "waits-for-task" || kind === "waits-for-event" || kind === "waits-for-blocker";
 
@@ -203,7 +222,7 @@ async function judgePlans(plans: readonly PlacedPlan[], github: Pick<GitHubMerge
     const plan = meter(reads[index]!);
     const missing = plan.outcome === "failed" && plan.failure === KEEL_NOT_FOUND;
     if (plan.outcome !== "read" && !missing) unread.push({ reason: planFailure(project, source, plan), item });
-    const judged = plan.outcome === "read" ? await judge(plan.snapshot) : undefined;
+    const judged = plan.outcome === "read" ? await judge(plan.snapshot, source) : undefined;
     if (judged === undefined) continue;
     if (isHold(judged)) return { found: judged, unread };
     if (found === undefined || found.kind === "ready") found = judged;

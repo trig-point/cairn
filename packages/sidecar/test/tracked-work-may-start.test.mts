@@ -1,3 +1,4 @@
+import type { Lift, StopReason } from "@cairn/contract/lifted-stops";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -14,7 +15,7 @@ import { KeptReads } from "../src/operator-lookup.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
-import { createMayStart, withLifts } from "../src/tracked-work-may-start.ts";
+import { createMayStart } from "../src/tracked-work-may-start.ts";
 import { NO_PLAN, ownName } from "../src/tracked-work-plan-reading.ts";
 import { outsideBlockerSnapshots, type ReadinessVerdict } from "../src/tracked-work-readiness.ts";
 import { ticketVerdicts } from "../src/tracked-work-ready-verdict.ts";
@@ -44,6 +45,7 @@ type World = {
   storedOther?: readonly string[];
   /** The other project once had this plan address, read later than the one it has now, naming no ticket. */
   formerOther?: string;
+  lifts?: readonly Lift[];
 };
 type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean }>;
 const holdFields = ({ description, blockers = [], morePages = false }: Holds = {}) => ({ description: description ?? null, inverseRelations: {
@@ -158,6 +160,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     store: () => store, reads: new KeptReads<MayStartAnswer>(0), shutdown: new AbortController().signal, diagnostics: (message) => reported.push(message),
     choose: (teamKey) => chooseTicketConnection([["work", driver]], true, teamKeys, teamKey),
     github: new GitHubMergeReader({ access: () => Promise.resolve({ kind: "ready", token: "fixture", generation: "one" }), refreshIntervalMs: 900_000, fetchRequest: fetchPlans, now }),
+    lifts: { list: () => world.lifts ?? [] },
     schedule: (delay, callback) => { delays.push(delay); timers.add(callback); return () => void timers.delete(callback); },
   });
   const ready = teamKeys.read("work", driver, new AbortController().signal).then(() => { linear.calls.length = 0; });
@@ -354,16 +357,31 @@ void test("a slow read ends as not read at the limit and frees its slot, and a q
   never.resolve();
 });
 
-void test("may-start is ready only when lifts cover all that holds and everything was read", async () => {
-  const blocked = (issueId: string) => ({ kind: "blocker" as const, connectionId: "work", issueId, ticket: issueId, holds: true });
-  const lift = { id: "lift-1", by: "operator@cairn.invalid", subject: { kind: "start" as const, connectionId: "work", issueId: "uuid" }, ticket: "CAI-1",
-    why: "x", at: NOW.toISOString(), reasons: [{ reason: { kind: "blocker" as const, connectionId: "work", issueId: "A" }, text: "" }] };
-  const held = { kind: "waits-for-blocker" as const, blockers: ["A"] };
-  const ask = (reasons: ReturnType<typeof blocked>[], unread: { kind: string }[] = [], lifts = [lift]) => withLifts("CAI-1", held,
-    () => Promise.resolve({ issue: { connectionId: "work", issueId: "uuid" }, keys: ["CAI-1"], factsAt: 0, reasons, unread }),
-    { list: () => lifts }, () => undefined, () => new AbortController().signal);
-  assert.deepEqual(await ask([blocked("A")]), { kind: "ready", lifted: { id: "lift-1", by: "operator@cairn.invalid" } });
-  assert.deepEqual(await ask([blocked("A"), blocked("B")]), { kind: "waits-for-blocker", blockers: ["B"] });
-  assert.deepEqual(await ask([blocked("A")], [{ kind: "plan" }]), notRead("Lifted, but not everything could be read: plan"));
-  assert.equal(await ask([blocked("A")], [], []), held, "a ticket without a lift keeps its answer");
+const liftOf = (ticket: string, ...reasons: StopReason[]): Lift => ({ id: "lift-1", by: "operator", subject: { kind: "start", connectionId: "work", issueId: `uuid-${ticket}` },
+  ticket, why: "x", at: NOW.toISOString(), reasons: reasons.map((reason) => ({ reason, text: "" })) });
+const ownBlocker = liftOf("CAI-2", { kind: "blocker", connectionId: "work", issueId: "uuid-CAI-8" });
+const lifted = { kind: "ready", lifted: { id: "lift-1", by: "operator" } };
+
+void test("may-start counts a lifted reason as done and still judges every other plan", async (context) => {
+  const tickets = { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-7": "unstarted" };
+  const own: Rows = [{ task: "1.1", ticket: "CAI-2" }];
+  const holds = { "CAI-2": blocked };
+  const task = liftOf("CAI-2", { kind: "plan-task", repository: "acme/app", change: "board-plan", task: "1.1", ticket: "CAI-1" });
+  const rows: readonly (readonly [string, World, unknown])[] = [
+    ["the blocker lifted", { tickets, plans: { "board-plan": own }, holds, lifts: [ownBlocker] }, lifted],
+    ["another plan still holds", { tickets, plans: { "board-plan": own, "other-plan": [{ task: "7.1", ticket: "CAI-7" }, { task: "7.2", ticket: "CAI-2", dependsOn: ["7.1"] }] }, holds, lifts: [ownBlocker] }, waitsFor("CAI-7", "7.1")],
+    ["another plan unread", { tickets, plans: { "board-plan": own, "other-plan": "# Tasks\n" }, holds, storedOther: ["CAI-2"], lifts: [ownBlocker] }, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-unavailable")],
+    ["its own plan task lifted", { tickets, plans: { "board-plan": planned }, lifts: [task] }, lifted],
+  ];
+  for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
+});
+
+void test("may-start reads a ticket's reasons again only for a lift of that ticket", async (context) => {
+  const world: World = { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds: { "CAI-2": blocked } };
+  const reads = async (lifts: readonly Lift[]) => {
+    const run = setup(context, { ...world, lifts });
+    await run.ask("CAI-2");
+    return run.linearCalls.filter(({ name }) => name === "TicketByKey").length;
+  };
+  assert.deepEqual([await reads([]), await reads([liftOf("CAI-3", ...ownBlocker.reasons.map(({ reason }) => reason))]), await reads([ownBlocker])], [1, 1, 2]);
 });

@@ -525,7 +525,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share one port. /healthz reports version, build and readiness: 503 if the host is unready or Access is on without an operator email. Handlers serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists (with a pull request lookup), maps, layouts, onboarding, settings (provider, GitHub, Linear), sent images, sign-in, a move's plan and yes, lifted stops, and workflow changes and their press. Other routes serve the built page, never paths outside its folder. /ws upgrades pass the access check and hello handshake before routing.",
+      "details": "HTTP and WebSocket share one port. /healthz reports version, build and readiness: 503 if the host is unready or Access is on without an operator email. Handlers serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists (with a pull request lookup), maps, layouts, onboarding, settings (provider, GitHub, Linear), sent images, sign-in, a move's plan and yes, lifted stops, and workflow changes and their press. Other routes serve the built page, only from its folder. Static HTML has a CSP. /ws upgrades pass access and hello checks before routing.",
       "parent": "sidecar",
       "pointers": [
         {

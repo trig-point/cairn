@@ -218,6 +218,10 @@ function startsFilter(rest: readonly string[]): { startId?: string; ticket?: str
 
 /** What holds a start, in the fewest words. */
 function reasonText(reason: ReadinessStart["reasons"][number]): string {
+  return reason.liftedBy === undefined ? holdText(reason) : `${holdText(reason)}, lifted by ${reason.liftedBy} (lift ${reason.liftId})`;
+}
+
+function holdText(reason: ReadinessStart["reasons"][number]): string {
   if (reason.kind === "plan-task") return `waits for task ${reason.task}${reason.ticket === undefined ? "" : ` (${reason.ticket})`}`;
   if (reason.kind === "wait") return `waits for: ${reason.words}`;
   return reason.kind === "blocker" ? `blocked by ${reason.ticket}` : reason.kind;

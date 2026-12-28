@@ -13,7 +13,11 @@ import type { TrackedWorkStore } from "./tracked-work-store.ts";
 /** Counted from the start's acceptance; what is not read by then is "not read". */
 export const START_JUDGE_LIMITS = Object.freeze({ running: 2, waiting: 100, ms: 10_000 });
 
-type StartUnread = Readonly<{ kind: string; [detail: string]: string }>;
+export type StartUnreadKind = "connection" | "ticket" | "ticket-not-found" | "blockers" | "description" | "plan" | "plan-link"
+  | "plan-not-ready" | "earlier-task" | "earlier-tickets" | "no-time";
+type StartUnread = Readonly<{ kind: StartUnreadKind; [detail: string]: string }>;
+/** What a judged start could not read; the judge adds causes of its own. */
+type JudgedUnread = Readonly<{ kind: string; [detail: string]: string }>;
 /** Every reason a ticket has now and every source that could not be read. Nothing is recorded. */
 export type StartReasons = Readonly<{
   issue?: Readonly<{ connectionId: string; issueId: string }>;
@@ -204,7 +208,7 @@ async function readTask(tasks: readonly PlanTask[], held: PlanTask, member: Keel
 export type Verdict = Readonly<{ answer: "clear" | "waits" | "not-read"; wouldRefuse: boolean | null }>;
 
 /** The one table of answers. `worked` matters only for a ticket in progress. */
-export function startVerdict(facts: Pick<StartReasons, "status" | "reasons" | "unread">, worked: Worked): Verdict {
+export function startVerdict(facts: Pick<StartReasons, "status" | "reasons"> & Readonly<{ unread: readonly JudgedUnread[] }>, worked: Worked): Verdict {
   if (facts.reasons.some(({ kind }) => kind === "finished")) return { answer: "clear", wouldRefuse: false };
   const held = facts.reasons.some(({ holds }) => holds);
   const inWork = facts.status === "started";
@@ -280,7 +284,7 @@ export type Judgment = Readonly<{
   answer: Verdict["answer"]; wouldRefuse: boolean | null; factsAt: number;
   /** What holds, and that the ticket is finished. */
   reasons: readonly Readonly<Record<string, string>>[];
-  unread: readonly StartUnread[];
+  unread: readonly JudgedUnread[];
 }>;
 
 const recorded = (reason: StartReason) =>
@@ -315,7 +319,7 @@ export function createStartJudge(options: Readonly<{
     const read = options.reasons();
     if (read === undefined) return unread(start, "not-available");
     const facts = await read(start.ticket, signal);
-    const missing = [...facts.unread];
+    const missing: JudgedUnread[] = [...facts.unread];
     const { left, lifted } = reasonsLeft(facts.reasons, liftsOf(facts.issue));
     let worked: Worked = "no";
     if (facts.status === "started" && (left.some(({ holds }) => holds) || missing.length > 0)) {

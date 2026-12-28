@@ -271,6 +271,14 @@ void test("a ticket waits by its newest judged start, without what was lifted, a
   judged("three", "CAI-2", "clear", [{ kind: "blocker", ticket: "CAI-9", liftId: "lift-1", liftedBy: "op" }]);
   assert.deepEqual(store.waitingTickets(0).rows.map(({ ticket, outcome, reasons }) => ({ ticket, outcome, reasons })), [{ ticket: "CAI-1", outcome: "started", reasons: ["Blocked by CAI-9"] }]);
   assert.deepEqual(store.waitingTickets(1_000_000).rows, [], "an older start is not listed");
-  assert.deepEqual([...store.liftsStarted()].sort(), ["lift-0", "lift-1"]);
+  assert.deepEqual([...store.liftsStarted()!].sort(), ["lift-0", "lift-1"]);
+  store.close();
+});
+
+void test("starts that can't be read are not read, never an empty answer", async context => {
+  const { path, open } = await world(context);
+  await mkdir(path);
+  const store = open();
+  assert.deepEqual([store.liftsStarted(), store.waitingTickets(0).state], [undefined, "not-read"]);
   store.close();
 });

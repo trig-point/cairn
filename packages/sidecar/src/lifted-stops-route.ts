@@ -9,10 +9,10 @@ import { roleOf } from "./agent-command.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
-import { stopDigest, stopText, type LiftedStopStore } from "./lifted-stops.ts";
+import { digestOf, stopDigest, stopText, type LiftedStopStore } from "./lifted-stops.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { readSettingsJson, replySettings } from "./settings-http.ts";
-import { START_JUDGE_LIMITS, type ReadStartReasons, type StartReasons } from "./tracked-work-judge-start.ts";
+import { START_JUDGE_LIMITS, type ReadStartReasons, type StartReasons, type StartUnreadKind } from "./tracked-work-judge-start.ts";
 import type { ReadinessStartStore } from "./readiness-start-store.ts";
 
 export type LiftedStopsRoute = (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined) => boolean;
@@ -31,24 +31,24 @@ type Options = Readonly<{
   onDiagnostic: (message: string) => void;
 }>;
 
-const UNREAD: Readonly<Record<string, string>> = {
+const UNREAD: Readonly<Record<StartUnreadKind, string>> = {
   connection: "Linear isn't connected for this team", ticket: "The ticket could not be read", "ticket-not-found": "Linear has no such ticket",
   blockers: "The blockers could not be read", plan: "The plan could not be read", "plan-link": "The plan's link could not be read",
-  "earlier-tickets": "The earlier tickets could not be read", "no-time": "Reading took too long",
+  "earlier-tickets": "The earlier tickets could not be read", "no-time": "Reading took too long", description: "The description could not be read",
+  "earlier-task": "An earlier task could not be read", "plan-not-ready": "The plan shows the task as not ready",
 };
-const unreadText = (kind: string) => UNREAD[kind] ?? "Something could not be read";
 
 export function listLiftedStops(store: LiftedStopStore, starts: Options["starts"], now: number): LiftedStops {
   const waiting = starts.waitingTickets(now - WAITING_MS);
   const started = starts.liftsStarted();
   const lifts = store.list().reverse();
   // A line shows its newest start, so a later lift has to be said or the click looks like it did nothing.
-  const liftedSince = (ticket: string, sinceMs: number) =>
-    lifts.some((lift) => lift.ticket === ticket && lift.takenBack === undefined && Date.parse(lift.at) >= sinceMs);
+  const liftedSince = (ticket: string, sinceMs: number, holding: readonly StartReason[]) => holding.length > 0
+    && reasonsLeft(holding, lifts.filter((lift) => lift.ticket === ticket && Date.parse(lift.at) >= sinceMs)).left.length === 0;
   return {
     starts: waiting.state,
-    waiting: waiting.rows.map(({ startedMs, ...line }) => ({ ...line, liftedSince: liftedSince(line.ticket, startedMs) })),
-    lifts: lifts.map((lift) => ({ ...lift, agentStarted: started.has(lift.id) })),
+    waiting: waiting.rows.map(({ startedMs, holding, ...line }) => ({ ...line, liftedSince: liftedSince(line.ticket, startedMs, holding) })),
+    lifts: lifts.map((lift) => ({ ...lift, agentStarted: started?.has(lift.id) ?? null })),
   };
 }
 
@@ -99,10 +99,10 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     const view: TicketStops = {
       ticket, ...subject === undefined ? {} : { subject, digest: stopDigest(subject, left) },
       holds: left.map((reason) => ({ text: stopText(reason), liftable: liftable(reason) })),
-      unread: facts.unread.map(({ kind }) => unreadText(kind)),
+      unread: facts.unread.map(({ kind }) => UNREAD[kind]),
       lifted: [...new Set(lifted.map(({ lift }) => lift))],
     };
-    return { view, left, lifted, canLift: left.some(liftable) };
+    return { view, left, canLift: left.some(liftable) };
   }
 
   async function lift(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess): Promise<void> {
@@ -111,16 +111,16 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     if (!sent.success || ticket === undefined) return replySettings(response, 400, { error: "Give a reason of 1 to 1000 characters" });
     const { subject: shown, digest, why } = sent.data;
     const read = await readTicket(ticket);
-    const { view, left, lifted, canLift } = judge(ticket, read);
+    const { view, left, canLift } = judge(ticket, read);
     const { subject } = read;
     const changed = () => replySettings(response, 409, { refused: "changed", view });
     if (subject === undefined || subject.issueId !== shown.issueId || subject.connectionId !== shown.connectionId) return changed();
-    // A second click finds everything lifted already, so its old digest no longer says anything.
-    const covered = !canLift && lifted.length > 0;
-    if (!covered && (!canLift || view.digest !== digest)) return changed();
+    // A second click shows the digest of a lift in force; anything else that differs has changed.
+    const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === digest);
+    if (again === undefined && (!canLift || view.digest !== digest)) return changed();
     // CAI-7552: requirePersonFor("lift-stop") goes here; until then the verified sign-in stands alone.
     if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
-    const stored = store.lift({ subject, ticket, why, by: access.email, reasons: left.length > 0 ? left : lifted.map(({ reason }) => reason) });
+    const stored = again ?? store.lift({ subject, ticket, why, by: access.email, reasons: left });
     if (stored === undefined) return changed();
     replySettings(response, 200, { lift: stored });
   }

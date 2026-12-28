@@ -28,7 +28,7 @@ before(async () => {
   };
 });
 
-type World = { reasons: Record<string, StartReason[]>; unread?: string; startedMs?: number; whileReading?: () => Promise<void> | void };
+type World = { reasons: Record<string, StartReason[]>; unread?: "plan"; startedMs?: number; holding?: StartReason[]; whileReading?: () => Promise<void> | void };
 
 async function host(context: TestContext, world: World) {
   const root = await mkdtemp(join(tmpdir(), "cairn-lifted-stops-"));
@@ -42,7 +42,7 @@ async function host(context: TestContext, world: World) {
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, liftedStops: createLiftedStopsRoute({ origin: ALLOWED_ORIGIN, store, reasons: () => read,
-      starts: { waitingTickets: () => ({ state: "read", rows: world.startedMs === undefined ? [] : [{ ticket: "CAI-1", startedMs: world.startedMs, outcome: "started", reasons: [] }] }), liftsStarted: () => new Set() }, onDiagnostic: () => undefined }) },
+      starts: { waitingTickets: () => ({ state: "read", rows: world.startedMs === undefined ? [] : [{ ticket: "CAI-1", startedMs: world.startedMs, outcome: "started", holding: world.holding ?? [], reasons: [] }] }), liftsStarted: () => new Set() }, onDiagnostic: () => undefined }) },
   );
   context.after(async () => { await closeTestSidecar(sidecar); store.close(); await rm(root, { recursive: true, force: true }); });
   const base = `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
@@ -156,7 +156,7 @@ void test("only the director and an orchestrator, from their own pane, read the 
 });
 
 void test("a waiting line says when a lift in force is newer than its start", async (context) => {
-  const world: World = { reasons: { "CAI-1": [A] }, startedMs: 0 };
+  const world: World = { reasons: { "CAI-1": [A] }, startedMs: 0, holding: [A] };
   const machine = await host(context, world);
   assert.deepEqual(await machine.waiting(), [false]);
   await machine.lift("CAI-1");
@@ -164,6 +164,20 @@ void test("a waiting line says when a lift in force is newer than its start", as
   world.startedMs = Date.parse("2099-01-01T00:00:00Z");
   assert.deepEqual(await machine.waiting(), [false], "a start after the lift speaks for itself");
   world.startedMs = 0;
+  world.holding = [A, B];
+  assert.deepEqual(await machine.waiting(), [false], "one of its two reasons is not lifted");
+  world.holding = [A];
   await machine.send(TAKE_BACK_LIFT_API_PATH, { id: (await machine.list())[0]!.id });
   assert.deepEqual(await machine.waiting(), [false]);
+});
+
+void test("a click after the shown reason went away lifts nothing, though an older lift covers another", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] } };
+  const machine = await host(context, world);
+  await machine.lift("CAI-1");
+  world.reasons["CAI-1"] = [A, B];
+  const { subject, digest } = await machine.look("CAI-1");
+  world.reasons["CAI-1"] = [A];
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, { ticket: "CAI-1", subject, digest, why: "x" })).status, 409);
+  assert.equal(machine.store.list().length, 1);
 });

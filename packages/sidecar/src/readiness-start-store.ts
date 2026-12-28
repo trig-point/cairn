@@ -35,8 +35,12 @@ export type ResumeTicketLookup = (sessionId: string, beforeMs: number) => Resume
 export type RecordedStart = Readonly<{ ended(outcome: StartOutcomeName): void }>;
 
 type UnreadCause = "not-judged-yet" | "session-history" | "attempts" | "conversation-unseen" | "queue-full" | "host-stopped";
-type WaitingTicket = Readonly<{ ticket: string; startedMs: number; outcome: StartOutcomeName | null; reasons: string[] }>;
-const recordedText = (reason: Readonly<Record<string, string>>): string => stopText({ ...reason, holds: true } as unknown as StartReason);
+type WaitingTicket = Readonly<{ ticket: string; startedMs: number; holding: readonly StartReason[]; outcome: StartOutcomeName | null; reasons: string[] }>;
+function waitingOf(row: Record<string, SQLOutputValue>): WaitingTicket {
+  const holding = (JSON.parse(String(row.reasons)) as Readonly<Record<string, string>>[])
+    .filter(({ liftId, kind }) => liftId === undefined && kind !== "finished").map((reason) => ({ ...reason, holds: true }) as unknown as StartReason);
+  return { ticket: String(row.ticket), startedMs: Number(row.started), outcome: row.outcome as WaitingTicket["outcome"], holding, reasons: holding.map(stopText) };
+}
 type Judged = Readonly<{ ticket: string | null; from: "named" | "session" | "attempt" | null; answer: "no-ticket" | "not-read"; cause: UnreadCause | null }>;
 /** The row a queued start is written to, which is known only once it has been written. */
 type Ref = { id: string; dropped?: true };
@@ -217,25 +221,28 @@ export class ReadinessStartStore {
 
   /** For each ticket whose newest judged start since `sinceMs` waits: what held it, without what a lift covered. */
   public waitingTickets(sinceMs: number): Readonly<{ state: "read" | "not-read"; rows: readonly WaitingTicket[] }> {
-    this.drain();
-    const database = this.#closed ? undefined : this.#openDatabase();
-    if (database === undefined) return { state: "not-read", rows: [] };
-    const rows = database.prepare(`SELECT ticket, answer, outcome, reasons, max(started_ms) AS started FROM readiness_starts
-      WHERE ticket IS NOT NULL AND answer IN ('clear', 'waits') AND started_ms >= ? GROUP BY ticket ORDER BY started DESC`).all(sinceMs);
-    return { state: "read", rows: rows.filter(({ answer }) => answer === "waits").map((row) => ({
-      ticket: String(row.ticket), startedMs: Number(row.started), outcome: row.outcome as WaitingTicket["outcome"],
-      reasons: (JSON.parse(String(row.reasons)) as Readonly<Record<string, string>>[])
-        .filter(({ liftId, kind }) => liftId === undefined && kind !== "finished").map(recordedText),
-    })) };
+    const rows = this.#query((database) => database.prepare(`SELECT ticket, answer, outcome, reasons, max(started_ms) AS started
+      FROM readiness_starts WHERE ticket IS NOT NULL AND answer IN ('clear', 'waits') AND started_ms >= ? GROUP BY ticket
+      ORDER BY started DESC`).all(sinceMs).filter(({ answer }) => answer === "waits").map(waitingOf));
+    return rows === undefined ? { state: "not-read", rows: [] } : { state: "read", rows };
   }
 
-  /** The lifts that a started agent's start was judged with. */
-  public liftsStarted(): ReadonlySet<string> {
+  /** The lifts that a started agent's start was judged with; undefined when the starts can't be read. */
+  public liftsStarted(): ReadonlySet<string> | undefined {
+    return this.#query((database) => new Set(database.prepare(`SELECT DISTINCT reason.value ->> 'liftId' AS lift
+      FROM readiness_starts, json_each(reasons) AS reason WHERE outcome = 'started' AND lift IS NOT NULL`).all().map(({ lift }) => String(lift))));
+  }
+
+  #query<Result>(read: (database: DatabaseSync) => Result): Result | undefined {
     this.drain();
     const database = this.#closed ? undefined : this.#openDatabase();
-    if (database === undefined) return new Set();
-    return new Set(database.prepare(`SELECT DISTINCT reason.value ->> 'liftId' AS lift FROM readiness_starts, json_each(reasons) AS reason
-      WHERE outcome = 'started' AND lift IS NOT NULL`).all().map(({ lift }) => String(lift)));
+    if (database === undefined) return undefined;
+    try {
+      return read(database);
+    } catch (error: unknown) {
+      this.#report("read", error);
+      return undefined;
+    }
   }
 
   /** Newest first, filtered before anything is cut. What still waits is written first. */

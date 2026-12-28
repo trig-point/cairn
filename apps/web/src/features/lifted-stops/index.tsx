@@ -19,6 +19,11 @@ function outcomeText(outcome: LiftedStops["waiting"][number]["outcome"]): string
   return outcome === "not-sent" || outcome === "failed" ? "Not started" : "Not known whether it started";
 }
 
+function startedText(agentStarted: boolean | null): string {
+  if (agentStarted === null) return "Not known whether an agent started";
+  return agentStarted ? "An agent started with it" : "No agent started with it";
+}
+
 function Lines({ lines }: Readonly<{ lines: readonly string[] }>): React.JSX.Element {
   return <ul className="m-0 grid list-none gap-1 p-0 break-words text-ink-2">{lines.map((line, index) => <li key={index}>{line}</li>)}</ul>;
 }
@@ -68,7 +73,7 @@ function LiftEntry({ lift }: Readonly<{ lift: Lift }>): React.JSX.Element {
     <span>{lift.why}</span>
     <Lines lines={lift.reasons.map(({ text }) => text)} />
     <span className="text-ink-2">{lift.by}, {formatEastern(lift.at)}</span>
-    <span className="text-ink-2">{lift.agentStarted ? "An agent started with it" : "No agent started with it"}</span>
+    <span className="text-ink-2">{startedText(lift.agentStarted)}</span>
     {lift.takenBack === undefined
       ? <Button variant="outline" title="An agent that already runs isn't stopped" disabled={takeBack.isPending} onClick={() => takeBack.mutate()}>Take back</Button>
       : <span>Taken back by {lift.takenBack.by}, {formatEastern(lift.takenBack.at)}</span>}
@@ -87,7 +92,8 @@ export function Stops(): React.JSX.Element {
       <ul className="m-0 grid list-none gap-3 p-0">
         {list.data.waiting.map((line) => <li className="grid min-w-0 gap-1 rounded border border-border p-4" key={line.ticket}>
           <strong>{line.ticket}</strong>
-          <span>{line.liftedSince ? "Lifted, counts from the next start" : outcomeText(line.outcome)}</span>
+          <span>{outcomeText(line.outcome)}</span>
+          {line.liftedSince && <span>Lifted, counts from the next start</span>}
           <Lines lines={line.reasons} />
           <Button variant="outline" onClick={() => setOpen(line.ticket)}>Lift</Button>
         </li>)}

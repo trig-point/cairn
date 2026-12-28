@@ -112,7 +112,7 @@ export const liftedStopsSchema = z.strictObject({
     /** A lift in force is newer than this start, so it counts from the next one. */
     liftedSince: z.boolean(),
   })),
-  lifts: z.array(z.strictObject({ ...liftSchema.shape, agentStarted: z.boolean() })),
+  lifts: z.array(z.strictObject({ ...liftSchema.shape, agentStarted: z.boolean().nullable() })),
 });
 export type LiftedStops = z.infer<typeof liftedStopsSchema>;
 
