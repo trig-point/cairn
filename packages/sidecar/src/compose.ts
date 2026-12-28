@@ -1,5 +1,6 @@
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
+import { MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
@@ -46,7 +47,7 @@ import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
-import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
+import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
@@ -424,6 +425,10 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   /** Keys go out through the host's connector, but its agents are read here, so this process has to hear of them. */
   public effortKeySent(paneId: string): void {
     this.#paneReaders?.launchReadback.effortKeySent(paneId);
+  }
+
+  public modelSwitched(paneId: string, sessionId: string, at: number): void {
+    this.#paneReaders?.launchReadback.modelSwitched(paneId, sessionId, at);
   }
 
   #stampTickets(event: RawFeedEvent): RawFeedEvent {
@@ -1253,8 +1258,10 @@ async function composeStartedSidecar(
         },
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
+          // Recorded first, so that the judging below waits for this report's write too.
+          const changed = machineReports.recordRoles(nodeId, reports);
           gatewayRefusalAlerts.current?.hear(nodeId, reports);
-          if (machineReports.recordRoles(nodeId, reports)) sayMoveRefusal();
+          if (changed) sayMoveRefusal();
         },
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
@@ -1752,7 +1759,8 @@ async function composeStartedSidecar(
   const readPaidModel = restartPort.readPaidModel.bind(restartPort);
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
-    ...bulkMoves?.restartAdmission(),
+    ...bulkMoves?.restartAdmission({ deadlineMs: config.input.deliveryTimeoutMilliseconds,
+      timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock }),
     feed: consumer,
     leases,
     port: restartPort,
@@ -1988,7 +1996,7 @@ async function composeStartedSidecar(
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
   roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports);
-  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, announced: () => {
+  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, closedBy: judgeByHostRecord(statePath, options.stateEnvironment ?? process.env, () => machineReports.written()), announced: () => {
     const fleet = fleetModelGateway.modelGatewayFor();
     return fleet?.mode === "gateway" ? { machine: fleet.gatewayNodeId, number: fleet.recorded?.number } : undefined;
   } });
@@ -2669,10 +2677,13 @@ function composedInputPort(options: Readonly<{
   });
 }
 
-/** Tells the host's own readings about an effort key that reached one of its panes. */
+/** A switch these end still happened. */
+const SWITCHED_NOTICES: ReadonlySet<string> = new Set([MODEL_SWITCH_NOTICES["default-changed"], MODEL_SWITCH_NOTICES["default-unchecked"]]);
+
+/** Tells the host's own readings about an effort key or a model switch that reached one of its panes. */
 export function hearingEffortKeys(
   localNodeId: string,
-  local: Readonly<{ effortKeySent: (paneId: string) => void }>,
+  local: Readonly<{ effortKeySent: (paneId: string) => void; modelSwitched: (paneId: string, sessionId: string, at: number) => void }>,
   port: DaemonInputPort,
 ): DaemonInputPort {
   const send = port.sendKeys.bind(port);
@@ -2681,8 +2692,23 @@ export function hearingEffortKeys(
     if (nodeId === localNodeId && keys.some(key => key === "shift+up" || key === "shift+down")) local.effortKeySent(paneId);
     return note;
   };
+  const prompt = port.submitPrompt.bind(port);
+  const submitPrompt: DaemonInputPort["submitPrompt"] = async (...call) => {
+    const [nodeId, paneId, text] = call;
+    const sessionId = nodeId === localNodeId && modelSwitchTarget(text) !== undefined ? call[6]?.requireIdleEmpty?.claudeSessionId : undefined;
+    const calledAt = Date.now();
+    const heard = (): void => { if (sessionId !== undefined) local.modelSwitched(call[3].expectedTerminalId ?? paneId, sessionId, calledAt); };
+    try {
+      const sent = await prompt(...call);
+      heard();
+      return sent;
+    } catch (error: unknown) {
+      if (error instanceof Error && SWITCHED_NOTICES.has(error.message)) heard();
+      throw error;
+    }
+  };
   // Replaced on the port itself: a copy would lose the methods its class holds.
-  return Object.assign(port, { sendKeys });
+  return Object.assign(port, { sendKeys, submitPrompt });
 }
 
 function composedInputObserver(options: Readonly<{
