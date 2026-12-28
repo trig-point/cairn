@@ -10,6 +10,7 @@ import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_T
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
+import { readUnjoined, repositoryNames, type RepositoryNames } from "./repository-names.ts";
 
 /** Every bound not derived from a reply or the caller. One call costs one point at 10 and at 50 aliases, measured Dec 7 2026. */
 export const MERGE_READ_CAPS = {
@@ -63,7 +64,9 @@ export type GitHubMergeReaderOptions = Readonly<{
 export type KeelFileRead = Readonly<{ result: RefreshResult<"keel">; record: boolean }>;
 
 /** `owner` reads it now; `origin` is the URL owner every read queries by, so GitHub follows a transfer; `tried` are the owners already asked. */
-type Target = Readonly<{ ref: ExternalRef; owner: string; origin: string; tried: readonly string[]; repository: string; number: number; priority: number }>;
+type Target = Readonly<{ ref: ExternalRef; owner: string; origin: string; tried: readonly string[]; repository: string; number: number; priority: number; linked?: Linked | undefined }>;
+/** A renamed repository: GitHub's answer has to carry this number, and is filed under `first`. */
+type Linked = Readonly<{ githubId: number; first: string }>;
 /** `resetsAt` names the hourly window the spend belongs to, as its reply reports it. */
 type Spend = { points: number; resetsAt: number | null; share: PointsShare | undefined };
 /** Reads held to their own part of the reader's points share. */
@@ -106,6 +109,7 @@ export class GitHubMergeReader {
   readonly #spent = new Map<string, Spend[]>();
   readonly #hourlyPoints = new Map<string, Readonly<{ limit: number; resetsAt: number }>>();
   #tail: Promise<unknown> = Promise.resolve();
+  #names: () => RepositoryNames = () => repositoryNames();
   /** Per owner, settles once every send in line so far has freed the slot. */
   readonly #slots = new Map<string, Promise<unknown>>();
 
@@ -125,6 +129,24 @@ export class GitHubMergeReader {
   /** Tracked Work's shortest interval, asked on each read so it follows connections added or removed while the reader runs. */
   followRefreshInterval(intervalMs: () => number): void {
     this.#refreshIntervalMs = intervalMs;
+  }
+
+  /** The links are stored with Tracked work, which may open after this reader. */
+  followRepositoryNames(names: () => RepositoryNames): void {
+    this.#names = names;
+  }
+
+  names(): RepositoryNames {
+    return this.#names();
+  }
+
+  /** The number of the repository that answers to exactly this name, asked with the present owner's key; undefined when GitHub cannot say. */
+  async repositoryNumber(repository: string, presentRepository: string, signal: AbortSignal): Promise<number | undefined> {
+    const [owner, name] = repository.toLowerCase().split("/") as [string, string];
+    const reply = await this.sendCall(presentRepository.toLowerCase().split("/")[0]!, { query: NUMBER_QUERY, variables: { owner, name } }, signal, "lookup");
+    if ("failure" in reply || reply.errors.length > 0) return undefined;
+    const number = record(reply.data.repository)?.databaseId;
+    return Number.isSafeInteger(number) ? number as number : undefined;
   }
 
   /**
@@ -182,10 +204,11 @@ export class GitHubMergeReader {
   }
 
   async #readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
-    const [owner, name] = source.repository.toLowerCase().split("/") as [string, string];
+    const asked = this.#presentSource(source);
+    const [owner, name] = asked.source.repository.toLowerCase().split("/") as [string, string];
     const reply = await this.sendCall(owner, { query: KEEL_QUERY, variables: { owner, name, expression: keelExpression(source), revision: keelRevision(source) } }, signal);
     if ("failure" in reply) return { result: failed(reply.failure, this.#now()), record: reply.record };
-    return { result: interpretKeel(source, reply.data.repository, reply.errors, reply.readAt), record: true };
+    return { result: interpretKeel(asked.source, reply.data.repository, reply.errors, reply.readAt, asked.githubId), record: true };
   }
 
   /**
@@ -194,14 +217,20 @@ export class GitHubMergeReader {
    */
   async readPlansNow(sources: readonly KeelSource[], signal: AbortSignal): Promise<readonly (() => RefreshResult<"keel">)[]> {
     const plans = new Map<KeelSource, () => RefreshResult<"keel">>();
-    await Promise.all([...Map.groupBy(sources, ({ repository }) => repository.toLowerCase().split("/")[0]!)].map(async ([owner, asked]) => {
-      const reply = await this.sendCall(owner, plansCall(owner, asked), signal);
-      for (const [index, source] of asked.entries()) {
-        plans.set(source, () => "failure" in reply ? failed(reply.failure, this.#now())
-          : interpretKeel(source, reply.data[`plan${index}`], reply.errors.filter((error) => Array.isArray(error.path) && error.path[0] === `plan${index}`), reply.readAt));
+    const present = sources.map((given) => ({ given, ...this.#presentSource(given) }));
+    await Promise.all([...Map.groupBy(present, ({ source }) => source.repository.toLowerCase().split("/")[0]!)].map(async ([owner, asked]) => {
+      const reply = await this.sendCall(owner, plansCall(owner, asked.map(({ source }) => source)), signal);
+      for (const [index, { given, source, githubId }] of asked.entries()) {
+        plans.set(given, () => "failure" in reply ? failed(reply.failure, this.#now())
+          : interpretKeel(source, reply.data[`plan${index}`], reply.errors.filter((error) => Array.isArray(error.path) && error.path[0] === `plan${index}`), reply.readAt, githubId));
       }
     }));
     return sources.map((source) => plans.get(source)!);
+  }
+
+  #presentSource(source: KeelSource): Readonly<{ source: KeelSource; githubId: number | undefined }> {
+    const link = this.#names().linkOf(source.repository);
+    return { source: link === undefined ? source : { ...source, repository: link.present }, githubId: link?.githubId };
   }
 
   /**
@@ -259,7 +288,7 @@ export class GitHubMergeReader {
   async #run<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
     const reads = new Map<string, PrRead<Role>>();
     const sends: SendReport[] = [];
-    const fail = (ref: ExternalRef, reason: string): void => void reads.set(refKey(ref), { result: failed(reason, this.#now()), terminal: false, sent: false });
+    const fail = (ref: ExternalRef, reason: string, sent = false): void => void reads.set(refKey(ref), { result: failed(reason, this.#now()), terminal: false, sent });
     const lookup = this.#lookup();
     const queues = await this.#queueTargets(refs, fail, lookup, signal);
     const owners = new Map<string, OwnerState>();
@@ -306,11 +335,17 @@ export class GitHubMergeReader {
   }
 
   /** Each parsed ref waiting under the owner whose token reads it first; a ref that does not parse fails at once. */
-  async #queueTargets(refs: readonly ExternalRef[], fail: (ref: ExternalRef, reason: string) => void, lookup: Lookup, signal: AbortSignal): Promise<Map<string, Target[]>> {
+  async #queueTargets(refs: readonly ExternalRef[], fail: (ref: ExternalRef, reason: string, sent?: boolean) => void, lookup: Lookup, signal: AbortSignal): Promise<Map<string, Target[]>> {
     const queues = new Map<string, Target[]>();
+    // Reading the names parses the stored review answer, so once for all of them.
+    const names = this.#names();
     for (const [priority, ref] of refs.entries()) {
-      const parsed = parseTarget(ref, priority);
-      if (parsed === null) fail(ref, "ref-unreadable");
+      const unjoined = readUnjoined(ref.externalId);
+      const parsed = parseTarget(ref, priority, names);
+      // A refused number counts as read, so its row says why.
+      if (unjoined?.why === "mismatch") fail(ref, MISMATCH, true);
+      else if (unjoined !== undefined) fail(ref, "repository-unconfirmed");
+      else if (parsed === null) fail(ref, "ref-unreadable");
       else enqueue(queues, await this.#withLearnedMove(parsed, lookup, signal));
     }
     return queues;
@@ -339,7 +374,8 @@ export class GitHubMergeReader {
   async #withLearnedMove(target: Target, lookup: Lookup, signal: AbortSignal): Promise<Target> {
     const key = `${target.origin}/${target.repository}`;
     const move = this.#moves.get(key);
-    if (move === undefined || signal.aborted) return target;
+    // A renamed repository is read by its present owner only.
+    if (move === undefined || target.linked !== undefined || signal.aborted) return target;
     const access = await lookup.access(move.owner);
     if (access.kind === "ready" && access.generation === move.generation) return { ...target, owner: move.owner, tried: [move.owner] };
     this.#moves.delete(key);
@@ -365,7 +401,7 @@ export class GitHubMergeReader {
     if (signal.aborted) return retries;
     for (const target of chunk) {
       const result = reads.get(refKey(target.ref))?.result;
-      if (result?.outcome !== "failed" || result.failure !== UNREADABLE) continue;
+      if (result?.outcome !== "failed" || result.failure !== UNREADABLE || target.linked !== undefined) continue;
       for (const candidate of await lookup.readyOwners()) {
         const owner = candidate.toLowerCase();
         if (target.tried.includes(owner) || (await lookup.access(owner)).kind !== "ready") continue;
@@ -457,7 +493,7 @@ export class GitHubMergeReader {
     const { data, errors, report, readAt } = posted;
     const answered = chunk.map((target, index) => [target, interpret(query, target, data[`pr${index}`], errors.filter((error) => Array.isArray(error.path) && error.path[0] === `pr${index}`), readAt)] as const);
     const readable = this.#readable(owner, access.generation);
-    for (const [, result] of answered) if (result.outcome === "read") readable.add(result.snapshot.repositoryRef.externalId);
+    for (const [target, result] of answered) if (result.outcome === "read") readable.add(`${target.owner}/${target.repository}`);
     const results = new Map(answered.map(([target, result]) => [refKey(target.ref),
       result.outcome === "absent" && !readable.has(`${target.owner}/${target.repository}`) ? failed("absence-unconfirmed", readAt) : result]));
     return { results, report };
@@ -567,11 +603,15 @@ function failed(failure: string, at: Date): Failure {
   return { outcome: "failed", failure, readAt: at.toISOString() };
 }
 
-function parseTarget(ref: ExternalRef, priority: number): Target | null {
+function parseTarget(ref: ExternalRef, priority: number, names: RepositoryNames): Target | null {
   const match = PULL_REQUEST_REF.exec(ref.externalId);
   if (match === null) return null;
-  const [owner, repository, number] = [match[1]!.toLowerCase(), match[2]!.toLowerCase(), Number(match[3])];
-  return number > GRAPHQL_INT_MAX ? null : { ref, owner, origin: owner, tried: [owner], repository, number, priority };
+  const filed = `${match[1]!}/${match[2]!}`;
+  const link = names.linkOf(filed);
+  const [owner, repository] = names.present(filed).toLowerCase().split("/") as [string, string];
+  const number = Number(match[3]);
+  return number > GRAPHQL_INT_MAX ? null : { ref, owner, origin: owner, tried: [owner], repository, number, priority,
+    linked: link === undefined ? undefined : { githubId: link.githubId, first: names.first(filed) } };
 }
 
 function queryFor(count: number, role: PrRole): string {
@@ -582,7 +622,7 @@ function queryFor(count: number, role: PrRole): string {
     ? `createdAt mergedAt isDraft headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { ${CHECK_ROLLUP_FIELDS} } } } }`
     : "title createdAt merged mergedAt closedAt mergeCommit { oid } headRefOid";
   const aliases = indexes.map((index) => `pr${index}: repository(owner: $owner, name: $name${index}) {
-      nameWithOwner isArchived
+      nameWithOwner databaseId isArchived
       pullRequest(number: $number${index}) { number state ${fields} }
     }`);
   return `query ${status ? "PullRequestStatuses" : "MergeReads"}(${parameters.join(", ")}) {
@@ -590,6 +630,11 @@ function queryFor(count: number, role: PrRole): string {
     ${aliases.join("\n    ")}
   }`;
 }
+
+const NUMBER_QUERY = `query RepositoryNumber($owner: String!, $name: String!) {
+    rateLimit { cost limit remaining resetAt }
+    repository(owner: $owner, name: $name) { databaseId }
+  }`;
 
 const NAME_QUERY = `query RepositoryName($owner: String!, $name: String!) {
     rateLimit { cost limit remaining resetAt }
@@ -599,7 +644,7 @@ const NAME_QUERY = `query RepositoryName($owner: String!, $name: String!) {
 const KEEL_QUERY = `query KeelRead($owner: String!, $name: String!, $expression: String!, $revision: String!) {
     rateLimit { cost limit remaining resetAt }
     repository(owner: $owner, name: $name) {
-      nameWithOwner
+      nameWithOwner databaseId
       revision: object(expression: $revision) { oid }
       object(expression: $expression) { ... on Blob { text isTruncated } }
     }
@@ -612,7 +657,7 @@ const keelExpression = (source: KeelSource): string => `${keelRevision(source)}:
 function plansCall(owner: string, sources: readonly KeelSource[]): SingleCall {
   const parameters = sources.map((_source, index) => `, $name${index}: String!, $expression${index}: String!, $revision${index}: String!`);
   const aliases = sources.map((_source, index) => `plan${index}: repository(owner: $owner, name: $name${index}) {
-      nameWithOwner
+      nameWithOwner databaseId
       revision: object(expression: $revision${index}) { oid }
       object(expression: $expression${index}) { ... on Blob { text isTruncated } }
     }`);
@@ -639,7 +684,7 @@ function interpret<Role extends PrRole>(query: PrQuery<Role>, target: Target, en
   const repository = record(entry);
   if (repository === undefined) return fail(errors.some(isForbidden) ? "forbidden" : UNREADABLE);
   const name = typeof repository.nameWithOwner === "string" ? repository.nameWithOwner.toLowerCase() : "";
-  if (name !== `${target.owner}/${target.repository}`) return fail(MISMATCH);
+  if (name !== `${target.owner}/${target.repository}` || (target.linked !== undefined && repository.databaseId !== target.linked.githubId)) return fail(MISMATCH);
   if (repository.pullRequest === null) {
     const missing = errors.length === 1 && errors[0]!.type === "NOT_FOUND" && isPullRequestPath(errors[0]!);
     return missing ? { outcome: "absent", readAt: read, sourceChangedAt: null } : fail(errors.some(isForbidden) ? "forbidden" : "malformed-response");
@@ -648,7 +693,7 @@ function interpret<Role extends PrRole>(query: PrQuery<Role>, target: Target, en
   if (pull === undefined || (query.role === "merge" && errors.length > 0)) return fail("read-error");
   if (pull.number !== target.number) return fail("number-mismatch");
   const archived: { archived?: true } = repository.isArchived === true && pull.state === "OPEN" ? { archived: true } : {};
-  return query.parse({ ...pull, ...archived }, { connectionId: target.ref.connectionId, externalId: name }, errors, readAt);
+  return query.parse({ ...pull, ...archived }, { connectionId: target.ref.connectionId, externalId: target.linked?.first ?? name }, errors, readAt);
 }
 
 function interpretMerge(pull: Fields, repositoryRef: ExternalRef, errors: readonly Fields[], readAt: Date): RefreshResult<"merge"> {
@@ -694,11 +739,11 @@ function pullState(pull: Fields, repositoryRef: ExternalRef): Readonly<{ snapsho
 }
 
 /** The file's facts, or the failure: a missing file, a truncated or unreadable blob, or a keel the reader rejects keeps the last accepted keel. */
-function interpretKeel(source: KeelSource, entry: unknown, errors: readonly Fields[], readAt: Date): RefreshResult<"keel"> {
+function interpretKeel(source: KeelSource, entry: unknown, errors: readonly Fields[], readAt: Date, githubId: number | undefined): RefreshResult<"keel"> {
   const fail = (reason: string): RefreshResult<"keel"> => failed(reason, readAt);
   const repository = record(entry);
   if (repository === undefined) return fail(errors.some(isForbidden) ? "forbidden" : "repository-unreadable");
-  if (String(repository.nameWithOwner).toLowerCase() !== source.repository.toLowerCase()) return fail("repository-mismatch");
+  if (String(repository.nameWithOwner).toLowerCase() !== source.repository.toLowerCase() || (githubId !== undefined && repository.databaseId !== githubId)) return fail(MISMATCH);
   const file = record(repository.object);
   if (file === undefined || !("isTruncated" in file)) {
     // A file counts as missing only when GitHub answered without an error for a ref that exists.

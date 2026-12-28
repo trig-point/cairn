@@ -2,7 +2,6 @@
   "files": {
     "packages/cli/src/host-install-readiness.ts": { "count": 1, "reason": "observeGatewayFeed retains its readiness probe ceiling." },
     "packages/cli/src/install-member.ts": { "count": 3, "reason": "waitForMemberAdmission forwards the current admission deadline and remaining ceiling." },
-    "packages/cli/src/setup-final-types.ts": { "count": 1, "reason": "createSetupFinalRuntime and runSetupPlaneCli share SETUP_FINAL_CHECK_TIMEOUT_MS." },
     "packages/cli/src/setup-gateway-runtime.ts": { "count": 1, "reason": "checkSetupGateway forwards the admission clock's delay." },
     "packages/cli/src/setup-handoffs.ts": { "count": 2, "reason": "waitForPoll retains the human-step poll; runTerminalProgram retains its cancellation grace." },
     "packages/cli/src/setup-host-runtime.ts": { "count": 3, "reason": "checkHostReachability and waitForHostNames retain DNS propagation polling and its optional ceiling." },

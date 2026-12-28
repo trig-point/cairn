@@ -907,6 +907,32 @@ export class TrackedWorkStore {
       });
   }
 
+  /**
+   * Drops what a removed repository name could still be read by: the statuses filed under it, the open links that hold an
+   * address under it, and the review token counts. Answers the tickets whose links went.
+   */
+  public dropFiledUnder(repositories: ReadonlySet<string>): Busy | Readonly<{ kind: "dropped"; tickets: readonly ExternalRef[] }> {
+    const { "pr-status": status, "open-links": openLinks, "review-tokens": tokens } = evidenceRoleSchema.enum;
+    const under = (address: string) => repositories.has(address.split("#")[0]!.split("~")[0]!.toLowerCase());
+    return writeTransaction(this.#database, () => {
+      const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
+      const rows = this.#database.prepare("SELECT role, connection_id, external_id, confirmed_snapshot FROM observations WHERE role IN (?, ?, ?)").all(status, openLinks, tokens);
+      const tickets: ExternalRef[] = [];
+      for (const row of rows) {
+        const [role, connectionId, externalId] = [text(row.role), text(row.connection_id), text(row.external_id)];
+        if (role === status && !under(externalId)) continue;
+        if (role === openLinks) {
+          if (row.confirmed_snapshot === null) continue;
+          const { links } = storedSnapshotSchemas["open-links"].parse(JSON.parse(text(row.confirmed_snapshot)));
+          if (!links.some(({ prRef, addresses = [] }) => [prRef.externalId, ...addresses].some(under))) continue;
+          tickets.push({ connectionId, externalId });
+        }
+        drop.run(role, connectionId, externalId);
+      }
+      return { kind: "dropped", tickets } as const;
+    });
+  }
+
   /** Shares each role's rows for one synchronous read. */
   public withObservationRows<Value>(read: () => Value): Value {
     const previous = this.#observationRead;
@@ -1194,7 +1220,7 @@ function stamp(
     const generations = new Map((previous as StoredSnapshot<"links"> | null)?.links.map((link) => [refKey(link.prRef), link.linkGeneration]));
     return {
       links: (snapshot as SourceSnapshot<"links">).links.map((link) => ({
-        prRef: link.prRef,
+        ...link,
         linkGeneration: generations.get(refKey(link.prRef)) ?? ticket.sequence,
       })),
     };

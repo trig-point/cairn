@@ -33,8 +33,8 @@ export function createGatewayStartRefusal({ launchRoutesFor, moving }: Readonly<
   moving: () => boolean;
 }>): (nodeId: string, kind: string, paid: boolean) => string | undefined {
   return (nodeId, kind, paid) => {
-    // Only "none" proves a start goes past the gateways. Muse has no gateway.
-    const past = kind !== "claude" && kind !== "codex" && kind !== "gemini" || launchRoutesFor(nodeId)?.[kind]?.route === "none";
+    // Only "none" proves a start goes past the gateways.
+    const past = kind !== "claude" && kind !== "codex" && kind !== "gemini" && kind !== "muse" || launchRoutesFor(nodeId)?.[kind]?.route === "none";
     if (!paid && past) return undefined;
     return moving() ? GATEWAYS_MOVING : undefined;
   };

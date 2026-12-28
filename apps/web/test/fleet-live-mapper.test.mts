@@ -706,6 +706,14 @@ void test("carries a gateway Gemini lane's route to the agent row and adds no ke
   assert.equal("geminiRoute" in own, false);
 });
 
+void test("carries reported os onto MachineFeed and omits it when absent", () => {
+  const withOs = reduceFleetMessage(emptySnapshot(), { ...feedStatus("win-node", "feed-available"), os: "win32" }, firstObservedAt);
+  const withoutOs = reduceFleetMessage(emptySnapshot(), feedStatus("unknown-node", "feed-available"), firstObservedAt);
+
+  assert.equal(withOs.feeds[0]?.os, "win32");
+  assert.equal(withoutOs.feeds[0]?.os, undefined);
+});
+
 void test("carries the start role to the agent row", () => {
   assert.equal(mapAgentStateMessage({ ...agentState("machine-a", "started"), startedRole: "lane" }, "live").startedRole, "lane");
 });
