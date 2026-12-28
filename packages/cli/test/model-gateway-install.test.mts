@@ -6175,7 +6175,7 @@ void test("guided setup refuses a gateway machine its record doesn't name before
     assert.equal((await runMemberInstall(memberRequest, { ...fixture.context, docker })).status, "written");
     fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: gateway };
     const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true, gatewayClientExpected: true },
-      { ...fixture.context, docker, guidedSetup: true, qualifyGateway: () => Promise.resolve({ nodeId: "member-node", modelGateway: gateway }) });
+      { ...fixture.context, docker, member: { ...fixture.context.member, guidedSetup: true, qualifyGateway: () => Promise.resolve({ nodeId: "member-node", modelGateway: gateway }) } });
     assert.match(outcome.status === "refused" ? outcome.reason : outcome.status, /new runs the gateways\./u);
     assert.equal(docker.containers.size + docker.volumes.size, 0);
   } finally { await fixture.close(); }
