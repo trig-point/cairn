@@ -77,7 +77,7 @@ function NextStep({ detail, fleetAgents, onOpenTask, lanesSetUp }: ViewInput): R
   return (
     <section aria-label="Next step" className="tracked-issues__next" data-next-step={view.kind}>
       <strong>Next step</strong>
-      {view.kind === "none" && <span>{view.text ?? (detail.members === null ? "Not read yet" : "No next step")}</span>}
+      {view.kind === "none" && <span title={view.why}>{view.text ?? (detail.members === null ? "Not read yet" : "No next step")}</span>}
       {view.kind === "step" && (
         <>
           <KeelCellView keel={view.keel} onOpenTask={onOpenTask} />

@@ -20,7 +20,7 @@ export function checkAgentMessageText(sent: string): AgentMessageText {
   if (TURNS_DIRECTION.test(lines)) return refused("the text holds a character that turns the text direction");
   // Broken everywhere, so no text can pose as a sender line.
   const text = lines.replace(/(cairn-sender):/giu, "$1 :");
-  // A reader doesn't see invisible characters. Emoji joiners are some of them, so only a marker they hide refuses.
+  // A reader doesn't see invisible characters. Emoji joiners are among them, so they refuse a text only when they hide a marker.
   if (/cairn-sender:/iu.test(text.replace(INVISIBLE, ""))) return refused("the text hides a sender line marker behind invisible characters");
   if (new TextEncoder().encode(text).byteLength > AGENT_MESSAGE_MAX_BYTES) return refused("the text is over 80,000 bytes");
   return { ok: true, text };
