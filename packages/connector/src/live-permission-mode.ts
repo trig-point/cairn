@@ -79,7 +79,7 @@ export async function codexRolloutPath(server: CodexAppServerClient, codexHome: 
   if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
   return path;
 }
-type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined };
+type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined; asked?: number | undefined; pendingAsked?: number | undefined };
 
 /** Moves the state's launch along the records, and returns the mode after the last one. */
 function followRecords(state: RolloutState, lines: readonly string[], before: LivePermissionMode | undefined): LivePermissionMode | undefined {
@@ -89,11 +89,14 @@ function followRecords(state: RolloutState, lines: readonly string[], before: Li
     try { record = JSON.parse(line); } catch { mode = undefined; continue; }
     if (isModelReply(record)) {
       state.launch = state.pending ?? state.launch;
+      state.asked = state.pendingAsked ?? state.asked;
       state.pending = undefined;
+      state.pendingAsked = undefined;
     }
     if (!isPermissionModeRecord("codex", record)) continue;
     mode = permissionModeFromRecord("codex", record);
     state.pending = turnLaunch(record);
+    state.pendingAsked = Date.parse(String(object(record)?.timestamp)) || undefined;
   }
   return mode;
 }
@@ -139,6 +142,8 @@ export class CodexPermissionModeReader {
       if (reset || stat.size - start > MAX_READ_BYTES) {
         state.launch = undefined;
         state.pending = undefined;
+        state.asked = undefined;
+        state.pendingAsked = undefined;
       }
       const boundedStart = Math.max(start, stat.size - MAX_READ_BYTES);
       const buffer = Buffer.alloc(stat.size - boundedStart);
@@ -180,6 +185,11 @@ export class CodexPermissionModeReader {
     return this.#states.get(sessionId)?.launch;
   }
 
+  /** When the newest answered turn was asked, by the record's own time. */
+  public asked(sessionId: string): number | undefined {
+    return this.#states.get(sessionId)?.asked;
+  }
+
   public retain(sessionIds: ReadonlySet<string>): void {
     for (const sessionId of this.#states.keys()) if (!sessionIds.has(sessionId)) this.#states.delete(sessionId);
   }
@@ -208,7 +218,8 @@ async function readGeminiMode(readProcessInfo: (paneId: string) => Promise<unkno
 function withCodexLaunch(agent: RawAgentSnapshot, codex: CodexPermissionModeReader | undefined): RawAgentSnapshot {
   const session = agent.agent_session;
   const launch = agent.agent === "codex" && session?.kind === "id" ? codex?.launch(session.value) : undefined;
-  return launch === undefined ? agent : { ...agent, live_launch: launch };
+  if (launch === undefined) return agent;
+  return { ...agent, live_launch: { ...launch, ...(agent.live_launch?.switching === true ? { switching: true as const } : {}) } };
 }
 
 export class LivePermissionModeReader {

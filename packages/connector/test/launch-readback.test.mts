@@ -724,6 +724,34 @@ void test("an effort key leaves the value unconfirmed until a request started af
   assert.equal(row.live_launch?.effort, "high");
 });
 
+void test("the first answer after a switch settles the model, whatever model it names", async (context) => {
+  const session = await answeringSession(context, []);
+  await session.write(prompted(1_000), answered("running", "xhigh"));
+  await session.until((row) => row.live_launch !== undefined);
+  session.readback.effortKeySent("wM4:pC4");
+  assert.equal((await session.readsReach(session.reads() + 1)).live_launch?.switching, undefined);
+  session.readback.modelSwitched("wM4:pC4");
+  const before = session.reads();
+  await session.write(prompted(1_500), answered("running", "xhigh"));
+  assert.equal((await session.readsReach(before + 2)).live_launch?.switching, true);
+  await session.write(prompted(3_000), answered("next", "high").replace("claude-opus-5-5", "claude-haiku-5-5"));
+  const row = await session.until((shown) => shown.live_launch?.switching === undefined);
+  assert.equal(row.live_launch?.model, "claude-haiku-5-5");
+});
+
+void test("a Codex switch holds until an answer to a turn asked after it", () => {
+  let asked: number | undefined = 1_000;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readCodexAsked: () => asked, now: () => 2_000 });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list",
+    agents: [resumedOrchestrator({ agent: "codex" })] }))[0]!;
+  row();
+  readback.modelSwitched("wM4:pC4");
+  assert.equal(row().live_launch?.switching, true);
+  asked = 3_000;
+  assert.equal(row().live_launch?.switching, undefined);
+});
+
 void test("a prompt queued while Claude works counts as a request start", async (context) => {
   const session = await answeringSession(context, []);
   await session.write(prompted(1_000), answered("running", "xhigh"));

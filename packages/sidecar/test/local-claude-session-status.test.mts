@@ -157,14 +157,21 @@ void test("an effort key delivered to the host's own pane is told to the host's 
       this.sent.push(`${nodeId}/${paneId}`);
       return Promise.resolve();
     }
+    submitPrompt(): Promise<void> {
+      return Promise.resolve();
+    }
   }
   const heard: string[] = [];
   const inner = new Port();
-  const port = hearingEffortKeys("host", { effortKeySent: (paneId) => heard.push(paneId) }, inner as unknown as DaemonInputPort);
+  const port = hearingEffortKeys("host", { effortKeySent: (paneId) => heard.push(paneId),
+    modelSwitched: (paneId) => heard.push(`model ${paneId}`) }, inner as unknown as DaemonInputPort);
   const admission = {} as Parameters<DaemonInputPort["sendKeys"]>[3];
   await port.sendKeys("host", "pane-a", ["shift+up"], admission);
   await port.sendKeys("member", "pane-b", ["shift+up"], admission);
   await port.sendKeys("host", "pane-c", ["enter"], admission);
-  assert.deepEqual(heard, ["pane-a"]);
+  await port.submitPrompt("host", "pane-d", "/session-model opus", admission);
+  await port.submitPrompt("host", "pane-e", "/compact", admission);
+  await port.submitPrompt("member", "pane-f", "/session-model opus", admission);
+  assert.deepEqual(heard, ["pane-a", "model pane-d"]);
   assert.equal(inner.sent.length, 3);
 });

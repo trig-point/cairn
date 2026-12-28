@@ -90,7 +90,7 @@ import {
   type OwnerIdentityScheduler,
 } from "../handshake/owner-identity.ts";
 import { isSessionCommandText } from "@cairn/contract/fleet";
-import { MODEL_DEFAULT_CHANGED, MODEL_SWITCH_WAYS, modelSwitchTarget, supportedAgentKindFor } from "@cairn/contract";
+import { MODEL_SWITCH_WAYS, modelSwitchTarget, supportedAgentKindFor } from "@cairn/contract";
 import type { SessionInputHandler, TakeoverStep } from "../input/index.ts";
 import type { SenderIdentityStore } from "../sender-identity.ts";
 import type { DirectoryListingPort } from "../directory/index.ts";
@@ -1281,8 +1281,6 @@ export class FeedLeaseRouterController {
     const reply = await this.inputHandler!.handleClientMessage(message, context.ownerId, undefined, undefined,
       undefined, "operator", this.takeoverStep(message, { nodeId, sessionId }, context), undefined, undefined,
       { current, canDispatch, expectedTerminalId: target.terminalId, receiptOnly: true, idleEmpty: { claudeSessionId: sessionId, sessionCommand: true } });
-    const switched = reply.type === "prompt.delivered" || (reply.type === "error" && reply.message === MODEL_DEFAULT_CHANGED);
-    if (model !== undefined && switched) this.feedConsumer.modelSwitches.switched(nodeId, sessionId, kind!, model);
     if (this.isLiveConnection(context)) context.send(reply);
   }
 

@@ -291,7 +291,8 @@ function commandActions(
 function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseState: LeaseState, sendTransport: SendTransportContextValue): AgentSurfaceProps["modelSwitch"] {
   const send = modelSwitchSender(agent, leaseState, sendTransport);
   const kind = supportedAgentKindFor(agent.agentKind ?? "");
-  if (send === undefined || kind === undefined) return undefined;
+  // A paid key is reached only under its own model names, which the agent's menu does not have.
+  if (send === undefined || kind === undefined || agent.paidKey !== undefined || agent.paidRecord !== undefined) return undefined;
   const models = knownModelsForKind(kind, machineFeed).filter((model) => modelMenuName(kind, model) !== undefined);
   return models.length === 0 ? undefined : { send, models };
 }

@@ -201,11 +201,13 @@ function launchObservations(
 ): Pick<AgentStateMessage, "modelObservation" | "effortObservation"> {
   const model = live?.model ?? start.model;
   const effort = live?.effort ?? (start.effort === UNRECORDED_LAUNCH_VALUE ? undefined : start.effort);
-  const effortSource = live?.unconfirmed === true ? "unconfirmed" : live?.effort === undefined ? "at-start" : "live";
+  // A switch of model can move the effort with it.
+  const switching = live?.switching === true;
+  const effortSource = live?.unconfirmed === true || switching ? "unconfirmed" : live?.effort === undefined ? "at-start" : "live";
   return {
     // A start alias such as `opus[1m]` is not a model name the field accepts.
     ...(model === undefined || model === UNRECORDED_LAUNCH_VALUE || !modelPattern.test(model) ? {}
-      : { modelObservation: { value: model, source: live?.model === undefined ? "at-start" : "live" } }),
+      : { modelObservation: { value: model, source: switching ? "unconfirmed" : live?.model === undefined ? "at-start" : "live" } }),
     ...(effort === undefined ? {} : { effortObservation: { value: effort, source: effortSource } }),
   };
 }

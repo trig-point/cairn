@@ -444,6 +444,8 @@ export type LaunchReadbackOptions = Readonly<{
    * The model and effort a Claude session's transcript last answered with: the model an alias such
    * as `sonnet` resolved to, and the effort Claude ran at whatever argv and settings say.
    */
+  /** When the newest answered Codex turn of a session was asked. */
+  readCodexAsked?: (sessionId: string | undefined) => number | undefined;
   readSessionLaunch?: (target: ClaudeSessionLaunchTarget, since?: number) => Promise<SessionLaunch>;
   /**
    * A value that changes whenever the session file does. An unchanged value skips the re-read;
@@ -503,6 +505,8 @@ export class LaunchReadback {
   readonly #cache = new Map<string, CacheEntry>();
   /** When Cairn sent an effort key no answer has followed, by terminal, or by pane until a list shows it. */
   readonly #effortKeys = new Map<string, number>();
+  /** When a model was picked from the page that no answer has followed, kept the same way. */
+  readonly #modelSwitches = new Map<string, number>();
   // A moved pane gets a new ID and keeps its terminal.
   #terminals: ReadonlyMap<string, string> = new Map();
 
@@ -514,17 +518,23 @@ export class LaunchReadback {
     this.#effortKeys.set(this.#terminals.get(paneId) ?? paneId, (this.#options.now ?? Date.now)());
   }
 
+  public modelSwitched(paneId: string): void {
+    this.#modelSwitches.set(this.#terminals.get(paneId) ?? paneId, (this.#options.now ?? Date.now)());
+  }
+
   public apply(event: RawFeedEvent): RawFeedEvent {
     if (event.event !== "agent.list") {
       return event;
     }
     const liveKeys = new Set<string>();
     this.#terminals = new Map(event.agents.map(snapshot => [snapshot.pane_id, snapshot.terminal_id]));
-    for (const [paneId, terminalId] of this.#terminals) {
-      const sent = this.#effortKeys.get(paneId);
-      if (sent === undefined) continue;
-      this.#effortKeys.delete(paneId);
-      this.#effortKeys.set(terminalId, sent);
+    for (const marks of [this.#effortKeys, this.#modelSwitches]) {
+      for (const [paneId, terminalId] of this.#terminals) {
+        const sent = marks.get(paneId);
+        if (sent === undefined) continue;
+        marks.delete(paneId);
+        marks.set(terminalId, sent);
+      }
     }
     const agents = event.agents.map((snapshot) => {
       const agentKind = supportedKind(snapshot.agent);
@@ -541,22 +551,32 @@ export class LaunchReadback {
         sessionId: sessionIdOf(snapshot),
         cwd: snapshot.cwd ?? undefined,
       };
-      const unconfirmed = agentKind === "claude" && this.#effortKeys.has(snapshot.terminal_id);
+      const switched = this.#modelSwitches.get(snapshot.terminal_id);
+      // A Codex session's records are followed by the live mode reader, which says when its newest answer was asked.
+      if (switched !== undefined && agentKind === "codex" && (this.#options.readCodexAsked?.(target.sessionId) ?? 0) > switched) {
+        this.#modelSwitches.delete(snapshot.terminal_id);
+      }
+      const marks = {
+        unconfirmed: agentKind === "claude" && this.#effortKeys.has(snapshot.terminal_id),
+        switching: this.#modelSwitches.has(snapshot.terminal_id),
+      };
       if (entry === undefined) {
         this.#read(key, target, undefined);
-        return withLiveLaunch(snapshot, undefined, unconfirmed);
+        return withLiveLaunch(snapshot, undefined, marks);
       }
       if (entry.kind === "pending") {
         const shown = entry.shown === undefined ? snapshot : withObservedLaunch(snapshot, entry.shown);
-        return withLiveLaunch(shown, entry.live, unconfirmed);
+        return withLiveLaunch(shown, entry.live, marks);
       }
       if (!entry.settled || entry.recheck !== undefined) {
         this.#read(key, target, entry.launch, entry);
       }
-      return withLiveLaunch(withObservedLaunch(snapshot, entry.launch), entry.live, unconfirmed);
+      return withLiveLaunch(withObservedLaunch(snapshot, entry.launch), entry.live, marks);
     });
     const liveTerminals = new Set(this.#terminals.values());
-    for (const terminalId of this.#effortKeys.keys()) if (!liveTerminals.has(terminalId)) this.#effortKeys.delete(terminalId);
+    for (const marks of [this.#effortKeys, this.#modelSwitches]) {
+      for (const terminalId of marks.keys()) if (!liveTerminals.has(terminalId)) marks.delete(terminalId);
+    }
     for (const key of [...this.#cache.keys()]) {
       if (!liveKeys.has(key)) {
         this.#cache.delete(key);
@@ -615,6 +635,10 @@ export class LaunchReadback {
       const recorded = await this.#options.readSessionLaunch?.(session, since) ?? {};
       // A key sent during this read keeps its own mark.
       if (recorded.answeredSince === true && this.#effortKeys.get(target.terminalId) === since) this.#effortKeys.delete(target.terminalId);
+      const switched = this.#modelSwitches.get(target.terminalId);
+      // The first answer after the switch settles it, whatever model it names.
+      if (switched !== undefined && (await this.#options.readSessionLaunch?.(session, switched))?.answeredSince === true
+        && this.#modelSwitches.get(target.terminalId) === switched) this.#modelSwitches.delete(target.terminalId);
       return recorded;
     } catch (error: unknown) {
       this.#options.onDiagnostic?.(`session ${session.sessionId} transcript unreadable; model stays unknown`, error);
@@ -746,9 +770,11 @@ function liveOf(recorded: ObservedLaunchValues): Readonly<{ live?: ObservedLaunc
   return recorded.model === undefined ? {} : { live: answerValues(recorded) };
 }
 
-function withLiveLaunch(snapshot: RawAgentSnapshot, live: ObservedLaunchValues | undefined, unconfirmed: boolean): RawAgentSnapshot {
-  if (live === undefined && !unconfirmed) return snapshot;
-  return { ...snapshot, live_launch: { ...live, ...(unconfirmed ? { unconfirmed: true as const } : {}) } };
+function withLiveLaunch(snapshot: RawAgentSnapshot, live: ObservedLaunchValues | undefined,
+  { unconfirmed, switching }: Readonly<{ unconfirmed: boolean; switching: boolean }>): RawAgentSnapshot {
+  if (live === undefined && !unconfirmed && !switching) return snapshot;
+  return { ...snapshot, live_launch: { ...live,
+    ...(unconfirmed ? { unconfirmed: true as const } : {}), ...(switching ? { switching: true as const } : {}) } };
 }
 
 function sessionIdOf(snapshot: RawAgentSnapshot): string | undefined {

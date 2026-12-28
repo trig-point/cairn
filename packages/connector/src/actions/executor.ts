@@ -527,6 +527,8 @@ export type ActionExecutorOptions = Readonly<{
   cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
   /** The computer's default model, compared before and after a model switch. */
   defaultModel?: typeof readDefaultModel;
+  /** Told when a pane's agent took another model. */
+  onModelSwitch?: (paneId: string) => void;
   /** Told when an effort key reached a pane. */
   onEffortKey?: (paneId: string) => void;
   /** The mode a Claude session runs in now, from its own file. */
@@ -1239,6 +1241,7 @@ export class ActionExecutor {
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly cancelMissingSwitch: ActionExecutorOptions["cancelMissingSwitch"];
   private readonly onEffortKey: ActionExecutorOptions["onEffortKey"];
+  private readonly onModelSwitch: ActionExecutorOptions["onModelSwitch"];
   private readonly defaultModel: NonNullable<ActionExecutorOptions["defaultModel"]>;
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
@@ -1361,6 +1364,7 @@ export class ActionExecutor {
     this.agentRestarts = options.agentRestarts;
     this.cancelMissingSwitch = options.cancelMissingSwitch;
     this.onEffortKey = options.onEffortKey;
+    this.onModelSwitch = options.onModelSwitch;
     this.defaultModel = options.defaultModel ?? readDefaultModel;
     this.claudePermissionMode = options.claudePermissionMode;
     this.commandProof = options.commandProof;
@@ -3884,7 +3888,7 @@ export class ActionExecutor {
   private async executeModelSwitch(
     entry: PendingAction, paneId: string, sessionId: string, terminalId: string | undefined, model: string,
   ): Promise<PromptActionResult> {
-    return await switchModel({ sessionId, terminalId, model }, {
+    const result = await switchModel({ sessionId, terminalId, model }, {
       agent: async () => await this.paneAgent(entry, paneId, { readOnly: true }),
       read: async () => await this.visibleScreen(entry, paneId, { readOnly: true }),
       codexInputLine: async () => readDeliveryScreen("codex", await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi")),
@@ -3911,6 +3915,8 @@ export class ActionExecutor {
       defaultModel: this.defaultModel,
       onDiagnostic: (message, error) => this.onDiagnostic(message, error),
     });
+    if (result.sessionCommand !== "unknown") this.onModelSwitch?.(paneId);
+    return result;
   }
 
   /**

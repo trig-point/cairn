@@ -24,15 +24,6 @@ const CLAUDE_MENU_NAMES: Readonly<Record<string, string>> = { opus: "Opus", fabl
 /** Said when the switch happened and the computer's default model moved with it. */
 export const MODEL_DEFAULT_CHANGED = "Default model changed";
 
-/** Whether an answer's model is the one that was picked. */
-export function modelReadMatches(kind: SupportedAgentKind, read: string, target: string): boolean {
-  const menu = modelMenuName(kind, target);
-  if (menu === undefined) return false;
-  if (kind !== "claude") return read.toLowerCase() === target.toLowerCase();
-  const got = modelMenuName(kind, read.replace(/(?:-\d{8})?(?:\[[^\]]*\])?$/u, ""));
-  return got?.name === menu.name && (menu.version === undefined || got.version === menu.version);
-}
-
 /** The menu row that stands for a model of the machine's start list, or undefined where none can. */
 export function modelMenuName(kind: SupportedAgentKind, model: string): ModelMenuName | undefined {
   if (kind === "codex") return { name: model };

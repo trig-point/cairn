@@ -62,6 +62,7 @@ export function createPaneReaders(options: Readonly<{
   const geminiHome = join(homedir(), ".gemini", "antigravity-cli");
   const gateway = gatewayRouteDirectories(options.stateRoot);
   const operatorFile = options.agentRoutes?.claude?.settingsFile;
+  const codex = new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path);
   return {
     paidPanes: new PaidPaneReader({ conversations: paidConversationsPath(options.stateRoot),
       readProcessInfo, onDiagnostic: (message) => onDiagnostic(message) }),
@@ -77,13 +78,14 @@ export function createPaneReaders(options: Readonly<{
       readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome }),
       readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, { geminiHome }),
       readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, { geminiHome, onDiagnostic }),
+      readCodexAsked: (sessionId) => sessionId === undefined ? undefined : codex.asked(sessionId),
       onDiagnostic,
     }),
     livePermissionMode: new LivePermissionModeReader({
       readClaude: async (sessionId, startedAt) => await options.claudeReader.readPermissionMode(sessionId,
         startedAt ?? await options.claudeProcesses?.processStartedAt(sessionId)),
       readClaudeSettingsBypass: async (argv, cwd) => await claudeSettingsBypass(argv, cwd, { claudeHome, onDiagnostic }),
-      codex: new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path),
+      codex,
       readGeminiProcessInfo: readProcessInfo,
       onDiagnostic,
     }),
