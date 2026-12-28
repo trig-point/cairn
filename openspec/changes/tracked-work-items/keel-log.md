@@ -89,5 +89,21 @@
 - 2026-12-28 | 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.9 | renumbered | operator | They find out which agent calls a tool.
 - 2026-12-28 | 12.5 | added | split | The order's half ships in agent-config and needs this fact from the host.
 - 2026-12-28 | 12.4 | dependency | split | It asks the list of agents instead of Linear.
+- 2026-12-28 | 2.6 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
+- 2026-12-28 | 3.1 | removed | operator | What is left of it, the mirror's result, waits for the first mirror; it stands in Known issues.
+- 2026-12-28 | 4.1 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
+- 2026-12-28 | 6.2 | removed | operator | Its ticket was canceled.
+- 2026-12-28 | 6.57 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 7.13 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
+- 2026-12-28 | 7.14 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 8.1 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 8.2 | removed | operator | Its ticket was canceled.
+- 2026-12-28 | 8.3 | removed | operator | Its ticket was canceled.
+- 2026-12-28 | 8.4 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 10.1 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
+- 2026-12-28 | 14.9 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
+- 2026-12-28 | 3.9 | dependency | operator | It no longer names a task that left the plan.
+- 2026-12-28 | 5.3 | dependency | operator | It no longer names a task that left the plan.
+- 2026-12-28 | 6.67 | added | operator | The operator asked for sections named by their work.
 
 Until 2026-12-28 some tasks had other numbers, and the lines above use those: 6.5 is 2.6, 6.8 is 2.7, 6.42 is 2.8, 6.54 is 2.9, 6.61 is 3.35, 6.64 is 3.36, 9.35 is 3.37, 9.36 is 3.38, 9.40 is 3.39, 9.41 is 3.40, 6.43 is 5.4, 8.5 is 6.66, 3.29 is 7.13, 6.23 is 7.14, 6.53 is 7.15, 6.56 is 7.16, 6.47 is 9.42, 4.9 is 10.1, 6.6 is 10.2, 6.12 is 10.3, 6.22 is 10.4, 6.38 is 10.5, 6.39 is 10.6, 6.40 is 10.7, 6.51 is 10.8, 6.58 is 10.9, 6.59 is 10.10, 6.60 is 10.11, 6.62 is 10.12, 4.2 is 11.1, 4.4 is 11.2, 4.5 is 11.3, 4.6 is 11.4, 4.7 is 11.5, 4.8 is 11.6, 6.9 is 11.7, 6.14 is 11.8, 6.15 is 11.9, 6.16 is 11.10, 6.17 is 11.11, 6.18 is 11.12, 6.19 is 11.13, 6.20 is 11.14, 6.21 is 11.15, 6.52 is 11.16, 6.63 is 11.17, 6.3 is 12.1, 6.7 is 12.2, 6.30 is 12.3, 6.65 is 12.4, 6.4 is 13.1, 6.26 is 13.2, 6.29 is 13.3, 6.41 is 13.4, 6.11 is 14.1, 6.28 is 14.2, 6.31 is 14.3, 6.32 is 14.4, 6.33 is 14.5, 6.34 is 14.6, 6.35 is 14.7, 6.36 is 14.8, 6.37 is 14.9.
