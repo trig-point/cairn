@@ -38,6 +38,32 @@ export type ReportAttemptListener = Readonly<{
   /** `closing` is true when the attempt ended because the sidecar is closing. */
   settled: (attemptId: string, outcome: ReportOutcome, closing: boolean) => void;
 }>;
+/** What the watchers of lane reports subscribe to, for every way a report can travel. */
+export class ReportAttemptSource {
+  private readonly listeners = new Set<ReportAttemptListener>();
+  private readonly onError: (error: unknown) => void;
+
+  public constructor(onError: (error: unknown) => void) { this.onError = onError; }
+
+  public onReportAttempts(listener: ReportAttemptListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  public announce(call: (listener: ReportAttemptListener) => void): void {
+    for (const listener of this.listeners) {
+      try { call(listener); } catch (error) { this.onError(error); }
+    }
+  }
+
+  public clear(): void { this.listeners.clear(); }
+}
+
+/** The line a parent is shown for a finished lane, from the line of the report that says it. */
+export function completionHeadline(line: string | undefined): string {
+  return line?.trim().replace(/ \[send [a-f0-9]{8}\]$/u, "").slice(0, 120) || "DONE";
+}
+
 export type NoticeReceipts = Readonly<{
   written: () => void;
   settled: (outcome: ReportOutcome) => void;
@@ -129,7 +155,7 @@ export class ReportPrompts {
   private readonly latestBySendId = new Map<string, ReportRecord>();
   private readonly options: Options;
   private readonly unsubscribe: readonly (() => void)[];
-  private readonly attemptListeners = new Set<ReportAttemptListener>();
+  private readonly attempts: ReportAttemptSource;
   private readonly now: () => number;
   private readonly timer: FenceReadinessTimer;
   private count = 0;
@@ -140,6 +166,7 @@ export class ReportPrompts {
 
   public constructor(options: Options) {
     this.options = options;
+    this.attempts = new ReportAttemptSource(options.diagnostics);
     this.now = options.now ?? (() => performance.now());
     this.timer = options.timer ?? ((callback, delay) => {
       const timer = setTimeout(callback, delay).unref();
@@ -217,11 +244,11 @@ export class ReportPrompts {
     this.tellQueued(attempt);
     if (!notice) {
       const { sender } = attempt;
-      const completionHeadline = sender !== undefined && readCompletionReport(message.prompt) !== undefined
-        ? text.split("\n").slice(1).map(line => line.trim()).find(Boolean)?.replace(/ \[send [a-f0-9]{8}\]$/u, "").slice(0, 120) || "DONE"
+      const headline = sender !== undefined && readCompletionReport(message.prompt) !== undefined
+        ? completionHeadline(text.split("\n").slice(1).find(line => line.trim()))
         : undefined;
-      this.announce(listener => listener.queued({ attemptId: id, sendId, senderNodeId: context.laneNodeId, sender,
-        target: { nodeId: message.nodeId, sessionId: message.sessionId, occurrenceId: targetOccurrence }, completionHeadline }));
+      this.attempts.announce(listener => listener.queued({ attemptId: id, sendId, senderNodeId: context.laneNodeId, sender,
+        target: { nodeId: message.nodeId, sessionId: message.sessionId, occurrenceId: targetOccurrence }, completionHeadline: headline }));
     }
     this.wake();
     return true;
@@ -241,8 +268,7 @@ export class ReportPrompts {
 
   /** Calls back when a lane report is queued and again when it ends, written or not. */
   public onReportAttempts(listener: ReportAttemptListener): () => void {
-    this.attemptListeners.add(listener);
-    return () => this.attemptListeners.delete(listener);
+    return this.attempts.onReportAttempts(listener);
   }
 
   public status(message: ReportStatusGetMessage, context: RouterHandlerContext): void {
@@ -302,7 +328,7 @@ export class ReportPrompts {
     }
     this.records.clear();
     this.latestBySendId.clear();
-    this.attemptListeners.clear();
+    this.attempts.clear();
   }
 
   /** One line per event, so a lost report is one grep on its send id or either lane's name. */
@@ -414,7 +440,7 @@ export class ReportPrompts {
         this.logAttempt("report delivered", attempt);
         attempt.notice?.written();
         if (!attempt.finished && attempt.context.laneNodeId !== NOTICE_SENDER) {
-          this.announce(listener => listener.written?.(attempt.record.id, occurrenceId));
+          this.attempts.announce(listener => listener.written?.(attempt.record.id, occurrenceId));
         }
       }
     };
@@ -495,12 +521,6 @@ export class ReportPrompts {
     return sender?.role === "lane" ? { nodeId: sender.nodeId, sessionId: sender.sessionId ?? undefined, occurrenceId: sender.occurrenceId } : undefined;
   }
 
-  private announce(call: (listener: ReportAttemptListener) => void): void {
-    for (const listener of this.attemptListeners) {
-      try { call(listener); } catch (error) { this.options.diagnostics(error); }
-    }
-  }
-
   private expireAttempt(key: string, attempt: ReportAttempt): void {
     const ready = this.options.authority.controlReadiness(attempt.message.nodeId).acknowledgedFence !== undefined;
     this.complete(key, attempt, ready && attempt.held !== undefined ? attempt.held : refusal(attempt.message.requestId, ready ? "no-lease" : "machine-not-connected", "Report wait expired"));
@@ -546,7 +566,7 @@ export class ReportPrompts {
     const outcome: ReportOutcome = attempt.writtenAt !== undefined ? "written"
       : attempt.record.status === "possibly-written" ? "possibly-written" : "not-written";
     if (attempt.notice !== undefined) attempt.notice.settled(outcome);
-    else if (attempt.context.laneNodeId !== NOTICE_SENDER) this.announce(listener => listener.settled(attempt.record.id, outcome, this.closed));
+    else if (attempt.context.laneNodeId !== NOTICE_SENDER) this.attempts.announce(listener => listener.settled(attempt.record.id, outcome, this.closed));
     // After the listeners, which can queue a follow-up notice that the drain must also wait for.
     if (this.count === 0) for (const resolve of this.idleWaiters.splice(0)) resolve();
     this.wake();

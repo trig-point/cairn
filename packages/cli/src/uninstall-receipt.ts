@@ -18,7 +18,7 @@ import type { GitGlobalConfig, UserPath } from "./uninstall-bootstrap.ts";
 import { contains, directoryNames, entryAt, plainRealpath, qualifyPath, resolvedPath } from "./uninstall-files.ts";
 import { removeLineInPlace, withoutLastCopy } from "./uninstall-lines.ts";
 import { realLauncherPath } from "./uninstall-layout.ts";
-import { applyState, keptLine, planState, refusedPath, removalGuard, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
+import { applyState, keptLine, planState, refusedPath, removalGuard, type RetainedOwnership, type KeptPath, type PersonalPaths, type StatePlan } from "./uninstall-state.ts";
 import { planTrust, previewTrust, undoTrust, type TrustUndo } from "./uninstall-trust.ts";
 import type { ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -43,7 +43,7 @@ export type ReplayContext = ProgressContext & Readonly<{
 /** What today's uninstall planned, which the replay must not undo or repeat. */
 export type ReplayBase = Readonly<{
   receiptOnly?: true;
-  protectedRoots: readonly string[]; retained?: RetainedOwnership | undefined; kept: readonly KeptPath[]; planned: readonly string[]; roots: readonly string[];
+  protectedRoots: readonly string[]; retained?: RetainedOwnership | undefined; kept: readonly KeptPath[]; planned: readonly string[]; roots: readonly string[]; personal?: PersonalPaths | undefined;
   deletedKeyIds: readonly number[]; corpusRemote: string | undefined; host: boolean;
   retainedDeployKeyIds?: readonly number[] | undefined;
   /** The install record's containers and volumes. Its owner and ID outrank the receipt and the label, which a copied container carries too. */
@@ -293,7 +293,7 @@ async function planPaths(loaded: LoadedReceipt, base: ReplayBase, entries: reado
     if (entry.kind === "folder") folders.push({ path: entry.path });
     if (removedWhole(entry, loaded.path)) layoutEntries.push({ path: entry.path, kind: entry.kind === "folder" ? "tree" : "file" });
   }
-  return planState({ platform, entries: layoutEntries, folders: folders.sort((left, right) => right.path.length - left.path.length), protectedRoots: base.protectedRoots, retained: base.retained, removedEarlier: base.planned,
+  return planState({ platform, entries: layoutEntries, folders: folders.sort((left, right) => right.path.length - left.path.length), protectedRoots: base.protectedRoots, retained: base.retained, personal: base.personal, removedEarlier: base.planned,
     kept: [...base.kept, ...notCreated, ...loaded.path === undefined ? [] : [{ path: loaded.path, reason: "the install receipt, removed last" }]] });
 }
 
