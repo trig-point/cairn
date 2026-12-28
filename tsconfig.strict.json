@@ -32,8 +32,7 @@
   },
   "include": [
     "ci/**/*.mts",
-    "scripts/**/*.mts",
-    ".githooks/**/*.mts"
+    "scripts/**/*.mts"
   ],
   // These fixtures intentionally contain invalid Node closures for the ESLint red proof.
   "exclude": [
