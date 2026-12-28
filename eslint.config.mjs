@@ -137,6 +137,7 @@ export default typescriptEslint.config(
             "apps/web/test/scaffold.test.mts",
             "apps/web/vite.config.ts",
             "apps/web/vite.shared.ts",
+            "apps/web/product-name.vite.ts",
           ],
         },
         tsconfigRootDir: import.meta.dirname,
