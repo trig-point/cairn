@@ -13,7 +13,7 @@ import {
   type ClippedText,
 } from "../indexed-paging.ts";
 import {
-  readJsonlAfter, readJsonlBackwards, type JsonlFileSystem, type JsonlRawRecord,
+  JsonlFileReaderError, readJsonlAfter, readJsonlBackwards, type JsonlFileSystem, type JsonlRawRecord,
   type ReadJsonlAfterResult, type ReadJsonlBackwardsResult,
 } from "../jsonl-file-reader.ts";
 import {
@@ -21,7 +21,6 @@ import {
 } from "../jsonl-transcript-reader.ts";
 import type { MaskedText, TextMask } from "../mask.ts";
 import { MUSE_VENDOR_LABEL, openMuseSessionFile } from "./file-reader.ts";
-import { JsonlFileReaderError } from "../jsonl-file-reader.ts";
 
 const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "query", "url", "description"] as const;
 
@@ -151,10 +150,15 @@ function eventsOf(record: Record<string, unknown>, clipBytes: number, drops: str
     return [{ kind: "call", callId: commandId, toolName: mask("shell"), inputSummary: inputSummaryOf({ command: shell.command_text }, INPUT_SUMMARY_FIELDS, mask) }];
   }
   if (type === "user_shell_result" && commandId !== undefined) {
-    return [{ kind: "result", callId: commandId, text: clipped(typeof shell.visible_output === "string" ? shell.visible_output : "") }];
+    return [{ kind: "result", callId: commandId, text: clipped(withFailure(shell.exit_code, shell.terminal_state, typeof shell.visible_output === "string" ? shell.visible_output : "")) }];
   }
   const event = type === "runtime_session" && payload.kind === "run" && isRecord(payload.event) ? payload.event : undefined;
   if (event === undefined) return drop(kindName("record:", type));
+  // A slash command or skill records no intent: its run's start holds what was typed, and the expansion goes to the model.
+  if (event.kind === "started") {
+    const typed = stringField(event, "prompt");
+    return typed?.startsWith("/") ? [{ kind: "you", key: String(payload.run_id), text: clipped(typed), sentIds: [] }] : drop("event:started");
+  }
   if (event.kind === "assistant_message_committed") {
     const text = stringField(event, "text");
     return text === undefined ? drop("empty-reply") : [{ kind: "agent", key: String(event.message_id), text: clipped(text) }];
@@ -208,5 +212,14 @@ function argumentsOf(args: unknown): unknown {
 /** A command tool's result is an envelope around its output; any other text is the output itself. */
 function outputOf(text: string): string {
   const parsed = parsedJson(text);
-  return isRecord(parsed) && typeof parsed.chunk_id === "string" && typeof parsed.output === "string" ? parsed.output : text;
+  return isRecord(parsed) && typeof parsed.chunk_id === "string" && typeof parsed.output === "string"
+    ? withFailure(parsed.exit_code, parsed.terminal_status, parsed.output)
+    : text;
+}
+
+/** A command that did not succeed says so above its output, which may be empty. */
+function withFailure(exitCode: unknown, status: unknown, output: string): string {
+  const failure = typeof exitCode === "number" && exitCode !== 0 ? `Exit code ${String(exitCode)}`
+    : typeof status === "string" && status !== "completed" ? `Status: ${status}` : undefined;
+  return failure === undefined ? output : output === "" ? failure : `${failure}\n${output}`;
 }

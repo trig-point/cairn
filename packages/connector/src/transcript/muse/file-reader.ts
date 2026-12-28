@@ -3,9 +3,9 @@
  * folders are the local day the session began, so the ID is looked up under them, newest first.
  * Refuses any symlinked directory or file.
  */
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import {
-  isMissingFileError, JsonlFileReaderError, missingJsonlFileError, openRegularJsonlFile,
+  checkSessionFolders, isMissingFileError, JsonlFileReaderError, missingJsonlFileError, openRegularJsonlFile,
   type JsonlFileReaderErrorCode, type JsonlFileSystem, type OpenedJsonlSessionFile,
 } from "../jsonl-file-reader.ts";
 
@@ -23,6 +23,8 @@ export async function openMuseSessionFile(
   const folder = found.get(sessionId) ?? await findSessionFolder(join(museHome, "sessions"), sessionId, 3, fileSystem);
   if (folder === undefined) throw missingJsonlFileError(missingCode, MUSE_VENDOR_LABEL, makeError);
   found.set(sessionId, folder);
+  // A kept folder, or one above it, may have become a link since it was found.
+  await checkSessionFolders(museHome, relative(museHome, folder).split(sep), fileSystem, MUSE_VENDOR_LABEL, missingCode, makeError);
   const path = join(folder, "session.jsonl");
   let stats;
   try { stats = await fileSystem.lstat(path); } catch (error: unknown) {

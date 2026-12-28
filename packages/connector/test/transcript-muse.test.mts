@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
+import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
 import type { MaskedText } from "../src/transcript/mask.ts";
 import { MuseTranscriptReader } from "../src/transcript/muse/mapping.ts";
 import { TranscriptReaderRegistry, type TranscriptReaderPage, type TranscriptReadRequest } from "../src/transcript/registry.ts";
@@ -111,9 +111,8 @@ void test("a Muse ! command shows as a shell call with its output", { timeout },
   assert.deepEqual(shown(await read()), ["tool:shell:cat example.txt:example output"]);
 });
 
-void test("an unknown Muse session and a symlinked session file read as no conversation", { timeout, skip: fileSymlinkSkip }, async (context) => {
+void test("a symlinked Muse session file reads as no conversation", { timeout, skip: fileSymlinkSkip }, async (context) => {
   const session = await home(context, RECORDED);
-  assert.deepEqual((await opened(session.museHome).read({ sessionId: "00000000-0000-7000-8000-000000000099" })).entries, []);
   await rm(session.file);
   await writeFile(join(session.folder, "elsewhere"), `${RECORDED.join("\n")}\n`);
   await symlink(join(session.folder, "elsewhere"), session.file);
@@ -125,4 +124,46 @@ void test("a failed Muse turn without a reason is counted as left out", { timeou
   const { read, diagnostics } = opened((await home(context, [failed])).museHome);
   assert.deepEqual((await read()).entries, []);
   assert.match(diagnostics.join(" "), /turn:failed-without-reason=1/u);
+});
+
+void test("an unknown Muse session reads as empty", { timeout }, async (context) => {
+  const { museHome } = await home(context, RECORDED);
+  assert.deepEqual((await opened(museHome).read({ sessionId: "00000000-0000-7000-8000-000000000099" })).entries, []);
+});
+
+void test("a Muse day folder that is a link is not followed", { timeout }, async (context) => {
+  const { museHome } = await home(context, RECORDED);
+  const day = join(museHome, "sessions", "2026", "12", "27");
+  await rename(day, join(museHome, "moved"));
+  await linkDirectory(join(museHome, "moved"), day);
+  assert.deepEqual((await opened(museHome).read()).entries, []);
+});
+
+void test("a Muse session folder replaced by a link after the first read is not followed", { timeout }, async (context) => {
+  const session = await home(context, RECORDED);
+  const { read } = opened(session.museHome);
+  const first = await read();
+  await rename(session.folder, join(session.museHome, "moved"));
+  await linkDirectory(join(session.museHome, "moved"), session.folder);
+  await assert.rejects(read({ cursor: first.cursor }), { code: "cursor-stale" });
+});
+
+const museRecord = (payload_type: string, payload: object) => JSON.stringify({ payload_type, recorded_at: 1_798_430_000_000_000, payload });
+
+void test("a failed Muse command says so, with or without output", { timeout }, async (context) => {
+  const results = [{ exit_code: 2, terminal_status: "completed", output: "" }, { exit_code: null, terminal_status: "killed", output: "partial" }]
+    .map((result, index) => ({ tool_call_id: `call-${String(index)}`, text: JSON.stringify({ chunk_id: "exec", ...result }) }));
+  const calls = results.map(({ tool_call_id }) => ({ call_id: tool_call_id, name: "bash", args: '{"command":"false"}' }));
+  const run = (event: object) => museRecord("runtime.session", { kind: "run", run_id: "run-1", event });
+  const { read } = opened((await home(context, [
+    run({ kind: "assistant_tool_calls_committed", tool_calls: calls }), run({ kind: "tool_result_batch_committed", results }),
+  ])).museHome);
+  assert.deepEqual(shown(await read()), ["tool:bash:false:Exit code 2", "tool:bash:false:Status: killed\npartial"]);
+});
+
+void test("a typed Muse slash command shows as typed, once", { timeout }, async (context) => {
+  const started = (run_id: string, prompt: string) => museRecord("runtime.session", { kind: "run", run_id, event: { kind: "started", prompt } });
+  const accepted = museRecord("runtime.user_intent.accepted", { intent_id: "run-2", surface: "main", model_messages: [{ content: [{ kind: "text", text: "/etc/hosts" }] }] });
+  const { read } = opened((await home(context, [started("run-1", "/probe-hello typed-words"), accepted, started("run-2", "/etc/hosts")])).museHome);
+  assert.deepEqual(shown(await read()), ["you:/probe-hello typed-words", "you:/etc/hosts"]);
 });
