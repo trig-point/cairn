@@ -37,17 +37,23 @@ const UNREAD: Readonly<Record<StartUnreadKind, string>> = {
   "earlier-task": "An earlier task could not be read", "plan-not-ready": "The plan shows the task as not ready",
 };
 
+/** Null when the starts can't be read or can't tell. */
+function agentStarted(started: ReturnType<Options["starts"]["liftsStarted"]>, liftId: string): boolean | null {
+  if (started === undefined) return null;
+  return started.has(liftId) ? started.get(liftId)! : false;
+}
+
 function listLiftedStops(store: LiftedStopStore, starts: Options["starts"], now: number): LiftedStops {
   const waiting = starts.waitingTickets(now - WAITING_MS);
   const started = starts.liftsStarted();
   const lifts = store.list().reverse();
-  // A line shows its newest start, so a later lift has to be said or the click looks like it did nothing.
-  const liftedSince = (ticket: string, sinceMs: number, holding: readonly StartReason[]) => holding.length > 0
-    && reasonsLeft(holding, lifts.filter((lift) => lift.ticket === ticket && Date.parse(lift.at) >= sinceMs)).left.length === 0;
+  // A waiting start had a reason without a lift, so lifts that now cover all of its reasons came after it.
+  const liftedSince = (ticket: string, holding: readonly StartReason[]) => holding.length > 0
+    && reasonsLeft(holding, lifts.filter((lift) => lift.ticket === ticket)).left.length === 0;
   return {
     starts: waiting.state,
-    waiting: waiting.rows.map(({ startedMs, holding, ...line }) => ({ ...line, liftedSince: liftedSince(line.ticket, startedMs, holding) })),
-    lifts: lifts.map((lift) => ({ ...lift, agentStarted: started?.has(lift.id) ?? null })),
+    waiting: waiting.rows.map(({ holding, ...line }) => ({ ...line, liftedSince: liftedSince(line.ticket, holding) })),
+    lifts: lifts.map((lift) => ({ ...lift, agentStarted: agentStarted(started, lift.id) })),
   };
 }
 
@@ -146,7 +152,8 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
       if (ticket === undefined) return replySettings(response, 400, { error: "Give a ticket key" });
       return replySettings(response, 200, judge(ticket, await readTicket(ticket)).view);
     }
-    if (request.method === "POST" && origin !== undefined && request.headers.origin === origin) {
+    // A computer without a web address can't lift.
+    if (request.method === "POST" && verifier?.acceptsPassphrase !== true && origin !== undefined && request.headers.origin === origin) {
       if (url.path === LIFT_STOP_API_PATH) return lift(request, response, access);
       if (url.path === TAKE_BACK_LIFT_API_PATH) return takeBack(request, response, access);
     }

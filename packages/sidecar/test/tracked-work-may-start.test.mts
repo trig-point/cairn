@@ -45,9 +45,9 @@ type World = {
   storedOther?: readonly string[];
   /** The other project once had this plan address, read later than the one it has now, naming no ticket. */
   formerOther?: string;
-  lifts?: readonly Lift[];
+  lifts?: readonly Lift[] | "broken";
 };
-type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean }>;
+type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean; later?: readonly (readonly [string, string])[] }>;
 const holdFields = ({ description, blockers = [], morePages = false }: Holds = {}) => ({ description: description ?? null, inverseRelations: {
   nodes: blockers.map(([key, type]) => ({ type: "blocks", issue: { id: `uuid-${key}`, identifier: key, state: { name: type, type } } })),
   pageInfo: { hasNextPage: morePages, endCursor: morePages ? "next" : null } } });
@@ -129,6 +129,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
         externalLinks: { nodes: ticket.project === "planless" ? [] : [{ label: "Keel", url: ticket.project === "board" ? boardLinkOf(world) : `${LINK}/${ticket.project}-plan` }] } };
       return { data: { issue: { identifier: variables.id, previousIdentifiers: world.earlierKeys ?? [], title: "A ticket", updatedAt: NOW.toISOString(), trashed: null, state: { name: ticket.type, type: ticket.type }, ...holdFields(world.holds?.[String(variables.id)]), project } } };
     }
+    if (name === "IssueBlockers") return { data: { issue: { inverseRelations: holdFields({ blockers: world.holds?.[String(variables.id).replace("uuid-", "")]?.later ?? [] }).inverseRelations } } };
     if (name === "ProjectLinks") return projectLinks(world, variables);
     if (name !== "IssueTickets") return undefined;
     const asked = Object.entries(variables).map(([alias, key]) => [alias.replace("id", "issue"), String(key), ticketOf(key)] as const);
@@ -160,11 +161,15 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     store: () => store, reads: new KeptReads<MayStartAnswer>(0), shutdown: new AbortController().signal, diagnostics: (message) => reported.push(message),
     choose: (teamKey) => chooseTicketConnection([["work", driver]], true, teamKeys, teamKey),
     github: new GitHubMergeReader({ access: () => Promise.resolve({ kind: "ready", token: "fixture", generation: "one" }), refreshIntervalMs: 900_000, fetchRequest: fetchPlans, now }),
-    lifts: { list: () => world.lifts ?? [] },
+    lifts: { list: () => {
+      if (world.lifts === "broken") throw new Error("the file is locked");
+      return world.lifts ?? [];
+    } },
     schedule: (delay, callback) => { delays.push(delay); timers.add(callback); return () => void timers.delete(callback); },
   });
   const ready = teamKeys.read("work", driver, new AbortController().signal).then(() => { linear.calls.length = 0; });
   return { store, driver, github, reported, plansAsked, linearCalls: linear.calls, delays, fireTimers: () => { for (const callback of [...timers]) callback(); },
+    fireShortest: () => [...timers].at(-1)!(),
     ask: async (key: string) => { await ready; return mayStart(key, (work) => work()); } };
 }
 
@@ -372,6 +377,9 @@ void test("may-start counts a lifted reason as done and still judges every other
     ["another plan still holds", { tickets, plans: { "board-plan": own, "other-plan": [{ task: "7.1", ticket: "CAI-7" }, { task: "7.2", ticket: "CAI-2", dependsOn: ["7.1"] }] }, holds, lifts: [ownBlocker] }, waitsFor("CAI-7", "7.1")],
     ["another plan unread", { tickets, plans: { "board-plan": own, "other-plan": "# Tasks\n" }, holds, storedOther: ["CAI-2"], lifts: [ownBlocker] }, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-unavailable")],
     ["its own plan task lifted", { tickets, plans: { "board-plan": planned }, lifts: [task] }, lifted],
+    ["a description wait lifted", { tickets, plans: { "board-plan": own }, holds: { "CAI-2": waiting }, lifts: [liftOf("CAI-2", { kind: "wait", where: "description", words: "the signed form" })] }, lifted],
+    ["a plan wait lifted", { tickets, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] }, lifts: [liftOf("CAI-2", { kind: "wait", where: "plan", repository: "acme/app", change: "board-plan", task: "1.1", words: "a key" })] }, lifted],
+    ["the lifts can't be read", { tickets, plans: { "board-plan": own }, holds, lifts: "broken" }, waitsForBlocker],
   ];
   for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
 });
@@ -384,4 +392,24 @@ void test("may-start reads a ticket's reasons again only for a lift of that tick
     return run.linearCalls.filter(({ name }) => name === "TicketByKey").length;
   };
   assert.deepEqual([await reads([]), await reads([liftOf("CAI-3", ...ownBlocker.reasons.map(({ reason }) => reason))]), await reads([ownBlocker])], [1, 1, 2]);
+});
+
+void test("a lifted blocker on the first page never hides an open one on a later page", async (context) => {
+  const holds = { "CAI-2": { ...blocked, morePages: true, later: [["CAI-5", "started"] as const] } };
+  const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds, lifts: [ownBlocker] });
+  assert.deepEqual(await run.ask("CAI-2"), { kind: "waits-for-blocker", blockers: ["CAI-5"] });
+});
+
+void test("a slow read of the lifted ticket's reasons leaves time to name the blocker that was not lifted", async (context) => {
+  const holds = { "CAI-2": { blockers: [["CAI-8", "started"], ["CAI-5", "started"]] as const } };
+  const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds, lifts: [ownBlocker] });
+  const never = Promise.withResolvers<void>();
+  run.github.wait = never.promise;
+  const asked = run.ask("CAI-2");
+  for (const reads of [1, 2]) {
+    while (run.plansAsked.length < reads) await new Promise((resolve) => setImmediate(resolve));
+    run.fireShortest();
+  }
+  assert.deepEqual(await asked, { kind: "waits-for-blocker", blockers: ["CAI-5"] });
+  never.resolve();
 });

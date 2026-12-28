@@ -50,7 +50,7 @@ export type MayStartOptions = Readonly<{
 }>;
 
 /** What the operator lifted of this ticket's own reasons, which the judgement takes as done. */
-type Lifted = Readonly<{ reasons: readonly StartReason[]; by: Lift }>;
+type Lifted = Readonly<{ reasons: readonly StartReason[]; left: readonly StartReason[]; by: Lift }>;
 
 /**
  * Reads the ticket's reasons only when a lift names this key. A ticket asked under a new key after a team move keeps
@@ -60,11 +60,14 @@ async function liftedOf(options: MayStartOptions, key: string, signal: AbortSign
   try {
     const lifts = options.lifts?.list().filter(({ takenBack }) => takenBack === undefined) ?? [];
     if (!lifts.some(({ ticket }) => ticket === key)) return undefined;
-    const { issue, reasons } = await createStartReasons(options)(key, signal);
+    // Half the time at most, so the ticket's own hold can still be named. The read answers with what it has by then.
+    const half = new AbortController();
+    const cancel = options.schedule(MAY_START_LIMIT_MS / 2, () => half.abort());
+    const { issue, reasons } = await createStartReasons(options)(key, AbortSignal.any([signal, half.signal])).finally(cancel);
     const mine = lifts.filter(({ subject }) => subject.connectionId === issue?.connectionId && subject.issueId === issue.issueId);
-    const { lifted } = reasonsLeft(reasons.filter(({ holds }) => holds), mine);
+    const { left, lifted } = reasonsLeft(reasons.filter(({ holds }) => holds), mine);
     const by = lifted.at(-1)?.lift;
-    return by === undefined ? undefined : { reasons: lifted.map(({ reason }) => reason), by };
+    return by === undefined ? undefined : { reasons: lifted.map(({ reason }) => reason), left, by };
   } catch (error: unknown) {
     options.diagnostics(error);
     return undefined;
@@ -75,9 +78,11 @@ async function liftedOf(options: MayStartOptions, key: string, signal: AbortSign
 function unliftedFacts(facts: NonNullable<OwnFacts>, lifted: Lifted): NonNullable<OwnFacts> {
   const blockers = new Set(lifted.reasons.flatMap((reason) => reason.kind === "blocker" ? [reason.ticket] : []));
   const words = new Set(lifted.reasons.flatMap((reason) => reason.kind === "wait" && reason.where === "description" ? [reason.words] : []));
+  // What came with the ticket is only the first page of blockers. A lifted one proves that the full read succeeded.
+  const open = lifted.left.flatMap((reason) => reason.kind === "blocker" ? [reason.ticket] : []);
   return {
     descriptionWait: facts.descriptionWait != null && words.has(facts.descriptionWait.words) ? null : facts.descriptionWait,
-    blockers: facts.blockers?.filter((ticket) => !blockers.has(ticket)),
+    blockers: blockers.size === 0 ? facts.blockers : open,
   };
 }
 
@@ -87,11 +92,11 @@ function unliftedPlan(plan: Plan, held: Task, source: KeelSource, lifted: Lifted
     (reason.kind === "plan-task" || reason.kind === "wait" && reason.where === "plan")
     && reason.repository === source.repository && reason.change === source.changeId ? [reason] : []);
   if (here.length === 0) return { plan, held };
-  const done = new Set(here.flatMap((reason) => reason.kind === "plan-task" ? [reason.task] : []));
+  const done = (task: Task) => here.some((reason) => reason.kind === "plan-task" && reason.task === task.task && (reason.ticket ?? null) === task.ticket);
   const waited = here.some((reason) => reason.kind === "wait" && reason.task === held.task && reason.words === held.waitsFor);
   const { waitsFor, ...unheld } = held;
   const row: Task = waited || waitsFor === undefined ? unheld : held;
-  const tasks = plan.tasks.map((task) => task === held ? row : done.has(task.task) ? { ...task, ticket: null, checked: true } : task);
+  const tasks = plan.tasks.map((task) => task === held ? row : done(task) ? { ...task, ticket: null, checked: true } : task);
   return { plan: { ...plan, tasks }, held: row };
 }
 
