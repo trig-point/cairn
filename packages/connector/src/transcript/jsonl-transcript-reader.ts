@@ -19,7 +19,7 @@ const DEFAULT_SESSIONS = 8;
 const DEFAULT_IDLE_MS = 10 * 60_000;
 const DEFAULT_RECORD_PAGE_LIMIT = 20_000;
 const BUILD_ATTEMPTS = 3;
-export const NO_TEXT = "" as MaskedText;
+const NO_TEXT = "" as MaskedText;
 
 export type ParsedJsonlRecord = Readonly<{
   startOffset: number; digest: string; recordedAt: string | null; drops: readonly string[]; sentIdProblems: readonly string[];
