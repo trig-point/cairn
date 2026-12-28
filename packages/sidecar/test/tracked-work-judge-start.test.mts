@@ -14,7 +14,7 @@ void test("every line of the answer table", () => {
     ["hold, in progress, earlier work unread", "started", [HOLD], false, "unread", "not-read", null],
     ["hold, in progress, never worked on", "started", [HOLD], false, "no", "waits", true],
     ["hold, not started, something unread", "unstarted", [HOLD], true, "no", "waits", true],
-    ["hold, ticket not read", undefined, [HOLD], true, "no", "waits", true],
+    ["hold, status not read", undefined, [HOLD], true, "no", "not-read", null],
     ["unread, in progress, worked on", "started", [], true, "yes", "not-read", false],
     ["unread, otherwise", "unstarted", [], true, "no", "not-read", null],
     ["unread, in progress, never worked on", "started", [], true, "no", "not-read", null],
@@ -33,18 +33,18 @@ type World = {
   blockers?: readonly (readonly [string, WorkflowCategory])[];
   plan?: readonly Readonly<{ task: string; ticket: string | null; waitsFor?: string }>[] | "broken";
   /** Blocker pages fail, or Linear does not find the ticket. */
-  fails?: "blockers" | "not-found";
+  fails?: "blockers" | "not-found" | "ticket" | "earlier" | "plan-slow";
 };
 
 function reasonsOf(world: World): ReadStartReasons {
   const reader = {
-    readTicket: () => Promise.resolve(world.fails === "not-found" ? { kind: "not-found" as const } : {
+    readTicket: () => Promise.resolve(world.fails === "ticket" ? { kind: "failed" as const } : world.fails === "not-found" ? { kind: "not-found" as const } : {
       kind: "read" as const, ticket: { key: world.key ?? "CAI-1", title: "t", status: { name: "s", category: world.status ?? "unstarted" } },
       earlierKeys: world.earlierKeys ?? [], project: { id: "p", slugId: "p", name: "p", link: { keelSource: { repository: "acme/app", changeId: "change" } } },
       start: { descriptionWait: world.wait ?? null, blockers: [] } }),
-    readTickets: (keys: readonly string[]) => Promise.resolve({ cost: {}, reads: new Map(keys.map((key) => [key,
+    readTickets: (keys: readonly string[]) => world.fails === "earlier" && keys.includes("OLD-1") ? Promise.reject(new Error("Linear")) : Promise.resolve({ cost: {}, reads: new Map(keys.map((key) => [key,
       world.fails === "blockers" && key === "OLD-1" ? { kind: "failed" as const, reason: "read-error" } : { kind: "answered" as const,
-        ticket: { issueId: `uuid-${key}`, key, url: "", statusName: "s", category: "unstarted" as const,
+        ticket: { issueId: `uuid-${key}`, key, url: "", statusName: "s", category: world.status ?? "unstarted" as const, descriptionWait: world.wait ?? null,
           blockedBy: (world.blockers ?? []).map(([identifier, category]) => ({ issueId: `uuid-${identifier}`, identifier, category })) } }])) }),
   };
   const tasks = (world.plan === "broken" || world.plan === undefined ? [] : world.plan)
@@ -82,9 +82,15 @@ void test("the facts of a ticket decide its start, and one failed read hides no 
     ["its own broken plan hides no description wait", { plan: "broken", wait: "a key" }, {}, "waits", true,
       [{ kind: "wait", words: "a key", where: "description" }], ["plan"]],
     ["a plan that names the earlier key", { key: "NEW-1", earlierKeys: ["CAI-1"], plan: [{ task: "1.1", ticket: "OLD-1" }, { task: "1.2", ticket: "CAI-1", waitsFor: "a yes" }] }, {},
-      "waits", true, [{ kind: "plan-task", repository: "acme/app", change: "change", task: "1.1", ticket: "OLD-1" },
-        { kind: "wait", words: "a yes", where: "plan", repository: "acme/app", change: "change", task: "1.2" }], []],
+      "waits", true, [{ kind: "wait", words: "a yes", where: "plan", repository: "acme/app", change: "change", task: "1.2" },
+        { kind: "plan-task", repository: "acme/app", change: "change", task: "1.1", ticket: "OLD-1" }], []],
     ["a finished ticket", { status: "completed", blockers }, {}, "clear", false, [{ kind: "finished" }], []],
+    ["the ticket's read failed but its blockers' read says finished", { fails: "ticket", status: "completed", blockers }, {}, "clear", false, [{ kind: "finished" }], []],
+    ["the ticket's read failed, and the other read holds the description's wait", { fails: "ticket", wait: "a key" }, {}, "waits", true,
+      [{ kind: "wait", words: "a key", where: "description" }], ["ticket"]],
+    ["the earlier tickets' read failed, the plan's own holds stay", { fails: "earlier", plan: [{ task: "1.0", ticket: null }, { task: "1.1", ticket: "OLD-1" }, { task: "1.2", ticket: "CAI-1", waitsFor: "a yes" }] }, {},
+      "waits", true, [{ kind: "wait", words: "a yes", where: "plan", repository: "acme/app", change: "change", task: "1.2" },
+        { kind: "plan-task", repository: "acme/app", change: "change", task: "1.0" }], ["earlier-tickets", "earlier-task"]],
     ["a ticket Linear does not find", { fails: "not-found" }, {}, "not-read", null, [], ["ticket-not-found"]],
   ];
   for (const [name, world, earlier, answer, wouldRefuse, reasons, unread] of cases) {
@@ -114,6 +120,25 @@ void test("two starts are judged at once, and one whose time ends while it waits
   for (const read of held) read.resolve(facts);
   await done.promise;
   assert.deepEqual(saved, [["third", "not-read", ["no-time"]], ["first", "clear", []], ["second", "clear", []]]);
+});
+
+void test("a start whose time is over reads nothing, and the host's own records are asked without the time limit", async () => {
+  const saved: string[] = [];
+  createStartJudge({ reasons: () => () => assert.fail("read after the time was over"), earlier: {} as EarlierWork, schedule: () => () => undefined,
+    now: () => START_JUDGE_LIMITS.ms, diagnostics: () => undefined, save: (_start, judgment) => { saved.push(...judgment.unread.map(({ kind }) => kind)); },
+  })({ startId: "late", attemptId: undefined, ticket: "CAI-1", acceptedMs: 0 });
+  await Promise.resolve();
+  assert.deepEqual(saved, ["no-time"]);
+  // The ticket's read used up the time; an earlier start the host recorded still counts.
+  let expire = () => {};
+  const judged = Promise.withResolvers<Judgment>();
+  const none = { workedOn: () => "no" as const };
+  createStartJudge({ reasons: () => () => { expire(); return Promise.resolve({ keys: ["CAI-1"], status: "started", factsAt: 0, unread: [], reasons: [HOLD] }); },
+    earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }) }, starts: { workedOn: () => "yes" }, pulls: () => Promise.resolve("no") },
+    schedule: (_delay, callback) => { expire = callback; return () => undefined; }, now: () => 0, diagnostics: () => undefined,
+    save: (_start, judgment) => { judged.resolve(judgment); },
+  })({ startId: "s", attemptId: undefined, ticket: "CAI-1", acceptedMs: 0 });
+  assert.deepEqual([(await judged.promise).answer, (await judged.promise).wouldRefuse], ["waits", false]);
 });
 
 void test("only a pull request opened before the start counts, and one with no known time can't tell", async () => {

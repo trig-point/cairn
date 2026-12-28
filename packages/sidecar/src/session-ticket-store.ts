@@ -88,8 +88,8 @@ export class SessionTicketStore {
   /** The newest row of each session, and the newest row each agent was last seen on. */
   #bySession = new Map<string, Row>();
   #byAgent = new Map<string, Row>();
-  /** Confirmed ticket changes the lists don't show yet, by agent: each counts for that agent's session and ends with it. */
-  readonly #confirmed = new Map<string, Readonly<{ nodeId: string; sessionId: string | null; reading: TicketReading }>>();
+  /** Confirmed ticket changes, by agent: each holds only while the list still shows what it showed before, in that session. */
+  readonly #confirmed = new Map<string, Readonly<{ nodeId: string; sessionId: string | null; before: TicketReading; reading: TicketReading }>>();
   /** Per machine, the rows its last current list showed. */
   readonly #listed = new Map<string, ReadonlySet<Row>>();
   readonly #unsaved = new Set<Row>();
@@ -122,9 +122,15 @@ export class SessionTicketStore {
     if (this.#open() === undefined) return;
     const { nodeId, message } = agent;
     const reading: TicketReading = ticket === undefined ? { kind: "unknown" } : { kind: "ticket", key: ticket.toUpperCase() };
-    this.#confirmed.set(agentKey({ nodeId, agentId: message.agentId } as Sighting), { nodeId, sessionId: message.sessionId, reading });
-    this.#seenOn([{ nodeId, agentId: message.agentId, agentKind: message.agentKind ?? null, sessionId: message.sessionId,
+    const key = agentKey({ nodeId, agentId: message.agentId } as Sighting);
+    const earlier = this.#confirmed.get(key);
+    const before = earlier !== undefined && earlier.sessionId === message.sessionId ? earlier.before : readingOf(message, true);
+    this.#confirmed.set(key, { nodeId, sessionId: message.sessionId, before, reading });
+    const seen = this.#seenOn([{ nodeId, agentId: message.agentId, agentKind: message.agentKind ?? null, sessionId: message.sessionId,
       name: message.agentName ?? message.restoredName ?? null, reading }], nowMs);
+    const listed = this.#listed.get(nodeId);
+    // In place of the agent's old row, so the session reads as open at once.
+    if (listed !== undefined) this.#listed.set(nodeId, new Set([...[...listed].filter(({ agentId }) => agentId !== message.agentId), ...seen]));
     this.#save(nowMs);
   }
 
@@ -137,7 +143,7 @@ export class SessionTicketStore {
     const confirmed = this.#confirmed.get(agentKey(sighting));
     if (confirmed === undefined) return sighting;
     const sameSession = confirmed.sessionId === null || confirmed.sessionId === sighting.sessionId;
-    if (!sameSession || sameReading(confirmed.reading, sighting.reading)) {
+    if (!sameSession || !sameReading(confirmed.before, sighting.reading)) {
       this.#confirmed.delete(agentKey(sighting));
       return sighting;
     }

@@ -2119,3 +2119,18 @@ void test("an attempt counts as earlier work only once it went live before the s
     assert.deepEqual([ask(undefined), ask(hold.id), ask(undefined, 0), ask(undefined, undefined, ["CAI-2"])], ["yes", "no", "no", "no"]);
   } finally { pool.close(); }
 });
+
+void test("a replied attempt that never read as live can't say when it came up", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const claimed = pool.claim(request, { ...caller, ticket: "CAI-1" });
+    assert.ok(claimed !== undefined && "reserve" in claimed);
+    const hold = claimed.reserve();
+    hold.beforeCreate();
+    hold.bind(binding);
+    hold.beforeStart({ cairnAgentId: agent.cairnAgentId });
+    hold.finish({ type: "agent.spawned", requestId: request.requestId, nodeId, name: "lane", agentId: binding.terminalId,
+      paneId: binding.paneId, sessionId: "session", occurrenceId: "occurrence", parentAgentId: null });
+    assert.equal(pool.workedOn({ startId: "s", attemptId: undefined, keys: ["CAI-1"], beforeMs: Number.MAX_SAFE_INTEGER }), "unread");
+  } finally { pool.close(); }
+});

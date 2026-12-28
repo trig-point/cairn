@@ -165,11 +165,11 @@ export class ReadinessStartStore {
   public workedOn({ startId, keys, beforeMs }: EarlierStart): Worked {
     const database = this.#closed ? undefined : this.#openDatabase();
     if (database === undefined) return "unread";
-    const outcomes = database.prepare(`SELECT DISTINCT outcome FROM readiness_starts
-      WHERE ticket IN (SELECT value FROM json_each(?)) AND started_ms < ? AND start_id <> ?`).all(JSON.stringify(keys), beforeMs, startId)
-      .map(({ outcome }) => outcome);
-    if (outcomes.includes("started")) return "yes";
-    return outcomes.some(outcome => outcome === null || outcome === "unconfirmed") ? "unread" : "no";
+    const rows = database.prepare(`SELECT outcome, ended_ms FROM readiness_starts
+      WHERE ticket IN (SELECT value FROM json_each(?)) AND started_ms < ? AND start_id <> ?`).all(JSON.stringify(keys), beforeMs, startId);
+    // Up only after this start was accepted is not earlier work, and nothing says when it came up.
+    if (rows.some(({ outcome, ended_ms: ended }) => outcome === "started" && ended !== null && Number(ended) < beforeMs)) return "yes";
+    return rows.some(({ outcome }) => outcome === null || outcome === "unconfirmed" || outcome === "started") ? "unread" : "no";
   }
 
   public accepted(facts: StartFacts): RecordedStart {

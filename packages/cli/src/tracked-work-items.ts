@@ -223,12 +223,17 @@ function reasonText(reason: ReadinessStart["reasons"][number]): string {
   return reason.kind === "blocker" ? `blocked by ${reason.ticket}` : reason.kind;
 }
 
+function answerText({ answer, unreadCauses }: ReadinessStart): string {
+  if (answer === "no-ticket") return "No ticket";
+  const causes = unreadCauses.map(({ kind }) => kind).join(", ");
+  if (answer === "not-read") return `not read (${causes})`;
+  return causes === "" ? answer ?? "no answer yet" : `${answer ?? "no answer yet"} (not read: ${causes})`;
+}
+
 function startLine(row: ReadinessStart): string {
-  const answer = row.answer === "no-ticket" ? "No ticket"
-    : row.answer === "not-read" ? `not read (${row.unreadCauses.map(({ kind }) => kind).join(", ")})` : row.answer ?? "no answer yet";
   const by = [row.via, row.requesterName, row.requesterNode].filter(part => part !== null).join(" ");
   return [formatEastern(row.startedAt), row.startId, `${row.agentName} on ${row.nodeId}`, row.ticket ?? "-", row.outcome ?? "open",
-    answer, ...(row.wouldRefuse === true ? ["would refuse"] : []), ...row.reasons.map(reasonText),
+    answerText(row), ...(row.wouldRefuse === true ? ["would refuse"] : []), ...row.reasons.map(reasonText),
     ...(row.factsAt === null ? [] : [`facts ${formatEastern(row.factsAt)}`]), `by ${by}`].join("  ");
 }
 

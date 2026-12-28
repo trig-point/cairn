@@ -867,9 +867,12 @@ export class LaneReservations {
     for (const row of this.#rows.values()) {
       const ticket = row.namedTicket ?? row.ticket;
       if (row.id === attemptId || typeof ticket !== "string" || !keys.includes(ticket)) continue;
-      const since = Date.parse(row.liveAt ?? (row.reply === undefined ? "" : row.createdAt ?? ""));
-      if (since < beforeMs) return "yes";
-      unread ||= row.phase === "start" && !answeredOrSeen(row) && Date.parse(row.createdAt ?? "") < beforeMs;
+      if (row.liveAt !== undefined) {
+        if (Date.parse(row.liveAt) < beforeMs) return "yes";
+        continue;
+      }
+      // A reply without a time it went live, or a start never answered, may or may not have been up by then.
+      unread ||= (row.reply !== undefined || row.phase === "start" && !answeredOrSeen(row)) && Date.parse(row.createdAt ?? "") < beforeMs;
     }
     return unread ? "unread" : "no";
   }

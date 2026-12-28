@@ -232,3 +232,17 @@ void test("a written start with a ticket is judged once, and the answer goes to 
   assert.deepEqual([ask("other", ["CAI-1"]), ask("judged", ["CAI-1"]), ask("other", ["CAI-2"])], ["yes", "no", "no"]);
   store.close();
 });
+
+void test("a start still coming up when another was accepted is not earlier work yet", async context => {
+  const { open } = await world(context);
+  const store = open();
+  const first = store.accepted({ ...FACTS, startId: "first", ticket: "CAI-1" });
+  const second = store.accepted({ ...FACTS, startId: "second", ticket: "CAI-1" });
+  first.ended("started");
+  store.drain();
+  const ask = (beforeMs: number) => store.workedOn({ startId: "second", attemptId: undefined, keys: ["CAI-1"], beforeMs });
+  second.ended("failed");
+  // The clock steps once per read: the first was accepted at 1002, the second at 1003, the first came up at 1004.
+  assert.deepEqual([ask(1_003), ask(1_005)], ["unread", "yes"]);
+  store.close();
+});
