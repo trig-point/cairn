@@ -2252,7 +2252,7 @@ void test("a repair receipt counts for one head, is never the author's, and ends
       const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryOperation,
         { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
       const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
-      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never> & { findings: { id: string; state: string }[] };
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never> & { cause: string; findings: { id: string; state: string }[] };
     } finally { reader.close(); }
   };
   const [reviewed, head] = ["a".repeat(40), "e".repeat(40)];

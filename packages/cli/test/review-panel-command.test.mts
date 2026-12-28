@@ -3151,7 +3151,9 @@ function repairCheckout(scratch: string, name: string) {
     mkdirSync(folder);
     gitIn(folder, ["init", "--quiet", "--initial-branch=main", ...bare]);
   }
-  for (const [key, value] of [["remote.origin.url", "https://github.com/Owner/Repo.git"], [`url.${hub}.insteadOf`, "https://github.com/Owner/Repo.git"],
+  const address = `git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git`;
+  gitIn(repo, ["remote", "add", "origin", address]);
+  for (const [key, value] of [[`url.${hub}.insteadOf`, address],
     ["user.name", "Fixture"], ["user.email", "fixture@example.invalid"]] as const) gitIn(repo, ["config", key, value]);
   const commit = (files: Record<string, string>, on?: string, merged?: string) => {
     if (on !== undefined) gitIn(repo, ["checkout", "--quiet", "--detach", on]);
