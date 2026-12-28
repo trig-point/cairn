@@ -846,7 +846,10 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }
 }
 
-async function printCompanies(runId: string, read: CompaniesRead = readCompaniesNow) {
+async function printCompanies(runId: string, { sendPanelRun, readCompanies }: ReviewExecution) {
+  // A caller with its own way to the store has its own way to read it.
+  const read = readCompanies ?? (sendPanelRun ? undefined : readCompaniesNow);
+  if (!read) return;
   const companies = await read(runId, AbortSignal.timeout(20_000));
   const line = companiesLine(companies, readReviewConfig().connector?.uplink.browserOrigin);
   if (line !== undefined) process.stderr.write(`cairn review-panel: ${line}\n`);
@@ -872,9 +875,9 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       // Only after the result is out, this command's or its caller's.
       if (execution.artifactRoot === undefined) {
         execution.beforeDelivery?.(exitCode);
-        await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+        const saved = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
         // After delivery, so that this run's own report counts.
-        await printCompanies(options.requestId, execution.readCompanies);
+        if (saved) await printCompanies(options.requestId, execution);
       }
     }
   } catch (error: unknown) {

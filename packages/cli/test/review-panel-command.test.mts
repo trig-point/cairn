@@ -2923,6 +2923,20 @@ void test("a run whose command ends badly after its seats is not stored as compl
   assert.deepEqual([write.complete, write.stopCode, write.seats[0]!.status], [false, "results-not-written", "reviewed"]);
 });
 
+void test("a review's result says on stderr that one company reviews, and its JSON stays as it was", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const asked: string[] = [];
+  Object.assign(fixture.execution, { readCompanies: (runId: string) => {
+    asked.push(runId);
+    return Promise.resolve({ state: "one" as const, line: "Reduced: only Codex reviews.", settings: "/settings#providers" });
+  } });
+  const { exitCode, output } = await fixture.run("alone-run-1");
+  assert.equal(exitCode, 0);
+  assert.deepEqual(asked, ["alone-run-1"]);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reduced: only Codex reviews\.: /mu);
+  assert.ok(!output.join("").includes("Reduced:"), output.join(""));
+});
+
 void test("ship run prints its result before the saved run is sent", posix, async context => {
   const fixture = await storedRunFixture(context);
   const printed: string[] = [];
