@@ -601,14 +601,14 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
 }
 
 async function draftStoredRun(options: PanelOptions, context: { repo: string; head: string; baseRef: string; prompt: string },
-  cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly PanelSeatResult[], cannotRunSeats: ReadonlySet<string>) {
+  cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly PanelSeatResult[]) {
   try {
     return await draftPanelRun(reviewGit(context.repo), {
       runId: options.requestId, baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: context.head,
       base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt,
       // The result's own weight: a reviewer that is not set up here lost its vote there.
       seats: results.map(result => ({ askedModel: result.seat.model, votes: result.seat.voteWeight !== 0,
-        cannotRunHere: result.notSetUp === true || cannotRunSeats.has(result.seat.id), result })),
+        cannotRunHere: result.notSetUp === true, result })),
     });
   } catch (error) {
     process.stderr.write(`cairn review-panel: Run ${options.requestId} is not stored: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -647,11 +647,11 @@ function saveStoredRun(end: StoredRunEnd, result: ReviewRequestResult, unwritten
 /** The last look at the checkout. `problem` ends a pinned run whose checkout moved, and `stored` is what is kept either way. */
 async function endOfPinnedRun(options: PanelOptions, execution: { calibration: boolean; isolated: string | undefined; budget: AbortSignal; exclusion: PatchExclusion | undefined },
   context: { repo: string; head: string; baseRef: string; prompt: string } | null, run: { results: readonly PanelSeatResult[];
-    cannotRunSeats: ReadonlySet<string>; cleanBefore: boolean; sidecarDir: string; unwritten: boolean; signal: AbortSignal; stopReason: () => string | undefined }) {
+    cleanBefore: boolean; sidecarDir: string; unwritten: boolean; signal: AbortSignal; stopReason: () => string | undefined }) {
   const { calibration, isolated, budget, exclusion } = execution;
   // Drafted from the results in memory, before the last look at the checkout can end the run.
   const draft = calibration || isolated !== undefined || !context ? undefined
-    : await draftStoredRun(options, context, run.cleanBefore, exclusion?.files ?? [], run.results, run.cannotRunSeats);
+    : await draftStoredRun(options, context, run.cleanBefore, exclusion?.files ?? [], run.results);
   const pinned = options.expectedHead !== undefined;
   const look = context && (draft || pinned) ? await lookAtCheckout(context) : undefined;
   const checkout = pinned && look && look.state !== "unchanged" ? look.state : undefined;
@@ -778,7 +778,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       try { writeSeatSidecar(sidecarDir, outcome); }
       catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }
       settled += 1;
-      return { seatResult: outcome, counted: unverified ? outcome.outcome : discarded ?? outcome.outcome, unverified, cannotRunHere };
+      return { seatResult: outcome, counted: unverified ? outcome.outcome : discarded ?? outcome.outcome, unverified };
     })).finally(logins.release);
     const results = finished.map(result => {
       if (result.status === "rejected") throw result.reason;
@@ -786,8 +786,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     });
     completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" && seat.value.seatResult.seat.voteWeight !== 0 ? [seat.value] : []));
     const ended = await endOfPinnedRun(options, execution, context, {
-      results, cannotRunSeats: new Set(finished.flatMap(seat => seat.status === "fulfilled" && seat.value.cannotRunHere ? [seat.value.seatResult.seat.id] : [])),
-      cleanBefore: snapshot?.treeClean === true, sidecarDir, unwritten: sidecarErrors.length > 0, signal, stopReason: () => exitWords.reason(signal),
+      results, cleanBefore: snapshot?.treeClean === true, sidecarDir, unwritten: sidecarErrors.length > 0, signal, stopReason: () => exitWords.reason(signal),
     });
     stored = ended.stored;
     if (ended.problem !== undefined) throw new Error(ended.problem);
