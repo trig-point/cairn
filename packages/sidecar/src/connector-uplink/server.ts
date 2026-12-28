@@ -3135,6 +3135,18 @@ async function answerMoveRecord(
   });
 }
 
+function upgradeLane(
+  request: IncomingMessage, socket: Duplex, head: Buffer, servers: Readonly<{ plain: WebSocketServer; profile: WebSocketServer }>,
+  admitted: Readonly<{ nodeId: string; credentialGeneration: number }>, admitLane: NonNullable<UplinkTransportOptions["admitLane"]>,
+): void {
+  const requested = request.headers["sec-websocket-protocol"];
+  const profile = typeof requested === "string" && requested.split(",").some((value) => value.trim() === LANE_PROFILE_SUBPROTOCOL);
+  (profile ? servers.profile : servers.plain).handleUpgrade(request, socket, head, (webSocket) => {
+    webSocket.on("error", () => undefined);
+    admitLane(admitted.nodeId, admitted.credentialGeneration, webSocket);
+  });
+}
+
 async function startHttpUplinkTransport(
   options: UplinkTransportOptions,
 ): Promise<UplinkTransport> {
@@ -3214,13 +3226,7 @@ async function startHttpUplinkTransport(
       return;
     }
     if (lane && admitLane !== undefined) {
-      const requested = request.headers["sec-websocket-protocol"];
-      const profile = typeof requested === "string" && requested.split(",").some((value) => value.trim() === LANE_PROFILE_SUBPROTOCOL);
-      const server = profile ? profileWebSocketServer : laneWebSocketServer;
-      server.handleUpgrade(request, socket, head, (webSocket) => {
-        webSocket.on("error", () => undefined);
-        admitLane(admitted.nodeId, admitted.credentialGeneration, webSocket);
-      });
+      upgradeLane(request, socket, head, { plain: laneWebSocketServer, profile: profileWebSocketServer }, admitted, admitLane);
       return;
     }
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
