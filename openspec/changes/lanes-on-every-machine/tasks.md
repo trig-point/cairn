@@ -527,9 +527,9 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 13.5 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
 - [ ] 13.6 CAI-4747 Cairn gives an orchestrator its guide for the lifetime of its session
   - Waits for: CAI-7550 (setup brings short instructions for each kind of agent) and CAI-7473 are merged.
-- [ ] 13.7 CAI-7540 Agents get two short guides: from a wish to a plan and small tickets, and what a director does
-  - Waits for: CAI-7550 (setup brings short instructions for each kind of agent) and CAI-7292 are merged.
+- [ ] 13.7 CAI-7540 An agent turns what a person wants into a plan and small tickets in their Linear
 - [ ] 13.8 CAI-7223 A lane that builds or reviews code starts without the skills its machine's settings name
+- [ ] 13.9 CAI-7542 Cairn brings the guide for a director: one agent above the orchestrators, and the one a person talks to
 
 ## 14. The lane code holds only what is needed
 
@@ -816,8 +816,9 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "13.4", "ticket": "CAI-6145", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.5", "ticket": "CAI-7200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.6", "ticket": "CAI-4747", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7550 (setup brings short instructions for each kind of agent) and CAI-7473 are merged.", "complexity": "judgment", "gate": "none" },
-    { "task": "13.7", "ticket": "CAI-7540", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7550 (setup brings short instructions for each kind of agent) and CAI-7292 are merged.", "complexity": "judgment", "gate": "none" },
+    { "task": "13.7", "ticket": "CAI-7540", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "13.8", "ticket": "CAI-7223", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "13.9", "ticket": "CAI-7542", "noPr": null, "dependsOn": ["13.6"], "complexity": "judgment", "gate": "none" },
     { "task": "14.1", "ticket": "CAI-5799", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.2", "ticket": "CAI-5827", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.3", "ticket": "CAI-6196", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
