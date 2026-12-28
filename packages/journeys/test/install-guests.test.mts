@@ -813,7 +813,7 @@ void test("carry-out writes back only changed rotating files, keeps the stored c
 void test("a store that still lists a GitHub login never gets it into a guest or back out, and needs no file for it", async () => {
   const login: CarryEntry = { name: "gh-hosts.yml", guest: "C:\\Users\\person\\AppData\\Roaming\\GitHub CLI\\hosts.yml", sddl, writeBack: true }, claude = entries[0]!.guest;
   const renamed = { ...login, name: "github.yml" }, moved = { ...renamed, guest: "C:\\Users\\person\\.config\\gh\\hosts.yml" }, named = { ...login, guest: "C:\\Users\\person\\elsewhere.yml" };
-  assert.equal(isGitHubLogin({ name: "claude.json", guest: "C:\\Users\\gh\\.claude.json" }), false);
+  assert.equal(isGitHubLogin({ name: "claude.json", guest: "C:\\Users\\person\\gh\\.claude.json" }), false);
   for (const [listedLogin, held] of [[login, {}], [login, { "gh-hosts.yml": "saved login" }], [renamed, {}], [moved, {}], [named, {}]] as const) {
     const lines: string[] = [], { store, replaced } = memoryStore({ "claude.json": "{}", "windows.json": "{}", ...held });
     const listed: CarryStore = { ...store, list: () => [listedLogin, ...entries] };

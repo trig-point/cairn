@@ -357,7 +357,7 @@ void test("the harness preflight needs no saved GitHub login, and still needs ev
     await writeFile(summary, "");
     assert.equal(await preflight({
       CARRY_MAX_BYTES: 10, parseGuestConfig: () => ({ vm: "guest", store: "store", secrets: "secrets", runnerDir: "runner" }), windowsGate: () => [],
-      fileStore: () => ({ list: () => names.map(name => ({ name, guest: name === "gh-hosts.yml" ? "C:\\Users\\person\\AppData\\Roaming\\GitHub CLI\\hosts.yml" : `C:\\Users\\person\\${name}` })),
+      fileStore: () => ({ list: () => names.map(name => ({ name, guest: name === "gh-hosts.yml" ? "C:\\input\\GitHub CLI\\hosts.yml" : `C:\\input\\${name}` })),
         read: name => (saved as readonly string[]).includes(name) ? Buffer.from("saved") : undefined }),
       windowsOps: () => ({ storeCheck: () => Promise.resolve({ ok: true }), facts: () => Promise.resolve({ memoryGib: 8, freeGib: 16 }) }),
     }, [{ name: "host", config, checkpoint: "clean" }]), code);
