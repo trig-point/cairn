@@ -12,6 +12,7 @@ import { createPaneReaders } from "../src/agent-readings.ts";
 import { gatewayRouteDirectories } from "../src/model-gateway/launch-route.ts";
 import { claudeProjectDirectoryName, readClaudeSessionLaunch } from "../src/claude-session-launch.ts";
 import { LaunchReadback, harnessArgv, parseLaunchArgv, readLegacyLaunchSettings, relaunchOtherFlags } from "../src/launch-readback.ts";
+import { newestMuseLaunch, readMuseSessionLaunch, readMuseSessionVersion } from "../src/muse-session-launch.ts";
 
 // Replies captured from `herdr pane process-info` on 2026-09-24: the Mac lanes and the Windows
 // web-spawned panes. The socket fixture records the same call over the daemon socket the connector uses.
@@ -604,6 +605,78 @@ void test("separators at the end of a process folder are dropped, and a root kee
     await settle();
     assert.deepEqual(seen, [expected], reported);
   }
+});
+
+void test("parseLaunchArgv reads muse model and effort in muse's own spellings", () => {
+  assert.deepEqual(
+    parseLaunchArgv("muse", ["muse", "resume", "01a2ba9b-b6cf-7682-b4fe-ded777171e6e", "--model", "muse-spark-1.3", "--reasoning-effort", "low"]),
+    { model: "muse-spark-1.3", effort: "low" },
+  );
+  assert.deepEqual(parseLaunchArgv("muse", ["muse", "--model=muse-wonder-full-1.0", "--effort", "ultra"]),
+    { model: "muse-wonder-full-1.0", effort: "ultra" });
+  assert.deepEqual(parseLaunchArgv("muse", ["muse", "--reasoning-effort", "ludicrous"]), {});
+});
+
+const MUSE_SESSION = "01a2ba9b-b6cf-7682-b4fe-ded777171e6e";
+
+// Record shapes measured from a `muse serve --provider echo` session log on 1.5.5, text removed.
+function museLogLine(payloadType: string, record: Record<string, unknown>): string {
+  return JSON.stringify({ payload_type: payloadType, payload: { kind: "fixture", record } });
+}
+
+void test("the muse session log's newest metadata and effort records name the launch", () => {
+  const lines = [
+    museLogLine("runtime.session.metadata", { provider_id: "echo", model_id: "muse-spark-1.3" }),
+    museLogLine("runtime.reasoning_effort_reconfigure", { apply_outcome: "completed", effective: "low" }),
+    museLogLine("runtime.session.metadata", { provider_id: "echo", model_id: "muse-wonder-full-1.0" }),
+    museLogLine("runtime.reasoning_effort_reconfigure", { apply_outcome: "completed", effective: "x_high" }),
+    museLogLine("runtime.reasoning_effort_reconfigure", { apply_outcome: "refused", effective: "max" }),
+  ];
+  assert.deepEqual(newestMuseLaunch(lines), { model: "muse-wonder-full-1.0", effort: "xhigh" });
+  assert.deepEqual(newestMuseLaunch([museLogLine("runtime.session.metadata", { provider_id: "echo" })]), {});
+  assert.deepEqual(newestMuseLaunch([
+    JSON.stringify({ retained_frame: "session_permission_transaction", children: [
+      { child_index: 0, record_json: museLogLine("runtime.session.metadata", { model_id: "muse-spark-1.3" }) }] }),
+  ]), { model: "muse-spark-1.3" });
+});
+
+void test("a muse session file under its start day reads back, and a missing one reads nothing", async (context) => {
+  const museHome = await mkdtemp(join(tmpdir(), "cairn-muse-launch-"));
+  context.after(() => rm(museHome, { recursive: true, force: true }));
+  const folder = join(museHome, "sessions", "2026", "12", "27", MUSE_SESSION);
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "session.jsonl"), [
+    museLogLine("runtime.session.metadata", { provider_id: "echo", model_id: "muse-spark-1.3" }),
+    museLogLine("runtime.reasoning_effort_reconfigure", { apply_outcome: "completed", effective: "x_high" }),
+    "",
+  ].join("\n"));
+  assert.deepEqual(await readMuseSessionLaunch({ sessionId: MUSE_SESSION }, { museHome }),
+    { model: "muse-spark-1.3", effort: "xhigh" });
+  assert.match(await readMuseSessionVersion({ sessionId: MUSE_SESSION }, { museHome }) ?? "", /^\d+:\d/u);
+  assert.deepEqual(await readMuseSessionLaunch({ sessionId: "00000000-0000-4000-8000-000000000000" }, { museHome }), {});
+  assert.equal(await readMuseSessionVersion({ sessionId: "../escape" }, { museHome }), "no-session-file");
+});
+
+void test("a muse row shows the session log's model and effort over its launch flags", async () => {
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({
+      pane_id: "w1WC:p1",
+      shell_pid: 1,
+      foreground_process_group_id: 300,
+      foreground_processes: [{ pid: 300, name: "muse", argv0: "muse",
+        argv: ["muse", "resume", MUSE_SESSION, "--model", "muse-spark-1.3", "--reasoning-effort", "low"], cwd: "/work" }],
+    }),
+    readMuseSessionLaunch: () => Promise.resolve({ model: "muse-wonder-full-1.0", effort: "xhigh" }),
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({
+    agent: "muse",
+    agent_session: { source: "herdr:muse", agent: "muse", kind: "id", value: MUSE_SESSION },
+  })] };
+  readback.apply(list);
+  await settle();
+  await settle();
+  assert.deepEqual(agentsOf(readback.apply(list))[0]?.observed_launch,
+    { source: "observed", model: "muse-wonder-full-1.0", effort: "xhigh" });
 });
 
 void test("a paid Codex launch reads back without the key's prefix", () => {

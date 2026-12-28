@@ -18,6 +18,8 @@ import {
   AgentCliPresenceProbe,
   LaunchModelProbe,
   claudeLaunchModels,
+  museCatalogRunner,
+  parseMuseModelList,
   parseCodexCatalog,
   codexCatalogRunner,
   readAgentSignIn,
@@ -138,6 +140,40 @@ void test("a codex catalog of an unseen shape is absent, never an empty list", (
   ]) {
     assert.equal(parseCodexCatalog(stdout), undefined, stdout);
   }
+});
+
+void test("a muse model list yields its model ids in order, and an empty or unshaped one is absent", () => {
+  assert.deepEqual(parseMuseModelList({ models: [{ modelId: "muse-wonder-full-1.0" }, { modelId: "muse-spark-1.3" }, { modelId: "muse-spark-1.3" }] }),
+    ["muse-wonder-full-1.0", "muse-spark-1.3"]);
+  for (const reply of [undefined, null, {}, { models: [] }, { models: "muse-spark-1.3" }, { models: [{ modelId: "" }] }, { models: [null] }]) {
+    assert.equal(parseMuseModelList(reply), undefined, JSON.stringify(reply));
+  }
+});
+
+void test("the muse catalog runner stops its serve child and an unconfirmed exit reads as no catalog", async () => {
+  const calls: string[] = [];
+  let stopped = 0;
+  const run = museCatalogRunner(() => ({
+    call: (request) => { calls.push(request.method); return Promise.resolve({ models: [{ modelId: "muse-spark-1.3" }] }); },
+    stopAndWaitForExit: () => { stopped += 1; return Promise.resolve(stopped === 1); },
+  }));
+  assert.deepEqual(await run(), ["muse-spark-1.3"]);
+  assert.equal(await run(), undefined);
+  assert.deepEqual(calls, ["model/list", "model/list"]);
+});
+
+void test("the probe publishes the muse list it read and keeps it when a later read fails", async () => {
+  const answers: (readonly string[] | undefined)[] = [["muse-spark-1.3"], undefined];
+  const probe = new LaunchModelProbe({
+    runCodex: () => Promise.resolve({ kind: "missing", reason: "test" }),
+    runMuse: () => Promise.resolve(answers.shift()),
+    onDiagnostic: () => undefined,
+  });
+  await probe.refresh();
+  assert.deepEqual(probe.reading(), { claude: claudeLaunchModels(), muse: ["muse-spark-1.3"] });
+  await probe.refresh();
+  assert.deepEqual(probe.reading(), { claude: claudeLaunchModels(), muse: ["muse-spark-1.3"] });
+  probe.stop();
 });
 
 void test("a failed codex run leaves codex absent and says so", async () => {

@@ -1999,6 +1999,23 @@ void test("a fresh muse launch at the executor resumes the created session and r
   );
 });
 
+void test("a fresh muse start saves its model and effort, and its resume starts with them", async (t) => {
+  const harness = await world(t, {
+    museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }),
+  });
+  harness.receive(startPayload("muse", { name: "saved-muse", model: "muse-spark-1.3", effort: "xhigh" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  const [record] = await harness.records();
+  assert.deepEqual(record?.launchSettings, { permissionMode: "default", model: "muse-spark-1.3", effort: "xhigh" });
+
+  harness.receive(resumePayload("muse"));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+  assert.deepEqual(harness.daemon.starts.at(-1)?.args,
+    ["resume", SESSION, "--model", "muse-spark-1.3", "--reasoning-effort", "xhigh"]);
+});
+
 void test("muse fresh and resumed launches pass --trust-workspace only when trustSeeded is seeded", async (context) => {
   const freshTrusted = await world(context, {
     trustWorkspace: "seeded",

@@ -384,7 +384,9 @@ including `--template` for saved spawn templates.
 
 ## Spawning and reopening lanes
 
-**Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
+**Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
+shows the model and effort Muse itself recorded, the form offers the models that machine's Muse
+reports (the built-in list when it cannot be read), and reopening the lane starts with the saved pair.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
