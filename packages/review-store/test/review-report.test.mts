@@ -269,6 +269,25 @@ void test("a round with unknown token runs gives lower bounds and names the seat
   assert.match(markdown, /\| subscription \| at least 100 \| at least 90 \| at least 5 \| 2 \|/u);
 });
 
+void test("GLM 5.3 and 5.4 are counted apart under their one seat ID, a failure by the model its reason names", (context) => {
+  const { add, report } = store(context);
+  const start = noon("2026-12-22");
+  const finding = { foundBy: "glm-gw", assessment: "accepted" };
+  const glm = (seat: Omit<Seat, "id">, findings: object[] = []) => add({ seats: [{ id: "glm-gw", start, ...seat }], findings });
+  glm({ model: "glm-5.3", vote: "SHIP", usage: spent("gateway-budget", 10, 0, 5) });
+  glm({ model: "glm-5.4", vote: "HOLD", usage: spent("gateway-budget", 20, 0, 5) }, [finding]);
+  glm({ status: "unavailable", reason: "Gateway answered HTTP 502 for model glm-5.3: yo-refused: 400/invalid_request_error" });
+  glm({ status: "unavailable", reason: "Gateway model list has no model glm-5.4" });
+  glm({ status: "unavailable", reason: "Gateway answered HTTP 502 for model glm-5.4: yo-refused" });
+  glm({ status: "unavailable", reason: "Seat route unavailable" });
+  add({ selected: ["glm-gw"], seats: [] });
+  const { day, markdown } = report();
+  assert.deepEqual(day.seats.map(({ seat, selected, withoutReview, votes, findings }) => [seat, selected, withoutReview, votes.ship, votes.hold, findings.accepted]), [
+    ["glm-gw (glm-5.3)", 2, 1, 1, 0, 0], ["glm-gw (glm-5.4)", 3, 2, 0, 1, 1], ["glm-gw (model not recorded)", 2, 2, 0, 0, 0],
+  ]);
+  assert.match(markdown, /\| glm-gw \(glm-5\.4\) \| glm-5\.4 \| gateway budget \|.* 1 of 1 assessed \|/u);
+});
+
 void test("subscription tokens stay apart from paid ones and the busiest pull request is proposed", (context) => {
   const { add, report } = store(context);
   const seats = [
