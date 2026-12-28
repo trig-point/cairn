@@ -33,8 +33,8 @@ const MAX_MOVES = 30;
 const MAX_REREADS = 10;
 
 const MARKS = /\s*(?:✔|\((?:current|recommended|default)\))/gu;
-/** Claude writes a row's name, then the model with its version, then what it is for. */
-const CLAUDE_ROW = /^(?:Default\b|([A-Z]\w*) \1 \d+(?:\.\d+)* ·)/u;
+/** A row's name, then the model with its version; a narrow pane leaves out what would follow. */
+const CLAUDE_ROW = /^(?:Default\b|([A-Z]\w*) \1 \d+(?:\.\d+)*(?: ·|$))/u;
 
 function rowsOf(kind: MenuKind, screen: string): readonly Row[] {
   const rows: { cursor: boolean; lines: string[] }[] = [];
@@ -84,7 +84,7 @@ const spelled = (name: string): string => name.toLowerCase().replaceAll(" ", "-"
 function matches(kind: MenuKind, row: Row, target: ModelMenuName): boolean {
   if (kind === "codex") return spelled(row.name) === spelled(target.name);
   const { name, version } = target;
-  return version === undefined ? row.text.startsWith(`${name} `) : row.text.startsWith(`${name} ${name} ${version} ·`);
+  return version === undefined ? row.text.startsWith(`${name} `) : `${row.text} ·`.startsWith(`${name} ${name} ${version} ·`);
 }
 
 /** The cursor stands on the first answer, and it names the picked model. */
