@@ -29,6 +29,7 @@
 import type {Corpus} from "./corpus.ts";
 import {docEmbedText} from "./chunk.ts";
 import {embedPassages} from "./embed.ts";
+import {runAtOnce} from "./turns.ts";
 import type {VecIndex} from "./hybrid.ts";
 
 /** Min trimmed body length (chars) for a doc to be eligible. Below this the
@@ -137,11 +138,19 @@ function classify(cos: number, stem: boolean): DupTier | null {
  *  by descending cosine. O(n²) cosine over whole-doc vectors: microseconds for
  *  the current corpus (a few hundred docs); revisit only at ~10× growth. */
 export function nearDuplicates(corpus: Corpus, index: VecIndex): DupPair[] {
+	return runAtOnce(nearDuplicatesScan(corpus, index));
+}
+
+const PAIRS_PER_TURN = 4096;
+
+export function* nearDuplicatesScan(corpus: Corpus, index: VecIndex): Generator<void, DupPair[], void> {
 	const vecs = docVectors(index);
 	const elig = [...vecs.keys()].filter((i) => eligible(corpus, i));
 	const pairs: DupPair[] = [];
+	let compared = 0;
 	for (let x = 0; x < elig.length; x++) {
 		for (let y = x + 1; y < elig.length; y++) {
+			if (++compared % PAIRS_PER_TURN === 0) yield;
 			const i = elig[x];
 			const j = elig[y];
 			const cos = cosine(vecs.get(i) as Float32Array, vecs.get(j) as Float32Array);
