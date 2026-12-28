@@ -1483,7 +1483,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
     echo(false);
     await uplink.waitFor(answered!());
   }
-  // Left out of a move's last steps, this machine asks for its end at every heartbeat until the host says it.
+  // Left out of a move's last steps, this machine asks for its end at every heartbeat until the host reports it.
   await mkdir(dirname(resolveHostRecordPaths(environment).recordPath), { recursive: true, mode: 0o700 });
   const move = await recordOpenMove({ role: "gateways", machine: "gateway-b", previousMachine: "gateway-a", by: "test", how: "terminal" }, environment);
   const openMove = async () => {

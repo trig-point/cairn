@@ -341,7 +341,7 @@ After you repair the file, the gateways open within five minutes, without a rest
 
 ## An install says something is moving
 
-`Gateways are moving to <machine>.` or `Host is moving to <machine>.` means that this machine's record has that move open.
+`Gateways are moving to <machine>.` or `Host is moving to <machine>.` means this machine's record has that move open.
 Until it is over, nothing is installed, updated or set up here.
 
 - **The move is running.** Wait for it. `cairn role-move status` on the host names the step it is at.
