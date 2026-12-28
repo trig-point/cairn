@@ -736,7 +736,8 @@ refuses it. Take the backup above before upgrading, and restore it to roll back.
 board after the backup is lost.
 
 A release that reads which checks a branch requires moves the store to version 19, and an older release refuses it.
-Take the backup above before upgrading, and restore it to roll back.
+Take the backup above before upgrading, and restore it to roll back. The check lists read since the backup, earlier
+ones included, are lost: GitHub cannot give old lists again.
 
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with

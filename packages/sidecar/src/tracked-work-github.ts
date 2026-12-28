@@ -6,7 +6,7 @@ import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { GitHubRest, type GitHubRestReply } from "./github-rest.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
-import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
+import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
@@ -542,7 +542,7 @@ export class GitHubMergeReader {
       return { failure: GITHUB_NO_ACCESS };
     }
     const limited = response.status === 429 || (response.status === 403 && response.headers.has("retry-after"))
-      || [reply, ...errors].some((error) => error.type === "RATE_LIMITED" || /rate limit/iu.test(String(error.message)));
+      || [reply, ...errors].some((error) => error.type === "RATE_LIMITED" || namesRateLimit(error.message));
     if (limited) {
       gate.coolDown(gated, secondaryUntil);
       return { failure: RATE_LIMITED_SENT };

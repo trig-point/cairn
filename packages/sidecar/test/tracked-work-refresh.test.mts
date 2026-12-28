@@ -4125,3 +4125,51 @@ void test("an address removed before the ticket was completed again does not vou
   assert.deepEqual(await read(3, [address]), ["trig-point/cairn~waiting#1"]);
   await run.refresher.stop();
 });
+
+void test("CAI-7434: a renamed repository's required checks are asked under its present name and stored under the linked one", async () => {
+  const urls: string[] = [];
+  const required = { repository: { nameWithOwner: "new-owner/engine", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
+    required: (url) => {
+      urls.push(url as string);
+      return Promise.resolve(Response.json((url as string).includes("/branches/") ? { protection: { enabled: false } } : { data: required }));
+    } });
+  storeReviews(run.store, [RENAMED_LINK]);
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.fireDue(2);
+  await run.refresher.idle();
+  await run.pass(3);
+  assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
+  assert.match(urls.at(-1)!, /\/repos\/new-owner\/engine\/branches\/main$/u);
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: an open pull request of a finished ticket has its target branch read", async () => {
+  const required = { repository: { nameWithOwner: "trig-point/cairn", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 },
+    required: (url) => Promise.resolve(Response.json((url as string).includes("/branches/") ? { protection: { enabled: false } } : { data: required })) });
+  run.states.set(cairnPr(1), "open");
+  run.link("done", [cairnPr(1)]);
+  await run.pass(1);
+  assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: a hold aborts the connection's required checks read", async () => {
+  const asked = Promise.withResolvers<AbortSignal>();
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
+    required: (_url, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init!.signal!;
+      signal.addEventListener("abort", () => reject(signal.reason as Error));
+      asked.resolve(signal);
+    }) });
+  run.link("active", [cairnPr(1)], X, "started");
+  const passing = run.pass(1);
+  const signal = await asked.promise;
+  await run.refresher.hold("linear-work");
+  // The request's own time limit would end it too, under another name.
+  assert.equal((signal.reason as Error).name, "AbortError");
+  await passing;
+  await run.refresher.stop();
+});

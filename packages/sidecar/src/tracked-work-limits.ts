@@ -44,6 +44,9 @@ export function dueOnTick(tickAt: number, lastTickAt: number | undefined, interv
   return lastTickAt === undefined || tickAt - lastTickAt >= interval;
 }
 export const RATE_LIMIT_FALLBACK_MS = 15 * 60_000;
+/** GitHub can report a rate limit by its message alone, on a status a missing right also gets. */
+export const namesRateLimit = (message: unknown): boolean => /rate limit/iu.test(String(message));
+
 /** GitHub's minimum wait after a secondary rate limit: https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api */
 export const SECONDARY_LIMIT_MINIMUM_MS = 60_000;
 

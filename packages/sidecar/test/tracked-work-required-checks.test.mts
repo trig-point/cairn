@@ -41,6 +41,7 @@ const lists: readonly (readonly [string, Fields, unknown, BranchChecks])[] = [
   ["no rule and no older protection", NO_RULES, UNPROTECTED, { checks: [] }],
   ["an older protection that requires no check", NO_RULES, REQUIRES_NONE, { checks: [] }],
   ["a rule that is only evaluated", { totalCount: 1, nodes: [{ ...rulesOf(["ci", 1]).nodes[0], repositoryRuleset: { enforcement: "EVALUATE" } }] }, UNPROTECTED, { checks: [] }],
+  ["a required workflow", { totalCount: 1, nodes: [{ type: "WORKFLOWS", repositoryRuleset: { enforcement: "ACTIVE" }, parameters: null }] }, UNPROTECTED, { failure: "required-workflows" }],
   ["more rules than one read holds", { totalCount: 51, nodes: [] }, UNPROTECTED, { failure: "rules-incomplete" }],
   ["rules without their count", { nodes: [] }, UNPROTECTED, { failure: "rules-incomplete" }],
   ["a context the checks do not name", NO_RULES, { enabled: true, required_status_checks: { enforcement_level: "everyone", contexts: ["build", "lint"], checks: [{ context: "build", app_id: null }] } },
@@ -64,6 +65,18 @@ void test("CAI-7434: a branch request GitHub does not answer is not read, never 
   const cut = await main(NO_RULES, () => new Response('{"protection":{"enab', { status: 200 }));
   assert.deepEqual([refused, cut], [{ failure: "http-403" }, { failure: "unreachable" }]);
 });
+
+const lost: readonly (readonly [string, Fields, Fields, string])[] = [
+  ["an error outside the pull requests", { pr0: pull(branch(), "main") }, { path: ["rateLimit"], message: "boom" }, "read-error"],
+  ["a refused pull request with no state", { pr0: pull(branch(), "main"), pr1: { state: null, baseRefName: "old", baseRef: null } },
+    { type: "FORBIDDEN", path: ["repository", "pr1", "state"], message: "Resource not accessible" }, "forbidden"],
+];
+for (const [name, pulls, error, failure] of lost) {
+  void test(`CAI-7434: a failure from ${name} keeps the answers that came`, async () => {
+    const found = await read(reply(pulls, [error]), Object.keys(pulls).map((_alias, index) => index + 1));
+    assert.deepEqual([found!.failure, [...found!.branches]], [failure, [["main", { checks: [] }]]]);
+  });
+}
 
 void test("CAI-7434: a refused or timed out call is a failure, never an empty list", async () => {
   const refused = await read(() => new Response("{}", { status: 403 }));

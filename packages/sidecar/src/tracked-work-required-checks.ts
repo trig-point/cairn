@@ -65,7 +65,6 @@ function interpret(repository: string, reply: Extract<SingleReply, { data: Field
   if (String(found.nameWithOwner).toLowerCase() !== repository) return "repository-mismatch";
   const aliasOf = (error: Fields): unknown => Array.isArray(error.path) ? error.path[1] : undefined;
   const general = reply.errors.filter((error) => aliasOf(error) === undefined);
-  if (general.length > 0) return reason(general);
   let unnamed: string | undefined;
   for (let index = 0; index < count; index++) {
     const errors = reply.errors.filter((error) => aliasOf(error) === `pr${index}`);
@@ -74,7 +73,11 @@ function interpret(repository: string, reply: Extract<SingleReply, { data: Field
       unnamed ??= errors.length > 0 ? reason(errors) : "malformed-response";
       continue;
     }
-    if (pull.state !== "OPEN") continue;
+    if (pull.state !== "OPEN") {
+      // A refused pull request may have no state to show, so its refusal is kept.
+      if (errors.length > 0) unnamed ??= reason(errors);
+      continue;
+    }
     // The reason names the part GitHub refused, such as `forbidden:rules`.
     const field: unknown = (errors[0]?.path as unknown[] | undefined)?.[3];
     const answer: Part = errors.length > 0 ? { failure: `${reason(errors)}:${typeof field === "string" ? field : "baseRef"}` } : rulesOfTarget(pull.baseRef);
@@ -82,7 +85,7 @@ function interpret(repository: string, reply: Extract<SingleReply, { data: Field
     // One failed answer for a branch wins: a second pull request's list cannot vouch for what was refused.
     if (earlier === undefined || "failure" in answer) targets.set(pull.baseRefName, answer);
   }
-  return unnamed;
+  return general.length > 0 ? reason(general) : unnamed;
 }
 
 function rulesOfTarget(baseRef: unknown): Part {
@@ -116,10 +119,12 @@ function fromRules(ref: Fields): Part {
   for (const entry of nodes) {
     const rule = object(entry);
     if (rule === undefined) return { failure: "malformed-response:rules" };
-    if (rule.type !== "REQUIRED_STATUS_CHECKS") continue;
+    // A required workflow also holds back a merge and names no check, so such a branch is never "nothing required".
+    if (rule.type !== "REQUIRED_STATUS_CHECKS" && rule.type !== "WORKFLOWS") continue;
     const enforcement = object(rule.repositoryRuleset)?.enforcement;
     if (typeof enforcement !== "string") return { failure: "malformed-response:rules" };
     if (enforcement !== "ACTIVE") continue;
+    if (rule.type === "WORKFLOWS") return { failure: "required-workflows" };
     const checks = entries(object(rule.parameters)?.requiredStatusChecks, "rule", (check) => check.integrationId);
     if (checks === null) return { failure: "malformed-response:rules" };
     found.push(...checks);

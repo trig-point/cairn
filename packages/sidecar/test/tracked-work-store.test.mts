@@ -1874,3 +1874,21 @@ void test("CAI-7434: a branch that was read is not first marked not read by anot
   assert.deepEqual(raw.prepare("SELECT failure FROM required_checks ORDER BY sequence").all().map((row) => row.failure), [null, null]);
   raw.close();
 });
+
+void test("CAI-7434: a part's failure is kept for a branch without a list, until a read without one", (context) => {
+  const store = openStore(scratch(context));
+  const save = (failure?: string) => {
+    const saved = store.saveRequiredChecks("trig-point/cairn", { ...failure === undefined ? {} : { failure }, branches: new Map([["main", { checks: [] }]]) }, "2026-12-08T00:00:00.000Z");
+    assert.ok(saved.kind === "saved");
+    return saved.changes;
+  };
+  const release = () => {
+    const found = store.requiredChecks("trig-point/cairn", "release");
+    return found.answer === "not-read" ? found.failure : found.answer;
+  };
+  assert.deepEqual(save("read-error"), [": not read (read-error)", " at main: nothing is required"]);
+  assert.equal(release(), "read-error");
+  save();
+  assert.equal(release(), "never-read");
+  store.close();
+});
