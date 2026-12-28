@@ -14,3 +14,8 @@
 - 2026-12-25 | 2.1 | dependency | review | Only the stop needs the exact process end of CAI-7063
 - 2026-12-25 | 2.5, 3.1, 3.2 | dependency | split | They wait for the new rows
 - 2026-12-25 | 1.2, 3.1b | dependency | review | The repository mapping of 2.2 and the uncommitted work of 2.2a come first
+- 2026-12-28 | 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.10, 4.11, 4.12, 4.13, 4.14, 4.15, 4.16 | added | operator | The operator found the project without a plan; its open tickets get their rows.
+- 2026-12-28 | 5.1, 5.2, 5.3, 5.4 | added | operator | The same: the lane commands.
+- 2026-12-28 | 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7 | added | operator | The same: status on the page and connections.
+- 2026-12-28 | 1.3, 2.1, 2.2, 2.3, 2.4, 2.5a, 2.6 | dependency | missed | The plan said in words that nothing starts before Web V1; the rows now say it too, and CAI-7063 is merged.
+- 2026-12-28 | 4.17, 4.18, 4.19, 4.20, 6.8, 6.9 | added | missed | Open tickets of the project that no plan had a row for.

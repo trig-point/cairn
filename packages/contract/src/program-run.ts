@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
+import { machineRoleSchema } from "./fleet/role-number.ts";
 import { readHostFile, removeHostFile, UnreadableHostFile } from "./host-record.ts";
 
 /**
@@ -10,6 +11,8 @@ import { readHostFile, removeHostFile, UnreadableHostFile } from "./host-record.
  * of run; it says nothing about what a step does.
  */
 const nameSchema = z.string().regex(/^[a-z][a-z0-9-]*$/u);
+/** The machine whose record is further than this run, up to which number, and who runs the role by its word. */
+const aheadSchema = z.strictObject({ machine: z.string().min(1), role: machineRoleSchema, number: z.number().int().positive(), runsOn: z.string().min(1).nullable() });
 const stepSchema = z.strictObject({
   name: nameSchema,
   state: z.enum(["waiting", "begun", "finished", "undoing", "undone"]),
@@ -17,6 +20,8 @@ const stepSchema = z.strictObject({
   at: z.iso.datetime().nullable(),
   /** Why the step's last try failed; null once it worked. */
   reason: z.string().min(1).nullable(),
+  /** Set once a machine is ahead, until it answered again and fits. */
+  ahead: aheadSchema.optional(),
 });
 const runSchema = z.strictObject({
   version: z.literal(1),
@@ -31,6 +36,16 @@ const runSchema = z.strictObject({
 }).refine(({ steps }) => new Set(steps.map(({ name }) => name)).size === steps.length, "each step has its own name");
 
 export type ProgramRun = z.infer<typeof runSchema>;
+/** An error that a step throws because a machine is ahead; the journal keeps which one. */
+export class MachineAhead extends Error {
+  public readonly ahead: z.infer<typeof aheadSchema>;
+  public constructor(message: string, ahead: z.infer<typeof aheadSchema>, options?: ErrorOptions) {
+    super(message, options);
+    this.ahead = ahead;
+  }
+}
+export const aheadIn = (error: unknown) => error instanceof MachineAhead ? error.ahead : undefined;
+
 export type ProgramRunReading =
   | Readonly<{ kind: "none" }>
   | Readonly<{ kind: "run"; run: ProgramRun }>
@@ -43,6 +58,14 @@ export const PROGRAM_RUN_SILENT_AFTER_MILLISECONDS = 3 * PROGRAM_RUN_SEEN_EVERY_
 
 /** The run that moves the host or the gateways to another machine. */
 export const ROLE_MOVE_RUN = "role-move";
+
+/** Whether going on with a role move can still start the old or the new side. */
+export function canStillStartASide({ direction, steps }: Pick<ProgramRun, "direction" | "steps">): boolean {
+  const stateOf = (step: string) => steps.find(({ name }) => name === step)?.state;
+  if (direction === "forward") return (stateOf("done") ?? "waiting") === "waiting";
+  // On the way back a step that never began is passed over.
+  return stateOf("start-old-again") !== "undone" && stateOf("start-old-again") !== "waiting";
+}
 
 export function resolveProgramRunPath(run: string, environment: ConfigEnvironment = process.env): string {
   return join(dirname(resolveFleetStatePath(undefined, environment)), "program-runs", `${nameSchema.parse(run)}.json`);
@@ -94,10 +117,11 @@ export async function openProgramRun(request: Readonly<{ run: string; id: string
 export type ProgramRunProgress = Readonly<{ step: string | null; since: string; next: string | null; reason: string | null }>;
 
 /** The step a run is at, since when, and the one after it in the direction it goes. */
-export function programRunProgress({ steps, direction, startedAt, reason }: ProgramRun): ProgramRunProgress {
+export function programRunProgress({ steps, direction, startedAt, reason, end }: ProgramRun): ProgramRunProgress {
   const ahead = direction === "forward" ? steps.filter(({ state }) => state !== "finished")
     : steps.filter(({ state }) => state !== "waiting" && state !== "undone").reverse();
   const [current, next] = ahead;
   const last = steps.reduce((latest, { at }) => at !== null && at > latest ? at : latest, startedAt);
-  return { step: current?.name ?? null, since: current?.at ?? last, next: next?.name ?? null, reason: current?.reason ?? reason };
+  return { step: current?.name ?? null, since: current?.at ?? last, next: next?.name ?? null,
+    reason: end === null ? current?.reason ?? reason : reason };
 }

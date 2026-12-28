@@ -46,7 +46,7 @@ export interface CorpusToolDeps {
 	readonly buildTime: string;
 	/** Routes writes to the canonical machine. */
 	readonly forwardWrite?: ForwardWrite;
-	readonly admitDirectPublish?: () => Promise<DirectPublishAdmission | undefined>;
+	readonly admitDirectPublish?: (refused: (reason: string) => void) => Promise<DirectPublishAdmission | undefined>;
 	readonly forwardRead?: (tool: CorpusReadToolName, args: Readonly<Record<string, unknown>>) => Promise<
 		{outcome: "local"} | {outcome: "forward" | "refuse"; result: TextToolResult}
 	>;
@@ -60,6 +60,12 @@ export interface CorpusToolDeps {
 	readonly readPublication?: PublicationReader;
 	/** A publisher child's environment, which carries the connector's write budget. Registration takes the budget out of it. */
 	readonly publisherEnvironment?: NodeJS.ProcessEnv;
+}
+
+async function admission(deps: CorpusToolDeps) {
+	let approvalReason: string | undefined;
+	const directPublish = await deps.admitDirectPublish?.((reason) => { approvalReason = reason; });
+	return {directPublish, approvalReason};
 }
 
 const PUBLISHER_BUDGET_VARIABLE = "CAIRN_PUBLISHER_BUDGET_MS";
@@ -383,9 +389,10 @@ registerTool(
 		const forwarded = await forwardWriteSafely(deps.forwardWrite, "aidb_write", {relative_path, content, source, allow_secrets, topics, create, status, operation_id});
 		if (forwarded !== undefined && forwarded.outcome !== "local") return forwardedDocumentResult(forwarded, writeSuccessText);
 		try {
-			const directPublish = await deps.admitDirectPublish?.();
+			const {directPublish, approvalReason} = await admission(deps);
 			const result = await aidbWrite({
 				...(directPublish === undefined ? {} : {directPublish}),
+				approvalReason,
 				deadline: publisherDeadline,
 				relativePath: relative_path,
 				content,
@@ -486,9 +493,10 @@ registerTool(
 			);
 		}
 		try {
-			const directPublish = await deps.admitDirectPublish?.();
+			const {directPublish, approvalReason} = await admission(deps);
 			const result = await aidbUpdate({
 				...(directPublish === undefined ? {} : {directPublish}),
+				approvalReason,
 				deadline: publisherDeadline,
 				...(expected_sha256 === undefined ? {} : {expectedSha256: expected_sha256}),
 				...(allow_wipe === undefined ? {} : {allowWipe: allow_wipe}),
@@ -549,9 +557,10 @@ registerTool(
 		const forwarded = await forwardWriteSafely(deps.forwardWrite, "aidb_propose_topic", {slug, title, description, seed_docs, source, operation_id});
 		if (forwarded !== undefined && forwarded.outcome !== "local") return forwardedToolResult(forwarded, topicProposalSuccessText);
 		try {
-			const directPublish = await deps.admitDirectPublish?.();
+			const {directPublish, approvalReason} = await admission(deps);
 			const result = await aidbProposeTopic({
 				...(directPublish === undefined ? {} : {directPublish}),
+				approvalReason,
 				deadline: publisherDeadline,
 				slug,
 				title,

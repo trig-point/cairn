@@ -88,6 +88,10 @@ the oldest message go first.
   It sends `/compact`, which frees context and keeps the same conversation. It is off while the
   agent works, while a question or approval is open, and whenever the message box cannot send.
   The page says `Compacted` once the conversation shows the new compaction.
+- Beside it, **New conversation** asks first, then sends `/clear`. The chat shows a
+  `Session changed` line once the agent reports the new conversation. After a reload only the new
+  conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
+  the message box. It is off whenever **Compact** is.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
@@ -241,10 +245,16 @@ the host (port 8424 unless `--relay-port` changes it). Setup asks
 `Which model gateways (claude, codex, gemini or none)?`, then which machine runs them. [Model routes](install/reference.md#member-model-routes)
 and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
+- When one Claude account is close to its limit and another still has room, agents don't see that
+  account's limit warning. To show it again, run this on the gateway machine:
+  `docker exec --user 1000:1000 teamclaude node -e "require('/app/src/config.js').atomicConfigUpdate(c => { c.poolQuotaHeaders = false; c.cairnSetPoolQuotaHeaders = true })"`.
+  On Windows with Docker in WSL, start the command with `wsl.exe --exec docker exec`. It takes
+  effect within about a minute, and Cairn leaves it off.
 - `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
-  puts the old one back if the new one fails. Run it again if it was stopped partway.
+  puts the old one back if the new one fails. Run it again if it was stopped partway. If Docker
+  can't give a new container a network that reaches Anthropic, it says so and changes nothing.
 - `cairn model-gateway stop` closes all gateways cleanly, and `cairn model-gateway start` brings
   them back. Use them [before WSL stops](install/reference.md#stop-wsl-on-a-gateway-machine).
 - The gateway can also serve Gemini, for Gemini (`agy`) agents and small apps.
@@ -382,6 +392,37 @@ Muse and Gemini lanes start on the current machine when you leave out `--machine
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
 
+## Handing in a workflow change
+
+An agent that can't push files under `.github/workflows/` hands their text to Cairn. Nothing is
+sent to GitHub by this command.
+
+1. Commit and push the branch without the workflow files. Push any script or action they need too.
+2. Leave the workflow changes in the checkout, and run there:
+
+```sh
+cairn workflow-change send --branch <name> --title "<what it does>" [--ticket <KEY>] [--reason "<why>"]
+cairn workflow-change list
+cairn workflow-change withdraw <id>
+```
+
+`send` compares what git would commit from the working tree with the pushed head of the branch, and
+prints what it read. Sending again for the same branch replaces your change. Sending the same content
+again leaves it as it is.
+
+Each agent has its own open change for a branch. An agent can list, replace and withdraw its own
+changes only. Cairn knows the agent by its pane, as with other agent commands: the machine is proven,
+the pane is not. The change stays after the agent has ended. If you no longer see your change after a
+restart or `/clear`, hand it in again. The older one stays open.
+
+Agents can do the same with the `workflow_change` tool. It isn't available on a Mac host, where the
+agent uses the command.
+
+The checkout has to contain the pushed head, with no open merge conflict in a workflow file.
+
+A change can hold 20 files and 256 KiB of text. Symlinks, submodules, changed file modes and text
+that isn't UTF-8 are refused.
+
 ## Spawning and reopening lanes
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
@@ -414,8 +455,11 @@ ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>
 has not ended.
 
 After a reboot or a Herdr restart, Cairn starts the Claude, Codex and Gemini agents it has been following
-again, in their own panes and with their sessions. Gemini agents start again on macOS and Linux; on Windows
-they are listed with the command that resumes them. An install turns Herdr's own agent restore off for this, keeps the
+again, in their own panes and with their sessions. On Windows a Gemini agent waits while another agy runs
+that Cairn cannot tell apart, such as one you started yourself; it is listed as `another Gemini agent runs here`
+and starts once that agy has ended. Cairn cannot read the command line of an agy that runs as
+Administrator, so no Gemini agent starts until that one has ended. Do not open an agent's conversation with `/resume` in another agy while
+agents are coming back. An install turns Herdr's own agent restore off for this, keeps the
 earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
 non-zero with the names of those that are not back. Agents started outside Cairn come
 back as a shell.
@@ -453,7 +497,9 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 
 **Settings** has these sections, in order:
 
-- **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval.
+- **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval, on
+  a macOS, Linux or Windows host. With it off, the section counts any documents still waiting. If Cairn
+  can't confirm the setting, documents keep waiting and the section says why.
 - **Theme**: `System`, `Light` or `Dark`.
 - **Interface zoom**: `80%` to `150%`, for everything except the terminal.
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.

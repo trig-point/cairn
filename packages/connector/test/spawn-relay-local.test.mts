@@ -7,6 +7,7 @@ import { createServer, connect, type Socket } from "node:net";
 import { once } from "node:events";
 import { createHmac, randomUUID } from "node:crypto";
 import { HerdrDaemonClientError } from "@cairn/herdr-client";
+import { resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { startAttemptsPath, StartAttempts } from "../src/actions/start-attempts.ts";
 import { authenticateLocalClient, deriveLaneStartKey, readLocalLine } from "../src/local-socket.ts";
 import { startSpawnRelayListener, requestSpawnRelay } from "../src/spawn-relay.ts";
@@ -274,6 +275,25 @@ void privateFixtureTest("key loading refuses a redirected ancestor while accepti
     await assert.rejects(loadSpawnRelayKey(join(root, "alias", "private", "key.json"), join(root, "alias", "private")), /spawn-relay-private-path-required/);
     await writeFile(join(root, "private", "key.json"), "PRIVATE-CANARY-invalid-json");
     await assert.rejects(loadSpawnRelayKey(join(root, "private", "key.json"), join(root, "private")), /spawn-relay-credential-invalid/);
+    // What a program outside the connector is told about a gateways move, with the same private key.
+    const { askGatewaysMoving } = await import("../src/gateway-move.ts");
+    const stateRoot = join(root, "private");
+    await writeFile(join(stateRoot, "key.json"), JSON.stringify({ nodeId: "machine", secret }));
+    const connector = { uplink: { credentialPath: join(stateRoot, "key.json") }, paths: { stateRoot } } as unknown as Parameters<typeof askGatewaysMoving>[0];
+    const failures: unknown[] = [];
+    const ask = (signal?: AbortSignal) => askGatewaysMoving(connector, signal, (error) => failures.push(error));
+    assert.equal(await ask(), "no answer", "no connector running");
+    let moving = true;
+    const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(stateRoot), key: deriveLaneStartKey(secret),
+      relay: () => Promise.reject(new Error("unused")), gatewaysMoving: () => moving });
+    try {
+      assert.equal(await ask(), "moving");
+      moving = false;
+      assert.equal(await ask(), "not moving");
+      const reason = new Error("over");
+      assert.equal(await ask(AbortSignal.abort(reason)), "no answer");
+      assert.equal(failures.at(-1), reason, "the limit ends the whole question");
+    } finally { await listener.close(); }
   } finally { await rm(root, { recursive: true }); }
 });
 void test("a lost reply after a request reports uncertainty without resending", options, async () => {
