@@ -1377,6 +1377,7 @@ void main(){
   let timer = 0;
   let proofs = [];
   let begun = false;
+  let chosen = "";
   function show(at) {
     stage.dataset.at = at;
     for (const list of lists) list.forEach((step, place) => { step.classList.toggle("on", place === stepOf[at]); step.classList.toggle("past", place < stepOf[at]); });
@@ -1389,7 +1390,7 @@ void main(){
       if (at === "proven") proofs.push(setTimeout(say, 250 + place * 450)); else say();
     });
     if (at === "ask" && begun) heard.textContent = "Refund has a question: Refund the shipping too?";
-    if (at === "merge") heard.textContent = "Reviewed, proven and merged.";
+    if (at === "merge") heard.textContent = `${chosen}Reviewed, proven and merged.`;
     // The box leaves with the ticket, and so does whoever stood in it.
     if (stepOf[at] > 2 && card.contains(document.activeElement)) stage.querySelector(".refund").focus({ preventScroll: true });
   }
@@ -1408,6 +1409,8 @@ void main(){
       if (stage.dataset.at !== "ask") return;
       begin();
       settle(card);
+      chosen = `${button.textContent}. `;
+      heard.textContent = chosen;
       again.style.visibility = "";
       if (calm.matches) show("merge");
       else run([["resume", 1700], ["review", 2000], ["proven", 3000], ["merge", 0]]);
