@@ -1,0 +1,45 @@
+name: Main CI schedule
+
+# Starts CI on main's newest commit when it has none yet and no CI on main started in the last two hours.
+# Each merge asks. The timer only catches the last merge before a quiet stretch: GitHub starts timers late or not at all.
+# To start one by hand: gh workflow run ci.yml --ref main
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 * * * *'
+
+concurrency:
+  group: main-ci-schedule
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start CI on main's newest commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A canceled run does not count, and a failed dispatch leaves none, so the next merge or timer tries again.
+          counted='[.workflow_runs[] | select(.event != "pull_request") | select(.status != "completed" or .conclusion == "success" or .conclusion == "failure")] | length'
+          runs="repos/$GH_REPO/actions/workflows/ci.yml/runs"
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          on_head=$(gh api -X GET "$runs" -f branch=main -f head_sha="$head" -F per_page=100 --jq "$counted")
+          if [ "$on_head" != 0 ]; then
+            echo "CI already ran or is running on $head"
+            exit 0
+          fi
+          since=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          recent=$(gh api -X GET "$runs" -f branch=main -f created=">=$since" -F per_page=100 --jq "$counted")
+          if [ "$recent" != 0 ]; then
+            echo "CI on main started less than two hours ago"
+            exit 0
+          fi
+          gh workflow run ci.yml --ref main

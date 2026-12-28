@@ -91,3 +91,27 @@ void test("parent assignment refuses unknown starting self cyclic and unauthoriz
     assert.deepEqual(target.harness.dispatcher.actions, [], name);
   }
 });
+
+void test("a parent choice takes over an agent another browser holds and is dispatched once", async () => {
+  const target = world(undefined, false);
+  target.leases.claim({ nodeId: "child-node", sessionId: "child-session" }, "other-browser", "claim-other");
+  const response = await target.handler.handle(message, "owner", undefined, { isLive: () => true, claim: (key) => {
+    const grant = target.leases.claim(key, "owner", message.requestId, { takeover: true });
+    assert.ok(grant.type === "lease.granted");
+    return { epoch: grant.epoch };
+  } });
+  assert.equal(response.type === "agent.parent.set.result" ? response.outcome : response.type, "updated");
+  assert.deepEqual(target.harness.dispatcher.actions, ["agent.parent.set"]);
+});
+
+void test("a parent choice whose page closed, or whose take-over is refused, dispatches nothing", async () => {
+  const refusal = { type: "error", requestId: message.requestId, code: "unauthorized", message: "refused" } as const;
+  for (const [live, expected, claimed] of [[false, "no-lease", 0], [true, "unauthorized", 1]] as const) {
+    const target = world();
+    let claims = 0;
+    const response = await target.handler.handle(message, "owner", undefined,
+      { isLive: () => live, claim: () => { claims += 1; return refusal; } });
+    assert.deepEqual([response.type === "error" ? response.code : response.type, claims], [expected, claimed]);
+    assert.deepEqual(target.harness.dispatcher.actions, []);
+  }
+});

@@ -14,6 +14,7 @@ export {
 } from "./fleet/review-capacity.ts";
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./fleet/usage-summary.ts";
 export * from "./fleet/roster.ts";
 export * from "./fleet/provider-usage-wire.ts";
 export { REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "./fleet/review-credentials.ts";
@@ -208,6 +209,7 @@ export {
   CORPUS_RELAY_LOCAL_VERSION,
   MAX_CORPUS_RELAY_REQUEST_BYTES,
   CORPUS_RELAY_READINESS_WAIT_MS,
+  CORPUS_MEMBER_READ_DEADLINE_MS,
   CORPUS_RELAY_REPLY_MARGIN_MS,
   parseCorpusRelayLocalReply,
   parseCorpusRelayLocalRequest,
@@ -367,7 +369,7 @@ export {
 export { claudeRouteOf, codexRouteOf, harnessRouteReading, type HarnessRouteParse } from "./fleet/harness-routing.ts";
 export * from "./fleet/join.ts";
 export * from "./fleet/join-details.ts";
-export { compareRoleNumber, machineRoleSchema, recordedRolesOf, type RoleHolder, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
+export { compareRoleNumber, GATEWAY_CONTAINER_NAME_CHARACTERS, REPORTED_GATEWAY_CONTAINERS, machineRoleSchema, recordedRolesOf, roleFaultCaseSchema, type RoleHolder, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
 
 export {
   CLAUDE_PROFILE_BLOCKING_HANDLER,
