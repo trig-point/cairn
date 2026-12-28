@@ -10,7 +10,8 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MemoryRevocationStore } from "../src/connector-uplink/registry.ts";
 import nodeTest, { beforeEach, type TestContext } from "node:test";
-import { readLaneAttempts,
+import {
+  readLaneAttempts,
   AgentProcessReader,
   createAgentIdentities,
   recordAgentIdentity,

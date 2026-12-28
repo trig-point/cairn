@@ -5,6 +5,8 @@ import type { ClosedLaneCandidate } from "./spawn/reservations.ts";
 
 export const SEEN_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 export const SEEN_KEPT_PER_MACHINE = 200;
+// A Herdr restart ends every row for a moment; the limit must not delete older ends on the strength of those.
+export const SEEN_SETTLED_MS = 60 * 60 * 1000;
 
 type Listed = Readonly<{
   kind: string; sessionId: string; name: string; workingDirectory: string | null;
@@ -88,9 +90,9 @@ export class SeenAgents {
 
   #prune(nodeId: string): void {
     this.#database.prepare("DELETE FROM seen_agents WHERE ended_at < ?").run(this.#now() - SEEN_KEPT_MS);
-    this.#database.prepare("DELETE FROM seen_agents WHERE node_id = ? AND ended_at IS NOT NULL AND id NOT IN "
+    this.#database.prepare("DELETE FROM seen_agents WHERE node_id = ? AND ended_at < ? AND id NOT IN "
       + "(SELECT id FROM seen_agents WHERE node_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT ?)")
-      .run(nodeId, nodeId, SEEN_KEPT_PER_MACHINE);
+      .run(nodeId, this.#now() - SEEN_SETTLED_MS, nodeId, SEEN_KEPT_PER_MACHINE);
   }
 
   public candidates(): readonly ClosedLaneCandidate[] {

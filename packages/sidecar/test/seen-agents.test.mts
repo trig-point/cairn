@@ -5,7 +5,7 @@ import { readLaneAttemptPage, SEEN_CURSOR_BASE } from "@cairn/connector";
 import type { AgentStateMessage } from "@cairn/contract";
 import { LANE_ATTEMPTS_PAGE_ROWS } from "@cairn/contract/fleet";
 import { selectRecentClosedLanes } from "../src/recent-lanes.ts";
-import { SEEN_KEPT_MS, SeenAgents } from "../src/seen-agents.ts";
+import { SEEN_KEPT_MS, SEEN_KEPT_PER_MACHINE, SEEN_SETTLED_MS, SeenAgents } from "../src/seen-agents.ts";
 
 const NODE = "box-a";
 const sid = (suffix: number) => `10000000-0000-4000-8000-${String(suffix).padStart(12, "0")}`;
@@ -59,6 +59,18 @@ void test("ended rows are kept thirty days, and a failed write is reported witho
   database.exec("DROP TABLE seen_agents");
   seen.observe(NODE, [agent("after", 3)]);
   assert.match(errors.at(-1)!, /were not recorded/u);
+});
+
+void test("the limit per machine deletes only rows that ended more than an hour ago", (context) => {
+  const { clock, seen, ended } = store(context);
+  const many = Array.from({ length: SEEN_KEPT_PER_MACHINE + 1 }, (_, index) => agent(`lane-${index}`, index));
+  seen.observe(NODE, many);
+  seen.observe(NODE, []);
+  assert.equal(ended().length, SEEN_KEPT_PER_MACHINE + 1);
+  clock.now += SEEN_SETTLED_MS + 1;
+  seen.observe(NODE, [agent("last", 9_000)]);
+  seen.observe(NODE, []);
+  assert.equal(ended().length, SEEN_KEPT_PER_MACHINE);
 });
 
 void test("attempt pages add ended seen rows after attempts, and one conversation shows once with its newer end", (context) => {
