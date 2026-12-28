@@ -235,6 +235,8 @@ async function runOwner(arguments_: string[], environment: NodeJS.ProcessEnv, fl
   const argv = [command, ...childArgs];
   verifyLaunchData(argv, tokens);
   const handoffEnv: NodeJS.ProcessEnv = {};
+  // Empty until a route is prepared, so the consumer can tell a failed route from one never asked for.
+  for (const kind of routes.keys()) handoffEnv[credentialRouteVariables[kind].base] = "";
   const owned = new Map<string, string>();
   let child: ChildProcess | undefined;
   let exitCode: number;

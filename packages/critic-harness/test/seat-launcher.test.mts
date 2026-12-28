@@ -2230,6 +2230,23 @@ void test("a panel's credential lasts through the longest wait and run, and a ju
   assert.deepEqual(printed.match(/long timer \d+/gu), [`long timer ${PANEL_HANDOFF_LIFETIME_MS}`]);
 });
 
+void test("the owner tells its consumer a route was asked for when it cannot prepare it", { skip: unsupportedCredentialPlatform }, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-owner-asked-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const print = "process.stdout.write(JSON.stringify([process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, process.env.CAIRN_REVIEW_GOOGLE_BASE_URL]))";
+  for (const [name, settings] of [["unreadable key", { YO_PROXY_SECRET: "not a token" }],
+    ["bad address", { YO_PROXY_SECRET: "fixture-only", YO_PROXY_URL: "not a url" }]] as const) {
+    let printed = "";
+    const owner = startToolProcess({ command: process.execPath, cwd: root, signal: context.signal,
+      env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, ...settings },
+      args: [new URL("../src/credential-owner.mts", import.meta.url).pathname, "--gateway", "--google", "not a url", "--",
+        process.execPath, "-e", print],
+      receive: chunk => { printed += chunk.toString(); }, disconnected: () => {} });
+    await owner.exited;
+    assert.equal(printed, '["",""]', name);
+  }
+});
+
 void test("prepared credential cannot publish into a replacement directory", { skip: unsupportedCredentialPlatform }, context => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-fleet-replacement-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));

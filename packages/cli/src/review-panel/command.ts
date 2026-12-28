@@ -408,6 +408,8 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   let commits = execution.commits;
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
+  // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
+  const notSetUp = new Map(options.seats.map(seat => [seat.id, seatNotSetUp(seat, login, options.codexCommand)]));
   let setup: Promise<SeatSetup> | undefined;
   const seatSetup = (repo: string | undefined) => setup ??= readSeatSetup(repo, enabled);
   let exclusion: PatchExclusion | undefined;
@@ -423,10 +425,10 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     },
     verifyReplay: undefined,
     store: undefined,
-    patchRefusal: (signal: AbortSignal) => patchRefusal(options, prompt, commits, profile, seatSetup, signal, exclusion),
+    patchRefusal: (signal: AbortSignal) => patchRefusal(options.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, prompt, commits, profile, seatSetup, signal, exclusion),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void) =>
       runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { seatSetup, login, exclusion, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { seatSetup, login, notSetUp, exclusion, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -439,15 +441,15 @@ async function readSeatSetup(repo: string | undefined, enabled: boolean) {
 
 type SeatSetup = Awaited<ReturnType<typeof readSeatSetup>>;
 
-async function patchRefusal(options: PanelOptions, prompt: string, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
+async function patchRefusal(selected: readonly Seat[], checkout: string, prompt: string, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
   seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal, exclusion: PatchExclusion | undefined) {
   // A seat without its CLI ends alone, so it must not refuse the others. Muse opens no file and also ends alone, and Neon has its own size limit and ends alone.
-  const seats = options.seats.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" || seat.kind === "neon" ||
+  const seats = selected.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" || seat.kind === "neon" ||
     profile[seat.kind] === null ? [] : [{ id: seat.id, kind: seat.kind }]);
   const { head, base } = commits ?? {};
   if (!seats.length || !head || !base) return undefined;
   try {
-    const repo = realpathSync.native(options.repo);
+    const repo = realpathSync.native(checkout);
     const { seatTools: { tools }, rules: { text } } = await seatSetup(repo);
     return await findPatchRefusal({ repo, head, baseRef: base, prompt, seats, signal,
       ...(tools && { tools }), ...(text !== undefined && { operatorRules: text }), ...(exclusion && { exclusion }) });
@@ -601,10 +603,10 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
-    login: SeatLogin; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
+    login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
     evidenceDirectory: string | undefined; exclusion: PatchExclusion | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>;
   }): Promise<PanelRun> {
-  const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, exclusion } = execution;
+  const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
   let recorded = manifest;
   // Zero until a seat starts, unknown while seats run, then their real outcomes.
@@ -663,9 +665,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const listing = sharedStep("Gateway model list", abort, () => listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
       preparationGate ?? admitPreparation(), words => { unverifiedDrain(); abort.abort(roundStop(words ? `Gateway model list exit unverified: ${words}` : "Gateway model list exit unverified")); }));
     progress();
-    // Decided before any seat starts, so a seat never set up here opens no listener and raises no bar.
-    const notSetUp = new Map(options.seats.map(seat => [seat.id, seatNotSetUp(seat, login, options.codexCommand)]));
-    const logins = openSeatLogins(login, context ? options.seats.filter(seat => notSetUp.get(seat.id) === undefined) : [], signal);
+    const logins = openSeatLogins(login, context ? options.seats : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {
       if (pending.delete(id) && pending.size === 0) {

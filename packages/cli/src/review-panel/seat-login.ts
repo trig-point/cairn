@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, join } from "node:path";
 import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
 import { createCredentialDirectory, credentialOwnerRoot, neonHostRefusal, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
   type GeminiGatewayRoute, type ReviewPanelSeat, type SeatProviderRoute } from "@cairn/critic-harness";
@@ -52,33 +52,27 @@ function claudeAccountHas(file: string, keys: readonly string[]): boolean {
   } catch (error) { return mayExist(error); }
 }
 
-/** `signedIn`: a login is there now. `used`: the program's folders show it may have been signed in once. */
-function cliEvidence(program: "codex" | "claude" | "muse", env: NodeJS.ProcessEnv, home: string): { signedIn: boolean; used: boolean } {
+/** True when anything shows the program was ever set up here: a sign-in, a trace of use or a setting. */
+function cliWasSetUp(program: "codex" | "claude" | "muse", env: NodeJS.ProcessEnv, home: string): boolean {
   if (program === "codex") {
-    const folder = env.CODEX_HOME ?? join(home, ".codex");
-    // A configured folder that is not there may be a mistyped path, so it shows nothing either way.
-    if (env.CODEX_HOME !== undefined && (!isAbsolute(folder) || !present(folder))) return { signedIn: false, used: true };
     // A sign-out removes auth.json and leaves the lock files and the login log behind.
-    return { signedIn: present(join(folder, "auth.json")),
-      used: ["auth.lock", "auth.json.lock", "log", "sessions", "archived_sessions", "history.jsonl"].some(name => present(join(folder, name))) };
+    return env.CODEX_HOME !== undefined || ["auth.json", "auth.lock", "auth.json.lock", "log", "sessions", "archived_sessions", "history.jsonl"]
+      .some(name => present(join(home, ".codex", name)));
   }
   if (program === "claude") {
-    // The keychain is never asked. Claude Code writes .claude.json before any sign-in, so only these keys count.
-    const account = join(home, ".claude.json");
-    return { signedIn: present(join(home, ".claude", ".credentials.json")) || claudeAccountHas(account, ["oauthAccount"]),
-      used: env.CLAUDE_CONFIG_DIR !== undefined || ["projects", "history.jsonl"].some(name => present(join(home, ".claude", name)))
-        || claudeAccountHas(account, ["knownAccounts", "claudeCodeFirstTokenDate", "hasCompletedOnboarding"]) };
+    // The keychain is never asked. Claude Code writes .claude.json before any sign-in, and Cairn writes its onboarding flag.
+    return env.CLAUDE_CONFIG_DIR !== undefined || [".credentials.json", "projects", "history.jsonl"].some(name => present(join(home, ".claude", name)))
+      || claudeAccountHas(join(home, ".claude.json"), ["oauthAccount", "knownAccounts", "claudeCodeFirstTokenDate"]);
   }
   const config = join(env.XDG_CONFIG_HOME || join(home, ".config"), "muse");
-  return { signedIn: env.MUSE_AUTH_PATH !== undefined || present(join(config, "auth.json")),
-    used: present(config) || present(join(env.XDG_DATA_HOME || join(home, ".local", "share"), "muse")) };
+  return env.MUSE_AUTH_PATH !== undefined || present(config) || present(join(env.XDG_DATA_HOME || join(home, ".local", "share"), "muse"));
 }
 
 function routeNotSetUp(kind: "gateway" | "direct", env: NodeJS.ProcessEnv): string | undefined {
   const settings = kind === "direct" ? ["CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE"]
     : ["CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE", "YO_PROXY_URL", "YO_PROXY_SECRET"];
   const what = kind === "direct" ? "direct Google" : "review gateway";
-  return settings.every(name => env[name] === undefined) ? `This machine has no ${what} setting` : undefined;
+  return !settings.some(name => name in env) ? `This machine has no ${what} setting` : undefined;
 }
 
 /**
@@ -93,16 +87,13 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] }>, 
   // A review gateway in the config is set up, even when this run was given none of its settings.
   if (seat.kind === "gateway" && login.reviewGateway) return undefined;
   if (seat.kind === "gateway" || seat.kind === "direct") return routeNotSetUp(seat.kind, env);
-  if (seat.kind === "neon") {
-    if (login.gemini === undefined) return "This machine's config has no Gemini gateway route";
-    return installed("agy", env.PATH) ? undefined : "agy is not installed";
-  }
+  if (seat.kind === "neon") return login.gemini === undefined ? "This machine's config has no Gemini gateway route" : undefined;
   const program = seat.kind === "codex" || seat.kind === "muse" ? seat.kind : "claude";
-  const { signedIn, used } = cliEvidence(program, env, home);
-  if (signedIn) return undefined;
-  if (!(program === "codex" && codexCommand !== undefined) && !installed(program, env.PATH)) return `${program} is not installed`;
-  // A pool seat signs in through the gateway, so this machine's own login says nothing about it.
-  return used || (login.kind === "pool" && program !== "muse") ? undefined : `Nobody has signed in to ${program} on this machine`;
+  // A pool seat signs in through the gateway, so the pool setting alone sets it up.
+  if (cliWasSetUp(program, env, home) || (login.kind === "pool" && program !== "muse")) return undefined;
+  // Whether the program is found picks the words only, never the answer.
+  return (program === "codex" && codexCommand !== undefined) || installed(program, env.PATH)
+    ? `Nobody has signed in to ${program} on this machine` : `${program} is not installed`;
 }
 
 /** The one read of this machine's config that a round makes. */
