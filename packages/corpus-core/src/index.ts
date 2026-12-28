@@ -2,7 +2,8 @@
 export {registerCorpusTools, searchHealthcheck} from "./register-tools.ts";
 export type {CorpusToolDeps, PublicationReader, ReadRootResolver, ReadRootSelection} from "./register-tools.ts";
 export {resolveCurrent} from "./snapshot/current-pointer.mts";
-export {SERVER_VERSION} from "./write.ts";
+export {aidbWrite, SERVER_VERSION} from "./write.ts";
+export {aidbUpdate} from "./update.ts";
 export {isKnowledgePath} from "./inbox/knowledge-path.ts";
 export type {CorpusWriteToolName, ForwardOutcome, ForwardWrite, ForwardedWrite} from "./write-forwarding.ts";
 export { createBootstrapTemplate, assertBootstrapFiles, type BootstrapFile, type BootstrapTemplate } from "./bootstrap-template.ts";
@@ -13,5 +14,5 @@ export { hashRenderedChunk, openSearchStoreReader, openSearchStoreWriter, search
 export { DEFAULT_KEYWORD_SETTINGS, KEYWORD_INDEX_VERSION, buildMatchExpressions, isIdentifierShaped, type KeywordColumnWeights, type KeywordHit, type KeywordSearchSettings, type MatchExpressions } from "./search-keyword.ts";
 export { KEYWORD_FRONTMATTER_POLICY_VERSION, keywordDocumentFields, type FrontmatterFieldsResult } from "./search-keyword-fields.ts";
 
-export {bindPublishPolicy, PUBLISH_FILE_BYTE_LIMIT, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readDirectPublishAdmission, publishFileIdentity, readPrivatePublishFile, type PublishPolicyBinding, type PublishPrivacy, type StoredPublishPolicy} from "./publish-policy.ts";
+export {bindPublishPolicy, PUBLISH_FILE_BYTE_LIMIT, PUBLISH_POLICY_FILENAME, RIGHTS_CHECK_MILLISECONDS, readBoundPublishPolicy, readDirectPublishAdmission, publishFileIdentity, readPrivatePublishFile, type PublishPolicyBinding, type PublishPrivacy, type StoredPublishPolicy} from "./publish-policy.ts";
 export {redactSecrets} from "./redact.ts";
