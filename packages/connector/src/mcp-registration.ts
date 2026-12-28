@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CorpusToolsReport } from "@cairn/contract";
@@ -21,23 +22,35 @@ export async function registeredEntry(cli: "claude" | "codex", file: string): Pr
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw new Error(`cannot read ${file}`, { cause: error });
   }
+  return entryIn(cli, text);
+}
+
+function entryIn(cli: "claude" | "codex", text: string): unknown {
   const servers = field(cli === "claude" ? JSON.parse(text) : parseToml(text), cli === "claude" ? "mcpServers" : "mcp_servers");
   return servers === undefined ? undefined : field(servers, "cairn-corpus");
 }
 
 /**
- * Which kinds this machine's starts give Cairn's tool server. Codex gets it from the connector's own host
+ * Reads, at each call, which kinds this machine's starts give Cairn's tool server. Codex gets it from the connector's own host
  * setting; Claude's file can hold keys, so only yes or no leaves here, and an unreadable file says nothing.
  */
-export async function reportCorpusTools(environment: Readonly<{ CLAUDE_CONFIG_DIR?: string }>, home: string, codexHostConfigured: boolean,
-  onDiagnostic?: (message: string) => void): Promise<CorpusToolsReport> {
+export function corpusToolsReader(environment: Readonly<{ CLAUDE_CONFIG_DIR?: string }>, home: string, codexHostConfigured: boolean,
+  onDiagnostic?: (message: string) => void): () => CorpusToolsReport {
+  const file = configFile("claude", environment, home);
   const codex = codexHostConfigured ? "registered" : "missing";
-  // A parse error quotes the file, which holds keys, so only its code is named.
-  const entry = await registeredEntry("claude", configFile("claude", environment, home)).catch((error: unknown) => error);
-  if (entry instanceof Error) {
-    const cause = entry.cause instanceof Error ? entry.cause : entry;
-    onDiagnostic?.(`claude tool registration unread (${"code" in cause ? String(cause.code) : "not JSON"}); not reported`);
-    return { codex };
-  }
-  return { claude: entry === undefined ? "missing" : "registered", codex };
+  let said: string | undefined;
+  return () => {
+    let claude: CorpusToolsReport["claude"];
+    let unread: string | undefined;
+    try { claude = entryIn("claude", readFileSync(file, "utf8")) === undefined ? "missing" : "registered"; }
+    catch (error) {
+      // A parse error quotes the file, which holds keys, so only a code is named.
+      const code = error instanceof Error && "code" in error ? String(error.code) : "not JSON";
+      if (code === "ENOENT") claude = "missing";
+      else unread = code;
+    }
+    if (unread !== undefined && unread !== said) onDiagnostic?.(`claude tool registration unread (${unread}); not reported`);
+    said = unread;
+    return { ...(claude === undefined ? {} : { claude }), codex };
+  };
 }

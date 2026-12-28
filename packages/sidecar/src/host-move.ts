@@ -55,7 +55,7 @@ function describeFailure(error: unknown): string {
   return `${typeof path === "string" ? basename(path) : "move files"}: ${kind}`;
 }
 
-/** The one place in the web app that saves a yes. Only a verified Access sign-in counts, never the local token. */
+/** The one place in the web app that saves a yes. Only a signed-in person counts, never the passphrase. */
 export function createHostMoveRoute({ origin, environment, now = Date.now, onDiagnostic }: HostMoveOptions): HostMoveRoute {
   async function giveYes(request: IncomingMessage, response: ServerResponse, operatorAccess: VerifiedOperatorAccess): Promise<void> {
     const yes = moveYesSchema.safeParse(await readSettingsJson(request));

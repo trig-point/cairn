@@ -143,3 +143,6 @@ The lines above use the numbers from before the plan was sorted by the work on D
 - 2026-12-27 | 8.14 | dependency | split | It needs the command, which is now 8.13.
 - 2026-12-27 | 5.25 | added | bug | On Windows, Start did not bring back a Claude that was ended from outside.
 - 2026-12-28 | 2.28 | dependency | review | The row said in words that it also waited for CAI-6529; it now says so as a dependency on 1.23.
+- 2026-12-28 | 13.7 | dependency | split | CAI-7550 and CAI-7292 are merged, and the director's guide is now 13.9
+- 2026-12-28 | 13.9 | added | split | The first guide does not have to wait for CAI-4747, the director's guide does
+- 2026-12-28 | 13.6 | dependency | review | CAI-7550 is merged, so only CAI-7473 is left

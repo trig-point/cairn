@@ -285,6 +285,10 @@ const classChangesSchema = zod.object({
 }).strict();
 export type PageClassChanges = zod.output<typeof classChangesSchema>;
 
+const ROUND_RESULT_WORDS: Readonly<Record<Extract<PullRequestReview, { state: "round" }>["round"]["result"], string>> = {
+  SHIP: "SHIP", HOLD: "HOLD", "no-result": "no result", "findings-not-recorded": "findings not recorded", "not-recorded": "result not recorded",
+};
+
 /** The words for a pull request's last review round, on the page and in the command. They hold no age, so a list's revision stays still. */
 export function reviewRoundText(review: PullRequestReview): string {
   switch (review.state) {
@@ -294,7 +298,7 @@ export function reviewRoundText(review: PullRequestReview): string {
     case "round": {
       const { number, result } = review.round;
       const judged = { "current-commit": "", "other-commit": ", not the current commit", "current-commit-unknown": ", current commit unknown" }[review.judged];
-      return `Round ${number}: ${result === "not-recorded" ? "result not recorded" : result}${judged}`;
+      return `Round ${number}: ${ROUND_RESULT_WORDS[result]}${judged}`;
     }
   }
 }
@@ -637,6 +641,7 @@ export const BOARD_STOP_WORDS = {
   "review-result-not-recorded": "Review result not recorded",
   "review-worst-not-recorded": "Worst finding not recorded",
   "review-touches-not-recorded": "What the findings touch is not recorded",
+  "review-findings-not-recorded": "Findings not recorded",
   "class-not-read": "Ticket class not read",
   "approach-not-read": "Approach check not read",
   "requirements-not-recorded": "Check requirements not looked for",
@@ -664,6 +669,7 @@ export const BOARD_STOP_WORDS = {
   "round-needs-operator": "Next review round needs the operator",
   "step-needs-operator": "Next step needs the operator",
   "draft": "Pull request is a draft",
+  "review-no-result": "Review has no result",
   "not-in-plan": "Not in the plan",
   "no-pull-request-task": "Task needs no pull request",
   "no-class": "No ticket class",
@@ -686,6 +692,7 @@ export const BOARD_ACTION_WORDS = {
   "read-checks": "Get the checks read again",
   "read-reviews": "Get the reviews read again",
   "record-round": "Record the review round in full",
+  "run-reviewers": "Run the missing reviewers",
   "look-for-requirements": "Look for the check's requirements",
   "read-merge": "Get the merge read again",
   "confirm-or-end-start": "Confirm the start or end it",

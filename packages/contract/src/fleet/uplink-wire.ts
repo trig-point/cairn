@@ -2079,7 +2079,7 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
-  /** Per kind, whether starts there get Cairn's tool server, as read when the connector started. */
+  /** Per kind, whether starts there get Cairn's tool server; each heartbeat reads it again. */
   corpusTools?: CorpusToolsReport;
   /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
   os?: MachineOs;
@@ -2267,6 +2267,8 @@ type ConnectorHeartbeatFrame = Readonly<{
   gatewayKey?: GatewayKeyReport;
   /** Carried so the host sees that this machine followed a move, or refused it, without a reconnect. */
   roles?: readonly RoleReport[];
+  /** Carried because setup registers the tool server after the connector started. */
+  corpusTools?: CorpusToolsReport;
 }>;
 
 export type HeartbeatCorpusPublication =
@@ -2489,6 +2491,7 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   slashCommands?: MachineSlashCommands | undefined;
   gatewayKey?: GatewayKeyReport | undefined;
   roles?: readonly RoleReport[] | undefined;
+  corpusTools?: CorpusToolsReport | undefined;
 }>): string {
   const { corpusPublication, reviewCapacityProbe, reviewCapacity, providerUsageProbe, gatewayHealth, laneCredentials, reviewCredentials, signInPairRequest, ...frame } = heartbeat;
   const pair = parseSignInPairRequest(signInPairRequest);
@@ -5986,7 +5989,7 @@ function geminiKindField(record: Record<string, unknown>): { geminiKind?: true }
   return record.geminiKind === true ? { geminiKind: true } : {};
 }
 
-// A report this build cannot read is left out, as not reported, so it never refuses the hello.
+// A report this build cannot read is left out, as not reported, so it never refuses the frame.
 function corpusToolsField(record: Record<string, unknown>): { corpusTools?: CorpusToolsReport } {
   const parsed = corpusToolsReportSchema.safeParse(record.corpusTools);
   return parsed.success ? { corpusTools: parsed.data } : {};
@@ -6237,6 +6240,7 @@ function parseHeartbeatFrame(
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...gatewaysMoveField(record, "gatewaysMovingHeard"),
+    ...corpusToolsField(record),
   } as const;
   if (record.corpusPublication === undefined) {
     return heartbeat;

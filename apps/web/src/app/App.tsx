@@ -51,6 +51,7 @@ import {
   ForgetStateStore,
   type ForgetTransportContextValue,
 } from "../features/forget/index.ts";
+import { PaneSizeContext, type SendPaneSize } from "../shared/paneSize.ts";
 import {
   RenameProvider,
   RenameStateStore,
@@ -223,6 +224,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     killTakeoverAvailable,
     sendForget,
     sendRename,
+    sendPaneSize,
     sendParent,
     sendRestart,
     restartAvailable,
@@ -305,6 +307,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         killTakeoverAvailable={killTakeoverAvailable}
         sendForget={sendForget}
         sendRename={sendRename}
+        {...(sendPaneSize === undefined ? {} : { sendPaneSize })}
         sendParent={sendParent}
         sendRestart={sendRestart}
         restartAvailable={restartAvailable}
@@ -378,6 +381,7 @@ function AppContent({
   killTakeoverAvailable,
   sendForget,
   sendRename,
+  sendPaneSize,
   sendParent,
   sendRestart,
   restartAvailable,
@@ -448,6 +452,7 @@ function AppContent({
   killTakeoverAvailable?: KillTransportContextValue["takeoverAvailable"];
   sendForget?: ForgetTransportContextValue["sendForget"];
   sendRename?: RenameTransportContextValue["sendRename"];
+  sendPaneSize?: SendPaneSize;
   sendParent?: ParentTransport["sendParent"];
   sendRestart?: RestartTransportContextValue["sendRestart"];
   restartAvailable?: RestartTransportContextValue["restartAvailable"];
@@ -618,6 +623,7 @@ function AppContent({
                     <KillProvider value={killTransport}>
                       <ForgetProvider value={forgetTransport}>
                         <RenameProvider value={renameTransport}>
+                        <PaneSizeContext.Provider value={sendPaneSize ?? null}>
                         <ParentContext.Provider value={parentTransport}>
                         <RestartProvider value={restartTransport}>
                         <CorpusProvider value={corpusTransport}>
@@ -649,6 +655,7 @@ function AppContent({
                         </CorpusProvider>
                         </RestartProvider>
                         </ParentContext.Provider>
+                        </PaneSizeContext.Provider>
                         </RenameProvider>
                       </ForgetProvider>
                     </KillProvider>
