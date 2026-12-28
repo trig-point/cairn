@@ -17,7 +17,7 @@ export type WorkflowChange = Readonly<{
 
 /** A change as the host keeps it. */
 export type StoredWorkflowChange = WorkflowChange & Readonly<{
-  id: string; version: number; state: "open" | "withdrawn"; updatedAt: string; ownerName?: string | undefined;
+  id: string; version: number; state: "open" | "withdrawn" | "sent"; updatedAt: string; ownerName?: string | undefined;
 }>;
 
 /** The refusal for one path, or undefined. The command and the host say the same words. */
