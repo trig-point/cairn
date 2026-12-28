@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import "../../../test-support/isolated-home.mts";
+import "../../../test-support/require-isolated-home.mts";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import type { RetryClock } from "@cairn/contract/connect-retry";
+import { readMoveAnswer, readMoveQuestion, saveMoveAnswer, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+import type { HostRecordEntry } from "@cairn/contract/host-record";
+import { MachineNotReached } from "../src/move-record.ts";
+import { remoteRecordCopy } from "../src/move-record-remote.ts";
+
+const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" };
+
+/** The program's side, with a machine that does `turn` each time the program waits for it. */
+async function program(context: TestContext, turn: (question: MoveQuestion) => MoveAnswer | undefined) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-remote-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const asked: MoveQuestion[] = [];
+  const clock: RetryClock = { now: () => 0, wait: async () => {
+    const question = await readMoveQuestion(environment);
+    if (question === undefined) return;
+    if (asked.at(-1)?.question !== question.question) asked.push(question);
+    const answer = turn(question);
+    if (answer !== undefined) await saveMoveAnswer(answer, environment);
+  } };
+  return { environment, asked, copy: remoteRecordCopy("new", environment, clock) };
+}
+
+const answer = ({ question, machine }: MoveQuestion, entries: HostRecordEntry[]): MoveAnswer => ({ question, machine, entries });
+
+void test("another machine's entries are the ones it answers after the question, and both files are then gone", async (context) => {
+  const { copy, asked, environment } = await program(context, (question) => answer(question, [ENTRY]));
+  assert.deepEqual(await copy.read(), [ENTRY]);
+  assert.deepEqual(asked.map(({ machine, save }) => ({ machine, save })), [{ machine: "new", save: null }]);
+  assert.equal(await readMoveQuestion(environment), undefined);
+  assert.equal(await readMoveAnswer(environment), undefined);
+});
+
+void test("an answer to an earlier question leaves a machine that is now silent not reached", async (context) => {
+  let first: MoveAnswer | undefined;
+  const { copy } = await program(context, (question) => first ??= answer(question, [ENTRY]));
+  await copy.read();
+  await assert.rejects(copy.read(), MachineNotReached);
+});
+
+void test("another machine's answer doesn't count for the machine that was asked", async (context) => {
+  const { copy } = await program(context, (question) => ({ ...answer(question, [ENTRY]), machine: "old" }));
+  await assert.rejects(copy.read(), MachineNotReached);
+});
+
+void test("a save returns only once the machine confirms the host's entry", async (context) => {
+  const confirmed = await program(context, (question) => answer(question, [ENTRY]));
+  await confirmed.copy.save([ENTRY], ENTRY);
+  assert.deepEqual(confirmed.asked.map(({ save }) => save), [{ role: "gateways", number: 7, entries: [ENTRY] }]);
+  const unchanged = await program(context, (question) => answer(question, []));
+  await assert.rejects(unchanged.copy.save([ENTRY], ENTRY), /didn't save the record/u);
+});
+
+void test("a machine that says why it can't answer is reached", async (context) => {
+  const { copy } = await program(context, ({ question, machine }) => ({ question, machine, failed: "its record can't be read" }));
+  await assert.rejects(copy.read(), (error) => !(error instanceof MachineNotReached) && (error as Error).message === "its record can't be read");
+});

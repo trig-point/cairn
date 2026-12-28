@@ -790,6 +790,14 @@ void test("CAI-5281: sidecar config takes log or send for the ready ticket notic
   assert.equal(parse("on").success, false);
 });
 
+void test("the low disk setting fills in the half that is left out and refuses a wrong one", () => {
+  const config = validConfigInput();
+  const parse = (lowDisk: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, lowDisk } });
+  assert.deepEqual([{}, { freeGigabytes: 900 }, { freePercent: 0 }].map(value => parse(value).data?.sidecar.lowDisk), [
+    { freeGigabytes: 20, freePercent: 5 }, { freeGigabytes: 900, freePercent: 5 }, { freeGigabytes: 20, freePercent: 0 }]);
+  for (const wrong of [{ freeGigabytes: -1 }, { freePercent: 101 }, { freeGB: 5 }, 20]) assert.equal(parse(wrong).success, false);
+});
+
 void test("a config file that still has the retired laneAutoClose loads", () => {
   const config = validConfigInput();
   for (const laneAutoClose of [{ enabled: true }, { machines: { "test-member": true } }, {}]) {
