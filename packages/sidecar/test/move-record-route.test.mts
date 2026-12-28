@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { MOVE_RECORD_PATH, readMoveAnswer, saveMoveQuestion, writeHostMove } from "@cairn/contract/host-move";
+import { MOVE_RECORD_PATH, readMoveAnswer, removeHostMove, saveMoveQuestion, writeHostMove } from "@cairn/contract/host-move";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, localRecordCopy, remoteRecordCopy, roleMoveSteps, type RoleMoveParts } from "@cairn/host-service";
@@ -73,8 +73,8 @@ void test("only the asked machine gets the question, with the program's entries 
   assert.deepEqual(turn?.message, { question: 41, save: { role: "gateways", number: 7 }, entries: [wanted] });
   await assert.rejects(turn.take(JSON.stringify({ question: 40, entries: [ENTRY] })), /another question/u);
   assert.equal(await readMoveAnswer(environment), undefined);
-  await turn.take(JSON.stringify({ question: 41, entries: [ENTRY] }));
-  assert.equal((await readMoveAnswer(environment))?.machine, "new");
+  await turn.take(JSON.stringify({ question: 41, entries: [ENTRY], installing: { running: "cairn install" } }));
+  assert.partialDeepStrictEqual(await readMoveAnswer(environment), { machine: "new", installing: { running: "cairn install" } });
   // A host that restarted reads the same files.
   assert.deepEqual((await createMoveRecordRoute(environment)("new"))?.message, { question: null });
 });
@@ -111,7 +111,8 @@ void test("a move whose old machine is the host reaches done for both roles, wit
 
 async function reachesDone(context: TestContext, role: "host" | "gateways") {
   const { environment } = await host(context);
-  await writeHostMove({ plan: { ...PLAN, role }, seenAt: ENTRY.at }, environment);
+  // The program itself writes the plan, and only then may the new machine answer.
+  await removeHostMove(environment);
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-new-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const newMachine = { HOME: root };
@@ -129,12 +130,13 @@ async function reachesDone(context: TestContext, role: "host" | "gateways") {
     if (turn === undefined || turn.message.question === null) return;
     const { question, save, entries } = turn.message;
     if (save !== null) await saveRecordCopy(entries ?? [], save, newMachine);
-    await turn.take(JSON.stringify({ question, entries: await readRecordEntries(newMachine) }));
+    await turn.take(JSON.stringify({ question, entries: await readRecordEntries(newMachine), installing: { running: null } }));
   } };
-  const own = localRecordCopy("old", environment);
+  const own = { ...localRecordCopy("old", environment), installing: () => Promise.resolve(undefined) };
   const ran = () => Promise.resolve();
   const parts: RoleMoveParts = { copies: { host: own, old: own, new: remoteRecordCopy("new", environment, clock) }, reference: move,
-    entry: () => Promise.resolve(entry), prepare: [], startOldAgain: ran, move: [], start: [], isOldGivenUp: () => Promise.resolve(false), forgetPlan: ran,
+    entry: () => Promise.resolve(entry), prepare: [{ name: "plan", isDone: () => Promise.resolve(false), run: () => writeHostMove({ plan: { ...PLAN, role }, seenAt: ENTRY.at }, environment), undo: ran }],
+    isOldRunning: () => Promise.resolve(true), startOldAgain: ran, move: [], start: [], isOldGivenUp: () => Promise.resolve(false), forgetPlan: ran,
     report: () => undefined };
   await removeProgramRun("role-move", environment);
   await openProgramRun({ run: "role-move", id: `${role}-7`, steps: roleMoveSteps(parts).map(({ name }) => name) }, environment);

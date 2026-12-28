@@ -64,7 +64,11 @@ export const MOVE_ANSWER_WITHIN_MILLISECONDS = 90_000;
 const questionNumberSchema = z.int().positive();
 const saveSchema = z.strictObject({ role: machineRoleSchema, number: recordNumberSchema }).nullable();
 const entriesSchema = z.array(hostRecordEntrySchema);
-const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: z.string().min(1).max(1_000).optional() };
+const reasonSchema = z.string().min(1).max(1_000);
+/** What installs or updates Cairn on the machine now: its name, null for nothing, or why the machine can't tell. */
+const installingSchema = z.union([z.strictObject({ running: reasonSchema.nullable() }), z.strictObject({ failed: reasonSchema })]);
+/** `installing` comes with an answer to a question without `save`. Left out, it means "can't tell" and never "nothing". */
+const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: reasonSchema.optional(), installing: installingSchema.optional() };
 const isOneAnswer = ({ entries, failed }: { entries?: unknown; failed?: unknown }) => (entries === undefined) !== (failed === undefined);
 
 /** What the host sends: nothing to do, or one question. With `save` it carries the host's entries to follow. */

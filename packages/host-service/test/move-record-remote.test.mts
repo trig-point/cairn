@@ -63,3 +63,11 @@ void test("a machine that says why it can't answer is reached", async (context) 
   const { copy } = await program(context, ({ question, machine }) => ({ question, machine, failed: "its record can't be read" }));
   await assert.rejects(copy.read(), (error) => !(error instanceof MachineNotReached) && (error as Error).message === "its record can't be read");
 });
+
+void test("a machine's answer names what installs there, and an answer that doesn't say so is no \"nothing\"", async (context) => {
+  const says = async (installing: MoveAnswer["installing"]) => (await program(context, (question) => ({ ...answer(question, [ENTRY]), installing }))).copy.installing();
+  assert.equal(await says({ running: "cairn install" }), "cairn install");
+  assert.equal(await says({ running: null }), undefined);
+  await assert.rejects(says({ failed: "its install lock can't be read" }), /^Error: its install lock can't be read$/u);
+  await assert.rejects(says(undefined), /didn't say/u);
+});

@@ -128,8 +128,8 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
   };
 
   /** An install takes its lock and then reads the record; the move writes "open" and then looks again. One of them sees the other. */
-  const nothingInstalls = (name: string): ProgramStep => repeatable(name, async () => {
-    for (const copy of once([host, copies.old, copies.new])) {
+  const nothingInstalls = (name: string, asked: readonly RecordCopy[]): ProgramStep => repeatable(name, async () => {
+    for (const copy of once(asked)) {
       let running: string | undefined;
       try { running = await copy.installing(); } catch (error) { throw new Error(`Can't tell whether Cairn is being installed on ${copy.machine}: ${text(error)}`, { cause: error }); }
       if (running !== undefined) throw new Error(`${running} is running on ${copy.machine}.`);
@@ -137,14 +137,15 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
   });
 
   return [
-    nothingInstalls("check-installs"),
+    // Only the host: another machine is asked through the plan or the entry, and there is neither yet.
+    nothingInstalls("check-host-installs", [host]),
     ...prepare,
     // Before "open", so that on the way back its undo comes after every record says "went back".
     { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo,
       // The way back can begin before anything stopped, and a restart would stop a side that runs.
       undo: async () => { if (!await ask(copies.old, isOldRunning)) await startOldAgain(); } },
     openEverywhere,
-    nothingInstalls("check-installs-again"),
+    nothingInstalls("check-installs", [host, copies.old, copies.new]),
     ...move,
     {
       name: "started",

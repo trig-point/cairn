@@ -377,16 +377,16 @@ void test("after a move of the host the new host has the gateways' entries too, 
 });
 
 void test("a move goes back before anything stops while Cairn is being installed on one of its machines, or when nobody can tell", async (context) => {
-  for (const [installing, reason] of [["host", "cairn install is running on host."], ["old", "cairn install is running on old."], ["new", "cairn install is running on new."],
-    ["new?", "Can't tell whether Cairn is being installed on new: no answer"]] as const) {
-    for (const [when, log] of [["installing", []], ["installsAfterOpen", ["prepare", "host: open", "old: open", "new: open", "host: went-back", "old: went-back", "new: went-back", "undo prepare"]]] as const) {
-      const beside = await move(await machines(context), THREE);
-      beside.state[when] = installing;
-      assert.equal(await beside.start(), "went-back", installing);
-      assert.deepEqual(beside.log, log, installing);
-      const reading = await readProgramRun("role-move", beside.environment);
-      assert.equal(reading.kind === "run" ? reading.run.reason : undefined, reason);
-    }
+  const opened = ["prepare", "host: open", "old: open", "new: open", "host: went-back", "old: went-back", "new: went-back", "undo prepare"];
+  for (const [when, installing, reason, log] of [["installing", "host", "cairn install is running on host.", []], ["installsAfterOpen", "host", "cairn install is running on host.", opened],
+    ["installsAfterOpen", "old", "cairn install is running on old.", opened], ["installsAfterOpen", "new", "cairn install is running on new.", opened],
+    ["installsAfterOpen", "new?", "Can't tell whether Cairn is being installed on new: no answer", opened]] as const) {
+    const beside = await move(await machines(context), THREE);
+    beside.state[when] = installing;
+    assert.equal(await beside.start(), "went-back", installing);
+    assert.deepEqual(beside.log, log, installing);
+    const reading = await readProgramRun("role-move", beside.environment);
+    assert.equal(reading.kind === "run" ? reading.run.reason : undefined, reason);
   }
 });
 
