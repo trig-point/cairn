@@ -3,7 +3,7 @@ import { finished, Readable, Transform, type Duplex } from "node:stream";
 import { GEMINI_GATEWAY_MODELS } from "@cairn/contract/fleet";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { GEMINI_CATALOG_PATH } from "./acceptance.ts";
-import { checkedBody, read } from "./paid-codex-port.ts";
+import { checkedBody, PAID_CODEX_BODY_LIMIT, read } from "./paid-codex-port.ts";
 
 const MODELS = new Set<string>(GEMINI_GATEWAY_MODELS);
 const METHODS = {
@@ -33,6 +33,9 @@ export function geminiPathAllowed(method: string | undefined, path: string): boo
   return model !== null && MODELS.has(model[1] ?? "") && method === METHODS[(model[2] ?? "model") as keyof typeof METHODS];
 }
 
+// A Muse model call carries the whole conversation, images included, as a paid Codex one does.
+const bodyLimit = ({ url = "" }: IncomingMessage): number => url.split("?", 1)[0] === "/v1/responses" ? PAID_CODEX_BODY_LIMIT : GEMINI_BODY_LIMIT;
+
 function targetOf({ method, url }: IncomingMessage): string | undefined {
   if (url === undefined || /[\r\n#\\]/u.test(url)) return;
   const queryAt = url.indexOf("?");
@@ -46,15 +49,16 @@ function targetOf({ method, url }: IncomingMessage): string | undefined {
 // Node closes the socket as soon as a reply ends, and unread upload bytes then reset the lane before it reads
 // it. So the close waits for the body. `body.read` counts body bytes only: headers and framing are not upload.
 function closeAfterUpload(incoming: IncomingMessage, body: Readonly<{ read: number }>): void {
-  if (Number(incoming.headers["content-length"] ?? 0) > GEMINI_BODY_LIMIT) return;
+  const limit = bodyLimit(incoming);
+  if (Number(incoming.headers["content-length"] ?? 0) > limit) return;
   const { socket } = incoming;
   const close = socket.destroySoon.bind(socket);
   // Node calls this once the reply is written; until then nothing here acts on the socket.
   socket.destroySoon = () => {
-    if (body.read > GEMINI_BODY_LIMIT) return close();
+    if (body.read > limit) return close();
     finished(incoming, close);
     incoming.on("data", function stopAtLimit() {
-      if (body.read > GEMINI_BODY_LIMIT) { incoming.off("data", stopAtLimit); close(); }
+      if (body.read > limit) { incoming.off("data", stopAtLimit); close(); }
     });
   };
 }
@@ -98,7 +102,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
       || (incoming.method === "GET" && (encoding !== undefined || Number(length ?? 0) !== 0))) {
       return refuse(incoming, response, 400, `Invalid ${asker} request framing`, expectContinue, body);
     }
-    if (length !== undefined && Number(length) > GEMINI_BODY_LIMIT) {
+    if (length !== undefined && Number(length) > bodyLimit(incoming)) {
       return refuse(incoming, response, 413, `${asker} request too large`, expectContinue, body);
     }
     if (transportDebugEnabled()) return refuse(incoming, response, 503, `Disable NODE_DEBUG for ${asker}`, expectContinue, body);
@@ -117,7 +121,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
     if (path !== "/v1/responses") return send(incoming, response, path, key, headers, body, expectContinue);
     if (expectContinue) response.writeContinue();
     // Read whole, so the model is checked before anything is sent on.
-    read(incoming, GEMINI_BODY_LIMIT).then((raw) => {
+    read(incoming, bodyLimit(incoming)).then((raw) => {
       if (response.destroyed) return;
       if (raw === undefined) return refuse(incoming, response, 413, `${asker} request too large`, false, body);
       const checked = checkedBody(raw, "muse-");
@@ -148,7 +152,7 @@ export function createGeminiIngressServer(upstreamPort: number, readKey: () => s
     const limited = new Transform({
       transform(chunk: Buffer, _encoding, done) {
         if (exceeded) return done();
-        if (body.read > GEMINI_BODY_LIMIT) {
+        if (body.read > bodyLimit(incoming)) {
           exceeded = true;
           refuse(incoming, response, 413, `${asker} request too large`, false, body);
           cancel();

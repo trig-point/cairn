@@ -11,6 +11,7 @@ import { test, type TestContext } from "node:test";
 import { GEMINI_BODY_LIMIT } from "../src/model-gateway/gemini-ingress.ts";
 import { ModelGateway } from "../src/model-gateway/index.ts";
 import { openLaneIngress } from "../src/model-gateway/lane-ingress.ts";
+import { PAID_CODEX_BODY_LIMIT } from "../src/model-gateway/paid-codex-port.ts";
 import { GatewayLaunchRoute } from "../src/model-gateway/launch-route.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { freePort, portOf } from "./support/relay-harness.mts";
@@ -653,9 +654,24 @@ void test("Muse's continued, chunked request is checked whole and its answer str
   let answer = "";
   for await (const data of response) { answer += String(data); sawFirst(); }
   assert.deepEqual([received, answer], ['{"model":"muse-spark"}', "data: first\n\ndata: last\n\n"]);
+  // Over Gemini's limit, through both ends.
+  const relay = await openLaneIngress({ protocol: "gemini-relay", upstreamPort: await listen(context, (incoming, response) => {
+    let size = 0;
+    incoming.on("data", (data: Buffer) => { size += data.length; });
+    incoming.once("end", () => { response.end(String(size)); });
+  }), readKey: () => undefined });
+  context.after(relay.close);
+  const through = await openLaneIngress({ protocol: "gemini", upstreamPort: relay.port, readKey: () => "test-placeholder" });
+  context.after(through.close);
+  const whole = JSON.stringify({ model: "muse-spark", input: "x".repeat(GEMINI_BODY_LIMIT) });
+  const long = request({ host: "127.0.0.1", port: through.port, method: "POST", path: "/v1/responses" });
+  const passed = once(long, "response");
+  long.end(whole);
+  const [accepted] = await passed as [IncomingMessage];
+  assert.equal(Buffer.concat(await Array.fromAsync(accepted as AsyncIterable<Buffer>)).toString(), String(whole.length));
   const large = request({ host: "127.0.0.1", port, method: "POST", path: "/v1/responses" });
   const refused = once(large, "response");
-  large.write(Buffer.alloc(GEMINI_BODY_LIMIT));
+  large.write(Buffer.alloc(PAID_CODEX_BODY_LIMIT));
   large.end("extra");
   const [tooLarge] = await refused as [IncomingMessage];
   assert.equal(tooLarge.statusCode, 413);
