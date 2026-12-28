@@ -148,13 +148,14 @@ connector-started coding lanes on a machine, set `connector.laneHiddenSkills` in
 - `skills`: list of skill names to hide for Claude Code and Codex `lane` sessions.
 - `keepInRepositories`: list of GitHub repositories (`owner/repo`) where those skills stay listed.
 
-A lane that starts outside a repository gets the short list. Resuming a recorded lane keeps the
-list it started with, while orchestrators, directors, standalone agents and Gemini lanes always
-keep the full list. Static Claude routes that supply their own `--settings` flag, and Claude Code
-plugin skills (names with a colon), also keep the full list because Claude skillOverrides only
-hides user and project skills on connector-composed settings. Remove `connector.laneHiddenSkills`
-from the config before rolling back to an older Cairn release, and restart the connector after
-editing the config.
+A lane that starts outside a repository gets the short list. Resuming a recorded session as a
+lane keeps the list it started with, while orchestrators, directors, standalone agents and
+Gemini starts keep the full list (resuming under a non-lane role shows all skills while
+leaving the saved list intact for a later lane resume). Static Claude routes that supply their
+own `--settings` flag, and Claude Code plugin skills (names with a colon), also keep the full
+list because Claude skillOverrides only hides user and project skills on connector-composed
+settings. Remove `connector.laneHiddenSkills` from the config before rolling back to an older
+Cairn release, and restart the connector after editing the config.
 
 ## Admission from a macOS host
 

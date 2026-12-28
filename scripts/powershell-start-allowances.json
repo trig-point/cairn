@@ -220,8 +220,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/connector/test/bin.test.mts": {
-    "count": 53,
-    "reason": "44 measured when this guard was added; the case of a followed gateway move builds one more connector and writes the real setup answers twice, which checks real Windows file rights; the hidden-skills wiring case builds one connector (process start time and two startup harness lookups)"
+    "count": 54,
+    "reason": "44 measured when this guard was added; the case of a followed gateway move builds one more connector and writes the real setup answers twice, which checks real Windows file rights; the hidden-skills wiring case builds one connector (process start time, two startup harness lookups, and one Claude settings directory check)"
   },
   "packages/connector/test/codex-version-probe.test.mts": {
     "count": 2,

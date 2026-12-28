@@ -2735,8 +2735,10 @@ function hiddenSkillsDaemonReply(
   }
   if (request.method === "pane.get") {
     const isResume = request.params.pane_id === "w-routing:p1";
+    const isClaudeStart = request.params.pane_id === "pane-b";
     return { id: request.id, result: { type: "pane_info",
       pane: isResume ? { pane_id: "w-routing:p1", terminal_id: "terminal-routing", agent_session: { value: claudeSession } }
+        : isClaudeStart ? { pane_id: "pane-b", terminal_id: "term-b" }
         : { ...pane, agent_session: { value: claudeSession } } } };
   }
   if (request.method === "pane.report_agent_session") return { id: request.id, result: { type: "ok" } };
@@ -2788,6 +2790,7 @@ void test("buildConnector forwards laneHiddenSkills on agent.start and skillOver
   const { daemon, sockets: daemonSockets } = createHiddenSkillsDaemon(codexStartArgs, claudeSession, pane, { executable: codex, cwd: fixtureRoot });
   const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   const codexReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  const claudeStartReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   const workspaceReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   const claudeReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   let control: WebSocket | undefined;
@@ -2802,6 +2805,7 @@ void test("buildConnector forwards laneHiddenSkills on agent.start and skillOver
     }
     if (frame.type === "connector.action.reply") {
       if (frame.requestId === "codex-start") codexReply.resolve(frame);
+      if (frame.requestId === "claude-start") claudeStartReply.resolve(frame);
       if (frame.requestId === "ws-create") workspaceReply.resolve(frame);
       if (frame.requestId === "claude-resume") claudeReply.resolve(frame);
     }
@@ -2901,6 +2905,22 @@ void test("buildConnector forwards laneHiddenSkills on agent.start and skillOver
   const codexOutcome = await uplink.waitFor(codexReply.promise);
   assert.equal(codexOutcome.outcome, "ok", JSON.stringify(codexOutcome));
   assert.ok(codexStartArgs[0]?.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(codexStartArgs));
+
+  control!.send(serializeFrame({
+    type: "connector.action.request", requestId: "claude-start", nodeId, fence: 1, daemonGeneration: 1,
+    budgetMs: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+    action: "agent.start",
+    payload: {
+      paneId: "pane-b", name: "lane-2", kind: "claude", args: [], workingDirectory: fixtureRoot,
+      agentRole: null, parentAgentId: "11111111-1111-4111-8111-111111111111",
+    },
+  }));
+  const claudeStartOutcome = await uplink.waitFor(claudeStartReply.promise);
+  assert.equal(claudeStartOutcome.outcome, "ok", JSON.stringify(claudeStartOutcome));
+  const settingsFlagIndex = codexStartArgs[1]?.indexOf("--settings") ?? -1;
+  assert.ok(settingsFlagIndex >= 0, JSON.stringify(codexStartArgs[1]));
+  const writtenSettings = JSON.parse(await readFile(codexStartArgs[1]![settingsFlagIndex + 1]!, "utf8")) as Readonly<Record<string, unknown>>;
+  assert.deepEqual(writtenSettings.skillOverrides, { "alpha-skill": "off" });
 
   const identitiesPath = resolveAgentIdentitiesPath(rosterPath);
   assert.equal((await recordAgentIdentity(identitiesPath, {

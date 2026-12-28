@@ -6956,6 +6956,40 @@ void test("resuming a lane keeps the hidden skills from its start even when mach
   assert.ok(resumedChanged.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(resumedChanged));
   assert.equal(resumedChanged.some((arg) => arg.includes("beta-skill")), false);
 
+  const resumedSecond = await codexStart({
+    id: "resume-second", cairnAgentId: agentOne, session: threadOne,
+    laneHiddenSkills: { skills: ["gamma-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedSecond.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(resumedSecond));
+
+  const resumedAsOrchClient = new FakeDaemonClient();
+  resumedAsOrchClient.enqueue("agent.list", { result: { agents: [] } });
+  resumedAsOrchClient.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+  resumedAsOrchClient.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+  resumedAsOrchClient.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", agent_session: { value: threadOne } } } });
+  const orchWorld = actionWorld(resumedAsOrchClient, {
+    platform: "darwin",
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+    sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+    identities: baseIdentities,
+  });
+  orchWorld.executor.receive(actionRequest("agent.start", {
+    paneId: "pane-a", name: "team-orch", kind: "codex", args: [], workingDirectory: root,
+    cairnAgentId: agentOne, agentRole: null, resumeSessionId: threadOne,
+  }, "resume-as-orch"), orchWorld.link);
+  await until(() => replies(orchWorld.link).length > 0, context.signal);
+  assert.equal(replies(orchWorld.link)[0]?.outcome, "ok", JSON.stringify(replies(orchWorld.link)[0]));
+  const orchArgs = (resumedAsOrchClient.calls.find((call) => call.method === "agent.start")?.params.args ?? []) as string[];
+  assert.equal(orchArgs.some((arg) => arg.includes("skills.config")), false);
+  const storedAfterOrch = JSON.parse(readFileSync(identitiesPath, "utf8")) as { records: Record<string, { hiddenSkills?: string[] }> };
+  assert.deepEqual(storedAfterOrch.records[agentOne]?.hiddenSkills, ["alpha-skill"]);
+
+  const resumedBackAsLaneNoRole = await codexStart({
+    id: "resume-back-as-lane", cairnAgentId: agentOne, session: threadOne,
+    laneHiddenSkills: { skills: ["beta-skill"], keepInRepositories: [] },
+  });
+  assert.ok(resumedBackAsLaneNoRole.includes("skills.config=[{name='alpha-skill',enabled=false}]"), JSON.stringify(resumedBackAsLaneNoRole));
+
   const agentTwo = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const startEmpty = await codexStart({ id: "start-empty", cairnAgentId: agentTwo, role: "lane", threadToMint: threadTwo });
   assert.equal(startEmpty.some((arg) => arg.includes("skills.config")), false);
@@ -7070,7 +7104,7 @@ void test("resuming a lane without saved hiddenSkills ignores current machine se
     hiddenSkills: ["alpha-skill"],
   }, [])).kind, "recorded");
   const baseTransient = fileIdentities(identitiesPath);
-  const runTransientResume = async (id: string, failHiddenRead: boolean) => {
+  const runTransientResume = async (id: string, failSecondRead: boolean) => {
     const client = new FakeDaemonClient();
     client.enqueue("agent.list", { result: { agents: [] } });
     client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
@@ -7086,12 +7120,13 @@ void test("resuming a lane without saved hiddenSkills ignores current machine se
       },
     });
     const table = new LaunchRouteTable(undefined);
+    let reads = 0;
     const world = actionWorld(client, {
       diagnostics, platform: "darwin", laneHiddenSkills: setting,
       sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
       identities: {
         ...baseTransient,
-        read: () => failHiddenRead && (new Error().stack ?? "").includes("readResumedHiddenSkills")
+        read: () => failSecondRead && ++reads === 2
           ? Promise.resolve({ kind: "unreadable", reason: "transient" })
           : baseTransient.read(),
       },
@@ -7100,7 +7135,7 @@ void test("resuming a lane without saved hiddenSkills ignores current machine se
     });
     world.executor.receive(actionRequest("agent.start", {
       paneId: "pane-a", name: "lane", kind: "claude", args: [], workingDirectory: root,
-      resumeSessionId: transientSession, agentRole: null, cairnAgentId: transientId,
+      resumeSessionId: transientSession, agentRole: null, cairnAgentId: transientId, settingsFinal: true,
     }, id), world.link);
     await until(() => replies(world.link).length > 0, context.signal);
     assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
@@ -7161,7 +7196,23 @@ void test("pinned Claude resume for a lane includes skillOverrides in its verifi
   }, "resume"), world.link);
   await until(() => replies(world.link).length === 2);
   assert.equal(replies(world.link)[1]?.outcome, "ok", JSON.stringify(replies(world.link)[1]));
-  assert.deepEqual(observedOverrides, [{ "alpha-skill": "off" }]);
+
+  client.enqueue("workspace.create", { result: { workspace: { workspace_id: "work-b" }, root_pane: { pane_id: "pane-b", terminal_id: "term-b" } } });
+  client.enqueue("pane.get", { result: { pane: { pane_id: "pane-b", terminal_id: "term-b" } } });
+  client.enqueue("agent.list", { result: { agents: [] } });
+  client.enqueue("pane.report_agent_session", { result: { type: "ok" } });
+  client.enqueue("pane.get", { result: { pane: { pane_id: "pane-b", terminal_id: "term-b", agent_session: { value: sessionId } } } });
+  world.executor.receive(actionRequest("workspace.create", {
+    workingDirectory: cwd, label: "lane-2", profile: null, claudeResume: { sessionId, permissionMode: "default" },
+  }, "create-2"), world.link);
+  await until(() => replies(world.link).length === 3);
+  world.executor.receive(actionRequest("agent.start", {
+    paneId: "pane-b", name: "lane", kind: "claude", args: [], workingDirectory: cwd,
+    resumeSessionId: sessionId, agentRole: "lane", cairnAgentId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+  }, "resume-2"), world.link);
+  await until(() => replies(world.link).length === 4);
+  assert.equal(replies(world.link)[3]?.outcome, "ok", JSON.stringify(replies(world.link)[3]));
+  assert.deepEqual(observedOverrides, [{ "alpha-skill": "off" }, { "alpha-skill": "off" }]);
   const builtSettings = claudeProfileLaunchSettings(["WebFetch"], [{ tool: "WebFetch", command: "node hook.js" }],
     observedOverrides[0] as Record<string, "off">);
   assert.deepEqual(builtSettings.skillOverrides, { "alpha-skill": "off" });

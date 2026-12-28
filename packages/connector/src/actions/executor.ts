@@ -5541,8 +5541,10 @@ export class ActionExecutor {
     github: GitHubLaneDecision,
   ): Promise<Readonly<{ hiddenSkills?: readonly string[]; preserveSavedHiddenSkills?: true }>> {
     if (payload.kind !== "claude" && payload.kind !== "codex") return {};
+    if (this.startEnvironment(entry, payload).CAIRN_AGENT_KIND !== "lane") {
+      return resume !== undefined ? { preserveSavedHiddenSkills: true } : {};
+    }
     if (resume !== undefined) return await this.readResumedHiddenSkills(resume, payload.name);
-    if (this.startEnvironment(entry, payload).CAIRN_AGENT_KIND !== "lane") return {};
     if (payload.parentAgentId === null) return {};
     const hidden = resolveLaneHiddenSkills(this.laneHiddenSkills, "lane", payload.kind, githubRepoForLaunch(github));
     return hidden.length === 0 ? {} : { hiddenSkills: hidden };

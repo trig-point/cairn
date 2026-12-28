@@ -333,7 +333,10 @@ void test("codexHiddenSkillFlags uses TOML literal strings that pass Windows Pow
   assert.deepEqual(claudeSkillOverrideSettings(["alpha-skill", "beta:skill"]), {
     skillOverrides: { "alpha-skill": "off", "beta:skill": "off" },
   });
-  assert.deepEqual(codexHiddenSkillFlags(["alpha-skill", "bad'skill", 'bad"skill', "bad\u2018skill", "bad\u201bskill", "bad\u0007skill", ""]), [
+  assert.deepEqual(codexHiddenSkillFlags([
+    "alpha-skill", "bad'skill", 'bad"skill', "bad\u2018skill", "bad\u201bskill",
+    "bad&skill", "bad|skill", "bad<skill", "bad>skill", "bad^skill", "bad%skill", "bad\u0007skill", "",
+  ]), [
     "-c",
     "skills.config=[{name='alpha-skill',enabled=false}]",
   ]);
