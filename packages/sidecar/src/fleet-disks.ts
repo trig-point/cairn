@@ -5,7 +5,7 @@ export type DiskRow = NonNullable<FleetHealthSnapshotMessage["disks"]>[number];
 
 /** One row for each machine, two where lanes work on another disk. A row without `space` was not read. */
 export function fleetDisks(members: Iterable<string>, loadFor: (nodeId: string) => LoadObservation | undefined,
-  { limit, ttlMs }: Readonly<{ limit: LowDiskLimit; ttlMs: number }>, now = performance.now()): DiskRow[] {
+  { limit, ttlMs, nameFor }: Readonly<{ limit: LowDiskLimit; ttlMs: number; nameFor: (nodeId: string) => string | undefined }>, now = performance.now()): DiskRow[] {
   return [...members].flatMap(nodeId => {
     const observation = loadFor(nodeId);
     const age = observation === undefined ? 0 : Math.max(0, Math.floor(now - observation.receivedAt));
@@ -14,7 +14,7 @@ export function fleetDisks(members: Iterable<string>, loadFor: (nodeId: string) 
     return (["state", "lanes"] as const).flatMap((use): DiskRow[] => {
       const space = disks?.[use];
       if (use === "lanes" && space === undefined) return [];
-      return [{ nodeId, use, ...evidence, ...(space ? { space: judgeDisk(space, limit) } : {}) }];
+      return [{ nodeId, name: nameFor(nodeId) ?? nodeId, use, ...evidence, ...(space ? { space: judgeDisk(space, limit) } : {}) }];
     });
   });
 }

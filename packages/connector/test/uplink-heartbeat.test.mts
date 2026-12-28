@@ -437,9 +437,38 @@ void test("the heartbeat carries the last disk reading, never waits for a disk, 
   assert.deepEqual(await later(60_000), { state: space(30), lanes: null });
   assert.deepEqual(await later(60_000), { state: space(30), lanes: null });
   assert.deepEqual(diagnostics, ["The lanes disk could not be read"]);
+  answers.set("/lanes", () => new Promise(() => undefined));
+  answers.set("/state", () => Promise.resolve(probe(1, 29)));
+  assert.deepEqual(await later(60_000), { state: space(29), lanes: null });
+  answers.set("/state", () => Promise.resolve(probe(1, 28)));
+  assert.deepEqual(await later(240_000), { state: space(28), lanes: null }, "a hanging folder never holds up the other one");
   answers.set("/state", () => new Promise(() => undefined));
-  assert.deepEqual(await later(60_000), { state: space(30), lanes: null }, "a hanging disk leaves the last reading");
-  assert.equal(await later(180_000), undefined);
+  assert.deepEqual(await later(60_000), { state: space(28), lanes: null }, "a hanging disk leaves the last reading");
+  assert.deepEqual(await later(180_000), { state: null, lanes: null });
+});
+
+void test("one disk never looks like two while a folder has not answered or fails", async () => {
+  const space = { freeBytes: 3, totalBytes: 100 };
+  const good = () => Promise.resolve({ device: 1, space });
+  let state: () => ReturnType<typeof good> = () => new Promise(() => undefined);
+  let now = 0;
+  const reader = () => machineDiskReader({ state: "/state", lanes: "/lanes" }, () => undefined, folder => folder === "/state" ? state() : good(), () => now);
+  const hanging = reader();
+  await nextTurn();
+  assert.equal(hanging(), undefined);
+  now = 180_001;
+  hanging();
+  await nextTurn();
+  assert.deepEqual(hanging(), { state: null, lanes: space }, "a folder that never answers is not read");
+  state = good;
+  const failing = reader();
+  await nextTurn();
+  assert.deepEqual(failing(), { state: space });
+  state = () => Promise.reject(new Error("denied"));
+  now += 60_000;
+  failing();
+  await nextTurn();
+  assert.deepEqual(failing(), { state: space });
 });
 
 void test("the disk reader reads this machine's own disk", async () => {

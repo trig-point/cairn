@@ -13,42 +13,52 @@ async function probeDisk(folder: string): Promise<Probe> {
   return { device: dev, space: { freeBytes: disk.bsize * disk.bavail, totalBytes: disk.bsize * disk.blocks } };
 }
 
-/** Answers with the last reading and never waits for a disk: a heartbeat calls it. */
-export function machineDiskReader(folders: Folders, onDiagnostic: (message: string, cause?: unknown) => void,
-  probe = probeDisk, now = () => performance.now()): () => MachineDisks | undefined {
-  const failing = new Set<string>();
-  let latest: Readonly<{ disks: MachineDisks; at: number }> | undefined;
+/** One folder's disk. Each has its own turn, so a folder that hangs never holds up the other. */
+function folderDisk(use: keyof Folders, read: () => Promise<Probe>, onDiagnostic: (message: string, cause?: unknown) => void) {
+  let latest: Readonly<{ at: number; device: number | undefined; space: DiskSpace | undefined }> | undefined;
   let startedAt: number | undefined;
   let pending = false;
-
-  async function read(use: keyof Folders): Promise<Probe | undefined> {
-    try {
-      const reading = await probe(folders[use]);
-      failing.delete(use);
-      return reading;
-    } catch (error: unknown) {
-      // Once per failure, not once a minute.
-      if (!failing.has(use)) onDiagnostic(`The ${use} disk could not be read`, error);
-      failing.add(use);
-      return undefined;
-    }
-  }
+  let failing = false;
 
   async function refresh(at: number): Promise<void> {
-    const [state, lanes] = await Promise.all([read("state"), read("lanes")]);
-    const same = state !== undefined && state.device === lanes?.device;
-    latest = { at, disks: { state: state?.space ?? null, ...(same ? {} : { lanes: lanes?.space ?? null }) } };
+    try {
+      latest = { at, ...await read() };
+      failing = false;
+    } catch (error: unknown) {
+      // Once per failure, not once a minute.
+      if (!failing) onDiagnostic(`The ${use} disk could not be read`, error);
+      failing = true;
+      latest = { at, device: latest?.device, space: undefined };
+    }
     pending = false;
   }
 
-  const current = () => {
-    const at = now();
-    if (!pending && (startedAt === undefined || at - startedAt >= REFRESH_MS)) {
+  return (at: number) => {
+    startedAt ??= at;
+    if (!pending && (latest === undefined || at - latest.at >= REFRESH_MS)) {
       pending = true;
-      startedAt = at;
       void refresh(at);
     }
-    return latest !== undefined && at - latest.at <= TTL_MS ? latest.disks : undefined;
+    return {
+      settled: latest !== undefined || at - startedAt > TTL_MS,
+      device: latest?.device,
+      space: latest !== undefined && at - latest.at <= TTL_MS ? latest.space : undefined,
+    };
+  };
+}
+
+/** Answers with the last reading and never waits for a disk: a heartbeat calls it. */
+export function machineDiskReader(folders: Folders, onDiagnostic: (message: string, cause?: unknown) => void,
+  probe = probeDisk, now = () => performance.now()): () => MachineDisks | undefined {
+  const readState = folderDisk("state", () => probe(folders.state), onDiagnostic);
+  const readLanes = folderDisk("lanes", () => probe(folders.lanes), onDiagnostic);
+  const current = () => {
+    const at = now();
+    const [state, lanes] = [readState(at), readLanes(at)];
+    // Until both have answered, one disk could look like two.
+    if (!state.settled || !lanes.settled) return undefined;
+    if (state.device !== undefined && state.device === lanes.device) return { state: state.space ?? lanes.space ?? null };
+    return { state: state.space ?? null, lanes: lanes.space ?? null };
   };
   current();
   return current;

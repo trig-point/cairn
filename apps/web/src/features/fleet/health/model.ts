@@ -20,7 +20,7 @@ export function evidenceCurrent(reading: Evidence, clock: HealthClock): boolean 
 /** A machine the host has no disk row for counts as not read. */
 export function memberDisks(snapshot: FleetHealthSnapshotMessage, nodeId: string): DiskReading[] {
   const own = (snapshot.disks ?? []).filter(row => row.nodeId === nodeId);
-  return own.length > 0 ? own : [{ nodeId, use: "state", ageMs: 0, expiresInMs: 0 }];
+  return own.length > 0 ? own : [{ nodeId, name: nodeId, use: "state", ageMs: 0, expiresInMs: 0 }];
 }
 
 /** Undefined for a disk that was not read, or not recently. */

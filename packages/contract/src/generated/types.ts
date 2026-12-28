@@ -52,6 +52,7 @@ export type FleetHealthSnapshotMessage = {
   }> | undefined;
   disks?: Array<{
     nodeId: string;
+    name: string;
     use: "state" | "lanes";
     space?: {
       freeBytes: number;

@@ -16,7 +16,7 @@ An install or upgrade that restarts Herdr SHALL wait until Herdr has rebuilt its
 
 ### Requirement: A failed host update is seen at once
 
-When a host update fails or the host stops working, the deploy watchdog SHALL alert the operator and, when configured, the agents at once, once per incident and once per update result, with one message for everything a cycle finds. Every message SHALL name the page that says what to do, going back and its loss included. The watchdog SHALL NOT judge whether going back helps, and SHALL change nothing on the host. It SHALL run on a machine that is always on and that the update does not touch at that moment.
+When a host update fails or the host stops working, the deploy watchdog SHALL alert the operator and, when configured, the agents at once, once per incident and once per update result, with one message for everything a cycle finds. Every message about an update or the host SHALL name the page that says what to do, going back and its loss included. The watchdog SHALL NOT judge whether going back helps, and SHALL change nothing on the host. It SHALL run on a machine that is always on and that the update does not touch at that moment.
 
 #### Scenario: The update ends with an outcome that is not good
 
@@ -45,7 +45,7 @@ When a host update fails or the host stops working, the deploy watchdog SHALL al
 
 ### Requirement: A low disk on a fleet machine is alerted once
 
-The deploy watchdog SHALL send one alert when the host reports a fleet machine's disk below the limit, naming the machine and its free space. The host SHALL own the limit and judge every reading; the watchdog SHALL NOT compute it. The next alert for the same disk SHALL come only after a reading at least 10 percent above the limit. A disk that was not read, a machine that is offline, and a host that cannot be read SHALL neither send an alert nor end one. An alert that names only low disks SHALL NOT name the page about going back.
+The deploy watchdog SHALL send one alert when the host reports a fleet machine's disk below the limit, naming the machine and its free space. The host SHALL own the limit and judge every reading; the watchdog SHALL NOT compute it. The next alert for the same disk SHALL come only after a reading at least 10 percent above the limit, or after the host stops listing that disk. A disk that was not read, a machine that is offline, and a host that cannot be read SHALL neither send an alert nor end one. An alert that names only low disks SHALL NOT name the page about going back.
 
 #### Scenario: A disk falls below the limit
 

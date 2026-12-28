@@ -98,6 +98,10 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    & $node packages\cli\dist\bin.js install --role host --herdr $herdr --overwrite --check
    ```
 
+   If it says `invalid config`, `config.json` may hold a setting that the old release does not know,
+   such as `sidecar.lowDisk`. Note its value, remove it from the file and run the check again. Add it
+   back after the next update.
+
    Go on only if it ends with `Host install check passed` and does not say `Herdr would restart`.
    Up to here nothing has changed.
 

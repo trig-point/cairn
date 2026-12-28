@@ -461,9 +461,9 @@ void test("a low disk rings once, and again only after a reading above the closi
   const { world, cycle } = await setup(context, live);
   const disk = (free: number, nodeId = "desk", use: "state" | "lanes" = "state") => {
     const space = { freeBytes: free * 1e9, totalBytes: 1000 * 1e9 };
-    return { nodeId, use, ageMs: 0, expiresInMs: 1, space: judgeDisk(space, { freeGigabytes: 20, freePercent: 1 }) };
+    return { nodeId, name: `${nodeId}-name`, use, ageMs: 0, expiresInMs: 1, space: judgeDisk(space, { freeGigabytes: 20, freePercent: 1 }) };
   };
-  const unread = { nodeId: "desk", use: "state" as const, ageMs: 0, expiresInMs: 0 };
+  const unread = { nodeId: "desk", name: "desk-name", use: "state" as const, ageMs: 0, expiresInMs: 0 };
   const see = async (disks: HostReading["disks"]) => {
     world.sent.length = 0;
     world.host = { served: release, health: "ok", ...(disks === undefined ? {} : { disks }) };
@@ -471,20 +471,37 @@ void test("a low disk rings once, and again only after a reading above the closi
     return world.sent.map(text => text.split("\n"));
   };
   assert.deepEqual(await see([disk(300), unread]), []);
-  assert.deepEqual(await see([disk(12), disk(300, "desk", "lanes")]), [["desk: Disk low, 12 GB free of 1000 GB.", "Since Dec 2, 7:05 AM ET."]]);
-  for (const quiet of [[disk(11)], [unread], [], null, undefined, [disk(21)], [disk(19)]]) assert.deepEqual(await see(quiet), []);
+  assert.deepEqual(await see([disk(12), disk(300, "desk", "lanes")]), [["desk-name: Disk low, 12 GB free of 1000 GB.", "Since Dec 2, 7:05 AM ET."]]);
+  for (const quiet of [[disk(11)], [unread], [], null, undefined, "unread: 403", [disk(21)], [disk(19)]]) assert.deepEqual(await see(quiet), []);
   world.host = "unreachable";
   await cycle();
   assert.deepEqual(await see([disk(19)]), []);
-  assert.deepEqual(await see([disk(19), disk(5, "desk", "lanes")]).then(sent => sent.map(([what]) => what)), ["desk: Lanes disk low, 5 GB free of 1000 GB."]);
+  assert.deepEqual(await see([disk(19), disk(5, "desk", "lanes")]).then(sent => sent.map(([what]) => what)), ["desk-name: Lanes disk low, 5 GB free of 1000 GB."]);
   assert.deepEqual(await see([disk(22), disk(5, "desk", "lanes")]), []);
   assert.equal((await see([disk(12), disk(5, "desk", "lanes")])).length, 1);
+  assert.deepEqual(await see([unread]), []);
+  assert.deepEqual(await see([disk(12), disk(5, "desk", "lanes")]), [], "a machine that was away still has both alerts open");
+  assert.deepEqual(await see([disk(12)]), []);
+  assert.equal((await see([disk(12), disk(5, "desk", "lanes")])).length, 1, "the lanes disk was gone in between");
+  assert.deepEqual(await see([disk(300, "other")]), []);
+  assert.equal((await see([disk(12), disk(300, "other")])).length, 1, "the machine was gone in between");
 });
 
 void test("a low disk beside a broken Cairn keeps the page that says what to do", async (context) => {
   const { world, cycle } = await setup(context, live);
-  world.host = { served: release, health: "unhealthy", disks: [{ nodeId: "desk", use: "state", ageMs: 0, expiresInMs: 1,
+  world.host = { served: release, health: "unhealthy", disks: [{ nodeId: "desk", name: "desk", use: "state", ageMs: 0, expiresInMs: 1,
     space: judgeDisk({ freeBytes: 1e9, totalBytes: 1000 * 1e9 }, { freeGigabytes: 20, freePercent: 1 }) }] };
   await cycle();
   assert.deepEqual(world.sent, [message("bbbbbbbb", "Cairn is unhealthy", "desk: Disk low, 1 GB free of 1000 GB")]);
+});
+
+void test("a running update hides no low disk", async (context) => {
+  const { world, cycle } = await setup(context, installing);
+  const row = (free: number) => ({ nodeId: "desk", name: "desk", use: "state" as const, ageMs: 0, expiresInMs: 1,
+    space: judgeDisk({ freeBytes: free * 1e9, totalBytes: 1000 * 1e9 }, { freeGigabytes: 20, freePercent: 1 }) });
+  for (const free of [12, 12, 300, 12]) {
+    world.host = { served: previous, health: "ok", claimed: true, taskState: "Running", receipt: null, disks: [row(free)] };
+    await cycle();
+  }
+  assert.deepEqual(world.sent.map((text) => text.split("\n")[0]), Array(2).fill("desk: Disk low, 12 GB free of 1000 GB."));
 });

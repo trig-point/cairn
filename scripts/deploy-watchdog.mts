@@ -26,7 +26,7 @@ type Deploy = { release: string; previous: string; mode: string; goDigest?: stri
 type State = { expected: string; deploy: Deploy | null };
 type DiskRow = NonNullable<FleetHealthSnapshotMessage["disks"]>[number];
 /** What one look at the host shows. `served` and `health` come from Cairn's own port on the host. */
-export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | null };
+export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | string | null };
 export type AddressReading = { status: number; open: boolean };
 export type Deps = {
   now: () => number;
@@ -152,15 +152,18 @@ async function judgeCairn(machine: Machine, host: HostReading, accepted: string[
 
 const DISK_KEY = "disk:";
 
-/** Only a reading above the closing limit ends an open alert: a machine that is away or not read has not recovered. */
-function judgeDisks(rows: readonly DiskRow[]): { low: Incident[]; recovered: Set<string> } {
-  const low: Incident[] = [], recovered = new Set<string>();
-  for (const { nodeId, use, space } of rows) {
-    const key = `${DISK_KEY}${use}:${nodeId}`;
-    if (space?.recovered === true) recovered.add(key);
-    if (space?.low === true) low.push({ key, what: `${nodeId}: ${DISK_NAMES[use]} low, ${diskSpaceText(space)}`, disk: true });
+/** An open alert ends with a reading above the closing limit, or once the host stops listing that disk. An unread disk has not recovered. */
+function judgeDisks(disks: HostReading["disks"]): { low: Incident[]; stands: (key: string) => boolean } {
+  const rows = Array.isArray(disks) ? disks : [];
+  const keyOf = (use: DiskRow["use"], nodeId: string) => `${DISK_KEY}${use}:${nodeId}`;
+  const low: Incident[] = [], standing = new Set<string>();
+  for (const { nodeId, name, use, space } of rows) {
+    if (space?.recovered !== true) standing.add(keyOf(use, nodeId));
+    // A machine that is away has no row for a second disk.
+    if (use === "state" && space === undefined) standing.add(keyOf("lanes", nodeId));
+    if (space?.low === true) low.push({ key: keyOf(use, nodeId), what: `${name}: ${DISK_NAMES[use]} low, ${diskSpaceText(space)}`, disk: true });
   }
-  return { low, recovered };
+  return { low, stands: (key) => key.startsWith(DISK_KEY) && (rows.length === 0 || standing.has(key)) };
 }
 
 /** Changes nothing: the caller saves what it settles only if the state file held still. */
@@ -176,20 +179,20 @@ async function look(machine: Machine, state: State, deps: Deps, remembered: Upda
     console.error(`host unreadable: ${message(error)}`);
     return nothing(held ? [held] : [], [{ key: "unreachable", what: "Cannot reach the host", release }]);
   }
-  if (!Array.isArray(host.disks)) console.error("disks unread");
+  if (!Array.isArray(host.disks)) console.error(`disks ${host.disks?.slice(0, 200) ?? "unread"}`);
+  const disks = judgeDisks(host.disks);
   const outcome = host.receipt ? receiptOutcome(host.receipt) : undefined;
   const judged = judgeUpdate(installing, updated, host, deps.now());
-  // The host was read, so an earlier outage is over even though nothing else is judged yet.
-  if (judged === "running") return { events: [], conditions: [], unjudged: (key) => key !== "unreachable" && key !== BLIND };
+  // The host was read, so an earlier outage is over even though only the disks are being judged.
+  if (judged === "running") return { events: [], conditions: disks.low, unjudged: (key) => key.startsWith(DISK_KEY) ? disks.stands(key) : key !== "unreachable" && key !== BLIND };
   const event = judged ?? held;
   const up = host.health === "ok";
-  const disks = judgeDisks(host.disks ?? []);
   const conditions = [...await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), release, deps), ...disks.low];
   const addressUnread = conditions.some((incident) => incident.key === "address-unchecked");
   return {
     events: event ? [event] : [],
     conditions,
-    unjudged: (key) => (key.startsWith(DISK_KEY) && !disks.recovered.has(key)) || (addressUnread && (key === "address" || key === "open"))
+    unjudged: (key) => disks.stands(key) || (addressUnread && (key === "address" || key === "open"))
       || (!up && (key === "address" || key === "sign-in-off" || (key === "build" && !isSha(host.served)))),
     // A result, or an update that never reached the runner, ends the wait.
     settled: outcome !== undefined || (!installing && host.claimed === false),
@@ -292,7 +295,7 @@ $health=if($body.status -eq 'ok'){'ok'}else{'unhealthy'}
 $signIn=$body.accessVerification
 } catch { $health=if($_.Exception.Response){'unhealthy'}else{'unanswered'} }
 if($health -ne 'unanswered'){ try { $read=(Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/fleet-occupancy')).disks
-if($null -ne $read){ $disks=@($read | ForEach-Object { $_ }) } } catch {} }
+if($null -ne $read){ $disks=@($read | ForEach-Object { $_ }) } } catch { $disks='unread: '+$_ } }
 Emit ([pscustomobject]@{served=$served;health=$health;signIn=$signIn;disks=$disks})`;
   // The receipt is read first: an update that ends between the two calls must not look like an outage.
   const update = digest === undefined ? {} : hostJson(sshHost, "deploy-watchdog-update", pollScript(digest), HOST_TIMEOUT_MS);

@@ -62,12 +62,12 @@ void test("each machine's disks are judged by the host's limit, and an old, miss
     ["good", load(900, { state: space(300) })], ["low", load(900, { state: space(12), lanes: space(300) })],
     ["failed", load(900, { state: null, lanes: space(12) })], ["old reading", load(0, { state: space(300) })], ["old connector", load(900)],
   ]);
-  const rows = fleetDisks([...loads.keys(), "away"], nodeId => loads.get(nodeId), { limit: { freeGigabytes: 20, freePercent: 1 }, ttlMs: 1_000 }, 1_000);
+  const rows = fleetDisks([...loads.keys(), "away"], nodeId => loads.get(nodeId), { limit: { freeGigabytes: 20, freePercent: 1 }, ttlMs: 1_000, nameFor: nodeId => nodeId === "good" ? "desk" : undefined }, 1_000);
   assert.deepEqual([...loads.keys(), "away"].map(nodeId => diskLine(rows, nodeId)), [
     "300 GB free of 1000 GB", "12 GB free of 1000 GB, low; Lanes disk: 300 GB free of 1000 GB",
     "Not read; Lanes disk: 12 GB free of 1000 GB, low", "Not read", "Not read", "Not read"]);
-  assert.deepEqual(rows[0], { nodeId: "good", use: "state", ageMs: 100, expiresInMs: 900,
+  assert.deepEqual(rows[0], { nodeId: "good", name: "desk", use: "state", ageMs: 100, expiresInMs: 900,
     space: { ...space(300), limitBytes: 20 * gigabyte, low: false, recovered: true } });
-  assert.deepEqual(rows.at(-1), { nodeId: "away", use: "state", ageMs: 0, expiresInMs: 0 });
+  assert.deepEqual(rows.at(-1), { nodeId: "away", name: "away", use: "state", ageMs: 0, expiresInMs: 0 });
   assert.equal(directorMachines([status("low", {})], [], noBuild, rows)?.[0]?.disk, diskLine(rows, "low"));
 });

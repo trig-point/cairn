@@ -1051,7 +1051,7 @@ async function composeStartedSidecar(
   const readDisks = () => fleetDisks(new Set([hostNodeId, ...machineRegistry.admittedGenerations().keys()]), nodeId => {
     const generation = admittedGeneration(nodeId);
     return generation === undefined ? undefined : uplink?.machineLoadFor(nodeId, generation);
-  }, { limit: config.sidecar.lowDisk ?? DEFAULT_LOW_DISK_LIMIT, ttlMs: loadFreshness });
+  }, { limit: config.sidecar.lowDisk ?? DEFAULT_LOW_DISK_LIMIT, ttlMs: loadFreshness, nameFor: nodeId => machineNameFor(nodeId) });
   const providerUsage = new ProviderUsageReadings({
     admittedGeneration,
     sourceFor: (provider) => getProviderUsageSource(config, provider),

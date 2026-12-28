@@ -104,8 +104,8 @@ void test("each machine shows its free disk space, a low one is marked, and an u
   const page = await openDashboardPage(browser, { width: 390, height: 844 }, { route: "/fleet/health", health: true });
   const space = (freeBytes: number, low: boolean) => ({ freeBytes, totalBytes: 926e9, limitBytes: 46e9, low, recovered: !low });
   const disks: NonNullable<FleetHealthSnapshotMessage["disks"]> = [
-    { nodeId: "test-host", use: "state", ...fresh, space: space(300e9, false) }, { nodeId: "test-host", use: "lanes", ...fresh, space: space(291e6, true) },
-    { nodeId: "failed", use: "state", ...fresh }, { nodeId: "old", use: "state", ageMs: 90_000, expiresInMs: 0, space: space(1e9, true) },
+    { nodeId: "test-host", name: "test-host", use: "state", ...fresh, space: space(300e9, false) }, { nodeId: "test-host", name: "test-host", use: "lanes", ...fresh, space: space(291e6, true) },
+    { nodeId: "failed", name: "failed", use: "state", ...fresh }, { nodeId: "old", name: "old", use: "state", ageMs: 90_000, expiresInMs: 0, space: space(1e9, true) },
   ];
   const nodes = ["test-host", "failed", "old", "no-row"];
   try {

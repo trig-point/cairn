@@ -1121,6 +1121,7 @@ const diskReading = {
   kind: "object",
   fields: {
     nodeId: nodeIdField,
+    name: nonEmptyStringField,
     use: { kind: "enum", values: ["state", "lanes"] },
     // Absent means not read.
     space: { kind: "object", optional: true, fields: {

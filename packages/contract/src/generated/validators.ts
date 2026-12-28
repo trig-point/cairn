@@ -54,6 +54,7 @@ export const fleetHealthSnapshotSchema = zod.object({
   }).strip()).optional(),
   "disks": zod.array(zod.object({
     "nodeId": zod.string().min(1),
+    "name": zod.string().min(1),
     "use": zod.enum(["state", "lanes"]),
     "space": zod.object({
       "freeBytes": zod.number().int().min(0).max(9007199254740991),
