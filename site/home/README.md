@@ -30,4 +30,4 @@ Then set these and run `node site/page-deploy/publish-home.mts` from the reposit
 | `CAIRN_CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account that holds the project. |
 | `CAIRN_DOWNLOADS_PAGE_HOST` | The download page's host name. The command refuses to publish over that page's project. |
 
-Only `index.html` is uploaded.
+Only `index.html` is uploaded. Run the command on a Mac or Linux computer: the deploy tool doesn't get the variables it needs on Windows. Then open the published page yourself, because the command doesn't look at it.
