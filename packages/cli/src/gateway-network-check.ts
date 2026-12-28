@@ -10,8 +10,10 @@ const PROVIDER = "api.anthropic.com";
 // The timer ends the probe of a run that was killed.
 const SERVE_SCRIPT = `require("node:net").createServer((socket) => socket.on("error", () => {}).end(process.argv[1])).listen(${PROBE_PORT});
 setTimeout(() => process.exit(0), ${2 * NETWORK_CHECK_MILLISECONDS});`;
-// Any HTTP answer will do: the request carries no key.
-const REACH_SCRIPT = `fetch("https://${PROVIDER}", { redirect: "manual", signal: AbortSignal.timeout(${NETWORK_CHECK_MILLISECONDS}) }).then(() => process.exit(0), (error) => { process.stderr.write(String(error.cause?.code ?? error.message)); process.exit(2); });`;
+/** Exit code of the request script, which tells the container's own report from a failed Docker call. */
+const UNREACHED = 2;
+// Any HTTP answer will do: no key. Half the check's time, so a dead connection reports itself.
+const REACH_SCRIPT = `fetch("https://${PROVIDER}", { redirect: "manual", signal: AbortSignal.timeout(${NETWORK_CHECK_MILLISECONDS / 2}) }).then(() => process.exit(0), (error) => { process.stderr.write(String(error.cause?.code ?? error.message)); process.exit(${UNREACHED}); });`;
 
 type NetworkCheck = Readonly<{
   adapter: ModelGatewayDockerAdapter;
@@ -36,11 +38,13 @@ export async function newContainerNetworkProblem({ adapter, cleanup, image, cloc
   const cancel = clock.schedule(() => limit.abort(), NETWORK_CHECK_MILLISECONDS);
   const late = `no answer in ${NETWORK_CHECK_MILLISECONDS / 1000} seconds`;
   let detail: string | undefined;
+  let exitCode: number | undefined;
   const run = async (argumentsList: readonly string[]) => {
     let failure: string;
     try {
       const result = await adapter.run(argumentsList, "capture", limit.signal);
       stopped();
+      exitCode = result.exitCode;
       if (result.exitCode === 0) return result.stdout;
       failure = result.stderr ?? "";
     } catch (error) {
@@ -61,7 +65,10 @@ export async function newContainerNetworkProblem({ adapter, cleanup, image, cloc
       const polling = { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, limit.signal) };
       if (!port || !await answersOnLoopback(port, nonce, polling, end, stopped)) return silentPort();
     }
-    if (await run(["exec", name, "node", "-e", REACH_SCRIPT]) === undefined) return refused(`A new container can't reach ${PROVIDER}`, detail, "Check this machine's internet connection");
+    if (await run(["exec", name, "node", "-e", REACH_SCRIPT]) === undefined) {
+      if (exitCode === UNREACHED && !limit.signal.aborted) return refused(`A new container can't reach ${PROVIDER}`, detail, "Check this machine's internet connection");
+      return refused(limit.signal.aborted ? "Docker stopped answering" : "Docker couldn't run the check in the new container", detail, "Restart Docker");
+    }
     return undefined;
   } finally {
     cancel();

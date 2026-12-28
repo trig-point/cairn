@@ -4788,7 +4788,8 @@ function fakeNewContainerNetwork(t: TestContext, adapter: FakeDockerAdapter) {
     if (argumentsList[0] === "exec") {
       network.reaches_ += 1;
       network.onReach();
-      return { exitCode: network.reaches && !signal?.aborted ? 0 : 2, stdout: "" };
+      // A call that the limit ends is Docker's failure, not the request script's.
+      return { exitCode: signal?.aborted ? 1 : network.reaches ? 0 : 2, stdout: "" };
     }
     if (argumentsList[0] === "rm") {
       network.removals += 1;
@@ -5032,7 +5033,7 @@ void test("update names the step that was running when the network check's time 
   } };
   assert.equal(await gateway.update({ clock }), 1);
   assert.equal(gateway.output.at(-1),
-    `A new container can't reach api.anthropic.com (no answer in 20 seconds); nothing changed.${after("Check this machine's internet connection")}`);
+    `Docker stopped answering (no answer in 20 seconds); nothing changed.${after("Restart Docker")}`);
 });
 
 void test("update tries a failed probe removal once more", async (t) => {
