@@ -98,8 +98,8 @@ The command prints one line of JSON. `result` is one of:
 
 - `pass`: the repair is good.
 - `fail`: a finding is still open, the changes bring a new fault, or they hold something unrelated.
-  `text` has the reasons, or `receipt.text` for an answer the host already had. Push a new commit and
-  check that one.
+  `text` has the reasons, or `receipt` has them for an answer the host
+  already had. Push a new commit and check that one.
 - `not-needed`: this commit has a passed review of its own.
 - `not-checked`: nothing was decided. `cause` says why. Fix that and use a new request ID, unless it says
   to repeat the same request.

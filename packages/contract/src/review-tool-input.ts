@@ -266,6 +266,15 @@ const repairQuestion = {
 };
 export const repairStartInput = z.strictObject({ ...repairQuestion, startable: z.array(text).max(20) });
 export type RepairStart = z.output<typeof repairStartInput>;
+/** What an agent gives the tool that runs `cairn review-repair`. */
+export const repairToolInput = z.strictObject({
+  repo: z.string().describe("Absolute path of a checkout of the repository."), repository: z.string().describe("owner/name"),
+  pr: z.number().int().positive(), head: z.string().describe("Full commit ID of the pull request's head."),
+  authors: z.array(z.string()).min(1).describe('Every model that wrote part of the repair by its full name, or "person".'),
+  moved: z.array(z.string()).optional().describe("<finding ID>=<ticket> for each finding a ticket has now."),
+  requestId: z.string().describe("8 to 128 lowercase letters or digits. The same ID returns the same run's answer."),
+});
+export type RepairToolInput = z.output<typeof repairToolInput>;
 export const repairRecordInput = z.strictObject({
   ...repairQuestion, reviewed: commitId, reviewDigest: text, askedModel: text, observedModel: text.optional(),
   text: z.string().min(1).max(256 * 1024),

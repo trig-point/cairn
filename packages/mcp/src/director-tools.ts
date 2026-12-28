@@ -8,7 +8,6 @@ import {normalizeTicketKey} from "@cairn/contract/tracked-work";
 import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
-import {z} from "zod";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
 import {
@@ -716,15 +715,7 @@ async function runCairn(args: readonly string[], environment: NodeJS.ProcessEnv)
 	}
 }
 
-const repairToolInput = z.strictObject({
-	repo: z.string().describe("Absolute path of a checkout of the repository."), repository: z.string().describe("owner/name"),
-	pr: z.number().int().positive(), head: z.string().describe("Full commit ID of the pull request's head."),
-	authors: z.array(z.string()).min(1).describe('Every model that wrote part of the repair by its full name, or "person".'),
-	moved: z.array(z.string()).optional().describe("<finding ID>=<ticket> for each finding a ticket has now."),
-	requestId: z.string().describe("8 to 128 lowercase letters or digits. The same ID returns the same run's answer."),
-});
-
-async function checkRepair({environment, runCairn: run = runCairn}: DirectorToolOptions, input: z.infer<typeof repairToolInput>) {
+async function checkRepair({environment, runCairn: run = runCairn}: DirectorToolOptions, input: RepairToolInput) {
 	if (!isAbsolute(input.repo)) return refusedInput("repo must be an absolute path");
 	const each = (flag: string, values: readonly string[] = []) => values.map(value => `${flag}=${value}`);
 	const args = ["review-repair", `--repo=${input.repo}`, `--pr-repo=${input.repository}`, `--pr=${String(input.pr)}`, `--head=${input.head}`,
