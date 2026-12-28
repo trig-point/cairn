@@ -32,6 +32,57 @@ function withSighting(document: ArchitectureDocument, repository: string, at: st
   return { ...document, repositories: { ...document.repositories, [repository]: { ...held, firstSeenAt, lastSeenAt } } };
 }
 
+/** `target` is the name a repository is filed under now; `linked` says that its rename is recorded. */
+export type Refiling = Readonly<{ target: (name: string) => string; linked: (name: string) => boolean }>;
+
+/** The stored map worth keeping of two: an accepted one first, then the one checked later. */
+function better(held: unknown, other: unknown): unknown {
+  if (!isStoredMap(other)) return held;
+  if (!isStoredMap(held)) return other;
+  const rank = (map: StoredMap) => [Number(map.accepted !== undefined), Date.parse(map.checkedAt)] as const;
+  const [[accepted, at], [otherAccepted, otherAt]] = [rank(held), rank(other)];
+  return otherAccepted > accepted || otherAccepted === accepted && otherAt > at ? other : held;
+}
+
+/** Moves all that is filed under a name to the name it is filed under now. Undefined when nothing is filed elsewhere. */
+function refiled(document: ArchitectureDocument, { target, linked }: Refiling): ArchitectureDocument | undefined {
+  const repositories: Record<string, Sighting> = { ...document.repositories };
+  const maps: Record<string, unknown> = { ...(isRecord(document.maps) ? document.maps : {}) };
+  const layouts: Record<string, unknown> = { ...(isRecord(document.layouts) ? document.layouts : {}) };
+  let changed = false;
+  for (const name of new Set([...Object.keys(repositories), ...Object.keys(maps), ...Object.keys(layouts)])) {
+    const present = target(name);
+    const movedTo = repositories[name]?.movedTo;
+    if (present === name) {
+      // A recorded rename ends a move learned for the same repository.
+      if (typeof movedTo !== "string" || !linked(name) && target(movedTo) === movedTo) continue;
+      repositories[name] = withMove(repositories[name]!, linked(name) || target(movedTo) === name ? undefined : target(movedTo));
+      changed = true;
+      continue;
+    }
+    changed = true;
+    const sighting = repositories[name];
+    if (sighting !== undefined) {
+      const held = repositories[present] ?? sighting;
+      repositories[present] = withMove({ ...held,
+        firstSeenAt: Date.parse(held.firstSeenAt) <= Date.parse(sighting.firstSeenAt) ? held.firstSeenAt : sighting.firstSeenAt,
+        lastSeenAt: Date.parse(held.lastSeenAt) >= Date.parse(sighting.lastSeenAt) ? held.lastSeenAt : sighting.lastSeenAt }, undefined);
+      delete repositories[name];
+    }
+    const map = maps[name];
+    // A failed read of the former name says nothing about the present one.
+    if (isStoredMap(map)) {
+      const kept: { -readonly [Field in keyof StoredMap]: StoredMap[Field] } = { ...map };
+      delete kept.failure;
+      maps[present] = better(maps[present], kept);
+    }
+    delete maps[name];
+    if (layouts[name] !== undefined) layouts[present] ??= layouts[name];
+    delete layouts[name];
+  }
+  return changed ? { ...document, repositories, maps, layouts } : undefined;
+}
+
 /** The last name of a repository's chain of moves. A chain that loops is no move. */
 function presentName(document: ArchitectureDocument, repository: string): string {
   const passed = new Set([repository]);
@@ -133,6 +184,11 @@ export class ArchitectureStore {
       }
       return { ...document, repositories };
     });
+  }
+
+  /** Keeps nothing under a former name, so whoever takes that name later gets none of it. */
+  public refile(refiling: Refiling): void {
+    this.#update(document => refiled(document, refiling));
   }
 
   /** A repository whose stored map has an unknown form has none. Undefined when the store cannot be read. */

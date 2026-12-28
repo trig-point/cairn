@@ -2795,6 +2795,7 @@ function composeLaneReservations(options: Readonly<{
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);
   const maps = store === undefined ? undefined : new RepositoryMaps({ store, source: mapSourceFor(options.github), diagnostics: options.diagnostics,
+    repositoryNames: () => options.github?.names(),
     accessReady: async owner => (await options.github?.accessDecision(owner))?.kind === "allowed" });
   return {
     reservations,

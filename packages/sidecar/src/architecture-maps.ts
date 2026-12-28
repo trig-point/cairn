@@ -3,6 +3,7 @@ import { architecturePointerPaths, checkArchitectureModel, judgeArchitectureMode
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import { redactSecrets } from "@cairn/corpus-core/redact";
 import type { ArchitectureStore, StoredMap } from "./architecture-store.ts";
+import type { RepositoryNames } from "./repository-names.ts";
 
 export { REPOSITORY_MAP_FILE };
 
@@ -58,6 +59,7 @@ export type OnboardingView = Readonly<{
   /** The step of the unfinished start that carries this pull request number, under any of the repository's names. */
   laneStep(names: readonly string[], newestPullRequest: number | null): string | undefined;
   lastFailure(repository: string): RepositoryRow["startFailure"];
+  forgetFailures(isFormer: (repository: string) => boolean): void;
 }>;
 
 export type StartRefusal = "onboarding-unavailable" | "repository-unlisted" | "ships-with-cairn" | "map-accepted" | "pull-request-open"
@@ -142,9 +144,13 @@ function storedView(stored: StoredMap | undefined): View {
 
 const retryWait = (failures: number): number => Math.min(MAP_RETRY_MS * 2 ** (failures - 1), MAP_RETRY_MAX_MS);
 
+/** The recorded renames, as one pass over the repositories reads them. */
+type Renames = Readonly<{ linked: (name: string) => boolean; target: (name: string) => string; names: (repository: string) => readonly string[] }>;
+
 /** A repository's present name first, then the old names that lead to it. */
-function namesOf(repository: string, moved: ReadonlyMap<string, string>): [string, ...string[]] {
-  return [repository, ...[...moved].flatMap(([old, name]) => name === repository ? [old] : [])];
+function namesOf(repository: string, moved: ReadonlyMap<string, string>, renames: Renames): [string, ...string[]] {
+  const old = [...moved].flatMap(([from, name]) => name === repository ? [from] : []);
+  return [repository, ...new Set([...old, ...renames.names(repository)].filter(name => name !== repository))];
 }
 
 /** The one place that orders a row's state; the first that applies wins. */
@@ -234,6 +240,7 @@ export class RepositoryMaps {
 
   /** Answers from what is known and leaves a due pull request lookup running in the background. */
   public async list(): Promise<(RepositoryList & Readonly<{ kind: "read" }>) | Readonly<{ kind: "unreadable" }>> {
+    const renames = this.#renames();
     const listing = await this.#options.store.list();
     const maps = await this.#options.store.maps();
     if (listing.kind !== "read" || maps === undefined) return { kind: "unreadable" };
@@ -243,7 +250,7 @@ export class RepositoryMaps {
     // An old name is still asked about, so that its move is dropped once a repository of that name exists.
     for (const repository of listing.moved.keys()) if (isLookupDue(this.#looked.get(repository), now)) due.push(repository);
     const repositories = listing.repositories.map(({ repository, lastSeenAt }) => {
-      const names = namesOf(repository, listing.moved);
+      const names = namesOf(repository, listing.moved, renames);
       const { row } = this.#load(repository, maps.get(repository));
       const looked = this.#looked.get(repository);
       if (!this.#hasMap(repository, maps.get(repository))) {
@@ -263,8 +270,11 @@ export class RepositoryMaps {
 
   /** Every name of the asked repository, its present one first. Undefined when the store cannot be read. */
   public async names(asked: string): Promise<[string, ...string[]] | undefined> {
+    const renames = this.#renames();
     const listing = await this.#options.store.list();
-    return listing.kind === "read" ? namesOf(listing.moved.get(asked) ?? asked, listing.moved) : undefined;
+    if (listing.kind !== "read") return undefined;
+    const target = renames.target(asked);
+    return namesOf(listing.moved.get(target) ?? target, listing.moved, renames);
   }
 
   /** Reads the map and the pull requests now, and says whether an onboarding lane may start. */
@@ -322,14 +332,43 @@ export class RepositoryMaps {
 
   /** The present name of an asked one. The bundled repository is known even without a sighting; `known` is undefined when the store cannot be read. */
   async #known(asked: string): Promise<Readonly<{ repository: string; known: boolean | undefined }>> {
+    const target = this.#renames().target(asked);
     const listing = await this.#options.store.list();
     if (listing.kind !== "read") return { repository: asked, known: undefined };
-    const repository = listing.moved.get(asked) ?? asked;
+    const repository = listing.moved.get(target) ?? target;
     return { repository, known: repository === this.#bundled() || listing.repositories.some(row => row.repository === repository) };
   }
 
   #bundled(): string | undefined {
     return "bundled" in this.#options ? this.#options.bundled : CAIRN_SOURCE_REPOSITORY;
+  }
+
+  /**
+   * Reads the recorded renames and files everything under each repository's present name. Cairn's own keeps the
+   * bundled name, which is the one its page knows.
+   */
+  #renames(): Renames {
+    const names = this.#options.repositoryNames?.();
+    const bundled = this.#bundled();
+    const own = bundled === undefined ? undefined : names?.linkOf(bundled);
+    const target = (name: string): string => {
+      const link = names?.linkOf(name);
+      if (link === undefined) return name;
+      return link.githubId === own?.githubId ? bundled! : link.present.toLowerCase();
+    };
+    const linked = (name: string): boolean => names?.linkOf(name) !== undefined;
+    if (names !== undefined) {
+      const isFormer = (name: string): boolean => target(name) !== name;
+      this.#options.store.refile({ target, linked });
+      // Waiting times and failures of a former name must not reach whoever has it next.
+      for (const name of this.#looked.keys()) if (isFormer(name)) this.#looked.delete(name);
+      this.#starts?.forgetFailures(isFormer);
+    }
+    return {
+      target,
+      linked,
+      names: repository => names?.linkOf(repository)?.names.map(name => name.toLowerCase()) ?? [],
+    };
   }
 
   /** The one place that decides which repository is served from the bundle instead of read from GitHub. */
@@ -415,7 +454,9 @@ export class RepositoryMaps {
   async #learnBatch(source: RepositoryMapSource, batch: readonly string[], answers: readonly PullRequestLookup[], moved: ReadonlySet<string>): Promise<void> {
     for (const [index, repository] of batch.entries()) {
       const wasMoved = moved.has(repository);
-      const answer = wasMoved ? answers[index]! : await this.#followed(source, repository, answers[index]!);
+      const renames = this.#renames();
+      // GitHub's own redirect teaches nothing about a repository whose rename is recorded.
+      const answer = wasMoved || renames.linked(repository) ? answers[index]! : await this.#followed(source, repository, answers[index]!);
       const stored = await this.#options.store.maps();
       if (this.#stop.signal.aborted) return;
       this.#learn(repository, answer, stored?.get(repository), wasMoved);
@@ -517,4 +558,6 @@ export type RepositoryMapsOptions = Readonly<{
   bundled?: string | undefined;
   diagnostics: (message: string) => void;
   now?: () => Date;
+  /** The recorded renames; a host without Tracked work has none. */
+  repositoryNames?: () => RepositoryNames | undefined;
 }>;

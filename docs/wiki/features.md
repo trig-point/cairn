@@ -408,7 +408,8 @@ linked pull request given by a former name joins only when GitHub gives the same
 name; otherwise it shows `repository-mismatch`, or waits while GitHub cannot be asked. A host without
 Tracked work gets no links, and its GitHub lookups refuse a renamed repository.
 
-The architecture pages do not yet follow the link, so wait before renaming a repository they use.
+The architecture pages show a renamed repository once, under its present name, with its map and layout.
+Cairn's own map stays under the name Cairn shipped with.
 
 `cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
 other names stay one history. Reviews keep the name they were written under, and a saved correction

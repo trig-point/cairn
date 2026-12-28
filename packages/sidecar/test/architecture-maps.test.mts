@@ -10,6 +10,7 @@ import {
   type PullRequestLookup, type RepositoryMapSource,
 } from "../src/architecture-maps.ts";
 import { ArchitectureStore } from "../src/architecture-store.ts";
+import { repositoryNames } from "../src/repository-names.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const REPOSITORY = "owner/repo";
@@ -62,6 +63,8 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     names: new Map<string, string>(),
     asked: [] as string[],
     reported: [] as string[],
+    /** The recorded renames; undefined is a host without Tracked work. */
+    links: undefined as Parameters<typeof repositoryNames>[0] | undefined,
   };
   const source: RepositoryMapSource = {
     pulls(_owner, repositories) {
@@ -88,6 +91,7 @@ async function setup(context: TestContext, options: { text?: string; bundled?: s
     else assert.fail(message);
   };
   const maps = new RepositoryMaps({ store, source, now: () => new Date(now), diagnostics,
+    repositoryNames: () => remote.links === undefined ? undefined : repositoryNames(remote.links),
     ..."bundled" in options ? { bundled: options.bundled } : {} });
   const open = async () => {
     const opened = await maps.open(repository);
@@ -735,4 +739,67 @@ void test("a second move of a name that was never sighted is followed", async co
   remote.answers.set(MOVED, { kind: "moved", repository: "third-owner/repo" });
   advance(MAP_STALE_MS);
   assert.deepEqual(await rows(maps), [["third-owner/repo", at(0)]]);
+});
+
+/** A rename recorded by the operator, with every name it has had. */
+const renamed = (present: string, ...names: [string, ...string[]]) => [{ githubId: 7, present, first: names[0], names }];
+
+void test("a recorded rename keeps the accepted map and layout and shows one row, back to the first name too", async context => {
+  const { maps, store, remote, refreshed, at } = await setup(context);
+  await refreshed(0);
+  assert.equal(await maps.setLayout(REPOSITORY, "force"), "saved");
+  for (const present of [MOVED, REPOSITORY]) {
+    remote.links = renamed(present, REPOSITORY, MOVED);
+    store.record(present === MOVED ? REPOSITORY : MOVED, at(5000));
+    assert.deepEqual(await rows(maps), [[present, at(5000)]], present);
+    const opened = await maps.open(present);
+    assert.ok(opened.kind === "map");
+    assert.deepEqual([opened.response.commit, opened.response.layout], [FIRST, "force"], present);
+    const other = present === MOVED ? REPOSITORY : MOVED;
+    assert.deepEqual(await maps.open(other), { kind: "map", response: { ...opened.response, repository: present } }, present);
+    assert.deepEqual(await maps.names(present), [present, other], present);
+  }
+});
+
+void test("after a forgotten rename nothing filed under the lost name answers for whoever takes it", async context => {
+  const { maps, store, remote, refreshed, at } = await setup(context);
+  await refreshed(0);
+  assert.equal(await maps.setLayout(REPOSITORY, "force"), "saved");
+  const forgotten: string[] = [];
+  maps.useOnboardingStarts({ isStarting: () => false, laneStep: () => undefined, lastFailure: () => undefined,
+    forgetFailures: isFormer => { forgotten.push(...[REPOSITORY, MOVED].filter(isFormer)); } });
+  remote.links = renamed(MOVED, REPOSITORY, MOVED);
+  await rows(maps);
+  remote.links = [];
+  remote.gate = new Promise(() => {});
+  store.record(REPOSITORY, at(5000));
+  const opened = await maps.open(REPOSITORY);
+  assert.ok(opened.kind === "map");
+  assert.deepEqual([opened.response.commit, opened.response.layout, forgotten.includes(REPOSITORY)], [null, "layered", true]);
+  assert.deepEqual([...(await store.maps())!.keys()], [MOVED]);
+});
+
+void test("a recorded rename replaces a learned move, and none is learned for that repository", async context => {
+  const { maps, store, remote, advance, at } = await setup(context);
+  remote.answers.set(REPOSITORY, { kind: "moved", repository: "third-owner/repo" });
+  await rows(maps);
+  remote.links = renamed(MOVED, REPOSITORY, MOVED);
+  remote.pulls = UNSEEN;
+  remote.answers.clear();
+  remote.names.set(MOVED, "third-owner/repo");
+  advance(MAP_STALE_MS);
+  // The learned target stays listed as its own repository; nothing leads the linked one to it.
+  assert.deepEqual(await rows(maps), [["third-owner/repo", at(0)], [MOVED, at(0)]]);
+  assert.ok(!remote.asked.includes(MOVED));
+  assert.deepEqual(await maps.names(REPOSITORY), [MOVED, REPOSITORY]);
+  await store.written();
+});
+
+void test("Cairn's bundled map shows once, under the name it shipped with, after its repository is renamed", async context => {
+  const { maps, store, remote, at } = await setup(context, { repository: CAIRN });
+  remote.links = renamed("owner/renamed", CAIRN, "owner/renamed");
+  store.record("owner/renamed", at(5000));
+  assert.deepEqual(await rows(maps), [[CAIRN, at(5000)]]);
+  assert.deepEqual(await maps.open("owner/renamed"), { kind: "map", response: { model: null, commit: null, refreshing: false, layout: "layered", repository: CAIRN } });
+  assert.equal(remote.heads, 0);
 });
