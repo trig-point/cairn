@@ -18,7 +18,7 @@ import {
 import { closeServer, listenOwnerOnly, prepareOwnerOnlySocket } from "../local-socket.ts";
 import type { UplinkTimer } from "../uplink/socket.ts";
 
-const DEFAULT_MAX_CONNECTIONS = 16;
+const DEFAULT_MAX_CONNECTIONS = 32;
 const DEFAULT_REQUEST_DEADLINE_MS = 10_000;
 const DEFAULT_REPLY_FLUSH_DEADLINE_MS = 5_000;
 // A refusal can quote caller text (an unknown field name), so the quoted reason is cut to this length.
@@ -83,7 +83,7 @@ export async function startCorpusRelayListener(
     };
     if (overloaded) {
       socket.pause();
-      reply(refusal("input-overloaded", "Too many corpus writes are waiting on this machine. Nothing was sent."));
+      reply(refusal("input-overloaded", "Too many corpus requests are waiting on this machine. Nothing was sent."));
       return;
     }
     let requestBytes = Buffer.alloc(0);
