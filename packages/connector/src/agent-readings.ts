@@ -71,7 +71,7 @@ export function createPaneReaders(options: Readonly<{
       readHomeFolder: (cwd) => claudeRefusesHomeFolder(cwd, options.spawnRoot, homedir()),
       readProcessInfo,
       readProfilePin: (sessionId) => hasClaudeProfileSession(options.stateRoot, options.nodeId, sessionId),
-      readSessionLaunch: (target) => readClaudeSessionLaunch(target, { claudeHome }),
+      readSessionLaunch: (target, since) => readClaudeSessionLaunch(target, { claudeHome, ...(since === undefined ? {} : { since }) }),
       readSessionVersion: (target) => readClaudeSessionVersion(target, { claudeHome }),
       readSettingsLaunch: (target) => readClaudeSettingsLaunch(target, { claudeHome, onDiagnostic }),
       readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome }),

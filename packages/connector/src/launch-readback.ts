@@ -57,6 +57,8 @@ export function claudeArgvBypass(argv: readonly string[]): boolean {
 
 export type ObservedLaunchValues = Readonly<{ model?: string; effort?: AgentEffortLevel }>;
 
+export type SessionLaunch = ObservedLaunchValues & Readonly<{ answeredSince?: true }>;
+
 type ReadLaunch = ObservedLaunchValues & Readonly<{ otherFlags?: readonly string[]; profilePinned?: true; homeFolder?: true }>;
 
 const PROFILE_PLUGIN_PATH = /\/claude-agent-profiles\/[a-f0-9]{64}\/[a-f0-9]{64}\/plugin$/u;
@@ -442,10 +444,10 @@ export type LaunchReadbackOptions = Readonly<{
    * The model and effort a Claude session's transcript last answered with: the model an alias such
    * as `sonnet` resolved to, and the effort Claude ran at whatever argv and settings say.
    */
-  readSessionLaunch?: (target: ClaudeSessionLaunchTarget) => Promise<ObservedLaunchValues>;
+  readSessionLaunch?: (target: ClaudeSessionLaunchTarget, since?: number) => Promise<SessionLaunch>;
   /**
-   * A value that changes whenever the session file does. While a Claude agent is unsettled, an
-   * unchanged value skips the whole re-read; without this option every list re-reads.
+   * A value that changes whenever the session file does. An unchanged value skips the re-read;
+   * without this option an unsettled Claude agent re-reads on every list and a settled one never.
    */
   readSessionVersion?: (target: ClaudeSessionLaunchTarget) => Promise<string | undefined>;
   /** The model and effort a Claude agent's settings files name; consulted only for what argv and the transcript leave open. */
@@ -457,17 +459,18 @@ export type LaunchReadbackOptions = Readonly<{
   /** The model and effort a Gemini agent's settings files name. */
   readGeminiSettingsLaunch?: (target: GeminiSettingsTarget) => Promise<SettingsLaunch>;
   onDiagnostic?: (message: string, error?: unknown) => void;
+  now?: () => number;
 }>;
 
-/** The session file an unsettled entry waits on, and its version when last read. */
+/** The session file an entry waits on, and its version when last read. */
 type SessionRecheck =
   | Readonly<{ kind: "claude"; session: ClaudeSessionLaunchTarget; version: string }>
   | Readonly<{ kind: "gemini"; session: GeminiSessionLaunchTarget; version: string }>;
 
-/** `shown` keeps the earlier reading on the row while a re-read is in flight. */
+/** `live` is the last answer's values. `shown` and `live` stay on the row while a re-read is in flight. */
 type CacheEntry =
-  | Readonly<{ kind: "pending"; shown: ReadLaunch | undefined }>
-  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; recheck?: SessionRecheck }>;
+  | Readonly<{ kind: "pending"; shown: ReadLaunch | undefined; live: ObservedLaunchValues | undefined }>
+  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; live?: ObservedLaunchValues; recheck?: SessionRecheck }>;
 
 type ReadEntry = Extract<CacheEntry, { kind: "read" }>;
 
@@ -497,9 +500,15 @@ function occupantKey(snapshot: RawAgentSnapshot, agentKind: SupportedAgentKind):
 export class LaunchReadback {
   readonly #options: LaunchReadbackOptions;
   readonly #cache = new Map<string, CacheEntry>();
+  /** When Cairn sent each pane an effort key that no answer has followed yet. */
+  readonly #effortKeys = new Map<string, number>();
 
   public constructor(options: LaunchReadbackOptions) {
     this.#options = options;
+  }
+
+  public effortKeySent(paneId: string): void {
+    this.#effortKeys.set(paneId, (this.#options.now ?? Date.now)());
   }
 
   public apply(event: RawFeedEvent): RawFeedEvent {
@@ -521,18 +530,22 @@ export class LaunchReadback {
         sessionId: sessionIdOf(snapshot),
         cwd: snapshot.cwd ?? undefined,
       };
+      const unconfirmed = agentKind === "claude" && this.#effortKeys.has(snapshot.pane_id);
       if (entry === undefined) {
         this.#read(key, target, undefined);
-        return snapshot;
+        return withLiveLaunch(snapshot, undefined, unconfirmed);
       }
       if (entry.kind === "pending") {
-        return entry.shown === undefined ? snapshot : withObservedLaunch(snapshot, entry.shown);
+        const shown = entry.shown === undefined ? snapshot : withObservedLaunch(snapshot, entry.shown);
+        return withLiveLaunch(shown, entry.live, unconfirmed);
       }
-      if (!entry.settled) {
+      if (!entry.settled || entry.recheck !== undefined) {
         this.#read(key, target, entry.launch, entry);
       }
-      return withObservedLaunch(snapshot, entry.launch);
+      return withLiveLaunch(withObservedLaunch(snapshot, entry.launch), entry.live, unconfirmed);
     });
+    const livePanes = new Set(event.agents.map(snapshot => snapshot.pane_id));
+    for (const paneId of this.#effortKeys.keys()) if (!livePanes.has(paneId)) this.#effortKeys.delete(paneId);
     for (const key of [...this.#cache.keys()]) {
       if (!liveKeys.has(key)) {
         this.#cache.delete(key);
@@ -543,7 +556,7 @@ export class LaunchReadback {
 
   #read(key: string, target: ReadTarget, shown: ReadLaunch | undefined, previous?: ReadEntry): void {
     // Settles only its own entry: an occupant that left and returned has a newer read in flight.
-    const pending: CacheEntry = { kind: "pending", shown };
+    const pending: CacheEntry = { kind: "pending", shown, live: previous?.live };
     this.#cache.set(key, pending);
     this.#readUnlessUnchanged(target, previous).then(
       (entry) => {
@@ -569,8 +582,31 @@ export class LaunchReadback {
       if (version !== undefined && version === previous.recheck.version) {
         return previous;
       }
+      // A settled Claude start record stays as first read, since a restart passes it again.
+      if (previous.settled && previous.recheck.kind === "claude") {
+        const recorded = await this.#readAnswer(target, previous.recheck.session);
+        return {
+          ...previous,
+          ...(recorded.model === undefined ? {} : { live: answerValues(recorded) }),
+          ...(version === undefined ? {} : { recheck: { ...previous.recheck, version } }),
+        };
+      }
     }
-    return this.#readLaunch(target);
+    const next = await this.#readLaunch(target);
+    return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
+  }
+
+  async #readAnswer(target: ReadTarget, session: ClaudeSessionLaunchTarget): Promise<SessionLaunch> {
+    const since = this.#effortKeys.get(target.paneId);
+    try {
+      const recorded = await this.#options.readSessionLaunch?.(session, since) ?? {};
+      // A key sent during this read keeps its own mark.
+      if (recorded.answeredSince === true && this.#effortKeys.get(target.paneId) === since) this.#effortKeys.delete(target.paneId);
+      return recorded;
+    } catch (error: unknown) {
+      this.#options.onDiagnostic?.(`session ${session.sessionId} transcript unreadable; model stays unknown`, error);
+      return {};
+    }
   }
 
   async #readLaunch(target: ReadTarget): Promise<CacheEntry> {
@@ -629,7 +665,7 @@ export class LaunchReadback {
     };
     // When a version token is available, keep rechecking cheaply so /model and /effort updates appear live.
     const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
-    return { kind: "read", launch, settled, ...(recheck === undefined ? {} : { recheck }) };
+    return { kind: "read", launch, settled, ...liveOf(recorded), ...(recheck === undefined ? {} : { recheck }) };
   }
 
   /**
@@ -651,11 +687,7 @@ export class LaunchReadback {
       // Taken before the read, so a write that lands during it changes the version and is read next time.
       const version = await this.#options.readSessionVersion?.(session);
       recheck = version === undefined ? undefined : { kind: "claude", session, version };
-      try {
-        recorded = await readSessionLaunch(session);
-      } catch (error: unknown) {
-        this.#options.onDiagnostic?.(`session ${target.sessionId} transcript unreadable; model stays unknown`, error);
-      }
+      recorded = await this.#readAnswer(target, session);
     }
     let model = recorded.model ?? claudeArgvModel(argv);
     let effort = claudeFlagEffort(argv) ?? recorded.effort ?? settingsEffort(inlineSettings(argv), model);
@@ -687,8 +719,21 @@ export class LaunchReadback {
     };
     // Until the session answers, argv and settings are guesses, so a list after the file changes looks again.
     const settled = !transcriptReadable || recorded.model !== undefined;
-    return { kind: "read", launch, settled, ...(settled || recheck === undefined ? {} : { recheck }) };
+    return { kind: "read", launch, settled, ...liveOf(recorded), ...(recheck === undefined ? {} : { recheck }) };
   }
+}
+
+function answerValues({ model, effort }: ObservedLaunchValues): ObservedLaunchValues {
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+}
+
+function liveOf(recorded: ObservedLaunchValues): Readonly<{ live?: ObservedLaunchValues }> {
+  return recorded.model === undefined ? {} : { live: answerValues(recorded) };
+}
+
+function withLiveLaunch(snapshot: RawAgentSnapshot, live: ObservedLaunchValues | undefined, unconfirmed: boolean): RawAgentSnapshot {
+  if (live === undefined && !unconfirmed) return snapshot;
+  return { ...snapshot, live_launch: { ...live, ...(unconfirmed ? { unconfirmed: true as const } : {}) } };
 }
 
 function sessionIdOf(snapshot: RawAgentSnapshot): string | undefined {

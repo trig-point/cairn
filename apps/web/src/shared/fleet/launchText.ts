@@ -13,6 +13,7 @@ function launchDisplayText(value: string | undefined): string {
 
 type LaunchValues = Readonly<{ harness?: string; model?: string; effort?: string }>;
 type LaunchRow = Readonly<{ harness?: string; agentKind?: string; model?: string; effort?: string }>;
+type SourcedRow = LaunchRow & Readonly<{ modelSource?: string; effortSource?: string }>;
 
 /** Harness, model and effort as recorded, placeholders included: the hover text's full values. */
 function launchLineText(launch: LaunchValues): string {
@@ -60,12 +61,13 @@ export function launchPartsForRow(row: LaunchRow): Readonly<{ harness: string; m
 
 /** One line for a rail row or an agent header: harness, model and effort, placeholders included. */
 export function launchLineForRow(
-  row: LaunchRow & Readonly<{ permissionMode?: "bypass" }>,
-  options: Readonly<{ markBypass?: boolean; markEffortAtStart?: boolean }> = {},
+  row: SourcedRow & Readonly<{ permissionMode?: "bypass" }>,
+  options: Readonly<{ markBypass?: boolean; markEffortSource?: boolean }> = {},
 ): string {
   const parts = launchPartsForRow(row);
-  const effort = options.markEffortAtStart === true && parts.effort !== LAUNCH_PLACEHOLDER
-    ? `${parts.effort} at start`
+  const mark = row.effortSource === "at-start" ? " at start" : row.effortSource === "unconfirmed" ? ", changing" : "";
+  const effort = options.markEffortSource === true && parts.effort !== LAUNCH_PLACEHOLDER
+    ? `${parts.effort}${mark}`
     : parts.effort;
   const line = [parts.harness, parts.model, effort].join(" · ");
   return row.permissionMode === "bypass" && options.markBypass !== false ? `${line} · bypass` : line;
@@ -78,11 +80,12 @@ const LAUNCH_SOURCE_TEXT = {
 
 /** The hover text: the full recorded values, plus where its values came from when the sidecar says. */
 export function launchTitleForRow(
-  row: LaunchRow & Readonly<{ launchSource?: string }>,
+  row: SourcedRow & Readonly<{ launchSource?: string }>,
 ): string {
   const line = launchLineText(recordedLaunch(row));
-  const source = row.launchSource === "requested" || row.launchSource === "observed"
-    ? LAUNCH_SOURCE_TEXT[row.launchSource]
-    : undefined;
+  const answered = row.modelSource === "live" || row.effortSource === "live";
+  const source = answered ? "from the last answer"
+    : row.launchSource === "requested" || row.launchSource === "observed" ? LAUNCH_SOURCE_TEXT[row.launchSource]
+      : undefined;
   return source === undefined ? line : `${line} (${source})`;
 }

@@ -2,7 +2,8 @@ import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
 
-import type { ClaudeSessionLaunchTarget, ObservedLaunchValues } from "./launch-readback.ts";
+import type { ClaudeSessionLaunchTarget, ObservedLaunchValues, SessionLaunch } from "./launch-readback.ts";
+import { findClaudeSessionPath } from "./transcript/claude/file-reader.ts";
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DEFAULT_TAIL_BYTES = 256 * 1024;
@@ -14,13 +15,22 @@ export function claudeProjectDirectoryName(cwd: string): string {
   return cwd.replace(/[^a-zA-Z0-9]/gu, "-");
 }
 
-type ReadOptions = Readonly<{ claudeHome: string; tailBytes?: number }>;
+/** `since` asks whether the newest answer's request started after that time. */
+type ReadOptions = Readonly<{ claudeHome: string; tailBytes?: number; since?: number }>;
 
-function sessionFilePath(target: ClaudeSessionLaunchTarget, claudeHome: string): string | undefined {
+// An agent that moved folders keeps writing under the first one, so the session ID finds the file then.
+async function sessionFilePath(target: ClaudeSessionLaunchTarget, claudeHome: string): Promise<string | undefined> {
   if (!SESSION_ID_PATTERN.test(target.sessionId) || target.cwd.length === 0) {
     return undefined;
   }
-  return join(claudeHome, "projects", claudeProjectDirectoryName(target.cwd), `${target.sessionId}.jsonl`);
+  const named = join(claudeHome, "projects", claudeProjectDirectoryName(target.cwd), `${target.sessionId}.jsonl`);
+  try {
+    await stat(named);
+    return named;
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return await findClaudeSessionPath(claudeHome, target.sessionId) ?? named;
+  }
 }
 
 /**
@@ -32,11 +42,11 @@ export async function readClaudeSessionVersion(
   target: ClaudeSessionLaunchTarget,
   options: Readonly<{ claudeHome: string }>,
 ): Promise<string | undefined> {
-  const filePath = sessionFilePath(target, options.claudeHome);
-  if (filePath === undefined) {
-    return "no-session-file";
-  }
   try {
+    const filePath = await sessionFilePath(target, options.claudeHome);
+    if (filePath === undefined) {
+      return "no-session-file";
+    }
     const fileStats = await stat(filePath);
     return `${fileStats.size}:${fileStats.mtimeMs}`;
   } catch (error: unknown) {
@@ -51,8 +61,8 @@ export async function readClaudeSessionVersion(
 export async function readClaudeSessionLaunch(
   target: ClaudeSessionLaunchTarget,
   options: ReadOptions,
-): Promise<ObservedLaunchValues> {
-  const filePath = sessionFilePath(target, options.claudeHome);
+): Promise<SessionLaunch> {
+  const filePath = await sessionFilePath(target, options.claudeHome);
   if (filePath === undefined) {
     return {};
   }
@@ -70,7 +80,9 @@ export async function readClaudeSessionLaunch(
     const length = Math.min(size, options.tailBytes ?? DEFAULT_TAIL_BYTES);
     const tail = Buffer.alloc(length);
     await fileHandle.read(tail, 0, length, size - length);
-    return newestAssistantLaunch(tail.toString("utf8").split("\n"));
+    const lines = tail.toString("utf8").split("\n");
+    const launch = newestAssistantLaunch(lines);
+    return options.since !== undefined && answeredSince(lines, options.since) ? { ...launch, answeredSince: true } : launch;
   } finally {
     await fileHandle.close();
   }
@@ -95,6 +107,29 @@ export function newestAssistantLaunch(lines: readonly string[]): ObservedLaunchV
     return effort === undefined ? { model } : { model, effort };
   }
   return {};
+}
+
+/**
+ * Whether an answer's request started after `since`: its first record follows a prompt or tool result
+ * written later than that. One already running keeps the effort it began with.
+ */
+function answeredSince(lines: readonly string[], since: number): boolean {
+  const seen = new Set<unknown>();
+  let asked = false;
+  for (const line of lines) {
+    const record = parseRecord(line);
+    if (record === undefined || record.isSidechain === true) continue;
+    if (record.type === "user") {
+      asked ||= typeof record.timestamp === "string" && Date.parse(record.timestamp) > since;
+    } else if (record.type === "assistant") {
+      const message = record.message as Record<string, unknown> | undefined;
+      if (message?.model === SYNTHETIC_MODEL) continue;
+      const id = message?.id ?? record.requestId;
+      if (!seen.has(id) && asked) return true;
+      seen.add(id);
+    }
+  }
+  return false;
 }
 
 function parseRecord(line: string): Record<string, unknown> | undefined {

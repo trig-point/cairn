@@ -10,7 +10,7 @@ import { parseRawFeedEvent, type RawAgentSnapshot, type RawFeedEvent } from "@ca
 
 import { createPaneReaders } from "../src/agent-readings.ts";
 import { gatewayRouteDirectories } from "../src/model-gateway/launch-route.ts";
-import { claudeProjectDirectoryName, readClaudeSessionLaunch } from "../src/claude-session-launch.ts";
+import { claudeProjectDirectoryName, readClaudeSessionLaunch, readClaudeSessionVersion } from "../src/claude-session-launch.ts";
 import { LaunchReadback, harnessArgv, parseLaunchArgv, readLegacyLaunchSettings, relaunchOtherFlags } from "../src/launch-readback.ts";
 
 // Replies captured from `herdr pane process-info` on 2026-09-24: the Mac lanes and the Windows
@@ -550,6 +550,7 @@ void test("gemini LaunchReadback reads settings before the first answer and upda
   for (let round = 0; round < 6; round += 1) await settle();
   const fromTranscript = agentsOf(readback.apply(list))[0]?.observed_launch;
   assert.deepEqual(fromTranscript, { source: "observed", model: "gemini-4-neon", effort: "high" });
+  assert.deepEqual(agentsOf(readback.apply(list))[0]?.live_launch, { model: "gemini-4-neon", effort: "high" });
 });
 
 void test("a gemini legacy readback reads the --conversation that follows a --settings file path", () => {
@@ -610,4 +611,101 @@ void test("a paid Codex launch reads back without the key's prefix", () => {
   for (const argv of [["-m", "paid-work/gpt-5.5"], ["-c", "model='paid-work/gpt-5.5'"]]) {
     assert.deepEqual(parseLaunchArgv("codex", ["codex", ...argv]), { model: "gpt-5.5" });
   }
+});
+
+// Field names and shapes as Claude Code writes them; no conversation text.
+const prompted = (at: number): string =>
+  JSON.stringify({ type: "user", isSidechain: false, timestamp: new Date(at).toISOString() });
+const answered = (id: string, effort: string): string => JSON.stringify({
+  type: "assistant", isSidechain: false, requestId: id, effort, message: { id, model: "claude-opus-5-5" },
+});
+
+async function answeringSession(context: import("node:test").TestContext, launchArguments: readonly string[]) {
+  const claudeHome = await mkdtemp(join(tmpdir(), "live-launch-"));
+  context.after(() => rm(claudeHome, { recursive: true, force: true }));
+  // Under a folder the agent is no longer in, as after it moves into a worktree.
+  const directory = join(claudeHome, "projects", claudeProjectDirectoryName("/the/first/folder"));
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, `${RESUMED_SESSION}.jsonl`);
+  let text = "";
+  let reads = 0;
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve(handStartedProcessInfo(launchArguments)),
+    readSessionVersion: (target) => readClaudeSessionVersion(target, { claudeHome }),
+    readSessionLaunch: async (target, since) => {
+      const launch = await readClaudeSessionLaunch(target, { claudeHome, tailBytes: 1024, ...(since === undefined ? {} : { since }) });
+      reads += 1;
+      return launch;
+    },
+    now: () => 2_000,
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [resumedOrchestrator()] };
+  const shown = (): RawAgentSnapshot => agentsOf(readback.apply(list))[0]!;
+  return {
+    readback,
+    write: async (...lines: string[]) => {
+      text += lines.map((line) => `${line}\n`).join("");
+      await writeFile(path, text);
+    },
+    /** Lists until the row shows what is asked for; the test's own time limit ends a wait that never does. */
+    until: async (wanted: (row: RawAgentSnapshot) => boolean): Promise<RawAgentSnapshot> => {
+      for (let row = shown(); ; row = shown()) {
+        if (wanted(row)) return row;
+        await settle();
+      }
+    },
+    readsReach: async (count: number): Promise<RawAgentSnapshot> => {
+      while (reads < count) {
+        shown();
+        await settle();
+      }
+      await settle();
+      return shown();
+    },
+    reads: () => reads,
+  };
+}
+
+void test("a second Claude answer with a new effort is sent live and the start record stays", async (context) => {
+  const session = await answeringSession(context, []);
+  await session.write(prompted(1_000), answered("one", "xhigh"));
+  await session.until((row) => row.live_launch?.effort === "xhigh");
+  await session.write(prompted(1_500), answered("two", "high"));
+  const row = await session.until((shown) => shown.live_launch?.effort === "high");
+  assert.equal(row.observed_launch?.effort, "xhigh");
+  assert.doesNotThrow(() => parseRawFeedEvent(JSON.parse(JSON.stringify({ event: "agent.list", agents: [row] }))));
+  assert.deepEqual(parseRawFeedEvent(JSON.parse(JSON.stringify({ event: "agent.list", agents: [row] }))),
+    { event: "agent.list", agents: [row] });
+});
+
+void test("a Claude --effort flag stays the start value while the answer's effort is sent live", async (context) => {
+  const session = await answeringSession(context, ["--effort", "low"]);
+  await session.write(prompted(1_000), answered("one", "high"));
+  const row = await session.until((shown) => shown.live_launch !== undefined);
+  assert.deepEqual(row.live_launch, { model: "claude-opus-5-5", effort: "high" });
+  assert.equal(row.observed_launch?.effort, "low");
+});
+
+void test("a session tail holding no answer keeps the last one", async (context) => {
+  const session = await answeringSession(context, []);
+  await session.write(prompted(1_000), answered("one", "high"));
+  await session.until((row) => row.live_launch !== undefined);
+  const before = session.reads();
+  await session.write(JSON.stringify({ type: "user", isSidechain: false, padding: "x".repeat(2_048) }));
+  const row = await session.readsReach(before + 1);
+  assert.equal(row.live_launch?.effort, "high");
+});
+
+void test("an effort key leaves the value unconfirmed until a request started after it answers", async (context) => {
+  const session = await answeringSession(context, []);
+  await session.write(prompted(1_000), answered("running", "xhigh"));
+  await session.until((row) => row.live_launch !== undefined);
+  session.readback.effortKeySent("wM4:pC4");
+  const before = session.reads();
+  // The request under way when the key came finishes a tool call and writes more of the same answer.
+  await session.write(prompted(2_500), answered("running", "xhigh"));
+  assert.equal((await session.readsReach(before + 1)).live_launch?.unconfirmed, true);
+  await session.write(prompted(3_000), answered("next", "high"));
+  const row = await session.until((shown) => shown.live_launch?.unconfirmed === undefined);
+  assert.equal(row.live_launch?.effort, "high");
 });

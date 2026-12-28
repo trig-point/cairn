@@ -346,6 +346,7 @@ function actionWorld(
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
+    onEffortKey?: ActionExecutorOptions["onEffortKey"];
   }> = {},
 ): ActionWorld {
   const clock = options.clock ?? new FakeClock();
@@ -362,6 +363,7 @@ function actionWorld(
     client,
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
+    onEffortKey: options.onEffortKey,
     claudeResume: options.claudeResume,
     ...options.records,
     ...options.workspaceTrust,
@@ -6880,4 +6882,17 @@ void test("the old gateway machine refuses every change by its own record, howev
   moving = false;
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);
+});
+
+void test("only an effort key that reached its pane is reported", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  const sent: string[] = [];
+  const world = actionWorld(client, { onEffortKey: (paneId) => sent.push(paneId) });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["enter"] }, "enter"), world.link);
+  await flushActionWork();
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-b", keys: ["shift+down"] }, "effort"), world.link);
+  await flushActionWork();
+  assert.deepEqual(sent, ["pane-b"]);
 });

@@ -280,3 +280,29 @@ void test("a mode recorded after the process started wins over the launched mode
     assert.equal(await listedMode(), "plan");
   });
 });
+
+void test("a Codex turn's model and effort are sent live beside the start flags", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "live-launch-codex-")));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  await mkdir(join(home, "sessions"));
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const turn = (effort: string): string => `${JSON.stringify({ type: "turn_context", payload: { model: "gpt-6-luna", effort } })}\n`;
+  const reader = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home);
+  await writeFile(path, turn("max"));
+  await reader.read(sessionId);
+  await appendFile(path, turn("low"));
+  await reader.read(sessionId);
+  assert.deepEqual(reader.launch(sessionId), { model: "gpt-6-luna", effort: "low" });
+  await appendFile(path, `${JSON.stringify({ type: "event_msg", payload: {} })}\n`);
+  await reader.read(sessionId);
+  assert.deepEqual(reader.launch(sessionId), { model: "gpt-6-luna", effort: "low" });
+
+  const live = new LivePermissionModeReader({ readClaude: () => Promise.resolve(undefined), codex: reader, onDiagnostic: () => {} });
+  const list = { event: "agent.list" as const, agents: [{ terminal_id: "term", pane_id: "w1:p1", workspace_id: "w1",
+    agent_status: "idle" as const, agent: "codex", agent_session: { source: "herdr:codex", agent: "codex", kind: "id" as const, value: sessionId } }] };
+  live.apply(list);
+  await live.settled();
+  const stamped = live.apply(list);
+  assert.deepEqual(stamped.event === "agent.list" ? stamped.agents[0]?.live_launch : undefined, { model: "gpt-6-luna", effort: "low" });
+});

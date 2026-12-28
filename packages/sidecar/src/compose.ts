@@ -158,7 +158,7 @@ import {
   MachineAuthorityRegistry,
   type AuthorityDispatcherPort,
 } from "./connector-uplink/machine-authority.ts";
-import { SessionInputHandler, type PaneObserver } from "./input/index.ts";
+import { SessionInputHandler, type DaemonInputPort, type PaneObserver } from "./input/index.ts";
 import { createNodeRoutedPaneObserver } from "./input/node-routed-observer.ts";
 import { occupiedLineReason } from "./input/occupied-line.ts";
 import { feedSessionActivity } from "./input/session-activity.ts";
@@ -407,6 +407,11 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     };
   }
 
+  /** Keys go out through the host's connector, but its agents are read here, so this process has to hear of them. */
+  public effortKeySent(paneId: string): void {
+    this.#paneReaders?.launchReadback.effortKeySent(paneId);
+  }
+
   #stampTickets(event: RawFeedEvent): RawFeedEvent {
     const tickets = this.#laneTickets;
     return tickets === undefined ? event
@@ -457,7 +462,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
   timer?: HerdrSocketFeedSourceOptions["timer"];
   appliedPaneGeometry?: AppliedPaneGeometry;
   claudeSessionStatus?: ClaudeSessionStatusReader | undefined;
-}>): DaemonFeedSource {
+}>): LocalMetadataFeedSource {
   const daemonSource = new HerdrSocketFeedSource({
     nodeId: options.config.daemon.nodeId,
     stateFeedUrl: options.config.daemon.stateFeedUrl,
@@ -1592,11 +1597,11 @@ async function composeStartedSidecar(
     occurrenceLocator: consumer,
     inputStateFor: (nodeId, sessionId) => consumer.inputStateForSession(nodeId, sessionId),
     inputStateForAgent: (nodeId, agentId) => consumer.inputStateForAgent(nodeId, agentId),
-    port: composedInputPort({
+    port: hearingEffortKeys(config.daemon.nodeId, source, composedInputPort({
       config,
       uplink,
       machineAuthority,
-    }),
+    })),
     observer: composedInputObserver({
       config,
       daemonClient,
@@ -2517,7 +2522,7 @@ function composedInputPort(options: Readonly<{
   config: CairnConfig;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
-}>): import("./input/index.ts").DaemonInputPort {
+}>): DaemonInputPort {
   return createRemoteInputPort({
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
@@ -2529,6 +2534,22 @@ function composedInputPort(options: Readonly<{
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),
     callDeadlineMs: options.config.input.daemonCallDeadlineMilliseconds,
   });
+}
+
+/** Tells the host's own readings about an effort key that reached one of its panes. */
+export function hearingEffortKeys(
+  localNodeId: string,
+  local: Readonly<{ effortKeySent: (paneId: string) => void }>,
+  port: DaemonInputPort,
+): DaemonInputPort {
+  const send = port.sendKeys.bind(port);
+  const sendKeys: DaemonInputPort["sendKeys"] = async (nodeId, paneId, keys, admission) => {
+    const note = await send(nodeId, paneId, keys, admission);
+    if (nodeId === localNodeId && keys.some(key => key === "shift+up" || key === "shift+down")) local.effortKeySent(paneId);
+    return note;
+  };
+  // Replaced on the port itself: a copy would lose the methods its class holds.
+  return Object.assign(port, { sendKeys });
 }
 
 function composedInputObserver(options: Readonly<{

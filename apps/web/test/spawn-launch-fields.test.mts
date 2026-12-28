@@ -5,8 +5,12 @@ import {
   availableAgentKinds, effortOptionsForKind,
 } from "../src/features/spawn/launchOptions.ts";
 import {
+  launchLineForRow,
   launchTitleForRow,
 } from "../src/shared/fleet/launchText.ts";
+import { mapAgentStateMessage } from "../src/shared/fleet/liveMapper.ts";
+import { parseDecodedServerMessageFrame } from "../src/features/transport/hello.ts";
+import { PROTOCOL_VERSION_MAX, type AgentStateMessage } from "@cairn/contract";
 import { emptySpawnDraft, updateSpawnDraft } from "../src/features/spawn/state.ts";
 
 void test("launch options follow the chosen harness, offer Gemini only on an explicit machine, and omit Muse", () => {
@@ -57,4 +61,23 @@ void test("the launch source table names exactly requested and observed, and not
   for (const unlisted of ["unknown", "spawned", "constructor", "toString", ""]) {
     assert.equal(launchTitleForRow({ ...row, launchSource: unlisted }), line, unlisted);
   }
+});
+
+// The way the page takes a frame in, which is where a field it may not show is removed.
+function parsed(frame: unknown): AgentStateMessage {
+  const message = parseDecodedServerMessageFrame(frame, PROTOCOL_VERSION_MAX);
+  assert.ok(message.type === "agent.state");
+  return message;
+}
+
+void test("the header says low, low changing, or low at start", () => {
+  const text = (source: "live" | "unconfirmed" | "at-start"): string => launchLineForRow(mapAgentStateMessage(parsed({
+    type: "agent.state", nodeId: "m5", agentId: "a", occurrenceId: "o", name: "lane", sessionId: "s", paneId: "p",
+    parentAgentId: null, questionId: null, state: "waiting", harness: "claude", model: "claude-opus-5-5", effort: "xhigh",
+    effortObservation: { value: "low", source },
+  }), "live"), { markEffortSource: true });
+
+  assert.equal(text("live"), "CC · opus-5-5 · low");
+  assert.equal(text("unconfirmed"), "CC · opus-5-5 · low, changing");
+  assert.equal(text("at-start"), "CC · opus-5-5 · low at start");
 });
