@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { supportedAgentKindFor } from "@cairn/contract";
-import { ConfigResolutionError, loadConfig, type CairnConfig } from "@cairn/contract/config";
+import { STUCK_STARTS_SECTION_ID, supportedAgentKindFor } from "@cairn/contract";
+import { ConfigResolutionError, configuredPublicBrowserOrigin, loadConfig, type CairnConfig } from "@cairn/contract/config";
 import type { AttemptRow, OpenAttempt } from "@cairn/contract/fleet";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
@@ -35,9 +35,16 @@ function parseReopenArguments(args: readonly string[]): ReopenArguments | undefi
   } catch { return undefined; }
 }
 
-const OPEN_REFUSALS: Readonly<Record<OpenAttempt["state"], (name: string, machine: string) => string>> = {
-  starting: (name, machine) => `cairn: ${name} is still starting on ${machine}; if it is stuck, release it under Stuck starts`,
-  open: (name, machine) => `cairn: ${name} is still open on ${machine}; if it is stuck, release it under Stuck starts`,
+/** A host knows its web address from its tunnel, a member from its join. */
+function releaseAdvice(config: CairnConfig, machine: string): string {
+  const origin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel.browserHostname) ?? config.connector?.uplink.browserOrigin;
+  return origin === undefined ? `release it with cairn lane starts clear, using the ID from cairn lane starts list --machine ${machine}`
+    : `release it in Settings: ${new URL(`/settings#${STUCK_STARTS_SECTION_ID}`, origin).href}`;
+}
+
+const OPEN_REFUSALS: Readonly<Record<OpenAttempt["state"], (name: string, machine: string, advice: string) => string>> = {
+  starting: (name, machine, advice) => `cairn: ${name} is still starting on ${machine}; if it is stuck, ${advice}`,
+  open: (name, machine, advice) => `cairn: ${name} is still open on ${machine}; if it is stuck, ${advice}`,
   "pane-open": (name, machine) => `cairn: ${name}'s pane is still open on ${machine}; close it first`,
 };
 
@@ -54,11 +61,11 @@ function latestBySession(rows: readonly AttemptRow[]): AttemptRow[] {
 const openUnderAnotherName = (open: readonly OpenAttempt[], sessionId: string): OpenAttempt | undefined =>
   open.find(attempt => attempt.sessionId === sessionId);
 
-function chooseClosedLane(ended: readonly AttemptRow[], open: readonly OpenAttempt[], command: ReopenArguments): ReopenableLane | Refusal {
+function chooseClosedLane(ended: readonly AttemptRow[], open: readonly OpenAttempt[], command: ReopenArguments, config: CairnConfig): ReopenableLane | Refusal {
   const named = (row: Readonly<{ name: string; machine: string }>): boolean => row.name === command.name && (command.machine === undefined || row.machine === command.machine);
   // Raw attempts are scanned before sessions collapse, so a start with no session yet still blocks the name.
   const blocking = open.filter(named).sort((left, right) => right.rowid - left.rowid)[0];
-  if (blocking !== undefined) return { refusal: OPEN_REFUSALS[blocking.state](command.name, blocking.machine) };
+  if (blocking !== undefined) return { refusal: OPEN_REFUSALS[blocking.state](command.name, blocking.machine, releaseAdvice(config, blocking.machine)) };
   const sessions = latestBySession(ended.filter(named));
   if (sessions.length === 0) return { refusal: `cairn: no closed lane named ${command.name}` };
   if (sessions.length > 1) {
@@ -112,7 +119,7 @@ export async function resolveLaneReopen(args: readonly string[], options: LaneRe
     }
     return 1;
   };
-  const lane = chooseClosedLane(attempts.ended, attempts.open, command);
+  const lane = chooseClosedLane(attempts.ended, attempts.open, command, config);
   if ("refusal" in lane) return refuse(lane);
   const local = await localRefusal(lane, config, options);
   if (local !== undefined) return refuse(local);

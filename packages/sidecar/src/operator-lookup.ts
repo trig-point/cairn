@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
+import type { CairnConfig } from "@cairn/contract/config";
 import type { AccessAssertionVerifier } from "./access/index.ts";
-import { readSettingsJson, replySettings, verifySettingsOperator } from "./settings-http.ts";
+import { readSettingsJson, replySettings, savesFromPage, verifySettingsOperator } from "./settings-http.ts";
 
 /** How long a lookup's answer is kept, counted from when it arrived. */
 export const LOOKUP_ANSWER_KEPT_MS = 60_000;
@@ -110,8 +110,7 @@ async function serve<Asked>(
   const signIn = () => replySettings(response, 403, { error: "Operator sign-in required" });
   if (!live()) return signIn();
   if (request.method !== "POST") return replySettings(response, 405, { error: "Method not allowed" });
-  const origin = request.headers.origin;
-  if (origin === undefined || !config.allowedOrigins.some((allowed) => canonicalBrowserOrigin(allowed) === origin)) {
+  if (!await savesFromPage(request, config.allowedOrigins, verifier)) {
     return replySettings(response, 403, { error: `${route.name} request refused` });
   }
   const body = await readSettingsJson(request);

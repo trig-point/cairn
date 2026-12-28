@@ -42,7 +42,7 @@ export interface PanelRunEnd {
 
 type Git = (...args: string[]) => Promise<string>;
 
-async function singleMergeBase(git: Git, base: string, head: string): Promise<string> {
+export async function singleMergeBase(git: Git, base: string, head: string): Promise<string> {
   let bases: string[];
   try { bases = (await git("merge-base", "--all", base, head)).split("\n").filter(Boolean); }
   catch (error) { throw new Error("no merge base with the target branch", { cause: error }); }

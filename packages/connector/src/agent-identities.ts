@@ -10,6 +10,7 @@ import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably } from "./durable-write.ts";
+import { isKeptClaudeMode, type KeptClaudeMode } from "./claude-mode.ts";
 
 /** The file beside the dispatch roster that holds each web spawn's Cairn agent ID (CAI-2034). */
 export const AGENT_IDENTITIES_FILE_NAME = "agent-identities.json";
@@ -92,6 +93,10 @@ export type SavedSwitch = AgentSwitch & Readonly<{
   deadlineAtMs: number;
   expectedRoute?: ManagedRoute;
   paidKey?: string;
+  /** The role the start takes; null is none, absent leaves the record's own. */
+  agentRole?: AgentRole | null;
+  /** What Claude's records said before a restart for the role; absent where unread. Never bypass. */
+  keptMode?: KeptClaudeMode;
   /** Reserved before sending End. Cancel waits while it can still take effect. */
   endSentAtMs?: number;
   /** A fresh reading after recovery found the original process alive. Keep the receipt for repeats. */
@@ -611,10 +616,11 @@ function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
 }
 
 /** What a row may show: nothing the machine needs for itself. */
-export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail }: SavedSwitch): AgentSwitch {
+export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail, forRole }: SavedSwitch): AgentSwitch {
   // A row offers Cancel while it says "waiting", which ends with the process.
   const state = saved === "waiting" && goneAtMs !== undefined ? "starting" : saved;
-  return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
+  return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }),
+    ...(forRole === undefined ? {} : { forRole }) };
 }
 
 /** Changes one switch under the store's lock; an undefined result leaves it as it is. */
@@ -646,7 +652,7 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
     const { permissionMode } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
     // Only Claude takes its default mode by name, so only its record says that it was chosen.
-    const named = record.agentKind === "claude" ? { defaultModeSession: found[1].switch.sessionId } : {};
+    const named = record.agentKind === "claude" ? defaultChoice(found[1], found[1].switch) : {};
     const chosen = permissionMode === "bypass" ? { permissionMode } : named;
     // The Bypass mark follows the launch's process, which a start the sweep only found has not written.
     const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
@@ -655,6 +661,12 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
       : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
     return true;
   });
+}
+
+/** A restart for the role chooses no mode: it leaves a chosen default as it was, unless default is what ran. */
+function defaultChoice({ defaultModeSession }: StoredRecord, { forRole, keptMode, sessionId }: SavedSwitch): Pick<AgentIdentityRecord, "defaultModeSession"> {
+  if (forRole !== true || keptMode === "default") return { defaultModeSession: sessionId };
+  return defaultModeSession === undefined ? {} : { defaultModeSession };
 }
 
 /** The switch a judgement of this record is about; null is a record with none. */
@@ -950,6 +962,8 @@ function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | und
   if (process === undefined || route?.success === false || !isText(sessionId) || home === undefined || !isTime(deadlineAtMs)
     || (paidKey !== undefined && !isText(paidKey)) || (endSentAtMs !== undefined && !isTime(endSentAtMs))
     || (goneAtMs !== undefined && !isTime(goneAtMs))) return undefined;
+  const role = storedSwitchRole(value);
+  if (role === undefined) return undefined;
   let shown: AgentSwitch;
   try { shown = parseAgentSwitch(value); }
   catch (error: unknown) {
@@ -960,12 +974,20 @@ function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | und
     ...shown, sessionId, home, process, deadlineAtMs,
     ...(route === undefined ? {} : { expectedRoute: route.data }),
     ...(paidKey === undefined ? {} : { paidKey }),
+    ...role,
     ...(endSentAtMs === undefined ? {} : { endSentAtMs }),
     ...(value.endSettled === true && endSentAtMs !== undefined ? { endSettled: true as const } : {}),
     ...(goneAtMs === undefined ? {} : { goneAtMs }),
     ...(value.written === true ? { written: true as const } : {}),
     ...(value.byPerson === true ? { byPerson: true as const } : {}),
   } };
+}
+
+/** Undefined where either field is malformed. */
+function storedSwitchRole({ agentRole, keptMode }: Record<string, unknown>): Pick<SavedSwitch, "agentRole" | "keptMode"> | undefined {
+  if (agentRole !== undefined && agentRole !== null && !isAgentRole(agentRole)) return undefined;
+  if (keptMode !== undefined && !isKeptClaudeMode(keptMode)) return undefined;
+  return { ...(agentRole === undefined ? {} : { agentRole }), ...(keptMode === undefined ? {} : { keptMode }) };
 }
 
 function storedHome(value: unknown): SwitchHome | undefined {
