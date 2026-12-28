@@ -27,7 +27,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "review_run_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -642,6 +642,17 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
 	await writeFile(configPath, "{");
 	await refused("2026-12-22", /^\[config-error\] /u);
+}));
+
+void test("stored review runs are asked for by commit or by run, and the store's words come back", context => withNativeFileHelper(async () => {
+	const runs = {page: 1, more: false, runs: []};
+	const {call, asked} = await reviewMachine(context, () => stored(runs));
+	const at = {repository: "owner/repo", commit: "a".repeat(40)};
+	assert.deepEqual(await call({name: "review_run_read", arguments: at}), {text: JSON.stringify(runs), isError: false});
+	assert.deepEqual(asked, [{name: "review_run_read", arguments: at}]);
+	const incomplete = await call({name: "review_run_read", arguments: {repository: "owner/repo"}});
+	assert.equal(incomplete.isError, true);
+	assert.equal(asked.length, 1);
 }));
 
 void test("the endpoint tools read the list with no pane, send each change with its pane and say what the host answered", async context => {

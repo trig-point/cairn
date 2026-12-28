@@ -1,7 +1,7 @@
 import type { ReviewSeatResult } from "@cairn/critic-harness";
 import { join } from "node:path";
 import {
-  currentEnvelopeVersion, extractMachineVerdict, isMuseRefusal, previousReviewEnvelopeVersion, scoreBucket,
+  currentEnvelopeVersion, isMuseRefusal, panelSeatVerdict, previousReviewEnvelopeVersion, scoreBucket,
   type ReviewDurationSource, type ReviewPool, type ScoreSemantics, type SeatOutcome,
 } from "@cairn/contract/review-panel";
 import { atomicWriteReviewArtifact, ensureReviewRunDirectory } from "./run-state.ts";
@@ -107,9 +107,7 @@ export interface PanelEnvelope extends Partial<FinalDisposition> {
 }
 
 function reviewVerdict(outcome: SeatOutcome): ReviewVerdict | null {
-  if (outcome.status !== "reviewed") return null;
-  const { verdict } = extractMachineVerdict(outcome.text);
-  return verdict === "SHIP" || verdict === "HOLD" ? verdict : null;
+  return panelSeatVerdict(outcome.status, outcome.status === "reviewed" ? outcome.text : "");
 }
 
 export function countCompleteReviews(results: readonly Readonly<{ outcome: SeatOutcome }>[]): number {

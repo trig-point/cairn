@@ -9,7 +9,7 @@ import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMM
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
-import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
+import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
@@ -520,8 +520,21 @@ function reportAnswer(reply: LocalReviewHistoryResult, data: boolean) {
 	return data ? {content: [...answered.content, ...line(JSON.stringify(rest)).content]} : answered;
 }
 
+async function readStoredRuns(options: DirectorToolOptions, input: object) {
+	const asked = panelRunReadInput.safeParse(input);
+	if (!asked.success) return {...line("Give repository and commit, or machine and runId."), isError: true as const};
+	const reply = await askReviewHistory(options, {name: "review_run_read", arguments: asked.data});
+	if (!("kind" in reply)) return reply;
+	if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") {
+		return {...line("The review store could not be read."), isError: true as const};
+	}
+	const {isError, content} = reply.result.result;
+	const body = typeof content[0]?.text === "string" ? content[0].text : "";
+	return {...line(body), ...(isError === true && {isError: true as const})};
+}
+
 /** The route `cairn review-request` takes: this machine's connector, which reaches the machine that holds the store. */
-async function readReviewReport({environment}: DirectorToolOptions, date: string, data: boolean) {
+async function askReviewHistory({environment}: DirectorToolOptions, operation: Parameters<typeof requestLocalReviewHistory>[1] & {name: string}) {
 	let config: Awaited<ReturnType<typeof loadConfig>>;
 	try { config = await loadConfig({environment, onWarning: warnOncePerProcess}); }
 	catch (error) {
@@ -532,7 +545,12 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 	const {connector, reviewHistory} = config;
 	if (connector === undefined || reviewHistory === undefined) return reportFailure("not-configured");
 	const paths = {stateRoot: connector.paths.stateRoot, credentialPath: connector.uplink.credentialPath};
-	return reportAnswer(await requestLocalReviewHistory(paths, {name: "review_report", arguments: {date}}), data);
+	return requestLocalReviewHistory(paths, operation);
+}
+
+async function readReviewReport(options: DirectorToolOptions, date: string, data: boolean) {
+	const reply = await askReviewHistory(options, {name: "review_report", arguments: {date}});
+	return "kind" in reply ? reportAnswer(reply, data) : reply;
 }
 
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
@@ -673,6 +691,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: reportReadInput,
 		annotations: {readOnlyHint: true},
 	}, ({date, data}) => readReviewReport(options, date, data === true));
+	registrar.registerTool("review_run_read", {
+		roles: LANE_STARTERS,
+		title: "Read stored pull request review runs",
+		description: "Reads the review panel runs stored for a commit. Give repository (owner/name) and the full commit for a page of runs " +
+			"without their texts, or machine and runId from that list for one run with every answer and the brief.",
+		inputSchema: panelRunReadToolInput,
+		annotations: {readOnlyHint: true},
+	}, input => readStoredRuns(options, input));
 	registrar.registerTool("agent_command", {
 		roles: LANE_STARTERS,
 		title: "Run an approved command in another agent's session",

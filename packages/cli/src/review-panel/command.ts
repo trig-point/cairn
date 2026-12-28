@@ -25,6 +25,9 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
+import { deliverPanelRuns, draftPanelRun, savePanelRun, storeSavedRun } from "./stored-run.ts";
+import type { PanelSend } from "../review-request.ts";
+import type { PanelStopCode } from "@cairn/contract/review-history-tools";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
@@ -225,6 +228,8 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
 
 type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
   artifactRoot?: string; commits?: Commits; profile?: string;
+  /** Sends a saved pull request run; the installed route unless given. */
+  sendPanelRun?: PanelSend;
   /** Stores an approach check and returns why it could not. */
   storeApproach?: typeof storeApproachCheck };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void };
@@ -598,6 +603,39 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
   return undefined;
 }
 
+async function draftStoredRun(options: PanelOptions, context: { repo: string; head: string; baseRef: string; prompt: string },
+  cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly PanelSeatResult[], cannotRunSeats: ReadonlySet<string>) {
+  try {
+    return await draftPanelRun(reviewGit(context.repo), {
+      runId: options.requestId, baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: context.head,
+      base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt,
+      seats: options.seats.map((seat, index) => ({ askedModel: seat.model, votes: seat.voteWeight !== 0,
+        cannotRunHere: cannotRunSeats.has(seat.id), result: results[index]! })),
+    });
+  } catch (error) {
+    process.stderr.write(`cairn review-panel: Run ${options.requestId} is not stored: ${error instanceof Error ? error.message : String(error)}\n`);
+    return undefined;
+  }
+}
+
+async function checkoutUnchanged({ repo, head }: { repo: string; head: string }): Promise<boolean> {
+  try {
+    const after = await checkoutSnapshot(repo, reviewGit(repo));
+    return after.treeClean && after.headSha === head;
+  } catch (error) {
+    process.stderr.write(`cairn review-panel: checkout not read after the run: ${error instanceof Error ? error.message : String(error)}\n`);
+    return false;
+  }
+}
+
+function stopCodeOf(exitCode: number, stopReason: string | undefined, signal: AbortSignal, budget: AbortSignal,
+  sidecarErrors: number): PanelStopCode | null {
+  if (exitCode === 0 && stopReason === undefined) return null;
+  if (budget.aborted) return "time-limit";
+  if (signal.aborted || stopReason !== undefined) return "stopped";
+  return sidecarErrors > 0 ? "results-not-written" : "failed";
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
@@ -672,6 +710,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       }
     };
     completedReviews = undefined;
+    const cannotRunSeats = new Set<string>();
     const finished = await Promise.allSettled(options.seats.map(async seat => {
       const processGate = panelSeatGate(admission, runId, signal, abort, seat.id, () => seatStartedOrFailed(seat.id));
       const seatPreparation = admitPreparation(seat.id);
@@ -703,6 +742,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
+      if (result.cannotRunHere) cannotRunSeats.add(seat.id);
       const { discarded, cannotRunHere, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
       // A seat this machine can never run stays named and raises no bar.
       const outcome: PanelSeatResult = { seat: cannotRunHere ? { ...seat, voteWeight: 0 as const } : seat, route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
@@ -717,7 +757,15 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       return result.value.seatResult;
     });
     completedReviews = recordedReviewCount(finished.flatMap(seat => seat.status === "fulfilled" && seat.value.seatResult.seat.voteWeight !== 0 ? [seat.value] : []));
-    await confirmPinnedCheckout(options, context, sidecarDir);
+    // Drafted from the results in memory, before the last look at the checkout can end the run.
+    const draft = execution.calibration || isolated !== undefined || !context ? undefined
+      : await draftStoredRun(options, context, snapshot!.treeClean, exclusion?.files ?? [], results, cannotRunSeats);
+    const cleanAfter = draft !== undefined && await checkoutUnchanged(context!);
+    try { await confirmPinnedCheckout(options, context, sidecarDir); }
+    catch (error) {
+      if (draft) savePanelRun(draft, { cleanAfter, stopCode: "checkout-changed" });
+      throw error;
+    }
     const stopReason = exitWords.reason(signal);
     const envelope = buildPanelEnvelope(results, {
       stopReason, ...(exclusion && { filesNotInPatch: exclusion.files }),
@@ -725,6 +773,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });
     const exitCode = context && !signal.aborted && sidecarErrors.length === 0 ? 0 : 2;
+    if (draft) savePanelRun(draft, { cleanAfter, stopCode: stopCodeOf(exitCode, stopReason, signal, budget, sidecarErrors.length) });
     return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: stoppedLine(stopReason) }, finalize };
   } catch (error) {
     const failed = failure(error);
@@ -742,8 +791,9 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
   let exitCode = 2;
   try {
     const approach = args[0] === "--mode" || args[0]?.startsWith("--mode=");
-    const options = args[0] === "activate" ? "activate" : approach ? parseApproachOptions(args, execution.artifactRoot === undefined) : parseReviewPanelOptions(args);
-    if (options === "activate") exitCode = await activateReviewAdmission(args.slice(1), output);
+    const options = args[0] === "store" ? "store" : args[0] === "activate" ? "activate" : approach ? parseApproachOptions(args, execution.artifactRoot === undefined) : parseReviewPanelOptions(args);
+    if (options === "store") exitCode = await storeSavedRun(args.slice(1), output, execution.sendPanelRun);
+    else if (options === "activate") exitCode = await activateReviewAdmission(args.slice(1), output);
     else if (options === "help") {
       output(approach ? APPROACH_USAGE : REVIEW_PANEL_USAGE);
       exitCode = 0;
@@ -752,6 +802,8 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       exitCode = await runPanel({ ...options, briefHash: brief.digest }, brief.prompt, output, execution);
     } else {
       exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution);
+      // After the result is out and the signal handlers are gone.
+      if (execution.artifactRoot === undefined) await deliverPanelRuns(options.requestId, execution.sendPanelRun);
     }
   } catch (error: unknown) {
     process.stderr.write(`cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}\n`);

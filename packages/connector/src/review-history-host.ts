@@ -181,6 +181,7 @@ export function createReviewHistoryHost(
         queryJudgeRoutingCounts: (roundKey) => read((reader) => reader.queryJudgeRoutingCounts(roundKey)),
         queryScorecard: (filters) => read((reader) => reader.queryScorecard(filters)),
         queryReport: (date, now) => read((reader) => reader.queryReport(date, now)),
+        queryPanelRuns: (asked) => read((reader) => reader.queryPanelRuns(asked)),
         queryLastReviews: (input) => read((reader) => reader.queryLastReviews(input)),
         write(request) {
           const operationId = reviewHistoryOperationId(operation);

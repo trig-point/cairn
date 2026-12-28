@@ -2,6 +2,7 @@ import { accessSync, constants } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
+import { recordPanelRunWithin } from "./panel-runs.ts";
 import { inspectReviewHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
@@ -195,6 +196,9 @@ function writeReceipted(
       verifyWriterSchema(database);
       return recordReviewReceipt(database, identity, operation, input, () => recordApproachWithin(database, input));
     }
+    case "panel-run":
+      verifyWriterSchema(database);
+      return recordPanelRunWithin(database, identity.callerNodeId, request.input, timestamp);
     case "legacy-reactivate": {
       const { targetBatchId } = request;
       if (!validLegacyBatchId(targetBatchId)) return invalidLegacyReactivation();
