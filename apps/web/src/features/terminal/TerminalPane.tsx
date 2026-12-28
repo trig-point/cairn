@@ -638,6 +638,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const terminalControllerRef = useRef<ReturnType<typeof createPaneTerminalController> | null>(null);
   terminalControllerRef.current ??= createPaneTerminalController({
     fixedSize: keepsSize(options.paneSize),
+    enabled: options.enabled,
     fixedGrid: keptGrid(options.paneSize, options.nativeColumns, options.nativeRows),
     nodeId,
     sessionId,
@@ -773,6 +774,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       paneId,
       fixedSize,
       fixedGrid: paneGeometry(keptColumns, keptRows),
+      enabled,
       ...(maxReconnectAttempts === undefined ? {} : { maxReconnectAttempts }),
       ...(reconnect === undefined ? {} : { reconnect }),
       ...(occurrenceId === undefined ? {} : { occurrenceId }),
@@ -786,7 +788,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         ? undefined
         : { kind: leaseKind, epoch: leaseEpoch, reason: leaseReason },
     ));
-  }, [fixedSize, keptColumns, keptRows, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
+  }, [enabled, fixedSize, keptColumns, keptRows, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
 
   // The fit must see the dropped lease before it can report new dimensions.
   useLayoutEffect(() => {

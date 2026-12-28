@@ -968,3 +968,16 @@ void test("a pane that keeps failing reads as not connected, and Retry attaches 
   const requested = reducePaneMachine(authenticatedState(), { type: "detach" }).state;
   assert.deepEqual([paneNotConnected(requested, 0), reducePaneMachine(requested, { type: "retry" }).state], [false, requested]);
 });
+
+void test("a view switched off detaches the pane it leaves and attaches to nothing until it is on again", () => {
+  const attached = attachedPaneState();
+  const config = { nodeId: attached.nodeId, sessionId: attached.sessionId, paneId: attached.paneId };
+  const empty = reducePaneMachine(attached, { type: "config-changed", config: { nodeId: "", sessionId: "", paneId: "", enabled: false } });
+  assert.deepEqual(empty.commands.map((command) => command.type), ["detach", "reset-terminal"]);
+  const back = reducePaneMachine(empty.state, { type: "config-changed", config: { ...config, enabled: true } });
+  assert.deepEqual(back.commands.map((command) => command.type), ["reset-terminal", "attach"]);
+  const off = reducePaneMachine(attached, { type: "config-changed", config: { ...config, enabled: false } });
+  assert.deepEqual(off.commands.map((command) => command.type), ["detach"]);
+  const on = reducePaneMachine(off.state, { type: "config-changed", config: { ...config, enabled: true } });
+  assert.deepEqual(on.commands.map((command) => command.type), ["attach"]);
+});

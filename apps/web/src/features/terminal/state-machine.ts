@@ -93,6 +93,8 @@ export interface PaneConnectionConfig {
   readonly fixedSize?: boolean;
   /** The grid a kept pane is drawn at, which an attach names too. */
   readonly fixedGrid?: PaneGeometry | undefined;
+  /** False while the view is switched off. Omitted reads as on. */
+  readonly enabled?: boolean | undefined;
 }
 
 export type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
@@ -366,7 +368,7 @@ function holderResize(
   state: PaneMachineState,
 ): Readonly<{ state: PaneMachineState; command: PaneMachineCommand }> | undefined {
   const geometry = state.resizeTarget ?? (state.resizeRecovery ? undefined : state.geometry);
-  if (state.fixedSize || state.layoutHeld || !holdsLease(state.resizeAuthority) || geometry === undefined) {
+  if (paneOff(state) || state.fixedSize || state.layoutHeld || !holdsLease(state.resizeAuthority) || geometry === undefined) {
     return undefined;
   }
   if (geometryMatches(state.sentResizeGeometry, geometry)) {
@@ -383,6 +385,7 @@ function flushPendingView(result: PaneMachineTransition): PaneMachineTransition 
   const { state } = result;
   if (
     !state.viewPending
+    || paneOff(state)
     || state.layoutHeld
     || state.fixedSize
     || state.connectionState !== "attached"
@@ -507,6 +510,11 @@ function configMatches(
     && state.occurrenceId === config.occurrenceId;
 }
 
+/** A switched-off view, or one with no pane, attaches to nothing and sizes nothing. */
+function paneOff(state: PaneConnectionConfig): boolean {
+  return state.enabled === false || state.paneId === "";
+}
+
 function attachRetryCap(state: PaneMachineState): number {
   const configuredCap = state.maxReconnectAttempts ?? DEFAULT_MAX_ATTACH_RETRIES;
   return Number.isFinite(configuredCap)
@@ -607,6 +615,7 @@ function attachTransition(
   state: PaneMachineState,
   connectionState: Extract<PaneConnectionState, "connecting" | "resyncing">,
 ): PaneMachineTransition {
+  if (paneOff(state)) return transition(state);
   const attachCount = state.attachCount + 1;
   const requestId = `${state.paneId}-attach-${attachCount}`;
   const nextState: PaneMachineState = {
@@ -1085,12 +1094,24 @@ function reduceLayoutHold(
     : transition(resize.state, [...measured.commands, resize.command], measured.frame);
 }
 
+// The same pane, switched off or on: its screen stays, and only the stream ends or starts.
+function reduceSwitch(state: PaneMachineState, on: boolean): PaneMachineTransition {
+  if (on === (state.enabled !== false)) return noChange(state);
+  if (on) {
+    const switched = { ...state, enabled: true };
+    return state.socketStatus === "authenticated" ? attachTransition(switched, "connecting") : transition(switched);
+  }
+  const detach = nextDetachRequest(state, state);
+  const switched = { ...state, enabled: false, detachCount: detach.count, activeAttachRequestId: undefined, latestResizeSend: undefined };
+  return transition(switched, paneOff(state) ? [] : [detachCommand(state, detach.requestId)]);
+}
+
 function reduceConfigChange(
   state: PaneMachineState,
   config: PaneConnectionConfig,
 ): PaneMachineTransition {
   if (configMatches(state, config)) {
-    return noChange(state);
+    return reduceSwitch(state, config.enabled !== false);
   }
 
   const detachRequest = nextDetachRequest(state, state);
@@ -1128,7 +1149,7 @@ function reduceConfigChange(
     viewPending: false,
   };
   const commands: PaneMachineCommand[] = [
-    detachCommand(state, detachRequest.requestId),
+    ...(paneOff(state) ? [] : [detachCommand(state, detachRequest.requestId)]),
     resetTerminalCommand(),
   ];
 
@@ -1289,7 +1310,7 @@ function reduceFixedSize(state: PaneMachineState, fixed: boolean, grid: PaneGeom
 /** The pane and its setting change in one event, so a new pane's setting never reaches the old pane. */
 export function paneSizeEvent(state: PaneMachineState, config: PaneConnectionConfig & Readonly<{ fixedSize: boolean }>): PaneMachineEvent {
   return state.nodeId === config.nodeId && state.sessionId === config.sessionId && state.paneId === config.paneId
-    && state.occurrenceId === config.occurrenceId
+    && state.occurrenceId === config.occurrenceId && (state.enabled !== false) === (config.enabled !== false)
     ? { type: "fixed-size-changed", fixed: config.fixedSize, grid: config.fixedGrid }
     : { type: "config-changed", config };
 }
