@@ -6,6 +6,9 @@ import {
   type InputLineRows,
   type ErrorMessage,
   isSlashPrompt,
+  MODEL_SWITCH_DEADLINE_MILLISECONDS,
+  MODEL_SWITCH_NOTICES,
+  modelSwitchTarget,
 } from "@cairn/contract";
 import {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
@@ -311,8 +314,11 @@ export class RemoteInputPort implements DaemonInputPort {
     const receipt = await this.#dispatch(nodeId, paneId, "agent.prompt", {
       paneId, text, ...expectedPromptAgent(admission), requireIdleEmpty: { claudeSessionId, sessionCommand: true },
       ...this.#inputLineCheck(nodeId, admission),
-    }, admission, undefined, undefined, requestId) as PromptActionResult | undefined;
+    }, admission, undefined, undefined, requestId,
+    modelSwitchTarget(text) === undefined ? undefined : MODEL_SWITCH_DEADLINE_MILLISECONDS) as PromptActionResult | undefined;
     if (receipt?.sessionCommand === "delivered") return;
+    const notice = Object.entries(MODEL_SWITCH_NOTICES).find(([receipted]) => receipted === receipt?.sessionCommand)?.[1];
+    if (notice !== undefined) throw new RemoteInputPortError(notice, "validation-failed");
     if (receipt?.sessionCommand === "menu-open") {
       throw new RemoteInputPortError("An approval or question may have received the command", "session-command-menu-open");
     }
@@ -722,6 +728,7 @@ const SESSION_COMMAND_REFUSALS = new Map([
   ["busy", "Agent is busy"],
   ["not-found", "Agent session changed"],
   ["unsupported-action", "Not supported"],
+  ["prompt-composer-unconfirmed", "Input line unreadable"],
 ]);
 
 /** The connector's refusals of a prompt made before anything was typed; daemon-refused is herdr's agent_blocked. */

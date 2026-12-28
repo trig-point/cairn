@@ -10,7 +10,7 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
   Tests: each choice sends its own request; a queued message reads as queued until the agent reports it.
 - [x] 1.3 Start a new conversation in the same agent, after a question (CAI-4664) (merged: #1194)
   Tests: nothing is sent before the answer; the page shows the new conversation only once the agent reports it.
-- [ ] 1.4 Switch a running Claude or Codex agent's model for this session (CAI-4653)
+- [x] 1.4 Switch a running Claude or Codex agent's model for this session (CAI-4653)
   It changes the same part of the page as 1.3. Tests: the switch saves no new default; the new model reads as pending until the agent reports it.
 - [ ] 1.4b Switch a running Gemini agent's model, with a restart in the same conversation (CAI-7663)
   Tried on Dec 27, 2026: Gemini's own switch also changes the default of the whole computer. The operator gets 1.4 and 1.4b together.

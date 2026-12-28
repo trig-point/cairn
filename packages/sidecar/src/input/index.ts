@@ -15,6 +15,7 @@
  * CSI sequences, OSC strings, and single-character escapes
  * are stripped, and whitespace is collapsed so terminal styling and wrapping do not affect the result.
  */
+import { MODEL_SWITCH_NOTICES } from "@cairn/contract";
 import {
   inputLineRows,
   checkEncodedPromptAttachments,
@@ -874,6 +875,9 @@ function withInputLine(error: ErrorMessage, failure: unknown): ErrorMessage {
     : error;
 }
 
+/** Said after a key reached the pane, in words the person needs. */
+const PASSED_REASONS: ReadonlySet<string> = new Set(Object.values(MODEL_SWITCH_NOTICES));
+
 function sessionPromptFailure(requestId: string, admission: InputAdmission, failure: unknown, sessionCommand: boolean): ErrorMessage {
   if (failure instanceof PromptAttachmentRefusal) {
     return createError(requestId, failure.routerCode, failure.message);
@@ -884,7 +888,7 @@ function sessionPromptFailure(requestId: string, admission: InputAdmission, fail
   }
   const code = routerCodeFromFailure(failure);
   if (sessionCommand) {
-    return code === "session-command-menu-open" || provesNothingTyped(failure)
+    return code === "session-command-menu-open" || provesNothingTyped(failure) || PASSED_REASONS.has(describeFailure(failure))
       ? createError(requestId, code ?? "internal", describeFailure(failure))
       : createError(requestId, "delivery-unconfirmed", "Command delivery unknown");
   }
