@@ -36,7 +36,7 @@ permissions bypassed (Muse can't). A lane stays open after its report. `--one-sh
 started for one job: Cairn closes it once its turn has ended and its DONE report has reached its
 parent, and tells the parent the command that reopens it. Later input only cancels the pending close: a later DONE closes it. A
 question or a missing report keeps it open. It needs a parent, and Muse lanes, managed lanes and orchestrators (by name) cannot be one-shot. In the web app, check **Close after its report** in the start form and choose a parent; the lane's row then shows `1×`. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`
-limits the `--parent` search to one machine while resuming. `--resume` can leave out `--model` and `--effort`, and a Gemini model ID that ends in an effort needs no `--effort`. `--ticket` and `--managed` tie the lane
+limits the `--parent` search to one machine while resuming. `--resume` can leave out `--model` and `--effort`, and a Gemini model ID that ends in an effort needs no `--effort`. With `--ticket`, an installed lane checker can still ask for `--model` and `--effort`. `--ticket` and `--managed` tie the lane
 to a ticket; see [Managed lanes](features.md#managed-lanes). Use `--standalone` to start a top-level lane, such
 as an orchestrator, with no parent. It can stand in for `--parent` with `--ticket` and cannot be
 combined with `--parent`.
@@ -50,7 +50,8 @@ The request goes through this machine's connector to the host, and the target ma
 writes the roster entry once the agent has started. When the agent reaches its prompt, the host
 sends the brief as its first prompt. The command then prints
 `started <name> on <node> in <pane> under <parent>`, `Cairn agent ID <id>`,
-`workspace trust: <outcome>`, `model <model>, effort <effort>`, and `brief submitted`, in that order.
+`workspace trust: <outcome>`, `route: <gateway or own sign-in>` when there is a route, `model <model>, effort <effort>`,
+and `brief submitted`, in that order. With `--orchestrator`, `Role set: Orchestrator` comes before `brief submitted`.
 An unparented lane prints `standalone` instead of `under <parent>`, and adds `No parent orchestrator`.
 In a fleet of more than one machine, the host also adds two lines to the brief. The first names the
 agent's machine and the others, marking one that isn't connected as offline, and cuts a long list to

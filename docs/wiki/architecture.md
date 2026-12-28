@@ -155,8 +155,8 @@ sequenceDiagram
 ```
 
 A fence is a counter the sidecar keeps for each machine. It goes up when the machine's
-credential rotates, when a new connector link is admitted, and when too many writes are
-unanswered. A lease grant, move, release or expiry raises it only if an unanswered write depends
+credential rotates, when a new connector link is admitted, when too many writes are
+unanswered or one stays unanswered for a minute, and when the sidecar rechecks an ended launch. A lease grant, move, release or expiry raises it only if an unanswered write depends
 on that lease. A renewal doesn't raise it. That way someone who just lost the lease can't land
 a late write (`packages/sidecar/src/connector-uplink/machine-authority.ts`,
 `packages/connector/src/actions/fence.ts`). The browser side is `sendKeys` in
@@ -244,7 +244,7 @@ sequenceDiagram
   MC->>S: connector.corpus.write
   S->>CC: corpus.write
   CC->>P: the same MCP tool call
-  Note over P: write guard, then published live or staged into _inbox/, as the corpus policy says (handoffs publish live)
+  Note over P: write guard, then published live or staged into _inbox/, as the corpus policy says (handoffs publish live, knowledge writes go to _knowledge/)
   P-->>CC: result
   CC-->>S: connector.action.reply
   S-->>MC: connector.corpus.write.reply
