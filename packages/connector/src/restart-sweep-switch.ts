@@ -280,10 +280,13 @@ export class SwitchStarts {
     if (record.agentKind === "claude" && !await this.runsInWantedMode(saved, progress, info, argv, birth.startedAtMs)) return;
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
-    // A start names its agent only once it confirms it, so one cut short by a connector restart has no name.
-    if (!listed.name && record.lastName !== undefined) {
-      await this.sweep.switches.rename(pane.paneId, record.lastName).catch((error: unknown) => this.sweep.log(`switch ${saved.id}: name not restored`, error));
-    }
+    await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
+  }
+
+  /** A start names its agent only once it confirms it, so one cut short by a connector restart has no name. */
+  private async nameAgain(saved: SavedSwitch, paneId: string, listed: string | null | undefined, name: string | undefined): Promise<void> {
+    if (listed || name === undefined) return;
+    await this.sweep.switches.rename(paneId, name).catch((error: unknown) => this.sweep.log(`switch ${saved.id}: name not restored`, error));
   }
 
   /** True where nothing says the new process runs in the other mode; otherwise the switch is closed or waits here. */

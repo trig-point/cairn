@@ -253,6 +253,12 @@ function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: t
   return `  done\n${rule}\n>${box}\n${rule}\n${strip}${below}`;
 }
 
+/** The pane's agent as Herdr reads it back: on another conversation, or back at work, where the case says so. */
+function readAgent<Listed extends Readonly<{ agent_session: object }>>(listed: Listed, moved: boolean, working: boolean) {
+  const agent = moved ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed;
+  return working ? { ...agent, agent_status: "working" } : agent;
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   /** Another Claude stands in the pane once the switch is saved. */
@@ -314,12 +320,9 @@ async function switchEndFixture(context: test.TestContext, options: {
       reads.push(method);
       if (method === "agent.list") return Promise.resolve({ agents: [listed] });
       if (method === options.unread) return Promise.reject(new Error("no answer"));
-      if (method === "agent.get" && saveAnswered && options.agy?.busyAfterSave === "working") {
-        return Promise.resolve({ agent: { ...listed, agent_status: "working" } });
-      }
       if (method === "agent.get") {
-        const other = keys.length > 0 && options.after === "other conversation";
-        return Promise.resolve({ agent: other ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed });
+        return Promise.resolve({ agent: readAgent(listed, keys.length > 0 && options.after === "other conversation",
+          saveAnswered && options.agy?.busyAfterSave === "working") });
       }
       if (method === "pane.get") return Promise.resolve({ pane: listed });
       if (method === "pane.send_text") {
