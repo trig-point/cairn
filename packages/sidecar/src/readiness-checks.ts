@@ -103,7 +103,8 @@ export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts 
   if ("failure" in required) return { answer: "list-not-read", reason: required.failure };
   const own = (name: string): boolean => ownApp !== null && (READINESS_CHECK_NAMES as readonly string[]).includes(name);
   const wanted = required.checks.filter(({ name, app }) => !(own(name) && (app === null || app === ownApp)));
-  if (wanted.length === 0) return { answer: "nothing-required" };
+  // An unread commit may have left the branch the list was read for, so an empty list says nothing about it.
+  if (wanted.length === 0) return "failure" in commit ? { answer: "list-not-read", reason: commit.failure } : { answer: "nothing-required" };
   const unread = (reason: string): ReadinessChecks =>
     ({ answer: "not-read", checks: wanted.map(({ name, app }) => ({ name, app, answer: "not-read", reason })) });
   if ("failure" in commit) return unread(commit.failure);

@@ -89,6 +89,7 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?])[] = [
   ["a rerun of an older run that ended red", { contexts: [[check("ci-result", "SUCCESS", [2], ACTIONS, 20), check("ci-result", "FAILURE", [1, 2], ACTIONS, 30)]], runs: [[workflowRun(2), workflowRun(1, "completed", 2)]], jobs: [[30]] }, "failed"],
   ["a rerun of an older run that is still going", { contexts: [[check("ci-result", "SUCCESS", [1], ACTIONS, 5), check("ci-result", "SUCCESS", [2], ACTIONS, 20)]], runs: [[workflowRun(2), workflowRun(1, "queued", 2)]], jobs: [[5]] }, "running"],
   ["a check count that changes between pages", { contexts: [[OLD_PASS], []], runs: [[workflowRun(1)]], counts: [1, 2] }, "not-read"],
+  ["an empty list and another target branch", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)]], base: "release" }, "list-not-read", required()],
   ["a cursor that repeats", { contexts: [[OLD_PASS]], cursor: "1" }, "not-read"],
   ["a runs read GitHub refuses", { contexts: [[OLD_PASS]], refuse: "runs" }, "not-read"],
   ["a jobs read GitHub refuses", { contexts: [[check("ci-result", "SUCCESS", [1, 2])]], runs: [[workflowRun(1, "completed", 2)]], refuse: "jobs" }, "not-read"],
