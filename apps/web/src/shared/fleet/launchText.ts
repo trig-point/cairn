@@ -69,7 +69,10 @@ export function launchLineForRow(
   const effort = options.markEffortSource === true && parts.effort !== LAUNCH_PLACEHOLDER
     ? `${parts.effort}${mark}`
     : parts.effort;
-  const line = [parts.harness, parts.model, effort].join(" · ");
+  const model = options.markEffortSource === true && row.modelSource === "unconfirmed" && parts.model !== LAUNCH_PLACEHOLDER
+    ? `${parts.model}, changing`
+    : parts.model;
+  const line = [parts.harness, model, effort].join(" · ");
   return row.permissionMode === "bypass" && options.markBypass !== false ? `${line} · bypass` : line;
 }
 

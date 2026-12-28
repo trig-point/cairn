@@ -6,6 +6,7 @@ import {
   type InputLineRows,
   type ErrorMessage,
   isSlashPrompt,
+  MODEL_DEFAULT_CHANGED,
 } from "@cairn/contract";
 import {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
@@ -289,6 +290,9 @@ export class RemoteInputPort implements DaemonInputPort {
       ...this.#inputLineCheck(nodeId, admission),
     }, admission, undefined, undefined, requestId) as PromptActionResult | undefined;
     if (receipt?.sessionCommand === "delivered") return;
+    if (receipt?.sessionCommand === "default-changed") {
+      throw new RemoteInputPortError(MODEL_DEFAULT_CHANGED, "validation-failed");
+    }
     if (receipt?.sessionCommand === "menu-open") {
       throw new RemoteInputPortError("An approval or question may have received the command", "session-command-menu-open");
     }

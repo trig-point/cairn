@@ -114,7 +114,9 @@ import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/f
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
-import { commandSender, type CommandActions } from "../../features/agent/commandRun.ts";
+import { modelMenuName, supportedAgentKindFor } from "@cairn/contract";
+import { knownModelsForKind } from "../../features/spawn/launchOptions.ts";
+import { commandSender, modelSwitchSender, type CommandActions } from "../../features/agent/commandRun.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
@@ -286,6 +288,14 @@ function commandActions(
   return send === undefined ? undefined : { send, follow: () => followTranscript(agent.machine, sessionId) };
 }
 
+function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseState: LeaseState, sendTransport: SendTransportContextValue): AgentSurfaceProps["modelSwitch"] {
+  const send = modelSwitchSender(agent, leaseState, sendTransport);
+  const kind = supportedAgentKindFor(agent.agentKind ?? "");
+  if (send === undefined || kind === undefined) return undefined;
+  const models = knownModelsForKind(kind, machineFeed).filter((model) => modelMenuName(kind, model) !== undefined);
+  return models.length === 0 ? undefined : { send, models };
+}
+
 type FollowTranscript = (nodeId: string, sessionId: string) => ReturnType<CommandActions["follow"]>;
 
 /** The chat's own transcript of a Claude session, which an open chat shares. */
@@ -352,6 +362,7 @@ function createAgentSurfaceProps({
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
     },
     onCommand: commandActions(agent, leaseState, sendTransport, followTranscript),
+    modelSwitch: modelSwitch(agent, machineFeed, leaseState, sendTransport),
     onAnswer: (questionId, answer, freeText, open): string | null => {
       if (agent.questionId !== questionId) {
         return null;

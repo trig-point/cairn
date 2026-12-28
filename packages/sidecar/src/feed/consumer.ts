@@ -43,6 +43,7 @@ import {
   usableSessionId,
   type SnapshotMappingContext,
 } from "./mapping.ts";
+import { PendingModelSwitches } from "./pending-model-switches.ts";
 import type { LaunchRecordStore } from "./launch-records.ts";
 import type { TurnCheckpointStore } from "./turn-checkpoint.ts";
 import { agentKey, turnKey, TurnCompletions, type AuthoritativeListListener, type TurnRow } from "./turn-completions.ts";
@@ -346,6 +347,7 @@ export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "sc
 
 export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly options: FeedConsumerOptions;
+  public readonly modelSwitches = new PendingModelSwitches();
   private readonly now: () => string;
   private readonly questionState: QuestionStateOptions | undefined;
   private readonly machines: Map<string, MachineState>;
@@ -1734,10 +1736,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       || snapshot.agent_status === WORKED_STATUS;
     const readOutcome = this.updateQuestionState(machine, agentId, snapshot, occurrenceId, previousRecord);
     const previousReading = startsLaunch ? undefined : previousRecord;
-    const { message, screenMessage } = mapAgentStateFrame(
+    const { message, screenMessage } = this.modelSwitches.applyFrame(mapAgentStateFrame(
       snapshot, occurrenceId, readOutcome, hasWorked, replaces, mappingContext,
       previousReading, receivedAt, this.knownStartupScreen(machine, snapshot.pane_id),
-    );
+    ));
     const publishesState = message !== undefined
       && !sameAgentState(previousRecord?.message, message);
     machine.agents.set(agentId, {
@@ -2206,10 +2208,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const mappingContext = record.mappedWithSessionStatus
       ? this.mappingContextFor(machine)
       : withoutSessionStatus(this.mappingContextFor(machine));
-    const { message, screenMessage } = mapAgentStateFrame(
+    const { message, screenMessage } = this.modelSwitches.applyFrame(mapAgentStateFrame(
       record.snapshot, record.occurrenceId, this.currentReadOutcome(state), record.hasWorked,
       record.replaces, mappingContext, record, refreshedAt, this.knownStartupScreen(machine, state.paneId),
-    );
+    ));
     if (message === undefined) {
       return;
     }

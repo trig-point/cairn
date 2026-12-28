@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { modelMenuName } from "@cairn/contract";
+
+import { readDefaultModel, switchThroughMenu, type MenuKey, type MenuKind, type MenuPane } from "../src/model-switch.ts";
+
+// Menus captured from Claude Code and Codex CLI 0.179.0.
+const captured = (name: string): string => readFileSync(new URL(`fixtures/model-menu/${name}.txt`, import.meta.url), "utf8");
+const CLAUDE = captured("claude-model-menu");
+const CODEX = captured("codex-model-menu");
+const LEVELS = captured("codex-effort-menu");
+const PROMPT = "❯ \n";
+
+/** The captured list with its cursor on the numbered row. */
+const cursorOn = (screen: string, mark: "❯" | "›", row: number): string =>
+  screen.replace(`${mark} `, "  ").replace(new RegExp(`^  (\\s*)${row}\\. `, "mu"), `${mark} $1${row}. `);
+
+/** A pane that shows the screen `next` answers to each key, and records the keys. */
+function pane(opened: string, next: (key: MenuKey, screen: string) => string): MenuPane & { keys: MenuKey[] } {
+  let screen = PROMPT;
+  const keys: MenuKey[] = [];
+  return {
+    keys,
+    read: async () => screen,
+    open: async () => { screen = opened; },
+    press: async (key) => { keys.push(key); screen = next(key, screen); },
+    pause: async () => false,
+  };
+}
+
+const claudeRows = (from: number) => (key: MenuKey, screen: string): string => {
+  const at = Number(/❯ +(\d)\./u.exec(screen)?.[1] ?? from);
+  if (key === "s") return `${PROMPT}  ⎿  Set model to Opus 5.6 for this session only\n`;
+  if (key === "escape") return PROMPT;
+  return cursorOn(CLAUDE, "❯", Math.min(5, Math.max(1, at + (key === "down" ? 1 : -1))));
+};
+
+const target = (kind: MenuKind, model: string) => modelMenuName(kind, model)!;
+
+test("Claude: walks to the named row and picks it for this session", async () => {
+  const fake = pane(CLAUDE, claudeRows(4));
+  assert.equal(await switchThroughMenu("claude", target("claude", "claude-opus-5-6"), fake), "switched");
+  assert.deepEqual(fake.keys, ["up", "up", "s"]);
+});
+
+test("Claude: a version the menu does not have is refused with the menu closed", async () => {
+  const fake = pane(CLAUDE, claudeRows(4));
+  assert.equal(await switchThroughMenu("claude", target("claude", "claude-opus-5-5"), fake), "refused");
+  assert.equal(fake.keys.at(-1), "escape");
+  assert.equal(fake.keys.includes("s"), false);
+  assert.equal(fake.keys.includes("enter"), false);
+});
+
+test("Claude: an unknown screen after a key gets no further key", async () => {
+  const fake = pane(CLAUDE, () => "Switch model?\n❯ 1. Yes\n  2. No\n");
+  assert.equal(await switchThroughMenu("claude", target("claude", "claude-haiku-5-5"), fake), "unknown");
+  assert.deepEqual(fake.keys, ["down"]);
+});
+
+const codex = (levels: string) => (key: MenuKey, screen: string): string => {
+  if (screen.includes("Select Model and Effort")) {
+    if (key === "enter") return levels;
+    if (key === "escape") return PROMPT;
+    const at = Number(/› +(\d)\./u.exec(screen)![1]);
+    return cursorOn(CODEX, "›", Math.max(1, at + (key === "down" ? 1 : -1)));
+  }
+  return key === "escape" ? PROMPT : `${PROMPT}• Model changed to gpt-6.1-terra medium for this session only\n`;
+};
+
+for (const [footer, choose] of [["enter default · s session · esc back", "s"], ["enter session · esc back", "enter"]] as const) {
+  test(`Codex: under the footer "${footer}" the key for this session only is ${choose}`, async () => {
+    const fake = pane(CODEX, codex(LEVELS.replace("enter session · esc back", footer)));
+    assert.equal(await switchThroughMenu("codex", target("codex", "gpt-6.1-terra"), fake), "switched");
+    assert.deepEqual(fake.keys, ["up", "up", "up", "enter", choose]);
+  });
+}
+
+test("Codex: a footer it does not know gets no choosing key", async () => {
+  const fake = pane(CODEX, codex(LEVELS.replace("enter session · esc back", "enter save · esc back")));
+  assert.equal(await switchThroughMenu("codex", target("codex", "gpt-6.1-terra"), fake), "unknown");
+  assert.deepEqual(fake.keys, ["up", "up", "up", "enter"]);
+});
+
+test("the default model is the settings file's own key, and none where there is no file", async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "model-switch-"));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const env = { CLAUDE_CONFIG_DIR: home, CODEX_HOME: home };
+  assert.equal(await readDefaultModel("claude", env), null);
+  assert.equal(await readDefaultModel("codex", env), null);
+  await writeFile(join(home, "settings.json"), JSON.stringify({ model: "sonnet" }));
+  await writeFile(join(home, "config.toml"), 'model = "gpt-6-sol"\n[profiles.other]\nmodel = "gpt-6-luna"\n');
+  assert.equal(await readDefaultModel("claude", env), "sonnet");
+  assert.equal(await readDefaultModel("codex", env), "gpt-6-sol");
+});

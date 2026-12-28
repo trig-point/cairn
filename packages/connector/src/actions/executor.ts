@@ -1,7 +1,7 @@
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { paidModel, modelMenuName, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import type { ClaudeQueue } from "../transcript/claude/waiting.ts";
 import {
   MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
@@ -9,6 +9,7 @@ import { isProcessAlive } from "../claude-session-status.ts";
 import type { RestoredWorkspaces } from "../restored-workspaces.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
+import { readDefaultModel, switchThroughMenu } from "../model-switch.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
@@ -523,6 +524,8 @@ export type ActionExecutorOptions = Readonly<{
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
   cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
+  /** The computer's default model, compared before and after a model switch. */
+  defaultModel?: typeof readDefaultModel;
   /** Told when an effort key reached a pane. */
   onEffortKey?: (paneId: string) => void;
   /** The mode a Claude session runs in now, from its own file. */
@@ -867,6 +870,11 @@ class ManagedLaunchObservationError extends Error {
   public constructor(message: "Managed launch foreground is unverified" | "Managed launch could not be confirmed") {
     super(message);
   }
+}
+
+function classifySwitchKind(agent: unknown): "claude" | "codex" | undefined {
+  if (classifyPaneAgent(agent) === "claude") return "claude";
+  return asOptionalRecord(agent)?.agent === "codex" ? "codex" : undefined;
 }
 
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
@@ -1232,6 +1240,7 @@ export class ActionExecutor {
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly cancelMissingSwitch: ActionExecutorOptions["cancelMissingSwitch"];
   private readonly onEffortKey: ActionExecutorOptions["onEffortKey"];
+  private readonly defaultModel: NonNullable<ActionExecutorOptions["defaultModel"]>;
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
@@ -1352,6 +1361,7 @@ export class ActionExecutor {
     this.agentRestarts = options.agentRestarts;
     this.cancelMissingSwitch = options.cancelMissingSwitch;
     this.onEffortKey = options.onEffortKey;
+    this.defaultModel = options.defaultModel ?? readDefaultModel;
     this.claudePermissionMode = options.claudePermissionMode;
     this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
@@ -3848,6 +3858,8 @@ export class ActionExecutor {
     if (expectedAgent?.sessionId !== sessionId || !isSessionCommandText(text)) {
       throw new ActionRefusalError("invalid-payload", "Invalid session command");
     }
+    const model = modelSwitchTarget(text);
+    if (model !== undefined) return await this.executeModelSwitch(entry, paneId, sessionId, expectedAgent.terminalId, model);
     await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
       writeWithConnect: true,
       beforeWrite: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId); },
@@ -3866,6 +3878,69 @@ export class ActionExecutor {
       this.onDiagnostic("Could not read pane after session command", error);
       return { accepted: true, sessionCommand: "unknown" };
     }
+  }
+
+  private async executeModelSwitch(
+    entry: PendingAction, paneId: string, sessionId: string, terminalId: string | undefined, model: string,
+  ): Promise<PromptActionResult> {
+    const refuse = (why: string): never => { throw new ActionRefusalError("unsupported-action", why); };
+    const found = classifySwitchKind(await this.paneAgent(entry, paneId, { readOnly: true }));
+    const kind = found ?? refuse("Not supported");
+    const target = modelMenuName(kind, model) ?? refuse("Not in the model menu");
+    const before = await this.defaultModel(kind);
+    let opened = false;
+    const send = async (method: "pane.send_keys" | "pane.send_text", params: Readonly<{ keys: readonly string[] } | { text: string }>): Promise<void> => {
+      await this.requestDaemon(entry, method, { pane_id: paneId, ...params }, "ok", undefined, {
+        writeWithConnect: true,
+        beforeWrite: async () => {
+          if (terminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, terminalId, true);
+        },
+      });
+    };
+    const outcome = await switchThroughMenu(kind, target, {
+      read: async () => await this.visibleScreen(entry, paneId, { readOnly: true }),
+      open: async () => {
+        await this.requestDaemon(entry, "agent.prompt", { target: paneId, text: "/model" }, "agent_prompted", undefined, {
+          writeWithConnect: true,
+          beforeWrite: async () => {
+            if (kind === "claude") await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, terminalId);
+            else await this.refuseUnlessCodexIdleAndEmpty(entry, paneId, sessionId, terminalId);
+          },
+        });
+        opened = true;
+      },
+      press: async (key) => key === "s" ? await send("pane.send_text", { text: key }) : await send("pane.send_keys", { keys: [key] }),
+      pause: async () => {
+        if (!this.hasTimeToClear(entry)) return false;
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+        return true;
+      },
+    }).catch((error: unknown) => {
+      // Nothing was typed before the menu opened, so only that failure may say so.
+      if (!opened) throw error;
+      this.onDiagnostic("Model switch stopped after a key", error);
+      return "unknown" as const;
+    });
+    const changed = await this.defaultModel(kind).then((after) => after !== before, (error: unknown) => {
+      this.onDiagnostic("Could not read the default model after a switch", error);
+      return false;
+    });
+    if (changed) return { accepted: true, sessionCommand: "default-changed" };
+    if (outcome === "refused") refuse("Not in the model menu");
+    return { accepted: true, sessionCommand: outcome === "switched" ? "delivered" : "unknown" };
+  }
+
+  private async refuseUnlessCodexIdleAndEmpty(entry: PendingAction, paneId: string, sessionId: string, terminalId: string | undefined): Promise<void> {
+    await this.resizesSettled(entry, paneId);
+    const agent = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }));
+    if (classifySwitchKind(agent) !== "codex" || asOptionalRecord(agent?.agent_session)?.value !== sessionId
+      || (terminalId !== undefined && agent?.terminal_id !== terminalId)) {
+      throw new ActionRefusalError("not-found", "Agent session changed");
+    }
+    if (agent?.agent_status !== "idle" && agent?.agent_status !== "done") throw new ActionRefusalError("busy", "the agent is not idle");
+    const line = await this.inputLineOf(entry, paneId);
+    if (line.state === "text") throw new InputLineRefusalError(line.rows);
+    if (line.state !== "empty") throw new ActionRefusalError("prompt-composer-unconfirmed", "Input line unreadable");
   }
 
   /**

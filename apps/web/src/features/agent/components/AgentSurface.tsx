@@ -89,6 +89,7 @@ import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentCommandControls } from "./AgentCommandControls.tsx";
+import { AgentModelControl } from "./AgentModelControl.tsx";
 import { agentIsIdle, type CommandActions } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
@@ -492,6 +493,8 @@ interface AgentSurfaceBaseProps {
   onSendEffortKey?: SendEffortKey | undefined;
   /** Absent where the agent takes no session command. */
   onCommand?: CommandActions | undefined;
+  /** Absent for a kind with no verified model switch. */
+  modelSwitch?: Readonly<{ send: CommandActions["send"]; models: readonly string[] }> | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
@@ -1451,6 +1454,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     onStop,
     onSendEffortKey,
     onCommand,
+    modelSwitch,
     onBack,
     backCount,
   } = props;
@@ -1593,6 +1597,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
               <HeaderCommands
                 agent={agent}
                 actions={onCommand}
+                modelSwitch={modelSwitch}
                 asking={question !== null}
                 // The message box's own reading: sending takes control, so nobody need hold the agent first.
                 canSend={question === null && !promptComposerState({
@@ -1691,24 +1696,33 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-export function HeaderCommands({ agent, actions, canSend, asking, noticeTarget }: {
+export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, noticeTarget }: {
   agent: AgentSurfaceProps["agent"];
   actions: CommandActions | undefined;
+  modelSwitch?: AgentSurfaceProps["modelSwitch"];
   canSend: boolean;
   asking: boolean;
   noticeTarget: HTMLElement | null;
 }): React.JSX.Element | null {
-  if (agent.agentKind !== "claude") return null;
   const idle = agentIsIdle(agent);
+  const session = JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId]);
   return (
-    <AgentCommandControls
-      key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
-      actions={actions}
-      disabled={!canSend || !idle}
-      idle={idle}
-      asking={asking || agent.questionId !== null}
-      noticeTarget={noticeTarget}
-    />
+    <>
+      {modelSwitch === undefined ? null : (
+        <AgentModelControl key={`model ${session}`} send={modelSwitch.send} models={modelSwitch.models}
+          disabled={!canSend || !idle || asking || agent.questionId !== null} noticeTarget={noticeTarget} />
+      )}
+      {agent.agentKind !== "claude" ? null : (
+        <AgentCommandControls
+          key={session}
+          actions={actions}
+          disabled={!canSend || !idle}
+          idle={idle}
+          asking={asking || agent.questionId !== null}
+          noticeTarget={noticeTarget}
+        />
+      )}
+    </>
   );
 }
 

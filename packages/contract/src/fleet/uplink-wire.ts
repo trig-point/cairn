@@ -1611,7 +1611,7 @@ export type PromptActionResult = AcceptedActionResult & Readonly<{
   submission?: PromptSubmission;
   /** Where the transcript ended before a `requireIdleEmpty` prompt was typed. */
   transcriptMark?: number;
-  sessionCommand?: "delivered" | "menu-open" | "unknown";
+  sessionCommand?: "delivered" | "menu-open" | "unknown" | "default-changed";
 }>;
 
 export type DirectoryListActionResult = Readonly<{
@@ -4533,7 +4533,7 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
   const submission = result.submission;
   const mark = typeof result.transcriptMark === "number" ? { transcriptMark: result.transcriptMark } : {};
   const command = result.sessionCommand;
-  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" ? { sessionCommand: command } as const : {};
+  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" || command === "default-changed" ? { sessionCommand: command } as const : {};
   if (submission === undefined) {
     return { accepted, ...attachmentPaths, ...mark, ...commandReceipt };
   }
