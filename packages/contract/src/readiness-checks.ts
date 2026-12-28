@@ -2,8 +2,8 @@
 
 /** The ledger's own checks. It leaves them out of what it judges, or it would wait for itself. */
 export const READINESS_CHECK_NAMES = [
-  "Tidewaiter readiness",
-  "Tidewaiter readiness (trial)",
+  "Harborwall readiness",
+  "Harborwall readiness (trial)",
 ] as const;
 
 /**
