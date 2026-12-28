@@ -473,6 +473,7 @@ void test("CAI-7294: a ticket told twice outside the plan is not told again once
   const itemId = register(store);
   observe(store, "project-1", { members: [member("CAI-2")], keel: ["CAI-2"] });
   assert.equal(store.saveKeelNotices(itemId, [outsideRow("CAI-2", 2, NOW - 2 * DAY)]).kind, "saved");
+  waitedSince(store, itemId, NOW - 3 * DAY, "CAI-2");
   const run = harness(store);
   run.reads.policy = LASTING;
   run.evaluate();
@@ -583,6 +584,7 @@ void test("CAI-6840: a row from before the update is due for the crew, and the d
     directedSibling(store);
     const before = at(NOW - 2 * DAY);
     assert.equal(store.saveKeelNotices(itemId, [{ issueId: "id-CAI-2", outsideSince: before, crew: null, toldTimes: 0, directorToldAt: before, lastNoticeAt: before }]).kind, "saved");
+    waitedSince(store, itemId, NOW - 3 * DAY, "cai-2");
     run.evaluate();
     assert.deepEqual(run.sent.map(({ target }) => target.occurrenceId), sent);
   }
@@ -677,6 +679,10 @@ void test("CAI-7294: a description that begins with \"Waits for:\" ends a ticket
   assert.deepEqual(run.sent.map(({ text }) => ticketsIn(text)), [["CAI-3"]]);
 });
 
+/** Waits as the host already had them when the old rows were written. A key in lower case is of a ticket the plan does not name. */
+const waitedSince = (store: TrackedWorkStore, itemId: string, since: number, ...planKeys: readonly string[]) =>
+  assert.equal(store.saveReadyWaits(itemId, planKeys.map((planKey) => ({ issueRef: issue(planKey.toUpperCase()), since: at(since), cover: null, planKey })), []).kind, "saved");
+
 /** Rows as they were stored while tickets outside the plan were told. */
 const outsideRow = (key: string, toldTimes: number, lastNotice: number | null) => ({ issueId: issue(key).externalId, outsideSince: at(NOW - 3 * DAY),
   crew: toldTimes === 0 ? null : "boss", toldTimes, directorToldAt: null, lastNoticeAt: lastNotice === null ? null : at(lastNotice) });
@@ -687,6 +693,7 @@ void test("CAI-7294: after the update a ticket told twice from outside the plan 
   const itemId = register(before);
   observe(before, "project-1", { members: [member("CAI-1", "started"), member("CAI-2"), member("CAI-3")], keel: [] });
   assert.equal(before.saveKeelNotices(itemId, [outsideRow("CAI-2", 2, NOW - 2 * DAY), outsideRow("CAI-3", 1, READY - HOUR)]).kind, "saved");
+  waitedSince(before, itemId, NOW - 3 * DAY, "cai-2", "cai-3");
   before.close();
   const store = openStore(path);
   const run = harness(store);
@@ -694,6 +701,19 @@ void test("CAI-7294: after the update a ticket told twice from outside the plan 
   run.evaluate();
   assert.equal(run.sent.length, 0);
   run.round(READY + DAY);
+  assert.deepEqual(run.sent.map(({ text }) => ticketsIn(text)), [["CAI-3"]]);
+});
+
+void test("CAI-7294: a wait that began after the old notice is told as new, and one from before it stays silent", (context) => {
+  const store = storeFor(context);
+  const itemId = register(store);
+  observe(store, "project-1", { members: [member("CAI-1", "started"), member("CAI-2"), member("CAI-3")], keel: [] });
+  assert.equal(store.saveKeelNotices(itemId, [outsideRow("CAI-2", 2, NOW - 2 * DAY), outsideRow("CAI-3", 2, NOW - 2 * DAY)]).kind, "saved");
+  waitedSince(store, itemId, NOW - 3 * DAY, "cai-2");
+  waitedSince(store, itemId, NOW - DAY, "cai-3");
+  const run = harness(store);
+  run.reads.policy = LASTING;
+  run.evaluate();
   assert.deepEqual(run.sent.map(({ text }) => ticketsIn(text)), [["CAI-3"]]);
 });
 
@@ -1199,6 +1219,7 @@ function toldBoard(context: TestContext, { roster = [ORCH], crew = "providers-or
     { ...row, issueId: "id-CAI-3", crew, toldTimes: 1, lastNoticeAt: at(READY - DAY) },
     { ...row, issueId: "id-CAI-4", crew, toldTimes: 1, lastNoticeAt: at(READY - since) },
   ]).kind, "saved");
+  waitedSince(store, itemId, READY - 3 * DAY, "cai-2", "cai-3", "cai-4");
   const run = harness(store, { roster }, false, crews);
   run.reads.policy = LASTING;
   run.wait();

@@ -504,7 +504,9 @@ export class KeelNotices {
       if (evaluatedAt < owedFrom || (member === undefined && this.#toldElsewhere(item, issueRef)) || hasMergedPullRequest(store, issueRef)) return [];
       const fresh: KeelNoticeRow = { kind: "ready", issueId: issueRef.externalId, outsideSince: since, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null };
       const outsideRow = outsideRows.find(({ issueId }) => issueId === issueRef.externalId);
-      const row = rows.find((stored) => sameSubject(stored, fresh)) ?? (outsideRow === undefined ? fresh : { ...outsideRow, kind: "ready" as const, outsideSince: since });
+      // An old count belongs to the wait it was told in; a wait that began after the last notice starts from zero.
+      const toldInWait = [outsideRow?.lastNoticeAt, outsideRow?.directorToldAt].some((at) => at != null && Date.parse(since) <= Date.parse(at));
+      const row = rows.find((stored) => sameSubject(stored, fresh)) ?? (toldInWait ? { ...outsideRow!, kind: "ready" as const, outsideSince: since } : fresh);
       const listed = member ?? newest.get(refKey(issueRef))?.member;
       return [{ row, key, title: listed?.title ?? null, priority: listed === undefined ? UNKNOWN_PRIORITY : listed.priorityRank }];
     });
