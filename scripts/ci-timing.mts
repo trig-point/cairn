@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
+import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { ghApiJson, percentile, readPages } from "./ci-timing-report.mts";
 import { isMainModule } from "./main-module.mts";
+import { isMainCiRun } from "./main-ci-runs.mts";
 
 export type ActionRun = { id: number; run_attempt: number; created_at: string; run_started_at: string; updated_at: string;
   status: string; conclusion: string | null; event: string; head_branch: string; head_sha: string; display_title: string };
@@ -57,7 +59,7 @@ export async function runEvidence(repository: string, run: ActionRun): Promise<R
 }
 async function collectTiming(repository: string): Promise<TimingInput> {
   const pr = await recentRuns(repository, "ci.yml", ["event=pull_request"], 30);
-  const main = await recentRuns(repository, "ci.yml", ["event=push", "branch=main"], 20);
+  const main = (await recentRuns(repository, "ci.yml", ["branch=main"], 100)).filter(isMainCiRun).slice(0, 20);
   const nightly = await recentRuns(repository, "nightly.yml", ["branch=main"], 100);
   const collect = async (runs: ActionRun[]) => {
     const evidence: RunEvidence[] = [];
@@ -170,7 +172,7 @@ if (isMainModule(process.argv[1], import.meta.url)) {
   try {
     const options = commandOptions(process.argv.slice(2));
     process.exitCode = await timingCommand(async () => {
-      const input = options["--input"] ? JSON.parse(readFileSync(options["--input"], "utf8")) as TimingInput : await collectTiming(process.env.GITHUB_REPOSITORY ?? "trig-point/cairn");
+      const input = options["--input"] ? JSON.parse(readFileSync(options["--input"], "utf8")) as TimingInput : await collectTiming(process.env.GITHUB_REPOSITORY ?? CAIRN_SOURCE_REPOSITORY);
       if (options["--capture"]) writeFileSync(options["--capture"], `${JSON.stringify(input)}\n`);
       return input;
     }, (report) => {

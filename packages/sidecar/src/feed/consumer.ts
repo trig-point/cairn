@@ -156,6 +156,8 @@ type InternalAgentRecord = {
   screenMessage: AgentStateMessage | undefined;
   // False after a status change: its stamp belonged to the previous list, so refreshes map without it until the next list.
   mappedWithSessionStatus: boolean;
+  // False once a status change has remapped the row: the session file and run stamps come only with a list.
+  mappedFromList: boolean;
   paneId: string;
   sessionId: string | undefined;
   // True once an agent.state for the occupant of this record has reached subscribers. A
@@ -339,6 +341,8 @@ type MachineState = {
   heartbeatTimer: ReturnType<typeof setTimeout> | null;
   droppedEventCount: number;
 };
+
+export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "screenMessage" | "mappedFromList" | "mappedWithSessionStatus">;
 
 export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly options: FeedConsumerOptions;
@@ -663,7 +667,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   /** Derived on each read: a list with a null position skips `publishTurns`, and a feed loss must read as not proven. */
   private absenceProven(machine: MachineState): boolean {
     if (!machine.available || !machine.rosterComplete) return false;
-    // A closed pane removes its record but not its id from the missing set; only a still-held record hides an agent.
+    // Only a still-held record hides an agent.
     for (const agentId of machine.replacement?.missingAgentIds ?? []) if (machine.agents.has(agentId)) return false;
     // A second replacement clears the missing set before its list arrives, but the hidden record stays marked.
     for (const record of machine.agents.values()) if (record.absenceObserved) return false;
@@ -833,6 +837,14 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
     }
     return roster;
+  }
+
+  /** A machine's agents as last listed, each with the state the page shows for it; undefined unless the list is whole. */
+  public listedAgents(nodeId: string): readonly ListedAgent[] | undefined {
+    const machine = this.machines.get(nodeId);
+    if (machine?.available !== true || !machine.rosterComplete || machine.replacement !== undefined) return undefined;
+    return Array.from(machine.agents.values(), ({ snapshot, message, screenMessage, mappedFromList, mappedWithSessionStatus }) =>
+      ({ snapshot, message, screenMessage, mappedFromList, mappedWithSessionStatus }));
   }
 
   /** Startup asks read the screen-only rows of a complete roster. */
@@ -1660,7 +1672,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       if (record.snapshot.pane_id === paneId && record.away !== true) {
         const snapshot = { ...withoutSessionStamp(record.snapshot), agent_status: agentStatus };
         if (record.sessionId !== undefined) delete snapshot.interactive_ready;
-        this.applyAgentSnapshot(machine, agentId, snapshot, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)));
+        this.applyAgentSnapshot(machine, agentId, snapshot, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)), false, false);
         return;
       }
     }
@@ -1673,6 +1685,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     receivedAt: string,
     mappingContext: SnapshotMappingContext = this.mappingContextFor(machine),
     listedInRoster = false,
+    mappedFromList = listedInRoster || machine.agents.get(agentId)?.mappedFromList === true,
   ): void {
     const previousRecord = machine.agents.get(agentId);
     // The same usable-session rule the mapper applies, so a blank value is absent here
@@ -1735,6 +1748,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       message,
       screenMessage,
       mappedWithSessionStatus: mappingContext.readsClaudeSessionStatus === true,
+      mappedFromList,
       paneId: snapshot.pane_id,
       // Never carried forward from the previous record, so the retained session and the
       // mapped message can never disagree about which occupant this record holds.
@@ -2231,6 +2245,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     for (const [agentId, record] of machine.agents) {
       if (record.paneId === paneId) {
         machine.agents.delete(agentId);
+        // No later list walks a removed record, so a replacement would wait for this id for good.
+        machine.replacement?.graceAgentIds.delete(agentId);
+        machine.replacement?.missingAgentIds.delete(agentId);
         this.publishDeparture(machine, agentId, record, "pane-closed");
       }
     }
@@ -2728,6 +2745,10 @@ export function sameAgentState(
     && previousMessage.nativeRows === currentMessage.nativeRows
     && previousMessage.nativeColumns === currentMessage.nativeColumns
     && previousMessage.launchSource === currentMessage.launchSource
+    && previousMessage.modelObservation?.value === currentMessage.modelObservation?.value
+    && previousMessage.modelObservation?.source === currentMessage.modelObservation?.source
+    && previousMessage.effortObservation?.value === currentMessage.effortObservation?.value
+    && previousMessage.effortObservation?.source === currentMessage.effortObservation?.source
     && previousMessage.questionId === currentMessage.questionId
     && previousMessage.questionAcceptsText === currentMessage.questionAcceptsText
     && previousMessage.unknownReason === currentMessage.unknownReason

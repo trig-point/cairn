@@ -28,7 +28,8 @@ import { AccessFailure, checkInstalledAccessCredentials, hasInstalledAccess, ins
 import { deployedSignInEnabled, inspectJourneyOutput, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { readSignInEvidenceHistory } from "./journey-sign-in.mts";
 import { createInterface } from "node:readline";
-import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn } from "./stand-in-model.mts";
+import { STAND_IN_TOKEN, standInFailures, startStandIn } from "./stand-in-model.mts";
+import { prepareWindowsGuestAgents } from "./install-windows-agents.mts";
 import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
@@ -167,11 +168,11 @@ async function inventory(): Promise<State> {
   const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string } };
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
   if (oneComputer === "claude") await removeCodex(home, (program, args) => command("cmd.exe", ["/d", "/c", program, ...args]));
+  await prepareWindowsGuestAgents({ home, localAppData: required("LOCALAPPDATA"), agents: installedAgents(), pathFile: required("GITHUB_PATH") }, codex => powershell(`${quote(STAND_IN_TOKEN)} | & ${quote(codex)} login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
   if (oneComputer) {
     const { execute } = await import("./install-macos-host-guest.mts");
     await removeGitHubSignIn(home, (program, args, options) => execute(program, args, { ...options, timeoutMs: HANG_CEILING_MS }));
   }
-  await pointAgentsAtStandIn(home, oneComputer === "claude" ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
   const planted = await plantOwnedFiles(home, attemptStorageName(run), await powershell("[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1'"), keysBefore);
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[planted.profile.path, ...planted.files.map(file => file.path)].join("; ")}\n`);
   await privateDirectory(owned);

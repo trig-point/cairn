@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { ghApiText, isCiTestJob, percentile, readPages } from "./ci-timing-report.mts";
 import { commandOptions, latestJobs, recentRuns, runEvidence, timestamp, type ActionJob, type RunEvidence } from "./ci-timing.mts";
@@ -8,6 +9,7 @@ import { NIGHTLY_LEG_LIMIT_MINUTES, NIGHTLY_LEG_TARGET_MINUTES } from "./guardra
 import { readTestTimeout } from "./run-package-tests.mts";
 import { isMainModule } from "./main-module.mts";
 import { REST_PARTS } from "./ci-test-selection.mts";
+import { isMainCiRun } from "./main-ci-runs.mts";
 
 type JobLog = { job_id: number; endpoint: string; text: string };
 export type DurationInput = { captured_at: string; repository: string; runs: (RunEvidence & { logs: JobLog[] })[] };
@@ -102,7 +104,7 @@ export function buildDurations(input: DurationInput) {
   const jobGroups = new Map<string, JobSample[]>();
   const coverage: Coverage[] = [];
   for (const evidence of input.runs.slice(0, 7)) {
-    if (evidence.run.event !== "push" || evidence.run.head_branch !== "main" || evidence.run.status !== "completed") throw new Error("Duration source is not a completed main push run");
+    if (!isMainCiRun(evidence.run) || evidence.run.status !== "completed") throw new Error("Duration source is not a completed main run");
     const jobs = latestJobs(evidence);
     if (!Array.isArray(evidence.logs)) throw new Error("Missing job logs");
     for (const job of jobs) collectJob(evidence, job, fileGroups, jobGroups, coverage);
@@ -123,7 +125,7 @@ export function buildDurations(input: DurationInput) {
     interpretation: "Each run contributes one stage sum per job. Setup includes job initialization, checkout, pnpm and runtime setup. Combined test/typecheck steps are unavailable for typecheck alone.", jobs } };
 }
 export async function collectDurations(repository: string, listRuns: typeof recentRuns = recentRuns): Promise<DurationInput> {
-  const runs = await listRuns(repository, "ci.yml", ["event=push", "branch=main", "status=completed"], 7);
+  const runs = (await listRuns(repository, "ci.yml", ["branch=main", "status=completed"], 100)).filter(isMainCiRun).slice(0, 7);
   const evidence: DurationInput["runs"] = [];
   for (const run of runs) {
     const source = await runEvidence(repository, run);
@@ -141,6 +143,8 @@ export async function durationsCommand(load: () => Promise<DurationInput>, write
   try {
     const report = buildDurations(await load());
     write(report);
+    const found = report.durations.provenance.run_ids.length;
+    if (found < report.durations.provenance.requested_main_runs) error(`Only ${String(found)} of ${String(report.durations.provenance.requested_main_runs)} main runs found.`);
     const unmeasured = [...new Set(report.durations.provenance.coverage.filter((entry) => entry.measurement === "unmeasured").map((entry) => entry.job))];
     if (unmeasured.length > 0) { error(`Unmeasured test jobs: ${unmeasured.join(", ")}. Root script completion markers: CAI-3440.`); return 1; }
     return 0;
@@ -226,7 +230,7 @@ if (isMainModule(process.argv[1], import.meta.url)) {
     const options = commandOptions(process.argv.slice(2));
     let linux: Map<string, number> | undefined;
     process.exitCode = await durationsCommand(async () => {
-      const input = options["--input"] ? JSON.parse(readFileSync(options["--input"], "utf8")) as DurationInput : await collectDurations(process.env.GITHUB_REPOSITORY ?? "trig-point/cairn");
+      const input = options["--input"] ? JSON.parse(readFileSync(options["--input"], "utf8")) as DurationInput : await collectDurations(process.env.GITHUB_REPOSITORY ?? CAIRN_SOURCE_REPOSITORY);
       if (options["--capture"]) writeFileSync(options["--capture"], `${JSON.stringify(input)}\n`);
       return input;
     }, (report) => {
@@ -241,7 +245,7 @@ if (isMainModule(process.argv[1], import.meta.url)) {
       process.stderr.write(`::error::${message}\n`);
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${message}\n`);
     });
-    const { GITHUB_RUN_ID: runId, GITHUB_STEP_SUMMARY: summaryPath, GITHUB_REPOSITORY: repository = "trig-point/cairn" } = process.env;
+    const { GITHUB_RUN_ID: runId, GITHUB_STEP_SUMMARY: summaryPath, GITHUB_REPOSITORY: repository = CAIRN_SOURCE_REPOSITORY } = process.env;
     if (runId && summaryPath && !await writeNightlySummary(repository, runId, summaryPath, linux)) process.exitCode = 1;
   } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
   await emitHelperRun("test-durations.mts", started, Number(process.exitCode ?? 0), process.env);

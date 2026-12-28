@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { inspect } from "node:util";
-import { LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema, linearWebhookRowsSchema } from "@cairn/contract";
+import { githubAppVaultSchema, githubWorkflowAppVaultSchema, LINEAR_CONNECTION_NAME_MAX, LINEAR_KEY_MAX, LINEAR_VAULT_MAX_ROWS, LINEAR_WORKSPACE_MAX, linearVaultRowsSchema, linearWebhookRowsSchema } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, githubAccessVaultSchema } from "@cairn/contract/config";
 import { inspectNativeFile, nativeHandleIdentity, type NativeFileReading } from "@cairn/host-service";
 import { toolRun } from "@cairn/host-service/native-file/testing";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
-  githubAccessVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
+  githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, readSettingsKeyPresence, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
   type CredentialVault, type CredentialVaultOperations,
 } from "../src/credential-vault.ts";
 
@@ -37,6 +37,7 @@ function fakeOperations(platform: NodeJS.Platform, overrides: Partial<Credential
       const stored = keychain.get(request);
       return Promise.resolve(operation === "get" && stored !== undefined ? `password=${stored}\n` : "");
     },
+    keychainEntryExists: (host, account) => Promise.resolve(keychain.has(`protocol=https\nhost=${host}\nusername=${account}\n`)),
     userData: (operation, value) => Promise.resolve(operation === "protect" ? Buffer.from(value).toString("base64") : Buffer.from(value, "base64").toString("utf8")),
     inspectFile: (file) => windowsReading(file),
     createPrivateDirectory: async (path) => void await mkdir(path, { recursive: true }),
@@ -52,11 +53,41 @@ const linearRow = (name: string, key: string) => ({ name, workspace: name, organ
 const linearRows = [linearRow("personal", "lin_api_fixture")];
 const webhookRows = [{ organizationId: randomUUID(), workspace: "acme", webhookId: randomUUID(), secret: "5e".repeat(32), createdAt: "2026-12-23T12:00:00.000Z" }];
 
+const appRows = [{ kind: "checks", appId: 1, name: "Tidewaiter acme ab12", owner: "acme", accountId: 2, clientId: "Iv1.client", privateKey: "made up" }];
+const workflowRows = [{ kind: "workflow-push", appId: 1, name: "Tidewaiter push acme ab12", owner: "acme", accountId: 2, clientId: "Iv1.client", clientSecret: "made up" }];
+
 const VAULTS = [
+  { label: "GitHub app", open: githubWorkflowAppsVault, request: (account: string) => `protocol=https\nhost=cairn-github-workflow-push.invalid\nusername=${account}\n`, file: "github-workflow-push/apps.dpapi", schema: githubWorkflowAppVaultSchema, rows: workflowRows },
+  { label: "GitHub app", open: githubWorkflowAppsProbeVault, request: (account: string) => `protocol=https\nhost=cairn-github-workflow-push-probe.invalid\nusername=${account}\n`, file: "github-workflow-push/probe.dpapi", schema: githubWorkflowAppVaultSchema, rows: workflowRows },
   { label: "GitHub", open: githubAccessVault, request: (account: string) => `protocol=https\nhost=cairn-github-access.invalid\nusername=${account}\n`, file: "github-access/tokens.dpapi", schema: githubAccessVaultSchema, rows: githubRows },
   { label: "Linear", open: linearConnectionsVault, request: (account: string) => `protocol=https\nhost=cairn-linear-connections.invalid\nusername=${account}\n`, file: "linear-connections/connections.dpapi", schema: linearVaultRowsSchema, rows: linearRows },
   { label: "Linear webhook", open: linearWebhooksVault, request: (account: string) => `protocol=https\nhost=cairn-linear-webhooks.invalid\nusername=${account}\n`, file: "linear-webhooks/webhooks.dpapi", schema: linearWebhookRowsSchema, rows: webhookRows },
+  { label: "GitHub app", open: githubAppsVault, request: (account: string) => `protocol=https\nhost=cairn-github-apps.invalid\nusername=${account}\n`, file: "github-apps/apps.dpapi", schema: githubAppVaultSchema, rows: appRows },
+  { label: "GitHub app", open: githubAppsProbeVault, request: (account: string) => `protocol=https\nhost=cairn-github-apps-probe.invalid\nusername=${account}\n`, file: "github-apps/probe.dpapi", schema: githubAppVaultSchema, rows: appRows },
 ] as const;
+
+void test("setup learns only whether a GitHub token and a Linear key are saved, on both platforms", async () => {
+  for (const platform of ["darwin", "win32"] as const) {
+    const state = freshState(), { operations } = fakeOperations(platform);
+    const github = githubAccessVault(state, operations)!, linear = linearConnectionsVault(state, operations)!;
+    for (const folder of ["github-access", "linear-connections"]) await mkdir(join(state, folder), { recursive: true });
+    assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "missing", linear: "missing" });
+    await github.write(JSON.stringify(githubRows));
+    assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "saved", linear: "missing" });
+    await linear.write(JSON.stringify(linearRows));
+    const failing = { ...operations, keychain: () => Promise.reject(new Error(token)), userData: () => Promise.reject(new Error(token)) };
+    assert.deepEqual(await readSettingsKeyPresence(state, failing), { github: "unreadable", linear: "unreadable" });
+    if (platform === "darwin") {
+      // Git's helper prints nothing for a locked Keychain, the same as for no entry.
+      const silent = { ...operations, keychain: () => Promise.resolve("") };
+      assert.deepEqual(await readSettingsKeyPresence(state, silent), { github: "unreadable", linear: "unreadable" });
+      assert.deepEqual(await readSettingsKeyPresence(freshState(), silent), { github: "missing", linear: "missing" });
+      assert.deepEqual(await readSettingsKeyPresence(freshState(), { ...silent, keychainEntryExists: () => Promise.reject(new Error("no answer")) }), { github: "unreadable", linear: "unreadable" });
+    }
+    await github.write("[]");
+    assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "missing", linear: "saved" });
+  }
+});
 
 void test("each vault keeps its own Keychain entry and DPAPI file, and an existing vault reads through the factory on both platforms", async () => {
   for (const { label, open, request: requestFor, file, schema, rows } of VAULTS) {

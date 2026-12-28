@@ -120,13 +120,21 @@ void test("a picture copy belongs to its send's id and the picture's number, wha
   assert.equal(echoes.copyOf(scope, "first-1"), undefined, "refused");
 });
 
-void test("the picture copies of a send without a receipt go when its wait ends, and a late record still marks it received", () => {
+void test("a send named as waiting after its time limit comes back with its picture, though its chat was closed", () => {
+  const { sends, shown, endWaits } = openChat(["held"], "look", () => [{ data: "iVBORw0KGgoA" }]);
+  sends.receive({ type: "prompt.delivered", requestId: "held", sessionId, epoch: 0 });
+  endWaits();
+  sends.receivePage({ nodeId: scope.nodeId, sessionId, items: [], waiting: ["held"] });
+  assert.deepEqual(shown().map(({ images }) => images), [["data:image/png;base64,iVBORw0KGgoA"]]);
+});
+
+void test("the picture copies of a send without a receipt outlast its wait, and a late record marks it received and ends them", () => {
   const { sends, echoes, shown, endWaits } = openChat(["late"], "look", () => [{ data: "iVBORw0KGgoA" }]);
   assert.equal(echoes.copyOf(scope, "late-1"), "data:image/png;base64,iVBORw0KGgoA");
   endWaits();
-  assert.deepEqual([sends.get("late")?.status, echoes.copyOf(scope, "late-1"), shown()], ["not-received", undefined, []]);
+  assert.deepEqual([sends.get("late")?.status, echoes.copyOf(scope, "late-1"), shown()], ["not-received", "data:image/png;base64,iVBORw0KGgoA", []]);
   sends.receivePage(page("look", ["late"]));
-  assert.equal(sends.get("late")?.status, "seen");
+  assert.deepEqual([sends.get("late")?.status, echoes.copyOf(scope, "late-1")], ["seen", undefined]);
 });
 
 void test("an echo store that another one replaces on the same sends stops listening and keeps nothing", () => {

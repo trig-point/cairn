@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS } from "../src/fleet.ts";
+import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -2410,18 +2410,11 @@ void test("profile manifests reject unknown versions and duplicate or unsafe ent
   assert.throws(() => parseSidecarFrame(frame(1, [{ path: "../AGENTS.md", sha256: entries[0]!.sha256 }])), UplinkWireError);
 });
 
-void test("a malformed push-check reading leaves the heartbeat and other samples usable", () => {
-  const machineLoad = { sequence: 1, cpuBusy: 0, cpuCount: 4, loadAverage: [0, 0, 0], loadAverageUnsupported: false, memory: { freeBytes: 0, totalBytes: 100 } };
-  const fields = { nonce: "push-checks", sentAtMilliseconds: 0 };
-  assert.equal(Object.hasOwn(parseConnectorFrame(serializeHeartbeat(fields)), "pushChecks"), false);
-  for (const [count, unavailable] of [[0, null], [-1, "invalid-sample"], [null, "ledger-unreadable"]] as const) {
-    const frame = parseConnectorFrame(JSON.stringify({ type: "connector.heartbeat", ...fields, machineLoad, pushChecks: {
-      sequence: 2, count, unavailable: count === -1 ? null : unavailable,
-    } }));
-    assert.equal(frame.type, "connector.heartbeat");
-    assert.deepEqual(frame.machineLoad, machineLoad);
-    assert.deepEqual(frame.pushChecks, { sequence: 2, count: count === -1 ? null : count, unavailable });
-  }
+void test("a heartbeat with the retired push-check count is accepted without it", () => {
+  const sent = { type: "connector.heartbeat", nonce: "push-checks", sentAtMilliseconds: 0 };
+  const frame = parseConnectorFrame(JSON.stringify({ ...sent, pushChecks: { sequence: 2, count: 0, unavailable: null } }));
+  assert.equal(frame.type, "connector.heartbeat");
+  assert.equal(Object.hasOwn(frame, "pushChecks"), false);
 });
 
 void test("managed start attempt frames preserve binding and reject incomplete authorization", () => {
@@ -2697,6 +2690,13 @@ void test("the refusals of a start without a repository are exactly these five",
     relayUnavailable: "GitHub Git relay unavailable.",
     cliMissing: "GitHub CLI not found on this machine",
     gitMissing: "Git not found on this machine",
+  });
+});
+
+void test("the unchecked Muse refusals are one sentence for Forget and one for Resume", () => {
+  assert.deepEqual(MUSE_UNCHECKED_REFUSALS, {
+    forget: "Could not check whether Muse is still running",
+    resume: "Could not check whether that Muse conversation is running",
   });
 });
 

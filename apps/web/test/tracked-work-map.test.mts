@@ -83,7 +83,7 @@ void test("CAI-6641: the header shows one line for each owner without access, ap
   const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
   const notes = projectNoteLines({ ...detail, noAccess: ["acme", "example-org"], failedReads: [{ read: "merge", subject: "other/app#1", failure: "rate-limited" }], notes: [] }, null);
   const shown = visibleText(renderToStaticMarkup(createElement(ProjectView, { entry, notes })));
-  assert.match(shown, /No access to acme on GitHub No access to example-org on GitHub Failed reads in this project PR other\/app#1 not read: rate-limited/u);
+  assert.match(shown, /No access to acme on GitHub No access to example-org on GitHub Not read for this project PR other\/app#1 not read: rate-limited/u);
 });
 
 void test("the header names only the recorded parts of who added the project and who set its orchestrator", () => {

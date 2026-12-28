@@ -161,7 +161,8 @@ names before you run it again.
 
 ## Add a model gateway
 
-If you set up without a model gateway, add one from the host:
+If you set up without a model gateway, add one from the host. If you installed with
+`cairn install`, follow [these steps](#installed-with-cairn-install) instead. With `cairn setup`:
 
 ```text
 cairn setup --add-gateway
@@ -187,6 +188,67 @@ or can switch to a gateway that isn't ready yet.
 
 If setup stops partway, run `cairn setup` again. The only way back to each machine's own logins
 is to uninstall and install again.
+
+### Installed with `cairn install`
+
+Until you finish, new agents can't start: on the host until the gateway has an account for their
+kind, and on each other member until you run its install again. Agents of a kind you leave out stop
+starting on every machine, except new Gemini agents, which use each machine's own sign-in. The only
+way back to each machine's own logins is to uninstall and install again.
+
+1. **On the host**, run this, naming every kind you use agents of in `<kinds>`, separated by commas,
+   for example `claude,codex`. The relay hostname is a new one, not the browser's or the uplink's.
+
+   ```text
+   cairn install --role host --node-id <host node> --model-gateway-machine <gateway node> --relay-hostname <relay hostname> --model-gateway-kinds <kinds>
+   ```
+
+2. **Add the relay's DNS record** with the line the install prints as step 7a, and create no Access
+   application on it:
+
+   ```text
+   cloudflared tunnel route dns <tunnel-id> <relay hostname>
+   ```
+
+3. **On the gateway's machine**, if it's a member, run
+   `cairn install --role member --node-id <gateway node> --model-gateway`.
+4. **Add an account** for each kind: see [Gateway sign-in](reference.md#gateway-sign-in).
+5. **On every other member**, run `cairn install --role member --node-id <node ID>`.
+
+## Include another agent kind in the gateway
+
+Do this when your fleet has a model gateway that leaves out Claude, Codex or Gemini. Use the steps
+for how you installed. If you installed with `cairn setup`, don't use the `cairn install` commands:
+their gateway flags can stop your next upgrade.
+
+1. **On the host.**
+   - Installed with `cairn setup`: run `cairn setup`. Answer `n` at `Continue with host <node ID>?`
+     and `y` at `Change the answers?`. At `Which model gateways (claude, codex, gemini or none)?`,
+     add the new kind to the ones listed, and keep your other answers. When
+     `Continue with host <node ID>?` comes again, answer `y`: just pressing Enter means no.
+     Setup asks for the [Cloudflare token](cloudflare.md#the-token) again when you change the
+     answers: paste the one you made before if you kept it, or make a new one.
+   - Installed with `cairn install`: run this, naming every kind you want in `<kinds>`, the old ones
+     too, separated by commas, for example `claude,codex`.
+
+     ```text
+     cairn install --role host --node-id <host node> --model-gateway-machine <gateway node> --relay-hostname <relay hostname> --model-gateway-kinds <kinds>
+     ```
+
+2. **On the gateway's machine.** Leave this out if the host runs the gateway.
+   - Installed with `cairn setup`: the host's setup waits at `Finish setup on <member>.` On that
+     member, run `cairn setup --join <host address>`, and answer `y` at
+     `Continue with host <node ID>?`: just pressing Enter means no.
+   - Installed with `cairn install`: the host doesn't wait and says nothing. On that member, run
+     `cairn install --role member --node-id <gateway node> --model-gateway`.
+
+3. **Add an account** for each new kind: see [Gateway sign-in](reference.md#gateway-sign-in). Agents
+   of a kind can't work until it has one.
+
+4. **On every other member**, until you do this, that member refuses agents of the new kind.
+   - Installed with `cairn setup`: run `cairn setup`, and answer `y` at
+     `Continue with host <node ID>?`: just pressing Enter means no.
+   - Installed with `cairn install`: run `cairn install --role member --node-id <node ID>`.
 
 ## Add a member later
 

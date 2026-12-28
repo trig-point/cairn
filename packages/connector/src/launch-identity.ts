@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MUSE_UNCHECKED_REFUSALS } from "@cairn/contract/fleet";
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 
@@ -69,6 +70,7 @@ export type LaunchIdentityRequest = Readonly<{
   identities: LaunchIdentityStore | undefined;
   progress: LaunchProgress;
   githubRepo?: string;
+  hiddenSkills?: readonly string[];
   journalCodexProfile?: (sessionId: string) => string;
   /** Present when only a recorded session may launch: the refusal for every other outcome. */
   unrecordedRefusal?: () => Error;
@@ -213,6 +215,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
       tuple,
       ...codexProfileFields(request, sessionValue),
       ...(request.githubRepo === undefined ? {} : { githubRepo: request.githubRepo, githubRepoVerified: true as const }),
+      ...(request.hiddenSkills === undefined || request.hiddenSkills.length === 0 ? {} : { hiddenSkills: request.hiddenSkills }),
       ...launchFields,
     }, listedTuples);
   } catch (error: unknown) {
@@ -351,10 +354,14 @@ export type ResumeIdentityRequest = Readonly<{
   priorLaunch?: AgentIdentityRecord;
   /** The resume's model, effort and resolved role; the record takes them as they are. */
   resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
+  hiddenSkills?: readonly string[];
+  preserveSavedHiddenSkills?: true;
   bypass: boolean;
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
   listLaunches(): Promise<readonly ListedLaunch[]>;
+  /** Present on macOS, where Herdr lists no Muse conversation; undefined is a reading that failed. */
+  museHeld?(conversation: string): Promise<boolean | undefined>;
   paneTerminalId(): Promise<string>;
   assertRunnable(): void;
   refuse(code: LaunchIdentityRefusalCode, message: string): Error;
@@ -395,6 +402,21 @@ function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMo
   };
 }
 
+function savedResumeHiddenSkills(
+  request: ResumeIdentityRequest,
+  held: AgentIdentityRecord | undefined,
+): readonly string[] | undefined {
+  if (request.hiddenSkills !== undefined) return request.hiddenSkills;
+  return request.preserveSavedHiddenSkills === true && held?.hiddenSkills?.length ? held.hiddenSkills : undefined;
+}
+
+async function assertMuseFree(request: ResumeIdentityRequest, live: () => Error): Promise<void> {
+  if (request.kind !== "muse" || request.museHeld === undefined) return;
+  const held = await request.museHeld(request.sessionId);
+  if (held === true) throw live();
+  if (held === undefined) throw request.refuse("session-live", MUSE_UNCHECKED_REFUSALS.resume);
+}
+
 /**
  * The identity of a resume. A conversation already running is refused. One with a record keeps its
  * Cairn agent ID and the record moves to this launch; any other conversation records the minted ID.
@@ -417,6 +439,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   if (launches.some((launch) => launch.tuple !== undefined && sameTuple(launch.tuple, tuple))) {
     throw live();
   }
+  await assertMuseFree(request, live);
   const plain = (result: LaunchIdentity["result"]): LaunchIdentity => {
     assertPriorLaunch(request.priorLaunch, undefined, live);
     verifyPin(undefined);
@@ -456,6 +479,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   const launchTerminalId = await resumeTerminal(request);
   // A relaunch replaces every launch field, so a resume writes its own settings or a later restore loses them.
   const resumeSettings = request.resumeSettings;
+  const savedHiddenSkills = savedResumeHiddenSkills(request, held);
   const launch = {
     herdrSession: identities.herdrSession,
     launchPaneId: request.paneId,
@@ -467,6 +491,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     }),
     ...(request.bypass ? { permissionMode: "bypass" as const } : {}),
     ...(request.repoVerified ? { githubRepoVerified: true as const } : {}),
+    ...(savedHiddenSkills === undefined ? {} : { hiddenSkills: savedHiddenSkills }),
   } satisfies RelaunchIdentityRequest["launch"];
   request.assertRunnable();
   if (held !== undefined) {

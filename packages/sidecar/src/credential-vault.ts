@@ -7,12 +7,16 @@ import {
   createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity,
   protectInstallLock, tryTakeRunLock, windowsUserData, type NativeFileReading, type RunLock,
 } from "@cairn/host-service";
+import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, linearVaultRowsSchema } from "@cairn/contract";
+import { githubAccessVaultSchema } from "@cairn/contract/config";
 import { nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 
 /** Rows stored as one JSON string, in the macOS Keychain or a Windows DPAPI file; other platforms have no vault. */
 export type CredentialVault = Readonly<{
   label: string;
   read(): Promise<string | undefined>;
+  /** macOS only. Whether an entry exists, readable or not: git's helper can print nothing for a locked Keychain too. */
+  entryExists?(): Promise<boolean>;
   takeWriteLock(): Promise<RunLock | undefined>;
   write(value: string): Promise<void>;
 }>;
@@ -24,6 +28,7 @@ export type CredentialVaultSpec = Readonly<{ directory: string; fileName: string
 export type CredentialVaultOperations = Readonly<{
   platform: NodeJS.Platform;
   keychain(request: string, operation: "get" | "store" | "erase", value?: string): Promise<string>;
+  keychainEntryExists(host: string, account: string): Promise<boolean>;
   userData(operation: "protect" | "unprotect", value: string): Promise<string>;
   inspectFile(file: string): Promise<NativeFileReading>;
   createPrivateDirectory(directory: string): Promise<void>;
@@ -39,6 +44,19 @@ const LINEAR_CONNECTIONS_VAULT: CredentialVaultSpec = {
 /** A change that needs both Linear vaults takes the connections' write lock first, then this one's. */
 const LINEAR_WEBHOOKS_VAULT: CredentialVaultSpec = {
   directory: "linear-webhooks", fileName: "webhooks.dpapi", keychainName: "cairn-linear-webhooks", label: "Linear webhook",
+};
+const GITHUB_APPS_VAULT: CredentialVaultSpec = {
+  directory: GITHUB_APPS_VAULT_DIRECTORY, fileName: "apps.dpapi", keychainName: "cairn-github-apps", label: "GitHub app",
+};
+/** Holds only a throwaway value, so trying the store never touches the saved keys. */
+const GITHUB_APPS_PROBE_VAULT: CredentialVaultSpec = {
+  directory: GITHUB_APPS_VAULT_DIRECTORY, fileName: "probe.dpapi", keychainName: "cairn-github-apps-probe", label: "GitHub app",
+};
+const GITHUB_WORKFLOW_APPS_VAULT: CredentialVaultSpec = {
+  directory: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, fileName: "apps.dpapi", keychainName: "cairn-github-workflow-push", label: "GitHub app",
+};
+const GITHUB_WORKFLOW_APPS_PROBE_VAULT: CredentialVaultSpec = {
+  directory: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, fileName: "probe.dpapi", keychainName: "cairn-github-workflow-push-probe", label: "GitHub app",
 };
 /** The most bytes the Keychain answer may hold; Windows reads cap the file at `WINDOWS_VAULT_MAX_BYTES`. */
 export const KEYCHAIN_MAX_BUFFER = 128 * 1024;
@@ -76,9 +94,26 @@ function keychainCall(request: string, operation: "get" | "store" | "erase", val
   });
 }
 
+/** `errSecItemNotFound` as `security` exits with it. */
+const KEYCHAIN_ENTRY_NOT_FOUND = 44;
+
+/** Reads no secret, so a locked Keychain answers too, without a window. */
+function keychainEntryExists(host: string, account: string): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    execFile("/usr/bin/security", ["find-internet-password", "-s", host, "-a", account], {
+      env: { HOME: userInfo().homedir, PATH: "/usr/bin:/bin" }, cwd: "/", timeout: 5000, windowsHide: true,
+    }, (error) => {
+      if (error === null) resolve(true);
+      else if (error.code === KEYCHAIN_ENTRY_NOT_FOUND) resolve(false);
+      else reject(new Error("Keychain lookup failed"));
+    });
+  });
+}
+
 const nativeOperations: CredentialVaultOperations = {
   platform: process.platform,
   keychain: keychainCall,
+  keychainEntryExists,
   userData: windowsUserData,
   inspectFile: (file) => inspectNativeFile(file, "file"),
   createPrivateDirectory: (directory) => createWindowsConfigWriteOperations().createPrivateDirectory(directory),
@@ -107,13 +142,19 @@ export async function takeVaultWriteLock(directory: string, label: string, platf
   }
 }
 
+/** How one Keychain entry is named and asked for; the account keeps state directories apart. */
+function keychainEntry(stateDirectory: string, spec: CredentialVaultSpec): Readonly<{ account: string; host: string; request: string }> {
+  const account = createHash("sha256").update(stateDirectory).digest("hex");
+  const host = `${spec.keychainName}.invalid`;
+  return { account, host, request: `protocol=https\nhost=${host}\nusername=${account}\n` };
+}
+
 /** The vault for this platform, or undefined where there is none. */
 function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, operations: CredentialVaultOperations = nativeOperations): CredentialVault | undefined {
   const { label } = spec;
   const directory = join(stateDirectory, spec.directory);
   if (operations.platform === "darwin") {
-    const account = createHash("sha256").update(stateDirectory).digest("hex");
-    const request = `protocol=https\nhost=${spec.keychainName}.invalid\nusername=${account}\n`;
+    const { account, host, request } = keychainEntry(stateDirectory, spec);
     const call = async (operation: "get" | "store" | "erase", value?: string) => {
       try {
         return await operations.keychain(request, operation, value);
@@ -129,6 +170,7 @@ function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, oper
     return {
       label,
       read,
+      entryExists: () => operations.keychainEntryExists(host, account),
       takeWriteLock: () => takeVaultWriteLock(directory, label, operations.platform),
       async write(value) {
         const before = await read();
@@ -183,6 +225,29 @@ export const githubAccessVault = (stateDirectory: string, operations?: Credentia
 export const linearConnectionsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, LINEAR_CONNECTIONS_VAULT, operations);
 export const linearWebhooksVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, LINEAR_WEBHOOKS_VAULT, operations);
 
+export const githubAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_VAULT, operations);
+export const githubAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_PROBE_VAULT, operations);
+export const githubWorkflowAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_WORKFLOW_APPS_VAULT, operations);
+export const githubWorkflowAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_WORKFLOW_APPS_PROBE_VAULT, operations);
+/**
+ * Erases the Keychain entries uninstall must not leave; the vaults' files go with their folder. No read comes first,
+ * because over ssh macOS refuses to read an entry but lets it be erased.
+ */
+export async function eraseUninstallVaults(stateDirectory: string, operations: CredentialVaultOperations = nativeOperations): Promise<void> {
+  const failures: unknown[] = [];
+  for (const spec of [GITHUB_APPS_VAULT, GITHUB_APPS_PROBE_VAULT, GITHUB_WORKFLOW_APPS_VAULT, GITHUB_WORKFLOW_APPS_PROBE_VAULT]) {
+    const { account, host, request } = keychainEntry(stateDirectory, spec);
+    try {
+      await operations.keychain(request, "erase");
+      // Git's helper can stay silent about a locked Keychain; this lookup reads no secret and answers then too.
+      if (await operations.keychainEntryExists(host, account)) failures.push(spec.keychainName);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw new CredentialVaultError("unavailable", `${GITHUB_APPS_VAULT.label} Keychain store unavailable`);
+}
+
 /** The part of a zod schema the reader uses. */
 export type VaultRowsSchema<Rows> = Readonly<{ safeParse(value: unknown): Readonly<{ success: true; data: Rows }> | Readonly<{ success: false }> }>;
 
@@ -214,4 +279,23 @@ export async function readCredentialVault<Rows>(vault: CredentialVault, schema: 
   }
   const rows = schema.safeParse(parsed);
   return rows.success ? { kind: "rows", rows: rows.data } : corrupt;
+}
+
+/** Git's helper prints nothing for a locked Keychain, as for no entry. Whether a "missing" reading may hide an entry. */
+export async function mayHoldEntry(vault: CredentialVault): Promise<boolean> {
+  const [entry] = await Promise.allSettled([vault.entryExists?.() ?? false]);
+  return entry.status === "rejected" || entry.value;
+}
+
+type KeyPresence = "saved" | "missing" | "unreadable";
+/** Whether the host at this state folder has a GitHub token and a Linear key saved in Settings, without handing one out. */
+export async function readSettingsKeyPresence(stateDirectory: string, operations?: CredentialVaultOperations): Promise<Readonly<{ github: KeyPresence; linear: KeyPresence }>> {
+  const presence = async (vault: CredentialVault | undefined, schema: VaultRowsSchema<readonly unknown[]>): Promise<KeyPresence> => {
+    const reading = vault === undefined ? { kind: "missing" } as const : await readCredentialVault(vault, schema);
+    if (reading.kind === "missing") return vault !== undefined && await mayHoldEntry(vault) ? "unreadable" : "missing";
+    return reading.kind !== "rows" ? "unreadable" : reading.rows.length === 0 ? "missing" : "saved";
+  };
+  const [github, linear] = await Promise.all([presence(githubAccessVault(stateDirectory, operations), githubAccessVaultSchema),
+    presence(linearConnectionsVault(stateDirectory, operations), linearVaultRowsSchema)]);
+  return { github, linear };
 }

@@ -4,7 +4,7 @@
 
 The installer supports Apple Silicon and Intel Macs and Windows x64 PCs. The bootstrap does not support Windows ARM64 or Linux.
 
-On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on a Mac host requires Apple Silicon and Claude Code 2.1.302 or newer. Managed Codex launches require Codex 0.177.3 or newer. You can use your phone to control agents on this Mac without adding a member.
+On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on a Mac host requires Apple Silicon. With Claude Code, setup needs version 2.1.330 or newer. Managed Codex launches require Codex 0.177.3 or newer. You can use your phone to control agents on this Mac without adding a member.
 
 ## Get the bootstrap
 
@@ -48,7 +48,7 @@ It downloads and verifies the archive, prints the Cairn commit it installed, and
 2. The host install. If this Mac runs the gateway, setup starts it here and asks for no account.
 3. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If this Mac runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Finish setup on <member>.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
 
-Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. If this Mac runs the gateway, the last line says where to [add accounts](reference.md#gateway-sign-in). macOS may then show an App Background Activity notice for software from "Node.js Foundation"; those are Cairn's services, so leave them allowed in Login Items & Extensions. Once every member has joined, run the [final check](final-check.md).
+Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. If this Mac runs the gateway, the last line says where to [add accounts](reference.md#gateway-sign-in). If the host has no [GitHub token](lane-github-tokens.md) or no Linear key yet, setup's last lines say so and link to where you add it. macOS may then show an App Background Activity notice for software from "Node.js Foundation"; those are Cairn's services, so leave them allowed in Login Items & Extensions. Once every member has joined, run the [final check](final-check.md).
 
 Setup doesn't sign herdr or ask for Screen Recording. If an agent you run takes screenshots, see [Screen Recording for herdr](sign-herdr.md).
 

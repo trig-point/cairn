@@ -1,7 +1,7 @@
 import {mkdtemp, readFile, readdir, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {afterEach, beforeEach, describe, expect, it} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 
 import type {HandoffRecord} from "./cockpit-handoff.ts";
 
@@ -29,6 +29,12 @@ afterEach(async () => {
 const {writeHandoff, handoffDir, MAX_SUMMARY_BYTES} = await import("./cockpit-handoff.ts");
 
 describe("writeHandoff", () => {
+	it("queues under the home cache folder whatever XDG_CACHE_HOME says", () => {
+		vi.stubEnv("XDG_CACHE_HOME", join(home, "moved"));
+		expect(handoffDir()).toBe(join(home, ".cache", "cairn", "cockpit", "handoff"));
+		vi.unstubAllEnvs();
+	});
+
 	it("persists a descriptor with all fields into the handoff queue", async () => {
 		const res = await writeHandoff({
 			summary: "# Handoff\nDid X, remains Y.",

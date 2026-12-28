@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { loginShellAgent } from "../test-support/agent-cli.mts";
+import { madeUpEnvironment } from "../test-support/made-up-environment.mts";
 import { shellFixture } from "./test-fixtures/bootstrap/shell-fixture.mts";
 import { confirmedInstallCommit } from "../packages/journeys/support/install-run-files.mts";
 import { readReceipt } from "../packages/contract/src/install-receipt.ts";
@@ -25,6 +26,8 @@ import { windowsChildVariables } from "../packages/host-service/src/windows-chil
 function runPowerShell(command: string, argumentsList: string[], options: SpawnSyncOptionsWithStringEncoding) {
   return spawnSync(command, argumentsList, { ...options, windowsHide: true });
 }
+
+const bothAgents = () => (command: string) => Promise.resolve({ found: true as const, command, directory: tmpdir(), executable: join(tmpdir(), command), environment: {} });
 
 function runMacBootstrap(source: string, env: NodeJS.ProcessEnv, argumentsList: string[] = [], cwd = source) {
   return spawnSync("/bin/sh", [join(source, "install.sh"), ...argumentsList], { cwd, env, encoding: "utf8" });
@@ -44,7 +47,7 @@ void test("bootstrap refuses older corpus leftovers before its first question an
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const signal = new AbortController().signal;
   const questions: string[] = [];
-  const select = () => bootstrapSelection([], signal, () => {}, environment, question => { questions.push(question); throw new Error("first question reached"); });
+  const select = () => bootstrapSelection([], signal, () => {}, bothAgents, environment, question => { questions.push(question); throw new Error("first question reached"); });
   await assert.rejects(select(), { message: `CORPUS_OLDER_INSTALL: an older install left ${pending} and ${join(state, "authoring")}; move them away and rerun setup` });
   assert.deepEqual([...questions], []);
   assert.equal(readFileSync(pending, "utf8"), text);
@@ -52,7 +55,7 @@ void test("bootstrap refuses older corpus leftovers before its first question an
   const windowsState = join(root, ".local", "state", "cairn"), windowsRoot = join(windowsState, "authoring"), windowsPending = join(windowsState, "corpus-bootstrap.json");
   mkdirSync(windowsRoot, { recursive: true });
   writeFileSync(windowsPending, JSON.stringify({ ...JSON.parse(text), root: windowsRoot, temporary: join(windowsState, ".cairn-corpus-older") }), { mode: 0o644 });
-  await assert.rejects(bootstrapSelection([], signal, () => {}, { USERPROFILE: root }, () => { throw new Error("first question reached"); }),
+  await assert.rejects(bootstrapSelection([], signal, () => {}, bothAgents, { USERPROFILE: root }, () => { throw new Error("first question reached"); }),
     { message: `CORPUS_OLDER_INSTALL: an older install left ${windowsPending} and ${windowsRoot}; move them away and rerun setup` });
   for (const malformed of ["", "{", JSON.stringify({ version: 2, root: join(state, "authoring") }), text.replace('"version":2', '"version":99')]) {
     writeFileSync(pending, malformed);
@@ -66,7 +69,7 @@ void test("bootstrap refuses older corpus leftovers before its first question an
   const local = JSON.stringify({ version: 3, nodeId: selection.nodeId, completed: false, phase: "moved", writeLockInitialized: false,
     root: join(state, "authoring"), temporary: join(state, ".cairn-corpus-current"), device: "1", inode: "2", template });
   writeFileSync(pending, local, { mode: 0o600 });
-  assert.deepEqual(await bootstrapSelection([], signal, () => {}, environment, () => Promise.resolve("yes")), selection);
+  assert.deepEqual(await bootstrapSelection([], signal, () => {}, bothAgents, environment, () => Promise.resolve("yes")), selection);
   assert.equal(readFileSync(pending, "utf8"), local);
   const { dev, ino } = statSync(join(state, "authoring"), { bigint: true });
   const { writeLockInitialized, ...older } = { ...leftover, nodeId: selection.nodeId, device: String(dev), inode: String(ino) };
@@ -79,7 +82,7 @@ void test("bootstrap refuses older corpus leftovers before its first question an
   const config = { daemon: { nodeId: selection.nodeId }, corpus: { canonicalNodeId: selection.nodeId, authoringRoot: older.root },
     sidecar: { fleet: { uplink: { bindHost: "127.0.0.1", port: 1234 } } } };
   const answers = join(root, "answers.json");
-  const selectFile = () => bootstrapSelection(["--answers", answers], signal, () => {}, environment);
+  const selectFile = () => bootstrapSelection(["--answers", answers], signal, () => {}, bothAgents, environment);
   const answerFile = (chosen: object) => JSON.stringify({ answers: { ...chosen, destination: { modelGatewayMachine: null } } });
   writeFileSync(answers, answerFile(selection));
   for (const version of [1, 2]) {
@@ -136,9 +139,19 @@ void test("bootstrap --join with the host's address selects a member with the ho
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const destination = { hostNodeId: "host", uplinkUrl: `wss://${UPLINK}/connector`, reviewResearchHost: "host", modelGatewayMachine: "gateway" };
   const replies = ["member", "", ""];
-  const selection = await bootstrapSelection(["--join", UPLINK], new AbortController().signal, () => {}, environment,
+  const selection = await bootstrapSelection(["--join", UPLINK], new AbortController().signal, () => {}, bothAgents, environment,
     () => Promise.resolve(replies.shift()!), value => Promise.resolve(value === UPLINK ? destination : undefined));
   assert.deepEqual(selection, { role: "member", nodeId: "member", agents: ["claude", "codex"], modelGatewayMachine: "gateway", join: setupJoinPayload(destination) });
+});
+
+void test("on a new computer with only Claude, Enter through the bootstrap's questions takes Claude and no gateway", async context => {
+  const { root } = fixture(context), questions: string[] = [];
+  const resolver = (command: string) => Promise.resolve(command === "codex" ? { found: false as const, command, absent: true as const, detail: "not there" }
+    : { found: true as const, command, directory: root, executable: join(root, command), environment: {} });
+  const selection = await bootstrapSelection([], new AbortController().signal, () => {}, () => resolver, { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") },
+    question => { questions.push(question); return Promise.resolve(""); });
+  assert.deepEqual([selection.role, selection.agents, selection.gatewayKinds, selection.modelGatewayMachine], ["host", ["claude"], [], null]);
+  assert.deepEqual(questions.slice(2), ["Use Claude Code here?", "Use Codex here? (not found)", "Which model gateways (claude, codex, gemini or none)?"]);
 });
 
 void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has installed", async context => {
@@ -150,7 +163,7 @@ void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has 
     destination: { modelGatewayMachine: "gateway" } }), { mode: 0o600 });
   writeFileSync(join(folder, "config.json"), JSON.stringify({ modelRelay: { gatewayNodeId: "gateway", balancers: ["claude", "codex", "gemini"] } }));
   const questions: string[] = [];
-  const rerun = (replies: string[]) => bootstrapSelection([], new AbortController().signal, line => lines.push(line), environment, question => {
+  const rerun = (replies: string[]) => bootstrapSelection([], new AbortController().signal, line => lines.push(line), bothAgents, environment, question => {
     questions.push(question);
     return Promise.resolve(replies.shift()!);
   });
@@ -258,6 +271,27 @@ void test("bootstrap runs the Codex shim from the login shell PATH", { skip: pro
     return result;
   } });
   assert.equal(version, "codex-cli 0.171.0");
+});
+
+void test("the bootstrap refuses an older Claude Code until Cairn is registered with it, and then only names it", { skip: process.platform === "win32" }, async context => {
+  const { root, runtime } = fixture(context);
+  const agent = await loginShellAgent(root, "claude", 'console.log("2.1.329 (Claude Code)");');
+  const environment = { ...madeUpEnvironment(root), ...agent.environment };
+  const runFixture = nativeRun(context.signal);
+  const said: string[] = [];
+  const provision = () => provisionTools({ ...runtime, selection: { ...runtime.selection, agents: ["claude"] }, environment, say: line => said.push(line),
+    run: (command, args, interactive, timeout, cwd, env, outputMode) => command === "git" || command === "xcode-select"
+      ? runtime.run(command, args, interactive, timeout) : runFixture(command, args, interactive, timeout, cwd, env, outputMode) });
+  const old = "Update Claude Code to 2.1.330 or newer";
+  await assert.rejects(provision(), error => error instanceof Error && error.message.split(" https://")[0] === `Install these prerequisites, then rerun:\n  - ${old}.`);
+  for (const [folder, name, content] of [["config", "config.json", "{}"], ["state", "mcp-registration.json", '{"version":1,"owned":{}}']] as const) {
+    await assert.rejects(provision(), { message: new RegExp(old, "u") });
+    mkdirSync(join(root, folder, "cairn"), { recursive: true });
+    writeFileSync(join(root, folder, "cairn", name), content);
+  }
+  await provision();
+  assert.ok(said.includes(`${old}, or it can't review.`), said.join("\n"));
+  assert.equal(said.at(-1), "Tools ready.");
 });
 
 void test("an interrupt stops the bootstrap's login shell and the lookup is timed", { skip: process.platform === "win32" }, async context => {

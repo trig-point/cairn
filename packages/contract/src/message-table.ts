@@ -57,6 +57,14 @@ const inputLineRowsField = {
   kind: "array", maxItems: MAX_INPUT_LINE_ROWS, maxJsonBytes: MAX_INPUT_LINE_JSON_BYTES, items: { kind: "string" },
 } as const;
 
+/** The most waiting messages one Cancel takes back. */
+export const MAX_WAITING_SENDS = 32;
+/** "canceled" only when the agent's record names every send; "partly" when it took back something else too. */
+export const CANCEL_OUTCOMES = ["canceled", "partly", "already-received", "refused", "unknown"] as const;
+export type CancelOutcome = (typeof CANCEL_OUTCOMES)[number];
+
+const waitingSendIdsField = { kind: "array", maxItems: MAX_WAITING_SENDS, items: { kind: "string" } } as const;
+
 const slashCommandListField = {
   kind: "array",
   maxItems: MAX_SLASH_COMMANDS,
@@ -136,6 +144,16 @@ export function usageRequestId(value: unknown): string | undefined {
 
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
+// One shape both ways, so the move program sends the busy entries back untouched.
+const gatewayMoveAgentFields = {
+  machine: nonEmptyStringField,
+  agentId: nonEmptyStringField,
+  name: nonEmptyStringField,
+  kind: nonEmptyStringField,
+  sessionId: { ...nonEmptyStringField, optional: true },
+  state: { kind: "enum", values: ["working", "blocked", "unknown"], optional: true },
+  route: { kind: "enum", values: ["gateway", "not-known"], optional: true },
+} as const;
 const terminalIdField = { kind: "string", pattern: TERMINAL_ID_PATTERN.source } as const;
 /** A recorded terminal; the pane names are absent until its open is confirmed. */
 const terminalRowFields = {
@@ -246,7 +264,8 @@ const askDeliveryFields = {
   deliveryInputLine: {
     kind: "object", optional: true,
     // The conversation that refused: Clear line is offered only while the pane still holds it.
-    fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
+    fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true }, unread: { kind: "literal", value: true, optional: true },
+      clearable: { kind: "literal", value: false, optional: true },
       sessionId: { ...nonEmptyStringField, optional: true }, occurrenceId: { ...nonEmptyStringField, optional: true } },
   },
 } as const;
@@ -324,6 +343,7 @@ const agentRoleEntryField = {
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
 const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
+const effortObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
 const reportDiagnosticCount = { kind: "integer", min: 0, max: MAX_AGENT_REPORT_DIAGNOSTIC_COUNT } as const;
 // What the spawn asked for, reported back. Omitted means a sidecar older than CAI-1879; the
 // literal "unknown" means this sidecar holds no record. The two must stay distinguishable.
@@ -778,6 +798,24 @@ const directorInboxEntry: FieldDefinition = {
     askId: { ...askIdField, nullable: true },
     readAt: { ...utcMillisecondTimestampField, optional: true },
     wakeProblem: { kind: "string", pattern: `^[\\s\\S]{1,${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS}}$`, optional: true },
+  },
+};
+const workflowChangeFileFields: FieldTable = {
+  path: { kind: "string" },
+  change: { kind: "enum", values: ["added", "changed", "deleted"] },
+};
+/** What a list shows: never a file's text. */
+const workflowChangeSummary: FieldDefinition = {
+  kind: "object",
+  fields: {
+    id: askIdField,
+    version: countField,
+    repository: nonEmptyStringField,
+    branch: nonEmptyStringField,
+    title: nonEmptyStringField,
+    files: { kind: "array", items: { kind: "object", fields: workflowChangeFileFields } },
+    state: { kind: "enum", values: ["open", "withdrawn"] },
+    updatedAt: utcMillisecondTimestampField,
   },
 };
 // The host's authoring folder, read in place; there is no snapshot commit or fetch time to report.
@@ -1384,6 +1422,52 @@ export const wireMessageTable = {
       },
     },
   },
+  "workflow-change.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "workflow-change.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      // The limits are checked by the host's handler, so that each refusal says which one.
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          send: {
+            repository: { kind: "string" },
+            branch: { kind: "string" },
+            head: { kind: "string" },
+            title: { kind: "string" },
+            ticket: { kind: "string", optional: true },
+            reason: { kind: "string", optional: true },
+            files: { kind: "array", items: { kind: "object", fields: { ...workflowChangeFileFields, text: { kind: "string", optional: true } } } },
+          },
+          list: {},
+          withdraw: { id: askIdField },
+        },
+      },
+    },
+  },
+  "workflow-change.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "workflow-change.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          saved: { change: workflowChangeSummary },
+          list: { changes: { kind: "array", items: workflowChangeSummary } },
+          error: {
+            code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable"] },
+            detail: nonEmptyStringField,
+          },
+        },
+      },
+    },
+  },
   "operator.ruling.request": {
     direction: "client-to-server",
     fields: {
@@ -1832,6 +1916,45 @@ export const wireMessageTable = {
       waitingOn: { kind: "array", items: { kind: "string" } },
     },
   },
+  "gateway.move.agents.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.move.agents.request" },
+      requestId: usageRequestIdField,
+      // The busy and notKnown entries of an earlier busy answer, as it gave them; absent asks who is busy now.
+      busy: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields }, optional: true },
+    },
+  },
+  "gateway.move.agents.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.move.agents.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          // notKnown holds the agents whose state isn't known; machines, those whose agents aren't listed.
+          busy: {
+            busy: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields } },
+            notKnown: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields } },
+            machines: { kind: "array", items: nonEmptyStringField },
+          },
+          stopped: {
+            agents: { kind: "array", items: { kind: "object", fields: {
+              ...gatewayMoveAgentFields,
+              reason: { kind: "enum", values: ["gone", "restarted", "turn-cut", "not-tried", "machine-not-known"] },
+            } } },
+            machines: { kind: "array", items: nonEmptyStringField },
+          },
+          // The host can't read who belongs to the fleet, so no list would be whole.
+          "fleet-not-read": {},
+        },
+      },
+    },
+  },
   "tracked-work.director.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2261,6 +2384,8 @@ export const wireMessageTable = {
       guardedStop: { kind: "boolean", optional: true },
       // The operator's Clear line: the rows of the input line he was shown.
       clearLine: { kind: "object", optional: true, fields: { rows: inputLineRowsField } },
+      // The operator's Cancel: the sends they were told are waiting, all of them.
+      cancelWaiting: { kind: "object", optional: true, fields: { sendIds: waitingSendIdsField } },
       // The operator's own input (browser protocol 31): the sidecar moves the agent to this
       // connection if another holds it, then delivers. Absent marks a terminal's reply (CAI-2454).
       takeover: { kind: "boolean", optional: true },
@@ -2302,6 +2427,8 @@ export const wireMessageTable = {
       senderRef: promptSenderRefField,
       // True marks a question, false a message that needs no answer. Absent says neither.
       expectsReply: { kind: "boolean", optional: true },
+      // Optional mid-turn delivery choice; absent keeps the historical plain-Enter send.
+      delivery: { kind: "enum", values: ["now", "queue"], optional: true },
     },
   },
   "report.status.get": {
@@ -2649,7 +2776,8 @@ export const wireMessageTable = {
       // The rows in the input line of a refused message.
       inputLine: {
         kind: "object", optional: true,
-        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },
+        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
+          clearable: { kind: "literal", value: false, optional: true }, unread: { kind: "literal", value: true, optional: true } },
       },
       operationId: corpusOperationIdField,
       code: {
@@ -3054,7 +3182,7 @@ export const wireMessageTable = {
       effortObservation: {
         kind: "object",
         optional: true,
-        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: reportObservationSource },
+        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: effortObservationSource },
       },
       // Why the input state is unknown (CAI-2040): waiting needs a recognized empty prompt and a
       // question needs a parsed screen, so every other reading of a sessionful agent names its cause.
@@ -3375,6 +3503,8 @@ export const wireMessageTable = {
       items: { kind: "array", items: transcriptItemField },
       cursor: nonEmptyStringField,
       reachedEnd: { kind: "boolean" },
+      // Only for a live operator, and only when everything waiting at the agent is their own sends.
+      waiting: { ...waitingSendIdsField, optional: true },
     },
   },
   // A chunk never splits a character, so its text decodes on its own; nextOffset is where the next
@@ -3478,10 +3608,13 @@ export const wireMessageTable = {
       requestId: requestIdField,
       nodeId: nodeIdField,
       deliveryNote: { kind: "string", minLength: 1, optional: true },
+      // Answers a cancelWaiting request.
+      cancel: { kind: "enum", values: CANCEL_OUTCOMES, optional: true },
       // Answers a clearLine request: the rows that stand in the input line now.
       inputLine: {
         kind: "object", optional: true,
-        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },
+        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
+          clearable: { kind: "literal", value: false, optional: true }, unread: { kind: "literal", value: true, optional: true } },
       },
     },
     variants: [
@@ -3766,12 +3899,12 @@ export const wireMessageTable = {
       result: {
         kind: "union", discriminator: "outcome",
         variants: {
-          state: { rootId: nonEmptyStringField, approvalRequired: { kind: "boolean" } },
+          state: { rootId: nonEmptyStringField, approvalRequired: { kind: "boolean" }, unproved: { kind: "string", optional: true } },
           "invalid-policy": {},
           "operator-session-required": {},
           unsupported: {},
           "wrong-root": {},
-          refused: {},
+          refused: { reason: { kind: "string", optional: true } },
           "audit-failed": {},
           unknown: {},
         },

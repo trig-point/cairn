@@ -1,5 +1,6 @@
 import { userInfo } from "node:os";
 import { join } from "node:path";
+import { accountStateFolder } from "@cairn/contract/config";
 import { reviewAdmissionPlatform, type ProcessEvidence } from "./platform.ts";
 
 export type { ProcessEvidence } from "./platform.ts";
@@ -13,7 +14,7 @@ export function reviewBootIdentity(): string {
 }
 
 export function installedAdmissionDirectory(home = userInfo().homedir): string {
-  return join(home, ".local", "state", "cairn", "review-admission");
+  return join(accountStateFolder(home), "review-admission");
 }
 
 export function privateReviewFile(path: string, inspectAcl = true): string {

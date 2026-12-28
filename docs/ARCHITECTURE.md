@@ -76,14 +76,14 @@ the ledger below.
 | Member admission approved in the host's browser | LIVE | `apps/web/src/app/components/JoinDialog.tsx`, `packages/cli/src/admission-*.ts`, `packages/sidecar/src/connector-uplink/` |
 | OS-supervised plane (sidecar, which also serves the web, tunnel, connector, optional notify and relay) | LIVE | `packages/host-service/src/plane-services.ts`, `service.ts` and its launchd, Windows task and systemd modules |
 | Claude Code and Codex model gateway through the host relay | LIVE, optional | `packages/model-relay`, `packages/cli/src/model-gateway-*.ts` |
-| Gemini gateway for Gemini agents and small apps | LIVE, optional, on in a new setup | `packages/cli/src/cliproxy-*.ts`; named in `--model-gateway-kinds` (`packages/cli/src/gateway-kind-selection.ts`) |
+| Gemini gateway for Gemini agents and small apps | LIVE, optional | `packages/cli/src/cliproxy-*.ts`; named in `--model-gateway-kinds` (`packages/cli/src/gateway-kind-selection.ts`) |
 | Backup | LIVE | `packages/cli/src/backup/` |
 | Webhook notifications | LIVE, optional | `packages/notify`, run as a host service by `packages/cli/src/host-install-services.ts` (`notificationHostService`) and `packages/host-service/src/plane-services.ts` |
 | Nightly-only tests run on a PR that touches them | LIVE | `scripts/ci-package-selection.mts` (`nightly_touched`) |
 | Scheduled Install runs on Tart and Hyper-V guests | LIVE | Workflows in the private repository `trig-point/cairn-install-ops`; drivers in `packages/journeys/support/` and `ci/` |
 | Member upgrade that accepts a reformatted connector plist | LIVE | Install records own and repair member services |
 | `--restart-herdr` gracefully stops a Herdr running under the packaged task host, with consent | LIVE | `packages/cli/src/install-herdr-lanes.ts`; without the flag it refuses |
-| After a reboot or a Herdr restart the connector, not Herdr, starts Claude, Codex and Gemini agents again | LIVE | `packages/connector/src/restart-sweep.ts`; installs switch it on in `packages/cli/src/herdr-restart-switch.ts`, and `packages/cli/src/member-herdr-restore.ts` waits for the agents. Gemini agents are not started on Windows |
+| After a reboot or a Herdr restart the connector, not Herdr, starts Claude, Codex and Gemini agents again | LIVE | `packages/connector/src/restart-sweep.ts`; installs switch it on in `packages/cli/src/herdr-restart-switch.ts`, and `packages/cli/src/member-herdr-restore.ts` waits for the agents. On Windows a Gemini agent starts only while every running agy names another agent's saved conversation |
 | A finished host deploy tags its commit and publishes a release | LIVE | `scripts/host-deploy-go.mts`, `scripts/deploy-release.mts` |
 | Sidecar credential store (`agentRuntimeCredentials`) | REMOVED | Gone from the schema; strip-on-load code remains (ledger) |
 | GitHub-hosted corpus, corpus SSH and deploy keys, snapshots | REMOVED | Host setup no longer calls them; cleanup code remains (ledger) |

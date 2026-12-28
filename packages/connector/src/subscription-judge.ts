@@ -91,10 +91,11 @@ export const judgeRoomFloor = 10;
 /** The most any measurable account has left, or null when none can be measured. */
 function providerRoom(state: UsageProviderState): number | null {
   if (state.status !== "fresh") return null;
+  // Codex accounts can report a week and no five-hour window.
   const rooms = state.accounts.flatMap(({ accountState, fiveHour, weekly }) =>
-    accountState === "active" && fiveHour.status === "available" && !fiveHour.stale &&
-    weekly.status === "available" && !weekly.stale
-      ? [100 - Math.max(Math.round(fiveHour.percentUsed), Math.round(weekly.percentUsed))] : []);
+    accountState === "active" && weekly.status === "available" && !weekly.stale &&
+    (fiveHour.status === "unavailable" || !fiveHour.stale)
+      ? [100 - Math.max(fiveHour.status === "available" ? Math.round(fiveHour.percentUsed) : 0, Math.round(weekly.percentUsed))] : []);
   return rooms.length === 0 ? null : Math.max(...rooms);
 }
 

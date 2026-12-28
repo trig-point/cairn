@@ -11,5 +11,5 @@ export class CorpusPage {
   async read(title: string): Promise<void> { await this.page.getByText(title, { exact: true }).first().click(); }
   async promote(): Promise<void> { await this.page.getByRole("button", { name: "Promote", exact: true }).click(); }
   async waitForBody(text: string): Promise<void> { await this.page.getByText(text, { exact: true }).waitFor(); }
-  async waitForEmptyInbox(): Promise<void> { await this.page.getByText("Nothing staged.", { exact: false }).waitFor(); }
+  async waitForEmptyInbox(): Promise<void> { await this.page.getByText("Nothing waits.", { exact: false }).waitFor(); }
 }

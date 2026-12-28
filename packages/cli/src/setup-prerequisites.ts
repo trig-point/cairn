@@ -1,9 +1,14 @@
 import type { AgentCliResolution, createDockerBackendSelector } from "@cairn/host-service";
-import { installProgressClock, installStep, installWait } from "./install-progress.ts";
+import { installProgressClock, installStep, installWait, type ProgressContext } from "./install-progress.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 
 type PrerequisiteSelection = Readonly<{ agents: readonly ("claude" | "codex")[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
+export const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" } as const;
+const AGENTS = {
+  claude: { name: "Claude Code", reply: /^\d+\.\d+\.\d+ \(Claude Code\)$/u },
+  codex: { name: "Codex", reply: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u },
+};
 const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
   platform: string;
@@ -14,6 +19,10 @@ type Runtime = Readonly<{
   visualCppPresent?: () => boolean;
   selectDockerBackend?: typeof createDockerBackendSelector;
   say?: (text: string) => void;
+  /** Says why a Claude Code version is too old, or which one setup needs. The bootstrap runs without packages, so each caller passes the contract's rule. */
+  claudeRefusal: (version: string | undefined) => string | undefined;
+  /** Set where Claude Code already has Cairn's tools, so an old one is only named. */
+  updating?: Readonly<{ warn: (line: string) => void }> | undefined;
   clock?: typeof installProgressClock;
 }>;
 
@@ -51,6 +60,14 @@ async function windowsDockerLine(runtime: Runtime): Promise<string | undefined> 
   // The version answers without the docker group. A query that fails to run proves nothing about the group.
   const info = await runtime.run("wsl.exe", ["--exec", "docker", "info", "--format", "{{.ServerVersion}}"]).catch((error: unknown) => ({ output: String(error) }));
   return wslDockerPermissionHint(info.output);
+}
+
+function tooOldClaude({ claudeRefusal, updating }: Runtime, version: string): string[] {
+  const old = claudeRefusal(version.split(" ")[0]);
+  if (old === undefined) return [];
+  if (updating === undefined) return [`${old}. ${AGENT_SOURCES.claude}`];
+  updating.warn(`${old}, or it can't review.`);
+  return [];
 }
 
 export async function missingPrerequisites(runtime: Runtime): Promise<string[]> {
@@ -106,9 +123,10 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
     ? "https://git-scm.com/download/win (winget install --id Git.Git)" : "https://git-scm.com/download/mac");
   else missing.push("Git: requires Command Line Tools. https://git-scm.com/download/mac");
   for (const agent of new Set(runtime.selection.agents)) {
-    await check(agent === "claude" ? "Claude Code" : "Codex", agent, ["--version"], output => agent === "claude"
-      ? /^\d+\.\d+\.\d+ \(Claude Code\)$/u.test(output) : /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u.test(output),
-    agent === "claude" ? "https://code.claude.com/docs/en/setup" : "https://developers.openai.com/codex/cli/");
+    let version = "";
+    const { name, reply } = AGENTS[agent], source = AGENT_SOURCES[agent];
+    const installed = await check(name, agent, ["--version"], output => { version = output; return reply.test(output); }, agent === "claude" ? `${runtime.claudeRefusal(undefined)!}. ${source}` : source);
+    if (installed && agent === "claude") missing.push(...tooOldClaude(runtime, version));
   }
   if (runtime.selection.gateway) {
     if (runtime.platform === "win32") {
@@ -118,6 +136,21 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
   }
   if (runtime.platform === "win32" && runtime.visualCppPresent?.() !== true) missing.push("Microsoft Visual C++ Runtime: missing. https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist");
   return missing;
+}
+
+/** The agents confirmed missing. A lookup that fails says nothing about its agent, so that one is left out. */
+export async function readAbsentAgents(resolve: Runtime["resolveAgentCli"], context: ProgressContext & { signal: AbortSignal }): Promise<("claude" | "codex")[]> {
+  const lookup = async (agent: "claude" | "codex"): Promise<AgentCliResolution> => {
+    try { return await resolve(agent); }
+    catch (error) { context.signal.throwIfAborted(); return { found: false, command: agent, detail: String(error) }; }
+  };
+  const agents = ["claude", "codex"] as const;
+  const found = await installWait(context, "looking for Claude Code and Codex", installProgressClock, () => Promise.all(agents.map(lookup)));
+  return agents.filter((_agent, index) => { const answer = found[index]!; return !answer.found && answer.absent === true; });
+}
+
+export function requireOneAgent(): never {
+  throw new Error(`Install one of these, then rerun:\n  - Claude Code: missing. ${AGENT_SOURCES.claude}\n  - Codex: missing. ${AGENT_SOURCES.codex}`);
 }
 
 export function requirePrerequisites(missing: readonly string[]): void {
