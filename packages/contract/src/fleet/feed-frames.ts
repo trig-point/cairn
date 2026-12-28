@@ -166,6 +166,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...parsePermissionMode(record),
     ...(record.agent_switch === undefined ? {} : { agent_switch: parseAgentSwitch(record.agent_switch) }),
     ...parseLivePermissionMode(record),
+    ...parseLastTurn(record.last_turn),
     ...parseStartedRole(record.started_role),
     ...parseLiveLaunch(record.live_launch),
     ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
@@ -220,6 +221,12 @@ function parseLivePermissionMode(record: Record<string, unknown>): Pick<RawAgent
     throw new UplinkWireError("live_permission_mode is not a supported mode");
   }
   return { live_permission_mode: value as LivePermissionMode };
+}
+
+// A bad turn reads as not known.
+function parseLastTurn(value: unknown): Pick<RawAgentSnapshot, "last_turn"> {
+  const turn = agentStateSchema.shape.lastTurn.safeParse(value);
+  return turn.success && turn.data !== undefined ? { last_turn: turn.data } : {};
 }
 
 const liveModelPattern = new RegExp(AGENT_REPORT_MODEL_PATTERN, "u");

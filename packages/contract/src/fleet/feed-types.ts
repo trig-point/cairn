@@ -106,6 +106,8 @@ export type RawAgentSnapshot = Readonly<{
   /** Present only for a Gemini lane on the gateway. */
   gemini_route?: "gateway";
   live_permission_mode?: LivePermissionMode;
+  /** Absent means not known, as while a turn runs. */
+  last_turn?: import("../generated/types.ts").AgentStateMessage["lastTurn"];
   live_launch?: RawLiveLaunch;
   // The owner/repo verified when Cairn launched this agent; absent when none was, or the launch cannot be matched.
   github_repo?: string;

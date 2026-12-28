@@ -1903,6 +1903,13 @@ export type AgentSpawnPlacementMessage = {
     groupingReason?: string | undefined;
     trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
     route?: "gateway" | "own-login" | undefined;
+    ownCopy?: {
+      folder: string;
+      branch: string;
+      mainCheckout: string;
+      others: Array<string>;
+    } | undefined;
+    ownCopyLine?: string | undefined;
     occurrenceId: string;
     cairnAgentId?: string | undefined;
     cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
@@ -2638,6 +2645,15 @@ export type AgentStateMessage = {
   cairnAgentIdStatus?: "bound" | "unproven" | "none" | "store-unreadable" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
+  lastTurn?: {
+    id: string;
+    at: string;
+    error?: {
+      curable: boolean;
+      code: string;
+      message: string;
+    } | undefined;
+  } | undefined;
   geminiRoute?: "gateway" | undefined;
   paidKey?: string | undefined;
   paidRecord?: "unreadable" | "unmatched" | undefined;
@@ -3177,6 +3193,13 @@ export type AgentSpawnedMessage = {
   groupingReason?: string | undefined;
   trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
   route?: "gateway" | "own-login" | undefined;
+  ownCopy?: {
+    folder: string;
+    branch: string;
+    mainCheckout: string;
+    others: Array<string>;
+  } | undefined;
+  ownCopyLine?: string | undefined;
   occurrenceId: string;
   cairnAgentId?: string | undefined;
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
