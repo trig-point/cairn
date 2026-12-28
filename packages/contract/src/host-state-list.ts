@@ -28,9 +28,11 @@ export type HostStateEntry = Readonly<{
    * What a way back does with a change made after the save.
    * `refuses`: a person's or an agent's words can be in it, so nothing goes back.
    * `stays`: the live one stays; the saved one is used if it is missing, or if the update changed its form.
+   * `kept`: the live one is never written back, even if it is missing or the update changed its form. A saved row
+   * could make a program repeat what it already did.
    * `goesBack`: why nothing a person entered is lost. `hostOnly`: only Cairn's programs write it, so a change says nothing about a person.
    */
-  after: "refuses" | "stays" | Readonly<{ goesBack: string; hostOnly?: true }>;
+  after: "refuses" | "stays" | "kept" | Readonly<{ goesBack: string; hostOnly?: true }>;
   /** Written into the same file, and only when the update changed its schema: its file identity is pinned. */
   inPlace?: true;
   /** Holds keys: written back for this account only. */
@@ -57,6 +59,8 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "lane-attempts", root: "fleet", path: ".lane-attempts.sqlite", kind: "sqlite", after: "refuses" },
   { name: "ask-output", root: "fleet", path: ".operator-ask-output", kind: "sqlite", after: "stays" },
   { name: "sender-identity", root: "fleet", path: ".sender-identity.sqlite", kind: "sqlite", after: "stays" },
+  // A saved waiting message would be typed a second time.
+  { name: "agent-messages", root: "fleet", path: ".agent-messages.sqlite", kind: "sqlite", after: "kept" },
   { name: "session-tickets", root: "fleet", path: ".session-tickets.sqlite", kind: "sqlite", after: "stays" },
   { name: "turn-completions", root: "fleet", path: ".turn-completions.sqlite", kind: "sqlite", after: "stays" },
   { name: "terminals", root: "fleet", path: ".terminals.sqlite", kind: "sqlite", after: "stays" },
