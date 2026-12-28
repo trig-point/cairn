@@ -87,8 +87,8 @@ import { ComposerResizeHandle } from "./ComposerResizeHandle.tsx";
 import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
-import { AgentCompactControl } from "./AgentCompactControl.tsx";
-import { agentIsIdle, type CompactActions } from "../compactRun.ts";
+import { AgentCommandControls } from "./AgentCommandControls.tsx";
+import { agentIsIdle, type CommandActions } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { InputLineNotice } from "./InputLineNotice.tsx";
@@ -462,6 +462,7 @@ interface KillConfirmProps {
   evidence: KillEvidence;
   onCancel?: (() => void) | undefined;
   onConfirm?: (() => void) | undefined;
+  readonly fallbackFocus: () => HTMLElement | null | undefined;
 }
 
 interface AgentSurfaceBaseProps {
@@ -486,7 +487,7 @@ interface AgentSurfaceBaseProps {
   onSendPrompt?: PromptSubmit;
   onSendEffortKey?: SendEffortKey | undefined;
   /** Absent where the agent takes no session command. */
-  onCompact?: CompactActions | undefined;
+  onCommand?: CommandActions | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
@@ -1217,6 +1218,7 @@ function KillConfirm({
   evidence,
   onCancel,
   onConfirm,
+  fallbackFocus,
 }: KillConfirmProps): React.JSX.Element | null {
   if (feedState !== "live" || killState !== "confirming") {
     return null;
@@ -1231,6 +1233,7 @@ function KillConfirm({
       confirmText="Confirm"
       onCancel={onCancel}
       onConfirm={onConfirm}
+      fallbackFocus={fallbackFocus}
     >
       {folder === null ? null : (
         <dl className="m-0 flex flex-wrap gap-x-3 text-step--1" data-kill-folder="">
@@ -1422,7 +1425,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     keyboardPendingCount = 0,
     onStop,
     onSendEffortKey,
-    onCompact,
+    onCommand,
     onBack,
     backCount,
   } = props;
@@ -1560,9 +1563,9 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                   noticeTarget={noticeTarget}
                 />
               ) : null}
-              <HeaderCompact
+              <HeaderCommands
                 agent={agent}
-                actions={onCompact}
+                actions={onCommand}
                 asking={question !== null}
                 // The message box's own reading: sending takes control, so nobody need hold the agent first.
                 canSend={question === null && !promptComposerState({
@@ -1596,7 +1599,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       </div>
       {props.killState === "confirming" ? (
         <KillConfirm agent={agent} feedState={agent.feed} killState={props.killState} evidence={props.killEvidence}
-          onCancel={props.onKillCancel} onConfirm={props.onKillConfirm} />
+          onCancel={props.onKillCancel} onConfirm={props.onKillConfirm}
+          fallbackFocus={() => pageRef.current?.querySelector<HTMLElement>("[data-agent-controls]")} />
       ) : null}
     </div>
   );
@@ -1659,9 +1663,9 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-function HeaderCompact({ agent, actions, canSend, asking, noticeTarget }: {
+export function HeaderCommands({ agent, actions, canSend, asking, noticeTarget }: {
   agent: AgentSurfaceProps["agent"];
-  actions: CompactActions | undefined;
+  actions: CommandActions | undefined;
   canSend: boolean;
   asking: boolean;
   noticeTarget: HTMLElement | null;
@@ -1669,7 +1673,7 @@ function HeaderCompact({ agent, actions, canSend, asking, noticeTarget }: {
   if (agent.agentKind !== "claude") return null;
   const idle = agentIsIdle(agent);
   return (
-    <AgentCompactControl
+    <AgentCommandControls
       key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
       actions={actions}
       disabled={!canSend || !idle}

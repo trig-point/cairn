@@ -425,7 +425,7 @@ void test("real Git push -u routes each owner through the relay and never consul
     const startListeners = await prepareConnectorLocalListeners({ stateRoot: root, credentialPath: credential, secret,
       connector: { requestGitHubToken: options.readGitHubToken, relaySpawn: options.relay, relayCorpusRead: options.relay,
         relayCorpusWrite: options.relay, revokeSelf: options.relay, resumeInPane: options.relay, readLaneAttempts: options.relay,
-        resumeReady: () => false }, onDiagnostic: () => undefined });
+        resumeReady: () => false, gatewaysMoving: () => false }, onDiagnostic: () => undefined });
     const listeners = await startListeners();
     context.after(async () => { await Promise.all([listeners.spawnRelayListener?.close(), listeners.corpusRelayListener?.close(),
       listeners.selfRevokeListener?.close()]); });
