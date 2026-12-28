@@ -40,7 +40,7 @@ type Job = Readonly<WorkflowJob & {
   strategy?: Readonly<{ "fail-fast"?: boolean; matrix?: Readonly<Record<string, unknown>> }>;
   steps: readonly Step[];
 }>;
-type Workflow = Readonly<{ "run-name"?: string; concurrency: { group: string; "cancel-in-progress": boolean; queue?: string }; env: Record<string, string>; jobs: Record<string, Job>; on: { pull_request?: unknown; schedule: { cron: string }[]; workflow_dispatch: { inputs: Record<string, unknown> }; workflow_call?: { outputs: Record<string, { value: string }> } } }>;
+type Workflow = Readonly<{ "run-name"?: string; concurrency: { group: string; "cancel-in-progress": boolean; queue?: string }; env: Record<string, string>; jobs: Record<string, Job>; on: { pull_request?: unknown; push?: unknown; schedule: { cron: string }[]; workflow_dispatch: { inputs: Record<string, unknown> }; workflow_call?: { outputs: Record<string, { value: string }> } } }>;
 const workflowRoot = process.env.CI_RUNNER_WORKFLOW_DIR ?? join(process.cwd(), ".github", "workflows");
 async function readWorkflow(name: string): Promise<{ source: string; workflow: Workflow }> {
   const source = await readFile(join(workflowRoot, name), "utf8");
