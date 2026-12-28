@@ -385,8 +385,8 @@ clears the stopped move away.
    ```
 
 8. Restart the computer.
-9. If you stopped gateways in step 2, run `cairn model-gateway stop` again, now and after every later restart: they
-   start with the computer.
+9. If you stopped gateways in step 2, run `cairn model-gateway stop` again. It starts nothing, and because the record
+   now names another machine, the gateways stay stopped after a restart of the computer.
 10. Wait until the machine from step 1 is connected. Then run this in the `logs` folder of the host's state folder. On
     Windows, look for the same lines in the two files.
 
