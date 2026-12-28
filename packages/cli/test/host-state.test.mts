@@ -958,6 +958,9 @@ cases.push(suite.test("a real start of the sidecar and an opened answer between 
   add(asks, "update_runs", "member", "run", "terminal", JSON.stringify({ runId: "run", terminalId: "terminal", nodeId: "member", state: "running", close: "later", wantedBuild: "c".repeat(40) }));
   add(live("lane-attempts"), "lane_attempts", "lane", JSON.stringify({ request: { requestId: "lane", nodeId: "member", name: "lane", kind: "claude" }, id: "lane", principal: "principal", digest: "digest", phase: "live",
     binding: { paneId: "pane-lane", terminalId: "lane", workspaceId: "workspace" }, live: { occurrenceId: "earlier", sessionId: running, confirmed: true } }));
+  // Saved as a host from before the roster's table wrote it.
+  const earlier = new DatabaseSync(live("lane-attempts"));
+  try { earlier.exec("DROP TABLE seen_agents"); } finally { earlier.close(); }
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
   const record = (path: string, sql: string) => JSON.parse(String(Object.values(query(path, sql)[0]!)[0])) as { startup?: { occurrenceId: string }; reportedBuild?: string; live?: { occurrenceId: string } };
   const written = () => [

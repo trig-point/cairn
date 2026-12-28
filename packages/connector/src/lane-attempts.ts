@@ -7,7 +7,7 @@ type SourceIssue = Readonly<{ label: string; failed: boolean }>;
 export type LaneAttempts = { ended: AttemptRow[]; open: OpenAttempt[]; liveSessions: Set<string>; issue?: SourceIssue };
 
 // Beside lane_attempts in the same file: agents the host saw listed, so one that had no attempt row is still found once it ends.
-export const SEEN_AGENTS_SCHEMA = "CREATE TABLE IF NOT EXISTS seen_agents (id INTEGER PRIMARY KEY AUTOINCREMENT, node_id TEXT NOT NULL, "
+export const SEEN_AGENTS_SCHEMA = "CREATE TABLE IF NOT EXISTS seen_agents (id INTEGER PRIMARY KEY, node_id TEXT NOT NULL, "
   + "kind TEXT NOT NULL, session_id TEXT NOT NULL, name TEXT NOT NULL, working_directory TEXT, model TEXT, effort TEXT, "
   + "cairn_agent_id TEXT, ended_at INTEGER, UNIQUE (node_id, kind, session_id)) STRICT";
 // Page cursors below this are lane_attempts rowids, cursors above it are seen_agents IDs.
