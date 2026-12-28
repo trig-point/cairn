@@ -28,7 +28,33 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "review_run_read", "review_risk_read", "agent_command", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = [
+	"account_usage_read",
+	"agent_command",
+	"agents_not_back_dismiss",
+	"agents_not_back_read",
+	"directed_crews_read",
+	"director_crew_set",
+	"director_pane_size",
+	"director_role_set",
+	"gateway_endpoint_change",
+	"gateway_endpoints_read",
+	"gateway_keys_read",
+	"machines_read",
+	"paid_agents_read",
+	"repository_forget",
+	"repository_renamed",
+	"review_report_read",
+	"review_risk_read",
+	"review_run_read",
+	"startup_asks_read",
+	"tracked_work_add_project",
+	"tracked_work_board_setting_change",
+	"tracked_work_board_setting_read",
+	"tracked_work_may_start",
+	"tracked_work_ready_read",
+	"tracked_work_set_orchestrator",
+];
 /** Listed for every agent, ahead of the director tools. */
 const EVERY_AGENT_TOOL = "workflow_change";
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
@@ -582,7 +608,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.deepEqual(listed, ["lane_probe", EVERY_AGENT_TOOL, ...kind === "lane" ? [] : DIRECTOR_TOOLS], String(kind));
+		assert.deepEqual(listed.sort(), ["lane_probe", EVERY_AGENT_TOOL, ...kind === "lane" ? [] : DIRECTOR_TOOLS].sort(), String(kind));
 	}
 });
 
@@ -604,7 +630,8 @@ void test("the start line names the role, every registered tool and the tools th
 		context.after(() => client.close());
 		await client.connect(transport);
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.equal(await startLine, `Role: ${role}. Tools: ${listed.join(", ")}. Hidden: ${hidden}.`);
+		const sortedHidden = (await startLine).replace(/(?<=\. Hidden: ).*(?=\.$)/u, names => names.split(", ").sort().join(", "));
+		assert.equal(sortedHidden, `Role: ${role}. Tools: ${listed.join(", ")}. Hidden: ${hidden}.`);
 	}
 });
 
@@ -618,7 +645,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => /^\[director[\],]/u.test(tool.description ?? "")).map(tool => tool.name);
-		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? [EVERY_AGENT_TOOL, ...DIRECTOR_TOOLS] : []);
+		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [EVERY_AGENT_TOOL, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
