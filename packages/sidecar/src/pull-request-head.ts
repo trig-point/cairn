@@ -1,13 +1,13 @@
 /** Finds who works on a pull request for a caller that has its head commit and base branch, not its number. */
-import type { PullRequestAgentFindMessage, PullRequestAgentResultMessage } from "@cairn/contract";
+import { normalizeRepositoryKey, type PullRequestAgentFindMessage, type PullRequestAgentResultMessage } from "@cairn/contract";
 import { createRepositoryLookUp, readRepository, type LookUpOptions, type Read } from "./github-lookup.ts";
 import { isCurrentLane } from "./operator-asks.ts";
-import type { PullRequestAgents } from "./pull-request-agents.ts";
-import { OPEN_LINKS_REFUSALS } from "./tracked-work-pr-status.ts";
+import { roleOf, type PullRequestAgents } from "./pull-request-agents.ts";
+import { storedRepositoryNames } from "./repository-names.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { record } from "./tracked-work-github.ts";
-import { isOpen } from "./tracked-work-state.ts";
+import type { FleetReading } from "./tracked-work-owners.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 type Result = PullRequestAgentResultMessage["result"];
@@ -49,7 +49,7 @@ function readPage(entry: unknown, errors: Parameters<typeof readRepository>[1], 
 }
 
 export type FindOpenPullRequest = (repository: string, headOid: string, base: string) =>
-  Promise<Readonly<{ kind: "found"; pull: Pull }> | Readonly<{ kind: "none" }> | Readonly<{ kind: "unread"; reason: string }>>;
+  Promise<Readonly<{ kind: "found"; pulls: readonly Pull[] }> | Readonly<{ kind: "none" }> | Readonly<{ kind: "unread"; reason: string }>>;
 
 export function createOpenPullRequestFind(options: LookUpOptions): FindOpenPullRequest {
   const page = createRepositoryLookUp<Asked, Page, Page & { outcome: "read" }>(options, {
@@ -64,41 +64,57 @@ export function createOpenPullRequestFind(options: LookUpOptions): FindOpenPullR
   });
   return async (repository, headOid, base) => {
     let after: string | null = null;
+    const pulls: Pull[] = [];
     for (let pages = 0; pages < MOST_PAGES; pages += 1) {
       const reply = (await page({ repository, base, after }))();
       if (reply.outcome === "refused") return { kind: "unread", reason: `GitHub was not read (${reply.reason})` };
-      const pull = reply.pulls.find((each) => each.headOid === headOid.toLowerCase());
-      if (pull !== undefined) return { kind: "found", pull };
-      if (reply.next === null) return { kind: "none" };
+      pulls.push(...reply.pulls.filter((each) => each.headOid === headOid.toLowerCase()));
+      if (reply.next === null) return pulls.length === 0 ? { kind: "none" } : { kind: "found", pulls };
       after = reply.next;
     }
     return { kind: "unread", reason: `more than ${MOST_PAGES * 100} open pull requests go into ${base}` };
   };
 }
 
-/** Whether every open ticket's links were read since the pull request opened, so that no ticket can hold it unseen. */
-function linksReadSince(store: TrackedWorkStore | undefined, openedAt: string): boolean {
-  if (store === undefined) return true;
-  const since = Date.parse(openedAt);
-  return store.withObservationRows(() => store.listItems().every(({ projectRef }) => {
-    const members = confirmedMembers({ project: store.listObservations("project", projectRef), membership: store.listObservations("membership", projectRef) });
-    return (members ?? []).filter(({ category }) => isOpen(category)).every(({ issueRef }) => {
+/** Why a running lane of this repository may work on the pull request unseen; null when none can. */
+function unseenLane(store: TrackedWorkStore | undefined, fleet: FleetReading, repository: string, openedAt: string): string | null {
+  const names = storedRepositoryNames(store);
+  const filed = (name: string) => names.first(normalizeRepositoryKey(name) ?? name).toLowerCase();
+  const lanes = fleet.roster.filter((agent) => roleOf(agent) === "lane"
+    && (agent.message.githubRepo === undefined || filed(agent.message.githubRepo) === filed(repository)));
+  for (const { nodeId, message: { name, ticket } } of lanes) {
+    if (!fleet.stamping.has(nodeId)) return `the ticket of lane ${name} was not read`;
+    // A lane without a ticket can only be named.
+    if (ticket?.status !== "known") continue;
+    const unseen = store === undefined ? "tickets are not read on the host" : unreadLinks(store, ticket.key.toUpperCase(), Date.parse(openedAt));
+    if (unseen !== null) return `${unseen} (lane ${name})`;
+  }
+  return null;
+}
+
+function unreadLinks(store: TrackedWorkStore, key: string, since: number): string | null {
+  return store.withObservationRows(() => {
+    for (const { projectRef } of store.listItems()) {
+      const members = confirmedMembers({ project: store.listObservations("project", projectRef), membership: store.listObservations("membership", projectRef) });
+      const issueRef = members?.find(({ identifier }) => identifier.toUpperCase() === key)?.issueRef;
+      if (issueRef === undefined) continue;
       const row = store.readObservation(issueRef, { role: "open-links" });
-      if (!("latest" in row)) return false;
-      // A read that Linear's budget keeps refusing would leave every answer unknown.
-      return OPEN_LINKS_REFUSALS.has(row.latest.failure ?? "") || Date.parse(row.confirmed?.readAt ?? "") >= since;
-    });
-  }));
+      const read = "latest" in row && Date.parse(row.confirmed?.readAt ?? "") >= since;
+      return read ? null : `the links of ${key} were not read since the pull request opened`;
+    }
+    return `${key} is in no ticket list the host has read`;
+  });
 }
 
 type FindOptions = Readonly<{
   agents: Pick<PullRequestAgents, "dispatch">;
   find: FindOpenPullRequest;
   tracked: () => TrackedWorkStore | undefined;
+  fleet: () => FleetReading;
   onError: (error: unknown) => void;
 }>;
 
-export async function findPullRequestAgent({ agents, find, tracked }: Omit<FindOptions, "onError">,
+export async function findPullRequestAgent({ agents, find, tracked, fleet }: Omit<FindOptions, "onError">,
   { requestId, repository, headOid, baseBranch }: PullRequestAgentFindMessage, node: string): Promise<Result> {
   const found = await find(repository, headOid, baseBranch);
   if (found.kind !== "found") {
@@ -106,12 +122,20 @@ export async function findPullRequestAgent({ agents, find, tracked }: Omit<FindO
       ? { state: "not-open", reason: `no open pull request into ${baseBranch} has this commit` }
       : { state: "not-known", reason: found.reason } };
   }
-  const { number, openedAt } = found.pull;
-  const answer = await agents.dispatch({ type: "pull-request-agent.request", requestId, repository, number, operation: { action: "read" } }, node);
-  if (answer.kind !== "answer") return answer;
-  return answer.state === "nobody" && !linksReadSince(tracked(), openedAt)
-    ? { ...answer, number, state: "not-known", reason: "ticket links were not read since the pull request opened" }
-    : { ...answer, number };
+  const of = async ({ number, openedAt }: Pull): Promise<Result> => {
+    const answer = await agents.dispatch({ type: "pull-request-agent.request", requestId, repository, number, operation: { action: "read" } }, node);
+    if (answer.kind !== "answer") return answer;
+    const unseen = answer.state === "nobody" ? unseenLane(tracked(), fleet(), repository, openedAt) : null;
+    return unseen === null ? { ...answer, number } : { ...answer, number, state: "not-known", reason: unseen };
+  };
+  // Two open pull requests can share a commit and a base, so nobody has to hold for each of them.
+  let nobody: Result | undefined;
+  for (const pull of found.pulls) {
+    const answer = await of(pull);
+    if (answer.kind !== "answer" || answer.state !== "nobody") return answer;
+    nobody ??= answer;
+  }
+  return nobody!;
 }
 
 export function pullRequestFindDisposition(options: FindOptions): RouterDispositionTable["pull-request-agent.find"] {

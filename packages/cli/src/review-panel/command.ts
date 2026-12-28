@@ -236,7 +236,9 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   /** Called before the saved run is sent, for a caller that prints its own result. */
   beforeDelivery?: (exitCode: number) => void;
   /** Stores an approach check and returns why it could not. */
-  storeApproach?: typeof storeApproachCheck; askRisk?: RiskAsk; askWhoWorks?: WhoWorksAsk };
+  storeApproach?: typeof storeApproachCheck; askRisk?: RiskAsk; askWhoWorks?: WhoWorksAsk;
+  /** Gets the line that says why no seat started. */
+  onRefusal?: (line: string) => void };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void; stored?: StoredRunEnd | undefined };
 
 function failure(error: unknown): ReviewRequestResult {
@@ -483,25 +485,41 @@ async function patchRefusal(selected: readonly Seat[], checkout: string, prompt:
   }
 }
 
-/** Refuses when nobody works on the pull request. The first answer for a request ID is the one that stays. */
-async function refusedForNobody(admission: ReviewAdmission, id: string, fingerprint: string,
-  start: Awaited<ReturnType<typeof prepareStart>>, signal: AbortSignal): Promise<boolean> {
-  if (admission.note(id, fingerprint) !== undefined) return false;
-  const answer = await start.whoWorks?.(signal);
-  if (answer === undefined) return false;
+/** Why nobody gets a round, or undefined. The first answer kept for a request ID is the one that stays. */
+async function refusalForNobody(admission: ReviewAdmission, id: string, fingerprint: string,
+  start: Awaited<ReturnType<typeof prepareStart>>, signal: AbortSignal): Promise<string | undefined> {
+  if (admission.note(id, fingerprint) !== undefined) return undefined;
+  let seconds = 0;
+  const progress = setInterval(() => process.stderr.write(
+    `Review panel: asking who works on the pull request, ${seconds += 2}s elapsed\n`), 2_000).unref();
+  let answer: Awaited<ReturnType<typeof whoWorks>> | undefined;
+  try { answer = await start.whoWorks?.(signal); }
+  finally { clearInterval(progress); }
+  // A stopped caller learned nothing, so the next one asks again.
+  signal.throwIfAborted();
+  if (answer === undefined) return undefined;
   if (answer.kind === "nobody") {
-    process.stderr.write(`Review panel: no seat started. ${answer.message}\n`);
-    return true;
+    // Another caller of this request ID may have kept an answer meanwhile.
+    return admission.note(id, fingerprint) === undefined ? answer.message : undefined;
   }
-  const line = unknownWorkerLine(answer.record);
-  if (line !== undefined) process.stderr.write(`${line}\n`);
   admission.keepNote(id, fingerprint, JSON.stringify(answer.record));
-  return false;
+  return undefined;
 }
 
-function keptWorker(admission: ReviewAdmission, id: string, fingerprint: string): PullRequestAgentRecord | undefined {
-  const note = admission.note(id, fingerprint);
-  return note === undefined ? undefined : pullRequestAgentRecord.parse(JSON.parse(note));
+function refuseStart(reason: string, execution: ReviewExecution): number {
+  const line = `Review panel: no seat started. ${reason}`;
+  process.stderr.write(`${line}\n`);
+  execution.onRefusal?.(line);
+  return 2;
+}
+
+function keptWorker(admission: ReviewAdmission, id: string, fingerprint: string | undefined): PullRequestAgentRecord | undefined {
+  const note = fingerprint === undefined ? undefined : admission.note(id, fingerprint);
+  if (note === undefined) return undefined;
+  const record = pullRequestAgentRecord.parse(JSON.parse(note));
+  const line = unknownWorkerLine(record);
+  if (line !== undefined) process.stderr.write(`${line}\n`);
+  return record;
 }
 
 async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: ReviewRequestResult) => Promise<void>) {
@@ -544,7 +562,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
   let admission: ReviewAdmission | undefined;
   let held = false;
   let drained = true;
-  let worker: PullRequestAgentRecord | undefined;
+  let fingerprint: string | undefined;
   try {
     // Before admission, so a refused start still removes an ended panel's login copy.
     removeEndedSeatScratch(reviewSeatScratchRoot());
@@ -555,24 +573,22 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
-      const fingerprint = await start.fingerprint();
+      fingerprint = await start.fingerprint();
       // Before admission, so a refused ID stays free. A recorded ID is replayed without measuring.
       const known = admission.lookup(runId, fingerprint);
       const refused = known ? undefined : await start.patchRefusal?.(abort.signal);
-      if (refused) {
-        process.stderr.write(`Review panel: no seat started. ${refused.id}: ${refused.reason}\n`);
-        return 2;
-      }
-      if (!known && await refusedForNobody(admission, runId, fingerprint, start, abort.signal)) return 2;
+      if (refused) return refuseStart(`${refused.id}: ${refused.reason}`, execution);
+      const nobody = known ? undefined : await refusalForNobody(admission, runId, fingerprint, start, abort.signal);
+      if (nobody !== undefined) return refuseStart(nobody, execution);
       const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
       if (recorded) {
         start.verifyReplay?.(recorded);
         process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
         return await emitAndStore(recorded, output, start.store);
       }
-      worker = keptWorker(admission, runId, fingerprint);
     }
     held = true;
+    const worker = keptWorker(admission, runId, fingerprint);
     const budget = AbortSignal.timeout(options.timeoutMs);
     const deadline = Date.now() + options.timeoutMs;
     const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; }, deadline, worker)

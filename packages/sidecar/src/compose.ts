@@ -2062,7 +2062,6 @@ async function composeStartedSidecar(
   const pullRequestAgents = new PullRequestAgents({
     path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, hosted: configuredUplink !== undefined, feed: consumer,
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
-    repositoryNames: () => storedRepositoryNames(trackedWork.access?.store()),
     onError: error => diagnostics(error),
   });
   // One for Settings and the director's tool.
@@ -2075,7 +2074,7 @@ async function composeStartedSidecar(
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),
-        tracked: () => trackedWork.access?.store(), onError: error => diagnostics(error) }),
+        tracked: () => trackedWork.access?.store(), fleet: readLanes, onError: error => diagnostics(error) }),
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       ...updates.dispositions,

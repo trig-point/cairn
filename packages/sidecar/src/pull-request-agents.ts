@@ -9,7 +9,6 @@ import type { ExternalRef } from "@cairn/contract/tracked-work";
 import { inTransaction, openWalStore } from "./director-inbox.ts";
 import type { AttributedAgentStateMessage, FeedConsumer } from "./feed/index.ts";
 import type { LookUpPullRequest } from "./github-pull-request-lookup.ts";
-import type { RepositoryNames } from "./repository-names.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import type { RouterHandlerContext, RouterDispositionTable } from "./router/router.ts";
 import { displayNameOf } from "./sender-identity.ts";
@@ -40,7 +39,6 @@ type PullRequestAgentsOptions = Readonly<{
   tracked: () => Readonly<{ store(): TrackedWorkStore | undefined; readyTickets?(): ReadonlySet<string> }> | undefined;
   sessions: Pick<SessionTicketStore, "sessionsOf">;
   lookUp: LookUpPullRequest;
-  repositoryNames?: () => RepositoryNames;
   now?: () => number;
   onError: (error: unknown) => void;
 }>;
@@ -69,7 +67,7 @@ const SWEEP_AGAIN_MS = 3_600_000;
 
 const nameOf = ({ message }: Agent): string => displayNameOf(message);
 /** The rule of `findLane` in the CLI: a director's name wins over a missing stored role. */
-function roleOf(agent: Agent): AgentRole {
+export function roleOf(agent: Agent): AgentRole {
   const name = nameOf(agent);
   return /(?:^|[-_])director$/u.test(name.toLowerCase()) ? "director" : agent.message.role ?? roleForAgentName(name);
 }
@@ -133,8 +131,7 @@ export class PullRequestAgents {
   };
 
   async dispatch({ repository, number, operation, paneId }: PullRequestAgentRequestMessage, node: string): Promise<Result> {
-    // A renamed repository is filed under its first linked name, as the stored ticket links are.
-    const pull: Pull = { repository: this.#options.repositoryNames?.().first(repository) ?? repository, number };
+    const pull: Pull = { repository, number };
     return operation.action === "read" ? this.#answer(pull) : this.#name(pull, operation, node, paneId);
   }
 

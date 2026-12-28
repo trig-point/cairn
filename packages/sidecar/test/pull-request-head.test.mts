@@ -29,19 +29,19 @@ function github(reply: (base: string, after: string | null) => Sent) {
 
 const foundNumber = async (find: FindOpenPullRequest, base = "main") => {
   const found = await find(REPOSITORY, HEAD.toUpperCase(), base);
-  return found.kind === "found" ? found.pull.number : found.kind === "none" ? "none" : found.reason;
+  return found.kind === "found" ? found.pulls.map(({ number }) => number).join() : found.kind === "none" ? "none" : found.reason;
 };
 
 void test("one commit is told apart by the base branch, and each ask reads GitHub again", async () => {
   const open: Record<string, Row[]> = { main: [row(1)], release: [row(3, "b".repeat(40))] };
   const find = github((base) => page(open[base]!));
-  assert.deepEqual([await foundNumber(find), await foundNumber(find, "release")], [1, "none"]);
+  assert.deepEqual([await foundNumber(find), await foundNumber(find, "release")], ["1", "none"]);
   open.release = [row(2)];
-  assert.equal(await foundNumber(find, "release"), 2);
+  assert.equal(await foundNumber(find, "release"), "2");
 });
 
 void test("an incomplete list is not known, never no pull request", async () => {
-  assert.equal(await foundNumber(github((_base, after) => after === null ? page([], "two") : page([row(7)]))), 7);
+  assert.equal(await foundNumber(github((_base, after) => after === null ? page([row(6)], "two") : page([row(7)]))), "6,7");
   assert.equal(await foundNumber(github(() => page([], "more"))), "more than 500 open pull requests go into main");
   assert.equal(await foundNumber(github(() => page([], null, [{ type: "OTHER", path: ["repository"] }]))), "GitHub was not read (failed)");
   assert.equal(await foundNumber(github(() => ({ failure: "http-502" }))), "GitHub was not read (failed)");
@@ -62,24 +62,46 @@ function linked(context: TestContext) {
     assert.equal(store.commitRefresh(begun.ticket, { readAt: at(0), sourceChangedAt: null, outcome: "read", snapshot } as never).kind, "accepted");
   };
   assert.equal(store.register({ projectRef, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
-  commit(projectRef, { role: "membership" }, { members: [{ issueRef, presence: "present", identifier: "CAI-1", title: "t",
-    url: `${new URL(LINEAR_GRAPHQL_ENDPOINT).origin}/cai/issue/CAI-1`, teamId: "team", workflowStateId: "s", workflowStateName: "In Progress",
-    category: "started", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: at(0), completedAt: null }] });
+  const member = (key: string, externalId: string) => ({ issueRef: { connectionId: "linear", externalId }, presence: "present", identifier: key, title: "t",
+    url: `${new URL(LINEAR_GRAPHQL_ENDPOINT).origin}/cai/issue/${key}`, teamId: "team", workflowStateId: "s", workflowStateName: "In Progress",
+    category: "started", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: at(0), completedAt: null });
+  commit(projectRef, { role: "membership" }, { members: [member("CAI-1", "id-1"), member("CAI-2", "id-2")] });
   commit(issueRef, { role: "open-links" }, { links: [] });
   return store;
 }
 
-void test("links read before the pull request opened give not known, not nobody", async (context) => {
+const nobody: PullRequestAgentResultMessage["result"] = { kind: "answer", repository: REPOSITORY, state: "nobody", agents: [] };
+const lane = (name: string, ticket: string | undefined, more: object = {}) => ({ nodeId: "m1", message: { name, agentName: name, role: "lane",
+  ...ticket === undefined ? {} : { ticket: { status: "known", key: ticket } }, ...more } });
+
+async function ask(store: TrackedWorkStore | undefined, lanes: ReturnType<typeof lane>[], { openedAt = at(-1), numbers = [5],
+  answers = {} as Record<number, PullRequestAgentResultMessage["result"]> } = {}) {
+  const result = await findPullRequestAgent({ tracked: () => store,
+    fleet: () => ({ roster: lanes as never, stamping: new Set(["m1"]), notReporting: new Map() }),
+    find: () => Promise.resolve({ kind: "found", pulls: numbers.map((number) => ({ number, headOid: HEAD, openedAt })) }),
+    agents: { dispatch: ({ number }) => Promise.resolve(answers[number] ?? nobody) } },
+  { type: "pull-request-agent.find", requestId: "r", repository: REPOSITORY, headOid: HEAD, baseBranch: "main" }, "m1");
+  assert.ok(result.kind === "answer");
+  return [result.state, result.number, result.reason];
+}
+
+void test("only a running lane whose ticket the host has not seen through keeps nobody away", async (context) => {
   const store = linked(context);
-  const asked: number[] = [];
-  const nobody: PullRequestAgentResultMessage["result"] = { kind: "answer", repository: REPOSITORY, state: "nobody", agents: [] };
-  const answer = async (openedAt: string) => {
-    const result = await findPullRequestAgent({ tracked: () => store, find: () => Promise.resolve({ kind: "found", pull: { number: 5, headOid: HEAD, openedAt } }),
-      agents: { dispatch: ({ number }) => { asked.push(number); return Promise.resolve(nobody); } } },
-    { type: "pull-request-agent.find", requestId: "r", repository: REPOSITORY, headOid: HEAD, baseBranch: "main" }, "m1");
-    assert.ok(result.kind === "answer");
-    return [result.state, result.number];
-  };
-  assert.deepEqual([await answer(at(-1)), await answer(at(1))], [["nobody", 5], ["not-known", 5]]);
-  assert.deepEqual(asked, [5, 5]);
+  const free = ["nobody", 5, undefined];
+  const unknown = (reason: string) => ["not-known", 5, reason];
+  // CAI-2 is a backlog ticket whose links are never read.
+  assert.deepEqual(await ask(store, [lane("seen", "CAI-1"), lane("review", undefined), lane("other", "CAI-9", { githubRepo: "owner/else" })]), free);
+  assert.deepEqual(await ask(store, [lane("early", "CAI-2", { githubRepo: "Trig-Point/Cairn" })]),
+    unknown("the links of CAI-2 were not read since the pull request opened (lane early)"));
+  assert.deepEqual(await ask(store, [lane("new", "CAI-9")]), unknown("CAI-9 is in no ticket list the host has read (lane new)"));
+  assert.deepEqual(await ask(store, [lane("seen", "CAI-1")], { openedAt: at(1) }),
+    unknown("the links of CAI-1 were not read since the pull request opened (lane seen)"));
+  assert.deepEqual(await ask(undefined, [lane("seen", "CAI-1")]), unknown("tickets are not read on the host (lane seen)"));
+  assert.deepEqual(await ask(store, [{ ...lane("far", undefined), nodeId: "old" }]), unknown("the ticket of lane far was not read"));
+});
+
+void test("pull requests with one commit and base give nobody only when each has nobody", async () => {
+  const worker: PullRequestAgentResultMessage["result"] = { kind: "answer", repository: REPOSITORY, state: "worker", agents: [] };
+  assert.deepEqual(await ask(undefined, [], { numbers: [5, 6] }), ["nobody", 5, undefined]);
+  assert.deepEqual(await ask(undefined, [], { numbers: [5, 6], answers: { 6: worker } }), ["worker", 6, undefined]);
 });

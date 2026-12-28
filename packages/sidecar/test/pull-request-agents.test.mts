@@ -9,7 +9,6 @@ import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
 import type { AttributedAgentStateMessage } from "../src/feed/index.ts";
 import { PullRequestAgents } from "../src/pull-request-agents.ts";
-import { repositoryNames } from "../src/repository-names.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 
@@ -52,12 +51,12 @@ function host(context: TestContext) {
   }
   const world = { roster: [] as AttributedAgentStateMessage[], off: [] as string[], github: open(), now: NOW + HOUR,
     last: [] as { key: string; nodeId: string; sessionId: string | null; open: boolean; lastSeenMs: number }[],
-    listed: (() => {}) as (node: string) => void, asked: [] as number[], names: repositoryNames() };
+    listed: (() => {}) as (node: string) => void, asked: [] as number[] };
   const fleet = (): FleetReading => ({ roster: world.roster.filter(({ nodeId }) => !world.off.includes(nodeId)), stamping: new Set([NODE, "m5"].filter((node) => !world.off.includes(node))),
     notReporting: new Map(world.off.map((node) => [node, { machine: node, reason: "offline" as const }])) });
   const build = () => new PullRequestAgents({ path: join(directory, "named"), hosted: true, fleet,
     feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener; return () => undefined; } },
-    repositoryNames: () => world.names, tracked: () => ({ store: () => store }), sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
+    tracked: () => ({ store: () => store }), sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
     lookUp: ({ number }) => { world.asked.push(number); return Promise.resolve(() => world.github); }, now: () => world.now, onError: assert.ifError });
   let agents = build();
   // The clock is past the start-up grace for every case but the one that restarts the host.
@@ -94,8 +93,7 @@ function host(context: TestContext) {
   };
   const emptyProject = () => assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: "unread" }, words: "other", tier: "now",
     doneCheck: { kind: "merged-prs" } }).kind, "registered");
-  const dispatcher = { dispatch: (...args: Parameters<PullRequestAgents["dispatch"]>) => agents.dispatch(...args) };
-  return { world, ask, read, name, restart, watch, emptyProject, stop, completed, store, dispatcher };
+  return { world, ask, read, name, restart, watch, emptyProject, stop, completed };
 }
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
@@ -345,12 +343,4 @@ void test("a read that outlasts the host does not open the file again", async (c
   const pending = read(70);
   stop();
   await assert.rejects(pending, /closed/u);
-});
-
-void test("an agent named under a repository's old name is found under its new one", async (context) => {
-  const { world, ask } = host(context);
-  world.roster = [agent("builder")];
-  assert.equal((await ask(40, { action: "name", agent: "builder" })).kind, "named");
-  world.names = repositoryNames([{ githubId: 1, first: REPOSITORY, present: "trig-point/renamed", names: [REPOSITORY, "trig-point/renamed"] }] as never);
-  assert.partialDeepStrictEqual(await ask(40, { action: "read" }, undefined, "trig-point/renamed"), { state: "worker", agents: [{ name: "builder" }] });
 });
