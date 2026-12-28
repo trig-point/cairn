@@ -241,7 +241,7 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
   const attempt: HostInstallAttempt = { resumeIssues: [] };
   try {
     // Asked again: a move writes its entry first and looks at this lock after that, so one of the two sees the other.
-    const moving = await moveRefusalUnderLock(context, request.nodeId);
+    const moving = await moveRefusalUnderLock(context.environment, context.platform, request.nodeId);
     if (moving !== undefined) return { status: "refused", reason: moving };
     await sweepWindowsHostStages(paths, context);
     const legacyRefusal = await legacyHostInstallRefusal(context);
@@ -395,7 +395,7 @@ async function hasUnsafeFolder(environment: ConfigEnvironment, platform: NodeJS.
   return unsafeFolders.length > 0;
 }
 
-const moveRefusalUnderLock = async ({ environment, platform }: HostInstallContext, nodeId: string): Promise<string | undefined> =>
+const moveRefusalUnderLock = async (environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<string | undefined> =>
   await hasUnsafeFolder(environment, platform, nodeId) ? undefined : readInstallMoveRefusal(environment);
 
 /** Why this machine's host record or a fault refuses a host install, asked before anything is written. */
