@@ -189,11 +189,19 @@ void test("a gateway without Claude or Codex says so on that row, and never that
   for (const balancer of ["claude", "codex"]) client.setQueryData(["settings", "provider-accounts", balancer], { status: "unavailable", reason: "not-in-gateway" });
   const reading: UsageReading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } };
   const rows = providerRows(settingsMarkup(reading, undefined, client)).slice(0, 2);
-  assert.deepEqual(rows.map((row) => lines(row)), [["Gateway doesn&#x27;t include Claude"], ["Gateway doesn&#x27;t include Codex"]]);
+  assert.deepEqual(rows.map((row) => lines(row)), [["Gateway doesn&#x27;t include Claude: agents can&#x27;t start"], ["Gateway doesn&#x27;t include Codex: agents can&#x27;t start"]]);
   assert.deepEqual(rows.map((row) => links(row).map(([text, href = ""]) => [text, href.slice(docs.length)])), [
-    [["Add it to the gateway", "claude-accounts-in-settings.md#include-claude-in-the-gateway"]],
-    [["Add it to the gateway", "codex-accounts-in-settings.md#include-codex-in-the-gateway"]],
+    [["Add it to the gateway", "wiki/install/day-two.md#include-another-agent-kind-in-the-gateway"]],
+    [["Add it to the gateway", "wiki/install/day-two.md#include-another-agent-kind-in-the-gateway"]],
   ]);
+  // Fresh accounts, as a balancer taken out of the gateway still reports them.
+  const fresh: UsageReading = { kind: "ready", providers: {
+    claude: { status: "fresh", observedAt, accounts: [account("Work", "active")] },
+    codex: { status: "fresh", observedAt, accounts: [{ ...account("Work", "active"), provider: "codex" }] } } };
+  for (const row of providerRows(settingsMarkup(fresh, undefined, client)).slice(0, 2)) {
+    assert.deepEqual(links(row).map(([text]) => text), ["Add it to the gateway"]);
+    assert.match(row, />Work</u);
+  }
 });
 
 void test("the Gemini accounts stay hidden without a gateway and with one that leaves Gemini out", () => {
@@ -217,7 +225,7 @@ void test("each Settings setup link points at a heading of its page", () => {
   for (const balancer of ["claude", "codex"]) lacking.setQueryData(["settings", "provider-accounts", balancer], { status: "unavailable", reason: "not-in-gateway" });
   const added = links(settingsMarkup(reading, undefined, lacking));
   const targets = new Set([...rendered, ...login, ...added].map(([, href = ""]) => href));
-  assert.equal(targets.size, 6);
+  assert.equal(targets.size, 5);
   for (const href of targets) {
     const [page = "", anchor] = href.slice(docs.length).split("#");
     const headings = readFileSync(new URL(`../../../docs/${page}`, import.meta.url), "utf8").match(/^#{1,6} .+$/gmu) ?? [];

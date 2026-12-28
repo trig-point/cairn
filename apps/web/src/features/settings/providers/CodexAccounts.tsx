@@ -166,11 +166,12 @@ export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonl
   snapshot: UsageProviderState | undefined; listLabel: string;
 }>): React.JSX.Element {
   const empty = snapshot?.status !== "fresh" || snapshot.accounts.length === 0;
-  const note = !empty ? undefined
+  // A balancer taken out of the gateway keeps running, so its accounts can show while no agent starts.
+  const note = reason === "not-in-gateway" ? { text: `Gateway doesn't include ${kind}: agents can't start`, link: "Add it to the gateway",
+    path: "docs/wiki/install/day-two.md#include-another-agent-kind-in-the-gateway" }
+    : !empty ? undefined
     : reason === "not-configured" ? { text: "Agents use their machine's own sign-in", link: "Set up shared accounts",
       path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#set-up-shared-accounts` }
-    : reason === "not-in-gateway" ? { text: `Gateway doesn't include ${kind}`, link: "Add it to the gateway",
-      path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#include-${kind.toLowerCase()}-in-the-gateway` }
     : reason === "no-login" ? { text: "No codex-lb login for Cairn", link: "Set up the login", path: "docs/codex-accounts-in-settings.md#set-it-up" }
     : undefined;
   return (

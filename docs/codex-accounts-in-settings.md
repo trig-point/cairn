@@ -74,7 +74,7 @@ With no account to show, a row can also read:
 
 - "No accounts": press Add account. The button is missing without a codex-lb login for Cairn, or unless you are signed in as the operator, and while the row says "Live list unavailable".
 - "Agents use their machine's own sign-in": your fleet has no model gateway, and nothing is wrong. To share accounts, see [below](#set-up-shared-accounts).
-- "Gateway doesn't include Codex": your fleet has a model gateway without Codex, so Codex agents don't start on any machine. See [Include Codex in the gateway](#include-codex-in-the-gateway).
+- "Gateway doesn't include Codex: agents can't start": your fleet has a model gateway without Codex, so Codex agents don't start on any machine. [Include another agent kind in the gateway](wiki/install/day-two.md#include-another-agent-kind-in-the-gateway).
 - "No codex-lb login for Cairn": do [Set it up](#set-it-up).
 - "Waiting for usage": usage has not been read yet.
 
@@ -86,25 +86,10 @@ Run these on the host unless the step names another machine. If you installed wi
 
 **The fleet has no model gateway.** See [Add a model gateway](wiki/install/day-two.md#add-a-model-gateway).
 
-- Installed with `cairn setup`: run `cairn setup --add-gateway`. Name every agent kind you use: a kind you leave out stops starting on every machine.
-- Installed with `cairn install`: run the command in [Include Codex in the gateway](#include-codex-in-the-gateway), naming every kind you use.
+- Installed with `cairn setup`: run `cairn setup --add-gateway`. When you add a gateway, name every agent kind you use. Without Claude or Codex in it, agents of that kind don't start on any machine; without Gemini, new Gemini agents use each machine's own sign-in. You can include a kind later, but the gateway itself can only be undone by uninstalling and installing again.
+- Installed with `cairn install`: follow [Include another agent kind in the gateway](wiki/install/day-two.md#include-another-agent-kind-in-the-gateway), naming every kind you use.
 
 **The gateway is a member that hasn't been rerun.** On that member, run `cairn setup --join <host address>` if you installed with `cairn setup`, else `cairn install --role member --node-id <gateway node> --model-gateway`.
-
-## Include Codex in the gateway
-
-Until you do, Codex agents don't start on any machine. Run these on the host.
-
-- Installed with `cairn setup`: run `cairn setup`. Answer `n` at `Continue with host <node ID>?` and `y` at `Change the answers?`. At `Which model gateways (claude, codex, gemini or none)?`, add `codex` to the ones listed and keep your other answers.
-- Installed with `cairn install`: run the command below.
-
-```text
-cairn install --role host --node-id <host node> --model-gateway-machine <gateway node> --relay-hostname <relay hostname> --model-gateway-kinds <kinds>
-```
-
-List every kind you want in `<kinds>`, separated by commas, for example `claude,codex`.
-
-If a member runs the gateway and setup waits at `Finish setup on <member>.`, run `cairn setup --join <host address>` on that member. Then add a Codex account, and after that run `cairn setup` on each other member.
 
 ## Rename or remove an account
 

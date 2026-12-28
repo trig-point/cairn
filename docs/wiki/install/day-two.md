@@ -188,7 +188,38 @@ or can switch to a gateway that isn't ready yet.
 If setup stops partway, run `cairn setup` again. The only way back to each machine's own logins
 is to uninstall and install again.
 
+## Include another agent kind in the gateway
+
+Do this when your fleet has a model gateway that leaves out Claude, Codex or Gemini. Use the steps
+for how you installed. If you installed with `cairn setup`, don't use the `cairn install` commands:
+their gateway flags can stop your next upgrade.
+
+1. **On the host.**
+   - Installed with `cairn setup`: run `cairn setup`. Answer `n` at `Continue with host <node ID>?`
+     and `y` at `Change the answers?`. At `Which model gateways (claude, codex, gemini or none)?`,
+     add the new kind to the ones listed, and keep your other answers. When
+     `Continue with host <node ID>?` comes again, answer `y`: just pressing Enter means no.
+   - Installed with `cairn install`: run this, naming every kind you want in `<kinds>`, the old ones
+     too, separated by commas, for example `claude,codex`.
+
+     ```text
+     cairn install --role host --node-id <host node> --model-gateway-machine <gateway node> --relay-hostname <relay hostname> --model-gateway-kinds <kinds>
+     ```
+
+2. **On the gateway's machine.** Leave this out if the host runs the gateway.
+   - Installed with `cairn setup`: the host's setup waits at `Finish setup on <member>.` On that
+     member, run `cairn setup --join <host address>`.
+   - Installed with `cairn install`: the host doesn't wait and says nothing. On that member, run
+     `cairn install --role member --node-id <gateway node> --model-gateway`.
+
+3. **Add an account** for each new kind: see [Gateway sign-in](reference.md#gateway-sign-in). Agents
+   of a kind can't work until it has one.
+
+4. **On every other member**, run `cairn setup`, or its `cairn install` member command again. Until
+   you do, that member refuses agents of the new kind.
+
 ## Add a member later
+
 
 Run the member steps for [macOS](macos.md#member) or [Windows](windows.md#member),
 using the host's uplink address. Approve its matching code in the web app, then run
