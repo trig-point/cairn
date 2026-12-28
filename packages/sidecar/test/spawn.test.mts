@@ -1407,7 +1407,7 @@ for (const [kind, label] of [["gemini", "Gemini gateway"], ["muse", "Muse gatewa
       const preview = await handler.handleManagedMessage(message, requester);
       assert.equal(preview.type, "agent.spawn.placement");
       assert.deepEqual(preview.offer?.route, route);
-      await handler.handleManagedMessage({ ...message, placement: { ...placement, confirmation: preview.offer! } }, requester);
+      await handler.handleManagedMessage({ ...message, placement: { ...placement, confirmation: preview.offer } }, requester);
       assert.equal(port.startOptions.length, 1);
       assert.partialDeepStrictEqual(port.startOptions[0], { kind });
     } finally { pool.close(); }

@@ -680,7 +680,7 @@ function localActionConnector(
   holdStart?: HoldStart,
   profile?: { verify: NonNullable<FleetConnectorOptions["verifySpawnProfile"]>; holdGrant: (deliver: () => void) => void },
   routing: Pick<FleetConnectorOptions, "managedRoutes" | "launchRoute" | "workspaceEnvironment" | "agentIdentities" | "startAttemptStateRoot"
-    | "harness" | "agentCliPresence" | "keepaliveIntervalMs" | "keepaliveTimeoutMs" | "keepaliveTimer"> = {},
+    | "harness" | "agentCliPresence" | "launchRoutes" | "keepaliveIntervalMs" | "keepaliveTimeoutMs" | "keepaliveTimer"> = {},
   sendFrame?: (text: string, send: (replacement?: string) => void) => void,
   target = { nodeId: LOCAL_NODE_ID, secret: LOCAL_SECRET },
 ): FleetConnector {
@@ -1769,6 +1769,8 @@ void test("a managed Gemini or Muse start qualifies a machine by its gateway and
       { kind: "muse", present: "present", message: "This machine has no Muse gateway" },
       { kind: "muse", label: "Muse gateway", present: "missing", message: "Muse is not installed on this machine" },
       { kind: "gemini", label: "Gemini gateway", present: "missing", message: "Antigravity CLI (agy) is not installed on this machine" },
+      // The missing program is read, not the route that is also unusable.
+      { kind: "gemini", present: "missing", unusable: true, message: "Antigravity CLI (agy) is not installed on this machine" },
     ] as const;
     try {
       for (const [index, row] of rows.entries()) {
@@ -1781,6 +1783,7 @@ void test("a managed Gemini or Muse start qualifies a machine by its gateway and
           startAttemptStateRoot: world.root,
           keepaliveIntervalMs: 20, keepaliveTimeoutMs: 10, keepaliveTimer: heartbeats,
           agentCliPresence: () => ({ [row.kind]: row.present }),
+          ...("unusable" in row ? { launchRoutes: () => ({ [row.kind]: { route: "unusable" as const, reason: "route-missing" as const } }) } : {}),
           harness: { current: () => ({ ...calibrationHarness, agy: version,
             muse: row.present === "missing" ? { status: "unknown" as const, reason: "not-installed" as const } : version }), refresh() {}, stop() {} },
         });

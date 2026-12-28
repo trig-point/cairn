@@ -3131,8 +3131,7 @@ function composedSpawnHandler(options: Readonly<{
       read(nodeId, name) {
         const kind = supportedAgentKindFor(name);
         if (kind === undefined) return "Connector route confirmation unavailable";
-        const launchStatus = uplink?.launchRoutesFor(nodeId)?.[kind];
-        if (launchStatus?.route === "unusable") return `Launch route unavailable (${launchStatus.reason})`;
+        // A missing program is said first: no route would help that machine.
         const harness = uplink?.harnessFor(nodeId);
         const program = harness?.freshness === "current"
           ? harness.report?.[kind === "claude" ? "claudeCode" : kind === "gemini" ? "agy" : kind] : undefined;
@@ -3140,6 +3139,8 @@ function composedSpawnHandler(options: Readonly<{
           || program?.status === "unknown" && program.reason === "not-installed") {
           return agentCliRefusalLine(`${kind}-cli-missing`, nodeId);
         }
+        const launchStatus = uplink?.launchRoutesFor(nodeId)?.[kind];
+        if (launchStatus?.route === "unusable") return `Launch route unavailable (${launchStatus.reason})`;
         const route = managedRoute(nodeId, kind);
         if (route === undefined) return unqualifiedRouteReason(kind, route) ?? "Connector route confirmation unavailable";
         const hold = options.bulkMoves?.holdForPlacement(nodeId);
