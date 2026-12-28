@@ -174,6 +174,17 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     "    Nothing new seen",
     "    Approach checks not read",
   ]],
+  ["an open pull request of an archived repository is asked about as a closed one", ({ run, on, pass, step, status }) => {
+    pass(5, { answers: [step(5, "CAI-1", "clear-to-merge")] });
+    on(10, () => run.links("CAI-1", 7));
+    status(10, 7, "open", { archived: true });
+    assert.deepEqual(boardReviewsToRead(run.store, run.now, assert.fail).pullRequests, ["o/r#7"]);
+  }, [
+    "  CAI-1  Clear to merge, first seen 12:05, until now",
+    "    Nothing new seen",
+    "    Approach checks not read",
+    "    Review rounds of o/r#7 not read",
+  ]],
   ["a merge that two tickets link stands on both", ({ run, on, pass, step, status, reviews }) => {
     pass(5, { answers: [step(5, "CAI-1", "clear-to-merge"), step(5, "CAI-2", "clear-to-merge")] });
     on(10, () => { run.links("CAI-1", 7); run.links("CAI-2", 7); });
@@ -291,6 +302,16 @@ void test("a merged pull request's round stands at its start as the review store
     "  CAI-1  Start a review round, first seen 12:05, until 12:20",
     "    12:16  Review round started: o/r#7 round 1, commit aaaaaaaaa",
   ]);
+});
+
+void test("a step that stands on commits nobody reviewed says so in its open line and in its history", (context) => {
+  const { pass, step, linesAt, answer } = board(context);
+  pass(0);
+  const found = step(5, "CAI-1", "clear-to-merge");
+  pass(5, { answers: [{ ...found, answer: { ...found.answer, notJudged: ["commits-since-review"] } }] });
+  const text = "Clear to merge, later commits not reviewed";
+  assert.ok(boardListLines(answer(6), (stamp) => stamp).some((line) => line.includes(`Step: ${text}, since`)));
+  assert.ok(linesAt(6).some((line) => line.includes(`CAI-1  ${text}, first seen`)));
 });
 
 void test("this part keeps its own two limits, with the steps in force first, and goes before any open step when the reply is too large", (context) => {

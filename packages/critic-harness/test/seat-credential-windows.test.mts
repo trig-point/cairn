@@ -16,7 +16,7 @@ import { verifyJudgeCredentialHandoff } from "../src/judge-credential.ts";
 import { executeRecordedJudgeRound } from "../src/judge-execution.ts";
 import { resolveJudgeScorer } from "../src/judge-scorer.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
-import { credentialEndpoint, HEADER_NAME, openCredentialHeader, PANEL_HANDOFF_LIFETIME_MS, readCredentialReceipt, RECEIPT_NAME } from "../src/seat-credential.ts";
+import { credentialEndpoint, HEADER_NAME, openCredentialHeader, PANEL_HANDOFF_LIFETIME_MS, readCredentialReceipt, RECEIPT_NAME, reviewSetUpVariables } from "../src/seat-credential.ts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { windowsReceiptCurrent } from "../src/seat-listener-owner-windows.ts";
 import { openSeatTransport, readGatewayModels, SeatListenerUnconfirmed, SeatReceiptLost, SeatRequestNotSent, windowsCurlDirectory } from "../src/seat-transport.ts";
@@ -93,7 +93,8 @@ function invokeOwner(context: TestContext, options: string[], env: NodeJS.Proces
 }
 
 const environmentKeys = ["APPDATA", "ComSpec", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "LOGONSERVER", "PATH", "PATHEXT",
-  "ProgramData", "ProgramFiles", "PSModuleAnalysisCachePath", "SystemDrive", "SystemRoot", "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"];
+  "ProgramData", "ProgramFiles", "PSModuleAnalysisCachePath", "SystemDrive", "SystemRoot", "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR",
+  "CAIRN_REVIEW_GOOGLE_BASE_URL", ...reviewSetUpVariables];
 
 void test("Windows owner refuses a token inherited through PATH before spawning the consumer", windows, async context => {
   const result = await invokeOwner(context, ["--google", baseUrl], { ...process.env, GEMINI_API_KEY: token, PATH: token });

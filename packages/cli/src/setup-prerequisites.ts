@@ -5,6 +5,10 @@ import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 type PrerequisiteSelection = Readonly<{ agents: readonly ("claude" | "codex")[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
 export const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" } as const;
+const AGENTS = {
+  claude: { name: "Claude Code", reply: /^\d+\.\d+\.\d+ \(Claude Code\)$/u },
+  codex: { name: "Codex", reply: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u },
+};
 const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
   platform: string;
@@ -15,6 +19,10 @@ type Runtime = Readonly<{
   visualCppPresent?: () => boolean;
   selectDockerBackend?: typeof createDockerBackendSelector;
   say?: (text: string) => void;
+  /** Says why a Claude Code version is too old, or which one setup needs. The bootstrap runs without packages, so each caller passes the contract's rule. */
+  claudeRefusal: (version: string | undefined) => string | undefined;
+  /** Set where Claude Code already has Cairn's tools, so an old one is only named. */
+  updating?: Readonly<{ warn: (line: string) => void }> | undefined;
   clock?: typeof installProgressClock;
 }>;
 
@@ -52,6 +60,14 @@ async function windowsDockerLine(runtime: Runtime): Promise<string | undefined> 
   // The version answers without the docker group. A query that fails to run proves nothing about the group.
   const info = await runtime.run("wsl.exe", ["--exec", "docker", "info", "--format", "{{.ServerVersion}}"]).catch((error: unknown) => ({ output: String(error) }));
   return wslDockerPermissionHint(info.output);
+}
+
+function tooOldClaude({ claudeRefusal, updating }: Runtime, version: string): string[] {
+  const old = claudeRefusal(version.split(" ")[0]);
+  if (old === undefined) return [];
+  if (updating === undefined) return [`${old}. ${AGENT_SOURCES.claude}`];
+  updating.warn(`${old}, or it can't review.`);
+  return [];
 }
 
 export async function missingPrerequisites(runtime: Runtime): Promise<string[]> {
@@ -107,9 +123,10 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
     ? "https://git-scm.com/download/win (winget install --id Git.Git)" : "https://git-scm.com/download/mac");
   else missing.push("Git: requires Command Line Tools. https://git-scm.com/download/mac");
   for (const agent of new Set(runtime.selection.agents)) {
-    await check(agent === "claude" ? "Claude Code" : "Codex", agent, ["--version"], output => agent === "claude"
-      ? /^\d+\.\d+\.\d+ \(Claude Code\)$/u.test(output) : /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u.test(output),
-    AGENT_SOURCES[agent]);
+    let version = "";
+    const { name, reply } = AGENTS[agent], source = AGENT_SOURCES[agent];
+    const installed = await check(name, agent, ["--version"], output => { version = output; return reply.test(output); }, agent === "claude" ? `${runtime.claudeRefusal(undefined)!}. ${source}` : source);
+    if (installed && agent === "claude") missing.push(...tooOldClaude(runtime, version));
   }
   if (runtime.selection.gateway) {
     if (runtime.platform === "win32") {
