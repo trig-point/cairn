@@ -4053,3 +4053,16 @@ void test("a restart for the role starts with it in the kept mode, and leaves a 
   const stored = await readAgentIdentities(harness.path);
   assert.deepEqual(stored.kind === "ok" && stored.records.map((entry) => [entry.switch, entry.defaultModeSession]), [[undefined, SESSION]]);
 });
+
+void test("a Codex resumed for a new role is recorded as started with that role", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true,
+    codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+  harness.daemon.cwd = harness.directory;
+  const reads = harness.executor as unknown as Record<"checkCodexVersion" | "resolvePaneExecutable" | "paneReadingTarget", () => Promise<unknown>>;
+  const read = { executable: "codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } };
+  context.mock.method(reads, "checkCodexVersion", () => Promise.resolve(undefined));
+  context.mock.method(reads, "resolvePaneExecutable", () => Promise.resolve(read));
+  context.mock.method(reads, "paneReadingTarget", () => Promise.resolve(read));
+  await harness.resume({ ...restoreTarget(harness.directory), unasked: true, agentRole: "orchestrator" }, 0);
+  assert.equal((await harness.records())[0]?.launchSettings?.startedRole, "orchestrator");
+});
