@@ -69,6 +69,7 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
       ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
       ...(entry.durationSource === undefined ? {} : { durationSource: entry.durationSource }),
       ...(entry.timedOut === undefined ? {} : { timedOut: entry.timedOut }),
+      ...(entry.voteWeight === undefined ? {} : { voteWeight: entry.voteWeight }),
       inspected: sortedStrings(entry.inspected),
       costUsd: entry.costUsd ?? null,
     })),

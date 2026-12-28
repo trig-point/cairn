@@ -7,7 +7,7 @@ import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
-  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
+  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
@@ -22,7 +22,7 @@ import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEn
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
-import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
+import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, companyIsAlone, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, readApproachRun,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -173,7 +173,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
     return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal } };
   }
   // The operator's shared rules are left off the personal account on purpose.
-  if (seat.kind === "neon") return launchNeonReviewSeat({ ...context, ...(login.geminiRoute && { geminiRoute: login.geminiRoute }) });
+  if (seat.kind === "neon") return launchNeonReviewSeat({ ...context, model: seat.model, ...(login.geminiRoute && { geminiRoute: login.geminiRoute }) });
   if (seat.kind !== "direct" && seat.kind !== "gateway") {
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, model: seat.model, expectedLauncher,
@@ -274,12 +274,30 @@ function panelProfile(options: PanelOptions, billing: Billing["requested"] | und
   });
 }
 
+/** The round's reviewers: the chosen ones, and the second models of a company that is alone here. */
+export function joinAloneSeats(options: PanelOptions, config: ReviewConfig): PanelOptions {
+  const candidates = [...options.seats, ...options.aloneSeats ?? []];
+  if (!candidates.some(seat => seat.whenAlone)) return options;
+  // Read over the whole roster, so that what this round did not choose still counts as set up.
+  const login = readSeatLogin(reviewPanelRoster, config);
+  const alone = new Set(candidates.filter(seat => seat.whenAlone && companyIsAlone(seat, login, options.codexCommand)));
+  const seats = candidates.filter(seat => !seat.whenAlone || alone.has(seat) || options.seats.includes(seat)).map(seat => {
+    if (!alone.has(seat)) return seat;
+    const voting: typeof seat & { voteWeight?: 0 } = { ...seat };
+    delete voting.voteWeight;
+    return voting;
+  });
+  return { ...options, seats };
+}
+
 export function calibrationPanelIdentity(args: string[]) {
-  const options = parseReviewPanelOptions(args);
-  if (options === "help") throw new Error("Expected calibration panel options");
-  if (options.leftOutPaths) throw new Error("Calibration does not take --leave-out");
+  const parsed = parseReviewPanelOptions(args);
+  if (parsed === "help") throw new Error("Expected calibration panel options");
+  if (parsed.leftOutPaths) throw new Error("Calibration does not take --leave-out");
   const billing = requestedBilling() ?? "work";
-  const login = readSeatLogin(options.seats);
+  const config = readReviewConfig();
+  const options = joinAloneSeats(parsed, config);
+  const login = readSeatLogin(options.seats, config);
   const routes = providerRoutes();
   const profile = panelProfile(options, billing, routes, login);
   return { identity: profile.key, complete: profile.complete, billing, seats: options.seats.map(seat => ({ id: seat.id,
@@ -330,7 +348,8 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
     ...(login.kind === "own" ? [] : [login.kind]),
     // "pool" alone also names earlier runs whose Codex seat used the machine's own login.
     ...(login.kind === "pool" && options.seats.some(usesCodex) ? ["codex-pool"] : []),
-    ...(options.leftOutPaths ? ["leave-out", ...options.leftOutPaths] : [])])).digest("hex");
+    ...(options.leftOutPaths ? ["leave-out", ...options.leftOutPaths] : []),
+    ...(options.excludedSecondSeats ? ["excluded-second", ...options.excludedSecondSeats] : [])])).digest("hex");
 }
 
 /** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
@@ -400,13 +419,14 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       }),
     };
   }
-  const login = readSeatLogin(options.seats, config);
-  const profile = panelProfile(options, billing, routes, login);
+  const round = joinAloneSeats(options, config);
+  const login = readSeatLogin(round.seats, config);
+  const profile = panelProfile(round, billing, routes, login);
   let commits = execution.commits;
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
   // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
-  const notSetUp = new Map(options.seats.map(seat => [seat.id, seatNotSetUp(seat, login, options.codexCommand)]));
+  const notSetUp = new Map(round.seats.map(seat => [seat.id, seatNotSetUp(seat, login, round.codexCommand)]));
   let setup: Promise<SeatSetup> | undefined;
   const seatSetup = (repo: string | undefined) => setup ??= readSeatSetup(repo, enabled);
   let exclusion: PatchExclusion | undefined;
@@ -418,18 +438,19 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
         throw new Error("Checkout HEAD differs from --expected-head");
       }
       exclusion = await patchExclusion(options, commits);
-      return requestFingerprint(options, prompt, billing, routes, commits, login);
+      // Named without the joined seats, so a repeat of this ID still finds its run if the machine's setup changed.
+      return requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config));
     },
     verifyReplay: undefined,
     store: undefined,
-    patchRefusal: (signal: AbortSignal) => patchRefusal(options.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, prompt, commits, profile, seatSetup, signal, exclusion),
+    patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, prompt, commits, profile, seatSetup, signal, exclusion),
     whoWorks: async (signal: AbortSignal) => commits?.head && commits.base
       ? whoWorks({ git: reviewGit(realpathSync.native(options.repo)), baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: commits.head },
         AbortSignal.any([signal, AbortSignal.timeout(WHO_WORKS_LIMIT_MILLISECONDS)]), execution.askWhoWorks)
       : undefined,
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
       _deadline: number, pullRequestAgent: PullRequestAgentRecord | undefined) =>
-      runReservedPanel(options, prompt, admission, options.requestId, abort, routes, billing, profile,
+      runReservedPanel(round, prompt, admission, options.requestId, abort, routes, billing, profile,
         { seatSetup, login, notSetUp, exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
