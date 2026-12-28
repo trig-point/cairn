@@ -6,6 +6,8 @@ import { hasClaudeProfileSession } from "./claude-profile-launch.ts";
 import { readClaudeSessionLaunch, readClaudeSessionVersion } from "./claude-session-launch.ts";
 import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
 import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
+import { museSessionLaunchReader, readMuseSessionVersion, resolveMuseHome } from "./muse-session-launch.ts";
+import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
 import { claudeSettingsBypass, LaunchReadback } from "./launch-readback.ts";
 import type { AgentRoutesConfig } from "./launch-routes.ts";
 import { claudeSettingsDirectory } from "./model-gateway/claude-settings-files.ts";
@@ -14,6 +16,7 @@ import { claudeRefusesHomeFolder } from "./trust/claude-trust.ts";
 import { CodexPermissionModeReader, LivePermissionModeReader } from "./live-permission-mode.ts";
 import { resolveCodexHome, type CodexAppServerClient } from "./transcript/codex/app-server.ts";
 
+import type { OpenMask } from "./transcript/mask.ts";
 import { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import { paidConversationsPath } from "./paid-conversations.ts";
 
@@ -49,7 +52,9 @@ export function createPaneReaders(options: Readonly<{
   nodeId: string;
   spawnRoot: string | undefined;
   agentRoutes: AgentRoutesConfig | undefined;
-  claudeReader: Readonly<{ readPermissionMode: ReturnType<typeof claudeTranscriptReaderFromConfig>["readPermissionMode"] }>;
+  claudeReader: Readonly<{ readLive: ReturnType<typeof claudeTranscriptReaderFromConfig>["readLive"] }>;
+  /** Masks an API error's text in a Codex file; without it only known key shapes are masked. */
+  openMask: OpenMask | undefined;
   /** Undefined where no session files are read; a Claude live mode is then sent whatever its age. */
   claudeProcesses: Readonly<{ processStartedAt: (sessionId: string) => Promise<number | undefined> }> | undefined;
   /** Undefined finds a Codex session's file by its ID. */
@@ -60,6 +65,7 @@ export function createPaneReaders(options: Readonly<{
   const { transcript, readProcessInfo, onDiagnostic } = options;
   const claudeHome = resolveClaudeHome(transcript.claudeHome, process.env, homedir()).path;
   const geminiHome = join(homedir(), ".gemini", "antigravity-cli");
+  const museHome = resolveMuseHome();
   const gateway = gatewayRouteDirectories(options.stateRoot);
   const operatorFile = options.agentRoutes?.claude?.settingsFile;
   return {
@@ -77,13 +83,16 @@ export function createPaneReaders(options: Readonly<{
       readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome }),
       readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, { geminiHome }),
       readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, { geminiHome, onDiagnostic }),
+      readMuseSessionLaunch: museSessionLaunchReader({ museHome, limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS) }),
+      readMuseSessionVersion: (target) => readMuseSessionVersion(target, { museHome }),
       onDiagnostic,
     }),
     livePermissionMode: new LivePermissionModeReader({
-      readClaude: async (sessionId, startedAt) => await options.claudeReader.readPermissionMode(sessionId,
+      readClaude: async (sessionId, startedAt) => await options.claudeReader.readLive(sessionId,
         startedAt ?? await options.claudeProcesses?.processStartedAt(sessionId)),
       readClaudeSettingsBypass: async (argv, cwd) => await claudeSettingsBypass(argv, cwd, { claudeHome, onDiagnostic }),
-      codex: new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path),
+      codex: new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path,
+        options.openMask),
       readGeminiProcessInfo: readProcessInfo,
       onDiagnostic,
     }),

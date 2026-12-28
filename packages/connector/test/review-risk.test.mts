@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
 import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryOperation } from "@cairn/contract/fleet";
-import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts } from "@cairn/review-store";
+import { checkReviewHistory, createReviewHistory, openReviewHistory, openReviewRoundWriter } from "@cairn/review-store";
 import { RISK_RULES, type StoredRiskAnswer } from "@cairn/review-store/risk";
 import { translateHistoryBusy } from "../../review-store/src/history-path.ts";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
 import { KEPT } from "../src/review-risk.ts";
 
-const ddl = readFileSync(new URL("../../review-store/test/fixtures/revision-5-a22f0896.sql", import.meta.url), "utf8");
 const commit = (letter: string) => letter.repeat(40);
 const mergeBase = commit("c");
 const note = "recording only, this is no permission to skip a panel";
@@ -27,10 +26,7 @@ function setup(context: TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   const databasePath = join(directory, "history.sqlite");
-  const database = new DatabaseSync(databasePath);
-  database.exec(`BEGIN; ${ddl}; COMMIT`);
-  database.close();
-  provisionReviewReceipts({ databasePath, environment: {} });
+  createReviewHistory(databasePath);
   const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
@@ -274,8 +270,14 @@ void test("a round of the review-bot sweep starts nothing", async (context) => {
 
 void test("a revision 5 store with the answer table opens for reading and writing", async (context) => {
   const host = setup(context);
-  await host.ask({ commit: commit("a") });
+  await host.ask({ commit: commit("a"), pr: 1 });
   await host.until(() => host.rows().length === 1);
+  const writer = host.opened(openReviewRoundWriter({ databasePath: host.databasePath, environment: {} }));
+  const called = writer.writeWithReceipt({ callerNodeId: "host", operationId: "wrong" },
+    { operation: "risk-wrong", input: { number: 1, level: "full", words: "it moved data" }, timestamp: "2026-12-02T00:00:00.000Z" });
+  assert.match(JSON.stringify(called), /"recorded"/u);
+  // Setup's check, with all three risk tables and the receipt in the store.
+  checkReviewHistory(host.databasePath);
   openReviewHistory({ databasePath: host.databasePath, environment: {} }).close();
   openReviewRoundWriter({ databasePath: host.databasePath, environment: {} }).close();
   assert.equal((await host.record(commit("b"))).ok, true);

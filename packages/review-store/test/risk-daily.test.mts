@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, type ReviewToolStore } from "../src/index.ts";
+import { createReviewHistory, dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter, type ReviewToolStore } from "../src/index.ts";
 import { looks as lookTable } from "../src/risk/daily.ts";
 import { hostJudgeClock } from "../src/judge-owner.ts";
 import { reportData } from "../src/review-report.ts";
 import type { StoredRiskAnswer } from "../src/risk/index.ts";
 
-const ddl = readFileSync(new URL("./fixtures/revision-5-a22f0896.sql", import.meta.url), "utf8");
 const day = "2026-12-22";
 const noon = (date = day) => `${date}T17:00:00.000Z`;
 const later = "2026-12-30T12:00:00.000Z";
@@ -25,10 +24,7 @@ const commitOf = (pr: number) => pr.toString(16).padStart(40, "0");
 function store(context: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "risk-daily-"));
   const databasePath = join(directory, "history.sqlite");
-  const database = new DatabaseSync(databasePath);
-  database.exec(`BEGIN; ${ddl}; COMMIT`);
-  database.close();
-  provisionReviewReceipts({ databasePath, environment: {} });
+  createReviewHistory(databasePath);
   const writer = openReviewRoundWriter({ databasePath, environment: {} });
   context.after(() => {
     writer.close();
