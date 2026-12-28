@@ -12,12 +12,12 @@ const packages = [
 ];
 
 await test("lint selection preserves full fallbacks and includes package and root dependents", () => {
-  for (const [paths, expected] of [[null, true], [[], true], [[".nvmrc"], true], [["pnpm-workspace.yaml"], true], [["apps/web/vite.config.ts"], true], [[".githooks/check.mts"], true], [["test-support/tool.mts"], true], [["scripts/eslint-baseline.json"], true], [["eslint.config.mjs"], true], [["eslint-rules/example.mjs"], true], [["pnpm-lock.yaml"], true], [["scripts/lane-allowlist.json"], false], [["ci/nightly-only.json"], true], [["scripts/web-boundary-inventory.json"], true], [["scripts/command-launch.mts"], true], [["scripts/ci-lint.mts"], true]] as [string[] | null, boolean][]) {
+  for (const [paths, expected] of [[null, true], [[], true], [[".nvmrc"], true], [["pnpm-workspace.yaml"], true], [["apps/web/vite.config.ts"], true], [["test-support/tool.mts"], true], [["scripts/eslint-baseline.json"], true], [["eslint.config.mjs"], true], [["eslint-rules/example.mjs"], true], [["pnpm-lock.yaml"], true], [["scripts/lane-allowlist.json"], false], [["ci/nightly-only.json"], true], [["scripts/web-boundary-inventory.json"], true], [["scripts/command-launch.mts"], true], [["scripts/ci-lint.mts"], true]] as [string[] | null, boolean][]) {
     assert.equal(lintSelection(paths, packages).full, expected, JSON.stringify(paths));
   }
   assert.deepEqual(lintSelection(["packages/base/src/index.ts"], packages), {
     full: false, files: ["packages/base/src/index.ts"],
-    directories: ["packages/base", "packages/consumer", "scripts", ".githooks", "test-support"],
+    directories: ["packages/base", "packages/consumer", "scripts", "test-support"],
   });
   assert.deepEqual(lintSelection(["README.md"], packages).directories, []);
 });
@@ -51,7 +51,7 @@ await test("PR lint units give each affected package and its dependents their ow
   const root = mkdtempSync(join(tmpdir(), "cairn-ci-lint-plan-"));
   try {
     const changed = "packages/base/src/index.ts";
-    for (const path of [changed, "packages/consumer/src/index.ts", "packages/other/src/index.ts", "scripts/tool.mts", ".githooks/check.mts", "test-support/tool.mts"]) {
+    for (const path of [changed, "packages/consumer/src/index.ts", "packages/other/src/index.ts", "scripts/tool.mts", "test-support/tool.mts"]) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), "export {};\n");
     }
@@ -59,7 +59,7 @@ await test("PR lint units give each affected package and its dependents their ow
     assert.deepEqual(units.map((unit) => [unit.typed, unit.full]), [
       [["packages/base"], [changed]],
       [["packages/consumer"], []],
-      [["scripts", ".githooks", "test-support"], []],
+      [["scripts", "test-support"], []],
     ]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

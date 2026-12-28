@@ -14,7 +14,7 @@ import { runLaneCanaryCommand } from "../src/lane-canary.ts";
 import "../src/managed-lane-start.ts";
 import "../src/lane-placement.ts";
 import "../src/lane-start-journal.ts";
-import { assertRecordedGrouping, flags, installFakeHerdr, managed, MANAGED_TICKET_REFUSAL, pins, prepareManagedStarts, startLaneStartFixture, laneStartFixtureHooks, writeApprovalChecker } from "./support/lane-start-fixture.mts";
+import { assertRecordedGrouping, flags, installFakeHerdr, managed, pins, prepareManagedStarts, startLaneStartFixture, laneStartFixtureHooks, writeApprovalChecker } from "./support/lane-start-fixture.mts";
 
 const managedStarts = laneStartFixtureHooks(prepareManagedStarts);
 
@@ -90,16 +90,14 @@ void test("managed lane options accept the Director's name without an orch segme
   });
 });
 
-void test("--ticket takes a key from any Linear team with --parent, and --managed takes only CAI keys", () => {
+void test("--ticket takes a key from any Linear team with --parent, with or without --managed", () => {
   assert.partialDeepStrictEqual(parseLaneStartArguments([...flags, "--ticket", "WAR-205", "--parent", "war-orch"]), { parentName: "war-orch", ticket: "WAR-205" });
   assert.partialDeepStrictEqual(parseLaneStartArguments([...flags, "--managed", "--ticket", "CAI-4200", "--parent", "crew-orch"]), { managed: true, ticket: "CAI-4200" });
   for (const usage of [["--ticket", "WAR-205"], ["--ticket", "war-205", "--parent", "war-orch"], ["--ticket", "WAR-", "--parent", "war-orch"],
     ["--managed", "--ticket", "war-1"], ["--managed", "--ticket", `CAI-${"1".repeat(29)}`, "--parent", "crew-orch"]]) {
     assert.throws(() => parseLaneStartArguments([...flags, ...usage]), { message: "lane-start-usage" }, usage.join(" "));
   }
-  for (const managed of [["--managed", "--ticket", "WAR-205", "--parent", "war-orch"], ["--managed", "--ticket", "WAR-1"]]) {
-    assert.throws(() => parseLaneStartArguments([...flags, ...managed]), { message: MANAGED_TICKET_REFUSAL }, managed.join(" "));
-  }
+  assert.partialDeepStrictEqual(parseLaneStartArguments([...flags, "--managed", "--ticket", "ABC-123", "--parent", "war-orch"]), { managed: true, ticket: "ABC-123" });
 });
 
 void test("lane start --one-shot sets oneShot, and its absence sends false", () => {
