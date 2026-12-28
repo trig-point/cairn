@@ -648,7 +648,6 @@ async function startLines(set: SavedSet, { put }: Plan["tasks"], system: HostSys
     `${idle.length === ours.length ? "Cairn is" : `${idle.join(", ")} ${idle.length === 1 ? "is" : "are"}`} not started. In PowerShell: ${idle.map((name) => `'${name}'`).join(", ")} | ${each}`];
 }
 
-/** With `replaceChanged`, it goes on over what somebody changed since the save, or since it stopped, and keeps that beside. */
 type InTheWay = Readonly<{ since: ReadonlySet<string>; refusal?: Readonly<{ code: number; says: readonly string[]; wayOn?: string }> }>;
 
 /** What was changed since the save, or since the earlier run stopped. Only the option goes over it, and never over what cannot be compared. */
@@ -666,6 +665,7 @@ async function inTheWay(set: SavedSet, folder: string, system: HostSystem | unde
   return changed.length === 0 ? { since } : { since, refusal: { code: 1, says: [`Changed since this restore stopped: ${changed.join(", ")}`] } };
 }
 
+/** With `replaceChanged`, it goes on over what somebody changed since the save, or since it stopped, and keeps that beside. */
 export async function restoreHostState(host: Host, folder: string, replaceChanged = false): Promise<number> {
   const { system, output } = host, planPath = join(folder, PLAN_FILE), again = `${host.program} host-state restore "${folder}"`;
   const earlier = existsSync(planPath) ? JSON.parse(readFileSync(planPath, "utf8")) as Plan : undefined;
