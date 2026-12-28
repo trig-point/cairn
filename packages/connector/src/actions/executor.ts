@@ -2602,7 +2602,7 @@ export class ActionExecutor {
       if (compared) return cancelAnswer("canceled", cleared.inputLine!);
       const left = await this.currentLine(entry, { paneId, sessionId, terminalId, kind });
       // An emptied line may have been sent with Enter.
-      if (!("rows" in left) || left.rows.length === 0) return cancelAnswer("unknown", left);
+      if (!("rows" in left) || !left.rows?.length) return cancelAnswer("unknown", left);
       tookBack();
       return cancelAnswer("partly", left);
     } catch (error: unknown) {
