@@ -49,6 +49,7 @@ import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { CodexProfileFileTooLargeError, codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
+import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
 import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
@@ -567,6 +568,7 @@ export type ActionExecutorOptions = Readonly<{
   onEffortKey?: (paneId: string) => void;
   /** The mode a Claude session runs in now, from its own file. */
   claudePermissionMode?: (sessionId: string, processStartedAt?: number) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  claudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   commandProof?: CommandProofReader | undefined;
   /** Reads a session's last ended turn for a retry's check; without it a `requireFailedTurn` prompt is refused. */
   failedTurns?: Pick<LivePermissionModeReader, "readTurn"> | undefined;
@@ -1327,6 +1329,7 @@ export class ActionExecutor {
   private readonly onModelSwitch: ActionExecutorOptions["onModelSwitch"];
   private readonly defaultModel: NonNullable<ActionExecutorOptions["defaultModel"]>;
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
+  private readonly claudeSettingsBypass: ActionExecutorOptions["claudeSettingsBypass"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly failedTurns: ActionExecutorOptions["failedTurns"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
@@ -1461,6 +1464,7 @@ export class ActionExecutor {
     this.onModelSwitch = options.onModelSwitch;
     this.defaultModel = options.defaultModel ?? (() => Promise.resolve(undefined));
     this.claudePermissionMode = options.claudePermissionMode;
+    this.claudeSettingsBypass = options.claudeSettingsBypass;
     this.commandProof = options.commandProof;
     this.failedTurns = options.failedTurns;
     this.claudeResume = options.claudeResume;
@@ -5292,6 +5296,7 @@ export class ActionExecutor {
       allowBypass: this.allowBypass,
       readMode: async (sessionId, startedAt) => await this.claudePermissionMode?.(sessionId, startedAt),
       geminiRoute: (paneId, sessionId) => this.geminiSwitchRoute(paneId, sessionId),
+      settingsBypass: async (argv, cwd) => await this.claudeSettingsBypass?.(argv, cwd) ?? "unread",
       // The words go as the cause too, which is what reaches the caller.
       refuse: (code, words) => new ActionRefusalError(code, words, words),
       assertWanted: () => this.assertRunnable(entry),

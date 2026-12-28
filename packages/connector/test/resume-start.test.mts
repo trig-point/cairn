@@ -4027,9 +4027,9 @@ void test("a picked Gemini resume is refused when the agent list cannot be read"
   assert.deepEqual(harness.daemon.starts, []);
 });
 
-void test("a restart for the role starts with it in the kept mode, and records no chosen default", async (context) => {
+void test("a restart for the role starts with it in the kept mode, and leaves a chosen default as it was", async (context) => {
   const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
-  await recordLaunch(harness.path, "claude", undefined, { switch: { id: "switch-1", permissionMode: "default", state: "starting", sessionId: SESSION,
+  await recordLaunch(harness.path, "claude", undefined, { defaultModeSession: SESSION, switch: { id: "switch-1", permissionMode: "default", state: "starting", sessionId: SESSION,
     forRole: true, keptMode: "accept-edits", process: { pid: 1, startedAtMs: 1 }, deadlineAtMs: 1,
     home: { paneId: "w1:p1", terminalId: "term-old", cwd: harness.directory } } });
   harness.daemon.cwd = harness.directory;
@@ -4040,5 +4040,5 @@ void test("a restart for the role starts with it in the kept mode, and records n
   assert.equal((await harness.records())[0]?.launchSettings?.startedRole, "orchestrator");
   await completeAgentSwitch(harness.path, "switch-1", { paneId: "w1:p1", terminalId: "term-old", process: { pid: 2, startedAtMs: 2 } });
   const stored = await readAgentIdentities(harness.path);
-  assert.deepEqual(stored.kind === "ok" && stored.records.map((entry) => [entry.switch, entry.defaultModeSession]), [[undefined, undefined]]);
+  assert.deepEqual(stored.kind === "ok" && stored.records.map((entry) => [entry.switch, entry.defaultModeSession]), [[undefined, SESSION]]);
 });

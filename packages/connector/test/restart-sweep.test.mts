@@ -2526,6 +2526,7 @@ void test("a restart for the role is saved, read again from disk and started wit
       allowBypass: true,
       readMode: () => Promise.resolve(live),
       geminiRoute: () => undefined,
+      settingsBypass: () => Promise.resolve("none"),
       refuse: (code, words) => new Error(`${code}: ${words}`),
     });
     assert.deepEqual(answered.switch, { id: "switch-1", permissionMode: "default", state: "waiting", forRole: true });

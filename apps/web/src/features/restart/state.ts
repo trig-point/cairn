@@ -3,6 +3,7 @@ import type { LeaseKey, LeaseStateStore } from "../lease/index.ts";
 import type {
   AgentPermissionMode,
   AgentRestartOutcome,
+  AgentRole,
   ErrorMessage,
   ServerMessage,
   SupportedAgentKind,
@@ -24,8 +25,10 @@ type RestartErrorCode = ErrorMessage["code"] | "not-sent" | "answer-lost" | "not
 
 export interface RestartRecord extends RestartTarget {
   readonly permissionMode: AgentPermissionMode;
-  /** A restart for the role: the host keeps the mode, so the mode asked for judges nothing. */
-  readonly forRole?: true;
+  /** The role asked for by a restart for the role; only the agent's start role shows that it happened. */
+  readonly forRole?: AgentRole;
+  /** The row has shown that restart's switch, or the agent away. */
+  readonly shown?: true;
   readonly agentKind: SupportedAgentKind | undefined;
   /** Kept for the rail's notice once the agent's own row has gone. */
   readonly agentName: string;
@@ -100,6 +103,7 @@ export interface RestartSubject {
   readonly name: string;
   readonly agentSwitch: AgentRow["agentSwitch"];
   readonly away: AgentRow["away"];
+  readonly startedRole?: AgentRow["startedRole"];
   /** The mode the row is marked with. */
   readonly bypass: boolean;
 }
@@ -107,12 +111,12 @@ export interface RestartSubject {
 /** What a switch needs from a fleet row. */
 export function restartSubjectOf(row: AgentRow): RestartSubject {
   return { machine: row.machine, id: row.id, occurrenceId: row.occurrenceId, sessionId: row.sessionId, agentKind: row.agentKind,
-    name: row.name, agentSwitch: row.agentSwitch, away: row.away,
+    name: row.name, agentSwitch: row.agentSwitch, away: row.away, startedRole: row.startedRole,
     bypass: (row.livePermissionMode ?? row.permissionMode) === "bypass" };
 }
 
 export function beginSwitch(store: RestartStateStore, target: RestartTarget, permissionMode: AgentPermissionMode, subject: RestartSubject,
-  lease: LeaseKey, forRole?: true): void {
+  lease: LeaseKey, forRole?: AgentRole): void {
   store.begin(target, permissionMode, subject.agentKind, subject.name, lease, forRole);
 }
 
@@ -128,13 +132,13 @@ export function restartNotice(record: RestartRecord | undefined): string | null 
     case "switching":
       return null;
     case "ended":
-      if (record.forRole === true) return record.cancelled === true ? "Restart cancelled" : "Not restarted";
+      if (record.forRole !== undefined) return record.cancelled === true ? "Restart cancelled" : "Not restarted";
       return record.cancelled === true ? "Switch cancelled" : "Not switched";
     case "restarted":
       return null;
     case "refused":
       if (record.outcome === undefined) return null;
-      return record.forRole === true && record.outcome === "same-mode" ? "No new role" : RESTART_OUTCOME_WORDS[record.outcome];
+      return record.forRole !== undefined && record.outcome === "same-mode" ? "No new role" : RESTART_OUTCOME_WORDS[record.outcome];
     case "failed":
       // A refused switch comes as one plain line of its own.
       return record.errorCode === "spawn-failed" && record.errorMessage !== undefined
@@ -170,6 +174,10 @@ export function restartInFlight(record: RestartRecord | undefined): boolean {
 
 export type RestartStateListener = () => void;
 
+function tookEffect({ forRole, permissionMode }: RestartRecord, { bypass, startedRole }: Readonly<Pick<RestartSubject, "bypass" | "startedRole">>): boolean {
+  return forRole === undefined ? bypass === (permissionMode === "bypass") : startedRole === forRole;
+}
+
 function recordKey(target: Pick<RestartTarget, "nodeId" | "agentId">): string {
   return `${target.nodeId}\u0000${target.agentId}`;
 }
@@ -204,7 +212,7 @@ export class RestartStateStore {
     agentKind: SupportedAgentKind | undefined,
     agentName: string,
     lease?: LeaseKey,
-    forRole?: true,
+    forRole?: AgentRole,
   ): boolean {
     const held = this.get(target);
     // A saved switch keeps the input the page gives back when it is done.
@@ -269,19 +277,17 @@ export class RestartStateStore {
    */
   public settleSwitch(
     target: Pick<RestartTarget, "nodeId" | "agentId">,
-    row: Readonly<Pick<RestartSubject, "sessionId" | "agentSwitch" | "away" | "bypass">>,
+    row: Readonly<Pick<RestartSubject, "sessionId" | "agentSwitch" | "away" | "bypass" | "startedRole">>,
   ): Readonly<{ nodeId: string; sessionId: string }> | undefined {
     let record = this.get(target);
     const saved = row.agentSwitch;
     // A lost connection drops the answer, so the row is all that tells how the switch went.
     if (record !== undefined && awaitsRow(record) && record.lease !== undefined) {
       const { sessionId } = record.lease;
-      if (saved !== undefined && (record.forRole === true ? saved.forRole === true : saved.permissionMode === record.permissionMode)) {
+      if (saved !== undefined && (record.forRole !== undefined ? saved.forRole === true : saved.permissionMode === record.permissionMode)) {
         record = { ...withoutError(record), status: "switching", sessionId, switchId: saved.id };
         this.set(record);
-      // The row's mode cannot tell that a restart for the role happened.
-      } else if (record.forRole !== true && saved === undefined && row.away !== true && row.sessionId === sessionId
-        && row.bypass === (record.permissionMode === "bypass")) {
+      } else if (saved === undefined && row.away !== true && row.sessionId === sessionId && tookEffect(record, row)) {
         this.set({ ...withoutError(record), status: "restarted", sessionId });
         return { nodeId: record.nodeId, sessionId };
       }
@@ -291,6 +297,7 @@ export class RestartStateStore {
     }
     const mine = saved !== undefined && saved.id === record.switchId;
     if ((mine && saved.state !== "closed") || row.away === true || row.sessionId === null) {
+      if (record.forRole !== undefined && record.shown !== true && (mine || row.away === true)) this.set({ ...record, shown: true });
       return undefined;
     }
     // A cancelled switch ended nothing, so the input of the same conversation goes back too.
@@ -298,7 +305,12 @@ export class RestartStateStore {
       this.set({ ...record, status: "ended", cancelled: true });
       return { nodeId: record.nodeId, sessionId: record.sessionId };
     }
-    if (mine || row.sessionId !== record.sessionId || (record.forRole !== true && row.bypass !== (record.permissionMode === "bypass"))) {
+    const same = row.sessionId === record.sessionId;
+    // A permission switch is not done while its closed switch stands; a role shows for itself.
+    const done = same && (record.forRole !== undefined || !mine) && tookEffect(record, row);
+    if (!done) {
+      // Before the list has shown a restart for the role, the row still reads as before the click.
+      if (same && !mine && record.forRole !== undefined && record.shown !== true) return undefined;
       this.set({ ...record, status: "ended" });
       return undefined;
     }

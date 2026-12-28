@@ -2952,7 +2952,7 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       epoch: epochField,
       permissionMode: permissionModeField,
-      // A restart for the role set now: the host keeps the mode it reads and ignores permissionMode.
+      // A restart for the role set now: the agent's machine reads the mode itself and ignores permissionMode.
       forRole: { kind: "literal", value: true, optional: true },
     },
   },

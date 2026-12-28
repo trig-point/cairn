@@ -730,27 +730,21 @@ void test("a switch of either kind carries the role that is set now, and one wit
   }
 });
 
-void test("a restart for the role keeps the mode the host reads, where the set role differs or the start role is unknown", async () => {
-  for (const [snapshot, permissionMode] of [
-    [claudeAgent({ live_permission_mode: "auto", started_role: "lane" }), "default"],
-    [claudeAgent({ live_permission_mode: "bypass", started_role: "lane" }), "bypass"],
-    [claudeAgent({ live_permission_mode: "default" }), "default"],
-    [agent({ started_role: "lane" }), "default"],
-  ] as const) {
-    // The page believes the other mode.
-    const { saved } = await clicked(world({ snapshot, storedRoleFor: orchestratorSet }),
-      { forRole: true, permissionMode: permissionMode === "bypass" ? "default" : "bypass" });
-    assert.deepEqual(saved, [{ agentRole: "orchestrator", forRole: true, permissionMode }]);
+void test("a restart for the role leaves the mode to the machine, and goes out where the row lists none", async () => {
+  for (const snapshot of [claudeAgent({ live_permission_mode: "auto", started_role: "lane" }), claudeAgent(), agent({ started_role: "lane" })]) {
+    // The host's own checks would refuse this mode: the machine is what reads it.
+    const { saved } = await clicked(world({ snapshot, storedRoleFor: orchestratorSet, bypass: "not-allowed" }),
+      { forRole: true, permissionMode: "bypass" });
+    assert.deepEqual(saved, [{ agentRole: "orchestrator", forRole: true, permissionMode: "bypass" }]);
   }
 });
 
-void test("a restart for the role is refused without a new set role, readable roles or a readable mode", async () => {
+void test("a restart for the role is refused without a new set role or readable roles", async () => {
   const claude = claudeAgent({ live_permission_mode: "default", started_role: "lane" });
   for (const [options, answer] of [
     [{ snapshot: claude, storedRoleFor: () => ({ cairnRef: "lane" as const }) }, "same-mode"],
     [{ snapshot: claude, storedRoleFor: () => ({ cairnRef: null, sessionRef: null }) }, "same-mode"],
     [{ snapshot: claude, storedRoleFor: () => "unreadable" as const }, "Saved roles unreadable"],
-    [{ snapshot: claudeAgent({ started_role: "lane" }), storedRoleFor: orchestratorSet }, "Cairn can't read this agent's permission mode"],
   ] as const) {
     const target = world(options);
     const { reply } = await clicked(target, { forRole: true, permissionMode: "default" });

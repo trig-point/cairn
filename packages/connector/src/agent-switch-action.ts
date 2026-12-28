@@ -9,8 +9,9 @@ import {
   switchInEffect, type SavedSwitch, without, type SaveSwitchChecks, type SaveSwitchOutcome,
 } from "./agent-identities.ts";
 import { listedTuple, markFolders } from "./agent-identity-binder.ts";
-import { isKeptClaudeMode } from "./claude-mode.ts";
-import { agentProcessId, geminiArgvBypass, harnessArgv } from "./launch-readback.ts";
+import { CLAUDE_PERMISSION_MODES, isKeptClaudeMode, type KeptClaudeMode } from "./claude-mode.ts";
+import type { SettingsBypass } from "./claude-settings-launch.ts";
+import { agentProcessId, claudeArgvBypass, flagValues, geminiArgvBypass, harnessArgv, harnessCwd } from "./launch-readback.ts";
 
 /** The part of the executor's identity port a switch needs, named here so neither file imports the other. */
 type SwitchStore = Readonly<{
@@ -41,6 +42,8 @@ export type AgentSwitchDependencies = Readonly<{
   readMode(sessionId: string, processStartedAt?: number): Promise<string | undefined>;
   /** The route this machine recorded for a Gemini conversation; undefined is agy's own sign-in. Throws where unread. */
   geminiRoute(paneId: string, sessionId: string): ManagedRoute | undefined;
+  /** Whether these arguments, or the settings they give Claude, start it in bypass. */
+  settingsBypass(argv: readonly string[], cwd: string): Promise<SettingsBypass>;
   end?: Readonly<{
     preflight(owner: AgentIdentityRecord, saved: SavedSwitch): Promise<void>;
     send(saved: SavedSwitch, dispatch: (deadlineAtMs?: number) => void): Promise<boolean | "endLate">;
@@ -216,7 +219,6 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   records: readonly AgentIdentityRecord[]): Promise<AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>> {
   const { switchId, paneId, terminalId, sessionId, permissionMode, expectedRoute, paidKey } = payload;
   const { refuse } = deps;
-  if (permissionMode === "bypass" && !deps.allowBypass) throw refuse("launch-precondition-failed", WORDS.bypass);
   const agents = await deps.listAgents();
   const agent = agents.find((row) => row.terminal_id === terminalId && row.pane_id === paneId);
   const session = agent?.agent_session;
@@ -233,6 +235,11 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
   const mode = known?.launchSettings?.permissionMode
     ?? await unrecordedMode(deps, kind, sessionId, info);
+  const { permissionMode: wanted, keptMode } = payload.forRole === true
+    ? await runningMode(deps, kind, sessionId, info, process.startedAtMs, agentFolder ?? cwd)
+    : { permissionMode, keptMode: undefined };
+  // Asked once the mode is known, which for a restart for the role is only here.
+  if (wanted === "bypass" && !deps.allowBypass) throw refuse("launch-precondition-failed", WORDS.bypass);
   const route = kind === "claude" ? expectedRoute : geminiSavedRoute(deps, paneId, sessionId);
   return {
     cairnAgentId: deps.newAgentId(),
@@ -244,25 +251,49 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
     lastBoundPaneId: paneId,
     ...(mode === undefined ? {} : { launchSettings: { permissionMode: mode } }),
     ...(mode === "bypass" ? { permissionMode: "bypass" as const } : {}),
-    switch: { id: switchId, permissionMode, state: "waiting", sessionId, process,
+    switch: { id: switchId, permissionMode: wanted, state: "waiting", sessionId, process,
       ...(mode === undefined ? { detail: "Previous mode unread" } : {}),
       home: { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) },
       deadlineAtMs: deps.nowMs() + SWITCH_STOP_DEADLINE_MS,
       ...(route === undefined ? {} : { expectedRoute: route }),
       ...(paidKey === undefined ? {} : { paidKey }),
-      ...await roleRestart(payload, deps, kind, process.startedAtMs) },
+      ...(payload.agentRole === undefined ? {} : { agentRole: payload.agentRole }),
+      ...(payload.forRole === true ? { forRole: true as const } : {}),
+      ...(keptMode === undefined ? {} : { keptMode }) },
   };
 }
 
-type SwitchSave = Extract<AgentSwitchActionPayload, { step: "save" }>;
+type RunningMode = Readonly<{ permissionMode: "bypass" | "default"; keptMode?: KeptClaudeMode }>;
 
-/** The role the start takes, and for a restart for the role the mode Claude runs in, to name it again. */
-async function roleRestart({ agentRole, forRole, sessionId, permissionMode }: SwitchSave, deps: AgentSwitchDependencies,
-  kind: "claude" | "gemini", startedAtMs: number): Promise<Pick<SavedSwitch, "agentRole" | "forRole" | "keptMode">> {
-  const role = agentRole === undefined ? {} : { agentRole };
-  if (forRole !== true) return role;
-  const live = kind === "claude" && permissionMode === "default" ? await liveMode(deps, sessionId, startedAtMs) : undefined;
-  return { ...role, forRole, ...(isKeptClaudeMode(live) ? { keptMode: live } : {}) };
+/** The mode the agent runs in now, which a restart for the role has to bring back; refused where nothing says it. */
+async function runningMode(deps: AgentSwitchDependencies, kind: "claude" | "gemini", sessionId: string, info: unknown,
+  startedAtMs: number, cwd: string): Promise<RunningMode> {
+  const argv = harnessArgv(info);
+  const found = kind === "gemini" ? geminiRunningMode(argv) : await claudeRunningMode(deps, sessionId, argv, harnessCwd(info, process.platform) ?? cwd, startedAtMs);
+  if (found === undefined) throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
+  return found;
+}
+
+function geminiRunningMode(argv: readonly string[] | undefined): RunningMode | undefined {
+  return argv === undefined ? undefined : { permissionMode: geminiArgvBypass(argv) ? "bypass" : "default" };
+}
+
+/** What Claude recorded, else what its arguments name, else what its settings give those arguments. */
+async function claudeRunningMode(deps: AgentSwitchDependencies, sessionId: string, argv: readonly string[] | undefined,
+  cwd: string, startedAtMs: number): Promise<RunningMode | undefined> {
+  const named = await liveMode(deps, sessionId, startedAtMs) ?? (argv === undefined ? undefined : argvMode(argv));
+  if (named === "bypass") return { permissionMode: "bypass" };
+  if (isKeptClaudeMode(named)) return { permissionMode: "default", keptMode: named };
+  const settings = argv === undefined ? "unread" : await deps.settingsBypass(argv, cwd);
+  if (settings === "named") return { permissionMode: "bypass" };
+  // Nothing is named then, so the same start gives the same mode again.
+  return settings === "none" ? { permissionMode: "default" } : undefined;
+}
+
+function argvMode(argv: readonly string[]): string | undefined {
+  if (claudeArgvBypass(argv)) return "bypass";
+  const flag = flagValues(argv, ["--permission-mode"]).at(-1);
+  return Object.entries(CLAUDE_PERMISSION_MODES).find(([name]) => name === flag)?.[1];
 }
 
 async function liveMode(deps: AgentSwitchDependencies, sessionId: string, startedAtMs?: number): Promise<string | undefined> {

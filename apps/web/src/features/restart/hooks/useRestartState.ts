@@ -1,4 +1,4 @@
-import type { AgentPermissionMode } from "@cairn/contract";
+import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
 import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import {
   createContext,
@@ -59,7 +59,7 @@ function advanceSwitch(
         { nodeId: record.nodeId, agentId: record.agentId, occurrenceId: record.occurrenceId },
         step.epoch,
         record.permissionMode,
-        record.forRole,
+        record.forRole === undefined ? undefined : true,
       );
       return;
     case "claim":
@@ -144,7 +144,7 @@ export interface AgentRestartControl {
   readonly notice: string | null;
   readonly detail: string | undefined;
   readonly busy: boolean;
-  readonly submit: (permissionMode: AgentPermissionMode, forRole?: true) => void;
+  readonly submit: (permissionMode: AgentPermissionMode, forRole?: AgentRole) => void;
   readonly reset: () => void;
 }
 
@@ -165,6 +165,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const agentName = subject?.name ?? "";
   const agentSwitch = subject?.agentSwitch;
   const away = subject?.away;
+  const startedRole = subject?.startedRole;
   const bypass = subject?.bypass ?? false;
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
@@ -185,11 +186,11 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     if (machine === undefined || agentId === undefined || record === undefined || (record.status !== "switching" && !awaitsRow(record))) {
       return;
     }
-    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass });
+    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole });
     if (key !== undefined) claimAfterSwitch(leaseTransport, key);
-  }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record, sessionId, store]);
+  }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record, sessionId, startedRole, store]);
 
-  const submit = useCallback((permissionMode: AgentPermissionMode, forRole?: true): void => {
+  const submit = useCallback((permissionMode: AgentPermissionMode, forRole?: AgentRole): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {
       return;
     }

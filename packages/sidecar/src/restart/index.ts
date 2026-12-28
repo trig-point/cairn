@@ -128,8 +128,6 @@ function currentMode(snapshot: RawAgentSnapshot): AgentPermissionMode {
   return (snapshot.live_permission_mode ?? snapshot.permission_mode) === "bypass" ? "bypass" : "default";
 }
 
-const MODE_UNREAD = "Cairn can't read this agent's permission mode";
-
 function restartableKind(snapshot: RawAgentSnapshot): RestartableKind | undefined {
   const kind = agentKindForSnapshot(snapshot);
   return kind === "claude" || kind === "gemini" ? kind : undefined;
@@ -271,11 +269,8 @@ export class AgentRestartHandler {
     }
     const role = this.#role(message, snapshot, kind, sessionId);
     if ("refused" in role) return reply(role.refused);
-    // A restart for the role keeps the mode, whatever the page believed; a Gemini one is read from its process.
-    if (message.forRole === true && kind === "claude") {
-      if ((snapshot.live_permission_mode ?? snapshot.permission_mode) === undefined) return reply(this.#unavailable(message, MODE_UNREAD));
-      message = { ...message, permissionMode: currentMode(snapshot) };
-    } else if (kind === "claude" && currentMode(snapshot) === message.permissionMode) {
+    // A restart for the role keeps the mode, which only the agent's machine reads.
+    if (kind === "claude" && message.forRole !== true && currentMode(snapshot) === message.permissionMode) {
       return reply(this.#result(message, "same-mode"));
     }
     const unready = kind === "claude" ? claudeLaunchRefusal(snapshot) : undefined;
@@ -300,8 +295,8 @@ export class AgentRestartHandler {
     };
   }
 
-  #bypassRefused({ nodeId, permissionMode }: AgentRestartMessage): boolean {
-    return permissionMode === "bypass" && this.#options.bypassFor(nodeId) !== "allowed";
+  #bypassRefused({ nodeId, permissionMode, forRole }: AgentRestartMessage): boolean {
+    return forRole !== true && permissionMode === "bypass" && this.#options.bypassFor(nodeId) !== "allowed";
   }
 
   /** A restart for the role needs one set that the agent did not start with, or whose start role is unknown. */
@@ -319,17 +314,13 @@ export class AgentRestartHandler {
 
   /** The last check of the conversation, then the saved switch carries it from here. */
   async #switch(target: Switch, admission: RestartAdmission | undefined): Promise<ServerMessage> {
-    const { caller } = target;
-    let { message } = target;
+    const { message, caller } = target;
     const refused = await this.#conversationRefusal(target);
     if (refused !== undefined) return refused;
-    if (target.kind === "gemini") {
+    if (target.kind === "gemini" && message.forRole !== true) {
       const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, target.sessionId);
-      if (process?.permissionMode === undefined) return this.#unavailable(message, MODE_UNREAD);
-      if (message.forRole === true) {
-        message = { ...message, permissionMode: process.permissionMode };
-        if (this.#bypassRefused(message)) return this.#result(message, "bypass-not-allowed");
-      } else if (process.permissionMode === message.permissionMode) return this.#result(message, "same-mode");
+      if (process?.permissionMode === undefined) return this.#unavailable(message, "Cairn can't read this agent's permission mode");
+      if (process.permissionMode === message.permissionMode) return this.#result(message, "same-mode");
     }
     // Asked before the save: a paid row without its live operator saves nothing.
     if (caller.operatorCurrent?.() === false) return this.#operatorRequired(message);
@@ -354,7 +345,7 @@ export class AgentRestartHandler {
       onDiagnostic: (text, error) => this.#options.onDiagnostic?.(error === undefined ? text : new Error(text, { cause: error })),
       ...(admission === undefined ? {} : { canWrite: () => admission.canWrite() }),
     });
-    return this.#switchReply({ ...target, message }, switchId, outcome);
+    return this.#switchReply(target, switchId, outcome);
   }
 
   #switchReply({ message, sessionId }: Switch, switchId: string, outcome: SavedSwitchOutcome): ServerMessage {

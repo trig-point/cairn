@@ -663,10 +663,10 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
   });
 }
 
-/** A restart for the role chooses no mode: it keeps a chosen default only where that is what ran, or was unread. */
+/** A restart for the role chooses no mode: it leaves a chosen default as it was, unless default is what ran. */
 function defaultChoice({ defaultModeSession }: StoredRecord, { forRole, keptMode, sessionId }: SavedSwitch): Pick<AgentIdentityRecord, "defaultModeSession"> {
   if (forRole !== true || keptMode === "default") return { defaultModeSession: sessionId };
-  return keptMode === undefined && defaultModeSession !== undefined ? { defaultModeSession } : {};
+  return defaultModeSession === undefined ? {} : { defaultModeSession };
 }
 
 /** The switch a judgement of this record is about; null is a record with none. */

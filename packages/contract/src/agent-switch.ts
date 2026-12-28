@@ -38,6 +38,7 @@ export type AgentSwitchActionPayload =
     paneId: string;
     terminalId: string;
     sessionId: string;
+    /** Ignored with `forRole`: the machine reads the running mode itself. */
     permissionMode: AgentPermissionMode;
     expectedRoute?: ManagedRoute;
     paidKey?: string;
@@ -88,6 +89,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   question: "A question is waiting",
   geminiElsewhere: "Another Gemini agent runs here",
   draft: "Input box is not empty",
+  modeUnread: "Cairn can't read this agent's permission mode",
   input: "Input box unreadable",
   outsideChild: "Shell has another child",
   tree: "Process tree unreadable",

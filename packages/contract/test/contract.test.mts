@@ -1138,6 +1138,7 @@ void test("every refused switch step has its fixed words", () => {
     busy: "Agent is busy", question: "A question is waiting", geminiElsewhere: "Another Gemini agent runs here",
     draft: "Input box is not empty",
     input: "Input box unreadable",
+    modeUnread: "Cairn can't read this agent's permission mode",
     outsideChild: "Shell has another child",
     tree: "Process tree unreadable",
     endUnrecorded: "Could not record the end",

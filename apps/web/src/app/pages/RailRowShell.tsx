@@ -90,7 +90,7 @@ function RailRowShell({
   const canRename = rowCanRename(row, machineFeed);
   const restartSubject = useMemo(() => restartSubjectOf(row), [row]);
   const restart = useAgentRestart(restartSubject);
-  const askRoleRestart = canRestartForRole(row, restart) ? () => setRestartMode("role") : undefined;
+  const askRoleRestart = row.role !== undefined && canRestartForRole(row, restart) ? () => setRestartMode("role") : undefined;
   const role = useRoleMenu(row, agents, askRoleRestart);
   // A lease claim raises the machine's fence, which withdraws its write capabilities until the
   // connector acknowledges; an open field must outlast that blink or it loses what was typed.
@@ -108,7 +108,7 @@ function RailRowShell({
         costs={restartCosts(row)}
         onConfirm={() => {
           setRestartMode(null);
-          if (restartMode === "role") restart.submit(restartSubject.bypass ? "bypass" : "default", true);
+          if (restartMode === "role") restart.submit(restartSubject.bypass ? "bypass" : "default", row.role);
           else restart.submit(restartMode);
         }}
         onCancel={() => setRestartMode(null)}
