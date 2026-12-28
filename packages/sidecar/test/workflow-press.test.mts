@@ -27,6 +27,7 @@ const PATH = ".github/workflows/ci.yml";
 const SECRETS = ["planted-code", "planted-client-secret", "ghu_planted-right", "github_pat_planted-token"];
 const [CODE, CLIENT_SECRET, RIGHT, TOKEN] = SECRETS as [string, string, string, string];
 const APP = { clientId: "Iv1.client", clientSecret: CLIENT_SECRET };
+const REFUSE_DELETION = ["DELETE /applications/Iv1.client/grant", () => new Response(null, { status: 422 })] as const;
 const change: StoredWorkflowChange = {
   id: "change-1", version: 1, state: "open", updatedAt: "2026-12-27T20:00:00.000Z", ownerName: "lane-one",
   repository: "trig-point/tare", branch: "agent/ci", head: HEAD, title: "Planted title", files: [{ path: PATH, change: "changed", text: "on: push" }],
@@ -55,7 +56,9 @@ const answers = new Map<string, () => Response>(Object.entries({
 }));
 
 function github() {
-  const played = { calls: [] as string[], said: [] as string[], verifier: "", press: new AbortController(), commit: async () => {} };
+  const played = { calls: [] as string[], said: [] as string[], verifier: "", press: new AbortController(), commit: async () => {},
+    /** Replaces one answer. */
+    answer: new Map<string, () => Response>(), broken: false, app: APP, timers: new Set<() => void>() };
   const dependencies = {
     fetch: (async (input: unknown, init?: RequestInit) => {
       const key = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
@@ -64,10 +67,14 @@ function github() {
       if (key === "POST /login/oauth/access_token") played.verifier = (JSON.parse(init!.body as string) as { code_verifier: string }).code_verifier;
       if (key === "POST /graphql") await played.commit();
       init?.signal?.throwIfAborted();
-      return answers.get(key)!();
+      return (played.answer.get(key) ?? answers.get(key)!)();
     }) as typeof fetch,
     now: () => Date.parse("2026-12-28T12:00:00.000Z"),
-    deadline: (milliseconds: number) => milliseconds === WORKFLOW_PRESS_LIMIT_MS ? played.press.signal : new AbortController().signal,
+    deadline: (milliseconds: number) => {
+      if (milliseconds !== WORKFLOW_PRESS_LIMIT_MS) return new AbortController().signal;
+      if (played.broken) throw new Error("no deadline");
+      return played.press.signal;
+    },
     diagnostics: (message: string) => { played.said.push(message); },
   };
   return { played, dependencies };
@@ -88,9 +95,13 @@ async function host(context: TestContext) {
   const { played, dependencies } = github();
   const open = () => new WorkflowPresses({
     database: () => changes.database(), changes, lookUp, origin: ALLOWED_ORIGIN, dependencies, timeZone: "America/New_York",
-    app: () => Promise.resolve(APP), account: () => Promise.resolve({ id: 4242, login: "operator" }),
+    app: () => Promise.resolve(played.app), account: () => Promise.resolve({ id: 4242, login: "operator" }),
     asks: { post: (id, title, body) => asks.postPressAsk({ id, machine: "host", title, body }), withdraw: id => asks.withdrawCommandAsk(id) },
     diagnostics: (message) => { played.said.push(String(message)); },
+    timer: (expire) => {
+      played.timers.add(expire);
+      return () => { played.timers.delete(expire); };
+    },
   });
   let presses = open();
   const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
@@ -219,9 +230,10 @@ void test("a press cut off by a restart blocks the next one until the operator c
         .run(JSON.stringify({ ...record, result: { outcome: "unknown", reason: null, commit: null, handedBack: false } }), record.id));
       at.hand(change);
       at.restart();
-      if (way === "removed") await at.call(WORKFLOW_CHANGE_REMOVED_API_PATH, {});
+      const named = { pressId: at.records()[0]!.id };
+      if (way === "removed") await at.call(WORKFLOW_CHANGE_REMOVED_API_PATH, named);
       else {
-        const { text } = await at.call(WORKFLOW_CHANGE_HAND_BACK_API_PATH, {});
+        const { text } = await at.call(WORKFLOW_CHANGE_HAND_BACK_API_PATH, named);
         at.played.calls.length = 0;
         await at.comeBack((JSON.parse(text) as { url: string }).url);
         await at.presses().settled();
@@ -241,8 +253,10 @@ void test("an alert is posted once, survives a restart and is withdrawn when the
   await at.presses().settled();
   at.restart();
   assert.deepEqual(at.posted().map(({ title, status }) => [title, status]), [["Check GitHub: access may still be open", "open"]]);
-  await at.call(WORKFLOW_CHANGE_REMOVED_API_PATH, {});
+  assert.match(at.posted()[0]!.body, /The change was sent\. Access may still be open\. https:[^ ]*\/workflow-changes$/u);
+  await at.call(WORKFLOW_CHANGE_REMOVED_API_PATH, { pressId: at.records()[0]!.id });
   assert.deepEqual(at.posted().map(({ status }) => status), ["withdrawn"]);
+  assert.deepEqual(at.presses().lastPress("change-1"), { outcome: "sent", reason: null, commit: MADE, handedBack: false, cleared: true });
 });
 
 void test("the press's time limit stops its calls to GitHub and leaves handing back its own", async (context) => {
@@ -277,6 +291,84 @@ void test("no agent and no local token can close the operator's ask about a pres
   assert.equal((await ask(close, { operatorAccess })).type, "operator.ask.result");
 });
 
+/** A press whose commit went out and whose access GitHub would not delete. */
+async function leftOpen(at: Awaited<ReturnType<typeof host>>) {
+  at.played.answer.set(...REFUSE_DELETION);
+  at.hand(change);
+  await at.comeBack((await at.press()).url!);
+  await at.presses().settled();
+  at.played.answer.clear();
+  return at.records().at(-1)!;
+}
+
+const listedAccess = async (at: Awaited<ReturnType<typeof host>>) =>
+  (JSON.parse((await at.call(WORKFLOW_CHANGES_API_PATH)).text) as { unproven?: { pressId: string; problem?: string } }).unproven;
+
+const handBack = async (at: Awaited<ReturnType<typeof host>>, pressId: string) =>
+  JSON.parse((await at.call(WORKFLOW_CHANGE_HAND_BACK_API_PATH, { pressId })).text) as { url?: string; reason?: string };
+
+void test("an old page clears nothing it never showed, and a discarded change keeps the way out", async (context) => {
+  const at = await host(context);
+  const left = await leftOpen(at);
+  const stale = await at.call(WORKFLOW_CHANGE_REMOVED_API_PATH, { pressId: "an older one" });
+  assert.deepEqual([JSON.parse(stale.text), (await handBack(at, "an older one")).reason],
+    [{ outcome: "refused", reason: "Reload the page." }, "Reload the page."]);
+  assert.equal((await listedAccess(at))?.pressId, left.id);
+});
+
+void test("a hand-back clears only the same app's access for the same account", async (context) => {
+  const at = await host(context);
+  const first = await leftOpen(at);
+  at.changes.database()!.prepare("INSERT INTO presses VALUES (?, ?)").run("other-app", JSON.stringify({ ...first, id: "other-app", clientId: "Iv1.other" }));
+  at.changes.database()!.prepare("INSERT INTO presses VALUES (?, ?)").run("other-user", JSON.stringify({ ...first, id: "other-user", accountId: 7 }));
+  await at.comeBack((await handBack(at, first.id)).url!);
+  await at.presses().settled();
+  assert.deepEqual(at.records().filter(({ clearedAt }) => clearedAt !== undefined).map(({ id }) => id), [first.id]);
+  assert.equal((await handBack(at, "other-app")).reason, "Remove the access at GitHub, then press I removed it.");
+});
+
+void test("access another account gave is cleared only by the operator's word", async (context) => {
+  const at = await host(context);
+  at.played.answer.set("GET /user", () => json({ id: 7, login: "someone" }));
+  const foreign = await leftOpen(at);
+  assert.equal(foreign.result?.otherAccount, true);
+  assert.equal((await handBack(at, foreign.id)).reason, "Remove the access at GitHub, then press I removed it.");
+  assert.equal((await listedAccess(at))?.pressId, foreign.id);
+});
+
+void test("a hand-back that failed proves nothing and says why", async (context) => {
+  for (const broken of [false, true]) {
+    await context.test(broken ? "it broke before GitHub" : "GitHub refused the code", async (step) => {
+      const at = await host(step);
+      const left = await leftOpen(at);
+      const { url } = await handBack(at, left.id);
+      at.played.broken = broken;
+      at.played.answer.set("POST /login/oauth/access_token", () => json({ error: "bad_verification_code" }));
+      await at.comeBack(url!);
+      await at.presses().settled();
+      assert.equal(at.records().at(-1)!.result?.handedBack, false);
+      assert.deepEqual(await listedAccess(at), {
+        pressId: left.id, settingsUrl: "https://github.com/settings/apps/authorizations",
+        problem: broken ? "GitHub could not be read." : "GitHub gave no access.",
+      });
+    });
+  }
+});
+
+void test("an approval that is too late or replaced ends its press and leaves nothing waiting", async (context) => {
+  const at = await host(context);
+  await at.press();
+  const { url } = await at.press();
+  assert.equal(at.played.timers.size, 1);
+  for (const expire of [...at.played.timers]) expire();
+  assert.equal(at.played.timers.size, 0);
+  assert.equal((await at.comeBack(url!)).location, "/workflow-changes/change-1");
+  assert.deepEqual(at.records().map(({ state, result }) => [state, result?.reason]),
+    [["done", "A newer press replaced it."], ["done", "The approval came back too late."]]);
+  assert.deepEqual(at.posted().map(({ title }) => title), ["Workflow change not sent"]);
+  assert.equal(at.exchanges(), 0);
+});
+
 void test("the operator's account is read by the saved token, and each refusal says which way it failed", async () => {
   const said: string[] = [];
   const read = (key: boolean, respond: () => Promise<Response>) => readOperator("trig-point", {
@@ -289,5 +381,9 @@ void test("the operator's account is read by the saved token, and each refusal s
   assert.equal(await read(false, user), "Add a GitHub token for trig-point in Settings first");
   assert.equal(await read(true, () => Promise.resolve(json({}, 401))), "The GitHub token for trig-point no longer works. Replace it in Settings");
   assert.equal(await read(true, () => Promise.reject(new TypeError(`fetch failed ${TOKEN}`))), "GitHub did not answer. Try again");
+  const unreadable = await readOperator("trig-point", {
+    githubAccess: { readToken: () => Promise.reject(new Error(TOKEN)) }, diagnostics: message => { said.push(String(message)); },
+  } as Parameters<typeof composeWorkflowChanges>[0]);
+  assert.equal(unreadable, "The saved GitHub tokens can't be read");
   assert.equal(said.join().includes(TOKEN), false);
 });

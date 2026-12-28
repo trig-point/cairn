@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH } from "@cairn/contract/workflow-change-view";
+import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH } from "@cairn/contract/workflow-change-view";
 
 import { launchBrowser } from "./support/launched-browser.mts";
 import { openWorkflowChanges } from "./support/workflow-changes-page.mts";
@@ -73,4 +73,15 @@ void test("a load and a reload send nothing, Send posts the shown digest once, a
   await confirm.getByRole("button", { name: "Discard" }).click();
   await page.getByRole("heading", { name: "Workflow changes" }).waitFor();
   assert.deepEqual(posts, [press, { path: WORKFLOW_CHANGE_DISCARD_API_PATH, body: { id: listed.id, version: 3 } }]);
+});
+
+void test("with no change left, the list page still clears the access it shows, by its press", async (context) => {
+  const unproven = { pressId: "press-1", settingsUrl: "https://github.com/settings/apps/authorizations", problem: "GitHub gave no access." };
+  const change = await openWorkflowChanges({ ...answers, list: { changes: [], unproven } });
+  context.after(change.close);
+  const { page, posts } = change;
+  await page.getByText(unproven.problem).waitFor();
+  await page.getByRole("button", { name: "I removed it" }).click();
+  await page.getByRole("alert").filter({ hasText: "Reload the page." }).waitFor();
+  assert.deepEqual(posts, [{ path: WORKFLOW_CHANGE_REMOVED_API_PATH, body: { pressId: "press-1" } }]);
 });

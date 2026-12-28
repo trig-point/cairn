@@ -23,9 +23,11 @@ type Options = Pick<WorkflowPressOptions, "origin" | "lookUp" | "diagnostics" | 
 
 /** By the token saved in Settings, read inside the host; nothing a page or a lane sends counts. */
 export async function readOperator(owner: string, { githubAccess, diagnostics, dependencies }: Options): Promise<Account | string> {
-  const key = await githubAccess?.readToken(owner);
-  if (key?.kind !== "available") return `Add a GitHub token for ${owner} in Settings first`;
+  let read = false;
   try {
+    const key = await githubAccess?.readToken(owner);
+    read = true;
+    if (key?.kind !== "available") return `Add a GitHub token for ${owner} in Settings first`;
     const response = await (dependencies?.fetch ?? fetch)(new URL("/user", GITHUB_API_ORIGIN), {
       headers: { accept: "application/vnd.github+json", "user-agent": "cairn", authorization: `Bearer ${key.token}` },
       redirect: "error", signal: AbortSignal.timeout(ACCOUNT_LIMIT_MS),
@@ -35,7 +37,7 @@ export async function readOperator(owner: string, { githubAccess, diagnostics, d
   } catch (error) {
     // The name only: a fetch or parse message can quote what it was given.
     diagnostics(`Workflow change account lookup failed: ${error instanceof Error ? error.name : "unknown"}`);
-    return NO_ANSWER;
+    return read ? NO_ANSWER : "The saved GitHub tokens can't be read";
   }
 }
 

@@ -21,8 +21,12 @@ export type WorkflowSendInput = Code & Readonly<{
   accountId: number; repository: string; repositoryNumber: number; branch: string; head: string;
   commitMessage: string; files: readonly WorkflowChangeFile[];
 }>;
-export type WorkflowSendResult = Readonly<{ outcome: "sent" | "not-sent" | "unknown"; reason: string | null; commit: string | null; handedBack: boolean }>;
-type Outcome = Omit<WorkflowSendResult, "handedBack">;
+export type WorkflowSendResult = Readonly<{
+  outcome: "sent" | "not-sent" | "unknown"; reason: string | null; commit: string | null; handedBack: boolean;
+  /** A right of another account may be left, which the expected account can't take back. */
+  otherAccount?: boolean | undefined;
+}>;
+type Outcome = Omit<WorkflowSendResult, "handedBack" | "otherAccount">;
 
 const UNREADABLE = "GitHub could not be read.";
 const NO_RIGHT = "GitHub gave no access.";
@@ -254,11 +258,11 @@ export async function sendWorkflowChange(input: WorkflowSendInput, dependencies:
   } finally {
     handedBack = await handBack(input.app, right.token, dependencies);
   }
-  return { ...outcome, handedBack };
+  return { ...outcome, handedBack, ...(!handedBack && outcome.reason === OTHER_ACCOUNT ? { otherAccount: true } : {}) };
 }
 
 /** For a press whose handing back was never proven. Only the same account's right clears it; nothing is sent. */
-export async function handBackWorkflowAccess(input: Code & Readonly<{ accountId: number }>, dependencies: GitHubAppDependencies = nativeDependencies): Promise<Readonly<{ handedBack: boolean; reason: string | null }>> {
+export async function handBackWorkflowAccess(input: Code & Readonly<{ accountId: number }>, dependencies: GitHubAppDependencies = nativeDependencies): Promise<Pick<WorkflowSendResult, "handedBack" | "otherAccount"> & Readonly<{ reason: string | null }>> {
   const right = await exchange(input, undefined, dependencies);
   if (right.kind !== "given") return { handedBack: false, reason: right.kind === "refused" ? NO_RIGHT : UNKNOWN_RIGHT };
   let reason: string | null = UNREADABLE;
@@ -270,6 +274,7 @@ export async function handBackWorkflowAccess(input: Code & Readonly<{ accountId:
   } finally {
     deleted = await handBack(input.app, right.token, dependencies);
   }
+  const otherAccount = !deleted && reason === OTHER_ACCOUNT;
   if (!deleted) reason ??= NOT_BACK;
-  return { handedBack: reason === null, reason };
+  return { handedBack: reason === null, reason, ...(otherAccount ? { otherAccount } : {}) };
 }

@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import type { WorkflowChangeView, WorkflowPress, WorkflowSending, WorkflowText } from "@cairn/contract/workflow-change-view";
+import type { WorkflowChangeView, WorkflowPress, WorkflowSending, WorkflowText, WorkflowUnproven } from "@cairn/contract/workflow-change-view";
 
 import { Button } from "../../shared/ui/button.tsx";
 import { UpdateDiff } from "../../shared/ui/update-diff.tsx";
@@ -74,8 +74,20 @@ function PressResult({ press }: Readonly<{ press: WorkflowPress }>): React.JSX.E
     {press.reason !== null && <p className="m-0"><ExactText text={press.reason} /></p>}
     {press.commit !== null ? <p className="m-0">Commit <code className="break-all">{press.commit}</code></p>
       : press.outcome === "not-sent" && <p className="m-0">No commit</p>}
-    <p className="m-0">{press.handedBack ? "Access handed back" : "Handing back not proven"}</p>
+    <p className="m-0">{press.handedBack ? "Access handed back" : press.cleared === true ? "Access cleared" : "Handing back not proven"}</p>
   </section>;
+}
+
+/** Also on the list page, so a discarded change can't take the buttons with it. */
+export function UnprovenAccess({ unproven, busy, onHandBack, onRemoved }: Readonly<{
+  unproven: WorkflowUnproven; busy: boolean; onHandBack: (pressId: string) => void; onRemoved: (pressId: string) => void;
+}>): React.JSX.Element {
+  return <div className="flex flex-wrap items-center gap-3">
+    <a className="inline-flex min-h-11 items-center underline" href={unproven.settingsUrl} target="_blank" rel="noreferrer">Open GitHub settings</a>
+    <Button variant="outline" disabled={busy} onClick={() => onHandBack(unproven.pressId)}>Hand access back</Button>
+    <Button variant="outline" disabled={busy} onClick={() => onRemoved(unproven.pressId)}>I removed it</Button>
+    {unproven.problem !== undefined && <p className="m-0" role="status"><ExactText text={unproven.problem} /></p>}
+  </div>;
 }
 
 export type ChangeDetailsProps = Readonly<{
@@ -85,14 +97,16 @@ export type ChangeDetailsProps = Readonly<{
   stale: boolean;
   busy: boolean;
   onSend: (digest: string) => void;
-  onRemoved: () => void;
-  onHandBack: () => void;
+  onRemoved: (pressId: string) => void;
+  onHandBack: (pressId: string) => void;
   /** Buttons beside Send. */
   children?: ReactNode;
 }>;
 
 export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, onRemoved, onHandBack, children }: ChangeDetailsProps): React.JSX.Element {
   const blocked = sendBlock(view, sending, stale);
+  // A sent change has moved its own branch, so there is nothing left to compare, send or discard.
+  const sent = lastPress?.outcome === "sent";
   return <div className="grid min-w-0 grid-cols-1 gap-5">
     <h2 className="m-0 break-words text-step-2"><ExactText text={view.title} /></h2>
     <dl className="m-0 grid grid-cols-1 gap-1 break-words">
@@ -107,7 +121,7 @@ export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, o
         </dd>
       </div>
     </dl>
-    {view.missing.length > 0 && <ul className="m-0 list-none p-0 text-needs-human [overflow-wrap:anywhere]" role="alert">
+    {!sent && view.missing.length > 0 && <ul className="m-0 list-none p-0 text-needs-human [overflow-wrap:anywhere]" role="alert">
       {view.missing.map((sentence, index) => <li key={index}><ExactText text={sentence} /></li>)}
     </ul>}
     {view.files.map((file) => <HandedInFile key={file.path} file={file} />)}
@@ -116,15 +130,11 @@ export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, o
       : view.otherFiles.map((file) => <OtherFile key={file.path} file={file} />)}
     {lastPress !== null && <PressResult press={lastPress} />}
     <ul className="m-0 list-none p-0 text-ink-2">{LIMITS.map((limit) => <li key={limit}>{limit}</li>)}</ul>
-    {sending.state === "unproven" && <div className="flex flex-wrap items-center gap-3">
-      <a className="inline-flex min-h-11 items-center underline" href={sending.settingsUrl} target="_blank" rel="noreferrer">Open GitHub settings</a>
-      <Button variant="outline" disabled={busy} onClick={onHandBack}>Hand access back</Button>
-      <Button variant="outline" disabled={busy} onClick={onRemoved}>I removed it</Button>
-    </div>}
-    <div className="flex flex-wrap items-center gap-3">
+    {sending.state === "unproven" && <UnprovenAccess unproven={sending} busy={busy} onHandBack={onHandBack} onRemoved={onRemoved} />}
+    {!sent && <div className="flex flex-wrap items-center gap-3">
       <Button disabled={busy || blocked !== undefined} onClick={() => { if (view.digest !== null) onSend(view.digest); }}>Send to GitHub</Button>
       {children}
-    </div>
-    {blocked !== undefined && <p className="m-0 text-ink-2" role="status">{blocked}</p>}
+    </div>}
+    {!sent && blocked !== undefined && <p className="m-0 text-ink-2" role="status">{blocked}</p>}
   </div>;
 }

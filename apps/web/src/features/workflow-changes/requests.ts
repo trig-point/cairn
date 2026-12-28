@@ -1,6 +1,6 @@
 import {
   WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH,
-  WORKFLOW_CHANGES_API_PATH, workflowChangeDiscardResponseSchema, workflowChangeListSchema, workflowChangePressResponseSchema,
+  WORKFLOW_CHANGES_API_PATH, workflowChangeDiscardResponseSchema, workflowChangeRemovedResponseSchema, type WorkflowChangeRemovedResponse, workflowChangeListSchema, workflowChangePressResponseSchema,
   workflowChangeViewResponseSchema, type WorkflowChangeList, type WorkflowChangePressResponse, type WorkflowChangeViewResponse,
 } from "@cairn/contract/workflow-change-view";
 
@@ -37,13 +37,12 @@ export const readWorkflowChange = async (id: string, version: number, signal?: A
 export const pressSend = async (id: string, version: number, digest: string): Promise<WorkflowChangePressResponse> =>
   workflowChangePressResponseSchema.parse(await send(WORKFLOW_CHANGE_PRESS_API_PATH, { id, version, digest }));
 
-export const pressHandBack = async (): Promise<WorkflowChangePressResponse> =>
-  workflowChangePressResponseSchema.parse(await send(WORKFLOW_CHANGE_HAND_BACK_API_PATH, {}));
+export const pressHandBack = async (pressId: string): Promise<WorkflowChangePressResponse> =>
+  workflowChangePressResponseSchema.parse(await send(WORKFLOW_CHANGE_HAND_BACK_API_PATH, { pressId }));
 
 export async function discardWorkflowChange(id: string, version: number): Promise<void> {
   workflowChangeDiscardResponseSchema.parse(await send(WORKFLOW_CHANGE_DISCARD_API_PATH, { id, version }));
 }
 
-export async function confirmAccessRemoved(): Promise<void> {
-  await send(WORKFLOW_CHANGE_REMOVED_API_PATH, {});
-}
+export const confirmAccessRemoved = async (pressId: string): Promise<WorkflowChangeRemovedResponse> =>
+  workflowChangeRemovedResponseSchema.parse(await send(WORKFLOW_CHANGE_REMOVED_API_PATH, { pressId }));

@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { WORKFLOW_CHANGES_PAGE_PATH } from "@cairn/contract/workflow-change-view";
 
-import { ChangeDetails } from "../../features/workflow-changes/change.tsx";
+import { ChangeDetails, UnprovenAccess } from "../../features/workflow-changes/change.tsx";
 import { ExactText } from "../../features/workflow-changes/exact-text.tsx";
 import { WorkflowChangeRows } from "../../features/workflow-changes/list.tsx";
 import {
@@ -33,9 +33,39 @@ function useChangeList() {
   });
 }
 
+/** The two ways out of access that may still be open. */
+function useAccessClearing(reload: () => void) {
+  const handBack = useMutation({
+    networkMode: "always", mutationFn: pressHandBack,
+    onSuccess: (answer) => {
+      if (answer.outcome === "github") window.location.assign(answer.url);
+      else reload();
+    },
+  });
+  const removed = useMutation({ networkMode: "always", mutationFn: confirmAccessRemoved, onSuccess: reload });
+  const refused = [handBack.data, removed.data].find((answer) => answer?.outcome === "refused");
+  return {
+    handBack: handBack.mutate, remove: removed.mutate, busy: handBack.isPending || removed.isPending,
+    refused: refused?.outcome === "refused" ? refused.reason : undefined, error: handBack.error ?? removed.error,
+  };
+}
+
+function AccessProblem({ access }: Readonly<{ access: ReturnType<typeof useAccessClearing> }>): React.JSX.Element {
+  return <>
+    {access.refused !== undefined && <p role="alert"><ExactText text={access.refused} /></p>}
+    {access.error !== null && <p role="alert">{problemLine(access.error)}</p>}
+  </>;
+}
+
 function ChangeList(): React.JSX.Element {
   const list = useChangeList();
+  const access = useAccessClearing(() => void list.refetch());
   return <>
+    {list.data?.unproven !== undefined && <section aria-label="Access at GitHub">
+      <p className="m-0">Handing back access isn&apos;t proven.</p>
+      <UnprovenAccess unproven={list.data.unproven} busy={access.busy} onHandBack={access.handBack} onRemoved={access.remove} />
+    </section>}
+    <AccessProblem access={access} />
     {list.isError && <p role="alert">{problemLine(list.error)}</p>}
     {list.data === undefined ? !list.isError && <p role="status">Loading changes</p>
       : <WorkflowChangeRows changes={list.data.changes} open={(changeId, title) =>
@@ -70,15 +100,7 @@ function Change({ id, version, gone, unchecked }: Readonly<{
       else void read.refetch();
     },
   });
-  const handBack = useMutation({
-    networkMode: "always",
-    mutationFn: pressHandBack,
-    onSuccess: (answer) => {
-      if (answer.outcome === "github") window.location.assign(answer.url);
-      else void read.refetch();
-    },
-  });
-  const removed = useMutation({ networkMode: "always", mutationFn: confirmAccessRemoved, onSuccess: () => void read.refetch() });
+  const access = useAccessClearing(() => void read.refetch());
   const discard = useMutation({
     networkMode: "always",
     mutationFn: () => discardWorkflowChange(id, version),
@@ -89,19 +111,19 @@ function Change({ id, version, gone, unchecked }: Readonly<{
     },
     onSettled: () => setDiscarding(false),
   });
-  const busy = press.isPending || handBack.isPending || removed.isPending || discard.isPending;
-  const failed = press.error ?? handBack.error ?? removed.error ?? discard.error;
+  const busy = press.isPending || access.busy || discard.isPending;
+  const failed = press.error ?? discard.error;
   const discardButton = <Button variant="outline" disabled={busy || gone} onClick={() => setDiscarding(true)}>Discard</Button>;
   return <>
     {gone && <p role="alert">This change was replaced or withdrawn</p>}
     {read.isError && <p role="alert">{problemLine(read.error)}</p>}
     {read.data === undefined ? !read.isError && <p role="status">Reading from GitHub</p>
       : read.data.outcome === "view" && <ChangeDetails view={read.data.view} sending={read.data.sending} lastPress={read.data.lastPress}
-        stale={gone || unchecked || read.isError || !read.isFetchedAfterMount} busy={busy} onSend={press.mutate} onRemoved={() => removed.mutate()} onHandBack={() => handBack.mutate()}>{discardButton}</ChangeDetails>}
+        stale={gone || unchecked || read.isError || !read.isFetchedAfterMount} busy={busy} onSend={press.mutate} onRemoved={access.remove} onHandBack={access.handBack}>{discardButton}</ChangeDetails>}
     {read.data?.outcome === "refused" && <p role="alert"><ExactText text={read.data.reason} /></p>}
     {read.data?.outcome !== "view" && <div>{discardButton}</div>}
     {press.data?.outcome === "refused" && <p role="alert"><ExactText text={press.data.reason} /></p>}
-    {handBack.data?.outcome === "refused" && <p role="alert"><ExactText text={handBack.data.reason} /></p>}
+    <AccessProblem access={access} />
     {failed !== null && <p role="alert">{problemLine(failed)}</p>}
     {discarding && <AgentActionConfirmation modal title="Discard this change?" label="Discard change" confirmText="Discard"
       onCancel={() => setDiscarding(false)} onConfirm={busy ? undefined : () => discard.mutate()} />}

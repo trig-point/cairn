@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH,
-  WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH, WORKFLOW_CHANGES_PAGE_PATH, workflowChangePressRequestSchema, workflowChangeViewRequestSchema,
+  WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH, WORKFLOW_CHANGES_PAGE_PATH, workflowChangeAccessRequestSchema, workflowChangePressRequestSchema, workflowChangeViewRequestSchema,
   type WorkflowChangeList, type WorkflowChangePressResponse, type WorkflowChangeViewResponse,
 } from "@cairn/contract/workflow-change-view";
 import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
@@ -67,12 +67,13 @@ export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, di
   }
 
   /** The two requests that are about earlier access, not about one change. */
-  async function clear(path: string, response: ServerResponse, { email, live }: Operator): Promise<void> {
+  async function clear(path: string, request: IncomingMessage, response: ServerResponse, { email, live }: Operator): Promise<void> {
+    const asked = workflowChangeAccessRequestSchema.safeParse(await readSettingsJson(request));
+    if (!asked.success) return replySettings(response, 400, { error: "Send the press's ID" });
     if (presses === undefined || email === undefined) return replySettings(response, 409, { error: "Sending isn't set up" });
-    if (path === WORKFLOW_CHANGE_HAND_BACK_API_PATH) return replyPress(response, await presses.handBack(email, live));
+    if (path === WORKFLOW_CHANGE_HAND_BACK_API_PATH) return replyPress(response, await presses.handBack(asked.data.pressId, email, live));
     if (!live()) return signIn(response);
-    presses.remove(email);
-    replySettings(response, 200, { outcome: "removed" });
+    replySettings(response, 200, presses.remove(asked.data.pressId, email));
   }
 
   async function view(response: ServerResponse, change: StoredWorkflowChange, live: () => boolean): Promise<void> {
@@ -98,7 +99,7 @@ export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, di
 
   async function post(path: string, request: IncomingMessage, response: ServerResponse, operator: Operator): Promise<void> {
     if (path === WORKFLOW_CHANGE_PRESS_API_PATH) return press(request, response, operator);
-    if (path === WORKFLOW_CHANGE_HAND_BACK_API_PATH || path === WORKFLOW_CHANGE_REMOVED_API_PATH) return clear(path, response, operator);
+    if (path === WORKFLOW_CHANGE_HAND_BACK_API_PATH || path === WORKFLOW_CHANGE_REMOVED_API_PATH) return clear(path, request, response, operator);
     const asked = workflowChangeViewRequestSchema.safeParse(await readSettingsJson(request));
     if (!asked.success) return replySettings(response, 400, { error: "Send the change's ID and version" });
     const { id, version } = asked.data;
@@ -118,8 +119,10 @@ export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, di
     }
     if (!operator.live()) return signIn(response);
     if (path === WORKFLOW_CHANGES_API_PATH && request.method === "GET") {
+      const unproven = presses?.unproven();
       return replySettings(response, 200, {
         changes: changes.listOpen().map(listed), sent: changes.listSent().map(({ id, version }) => ({ id, version })),
+        ...(unproven === undefined ? {} : { unproven }),
       } satisfies WorkflowChangeList);
     }
     if (!POSTS.has(path) || request.method !== "POST" || origin === undefined || request.headers.origin !== origin) {
