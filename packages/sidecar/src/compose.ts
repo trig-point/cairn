@@ -1859,7 +1859,7 @@ async function composeStartedSidecar(
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
     callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
-    geminiDeadlineMs: config.spawn.readinessTimeoutMilliseconds,
+    freshCliDeadlineMs: config.spawn.readinessTimeoutMilliseconds,
   });
   const transcripts = composedTranscriptReader({ config, consumer, uplink, machineAuthority, senderIdentity,
     // Before the record's check is composed, a departure's pane is unknown, so it stays the operator's.

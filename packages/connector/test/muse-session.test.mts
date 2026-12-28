@@ -583,12 +583,25 @@ void test("a Muse folder or file that cannot be opened is reported, never listed
     await rm(home, { recursive: true, force: true });
   });
   const empty = { sessions: [], nextCursor: null };
-  const aborted = { ...findOptions(findServer(empty, { count: 0 })), museHome: home, signal: AbortSignal.abort() };
-  await assert.rejects(listMuseSessions(aborted), { name: "SessionListRefusal" });
   await chmod(file, 0);
   assert.equal((await museList(home, empty)).unreadable, 1);
   await chmod(day, 0);
   await assert.rejects(museList(home, empty), { name: "SessionListRefusal", message: "muse conversations could not be read" });
+});
+
+void test("a Muse list stops its file check when the request is cancelled, before or during it", async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-muse-cancel-"));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, "sessions", "2026", "10", "07", SESSION_ID), { recursive: true });
+  const stopped = { count: 0 };
+  let looks = 0;
+  // The check looks once for each folder it enters, so the third look is in the middle of it.
+  const during = { get aborted() { looks += 1; return looks > 2; } } as AbortSignal;
+  for (const signal of [AbortSignal.abort(), during]) {
+    const options = { ...findOptions(findServer({ sessions: [], nextCursor: null }, stopped)), museHome: home, signal };
+    await assert.rejects(listMuseSessions(options), { name: "SessionListRefusal" });
+  }
+  assert.deepEqual([looks, stopped.count], [3, 0]);
 });
 
 void test("no Muse process Cairn runs inherits the person's Muse keys", { skip: process.platform === "win32" }, async (context) => {
