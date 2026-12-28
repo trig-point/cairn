@@ -52,7 +52,7 @@ import {
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
-import { readInputLine, readComposer } from "@cairn/connector";
+import { readAgentInputLine, readComposer } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
 import { PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
@@ -1173,11 +1173,12 @@ export class SessionInputHandler {
   async #heldInputLine({ nodeId, sessionId, occurrenceId }: OccurrenceTarget & Readonly<{ sessionId: string }>): Promise<InputLineRows | undefined> {
     const session = this.#locateSessionPane(nodeId, sessionId, occurrenceId);
     if (this.#readScreen === undefined || session === undefined || this.#port.clearLineOffered?.(nodeId) !== true) return undefined;
-    if (this.#occupantOf(nodeId, session.occurrenceId)?.agentKind !== "claude") return undefined;
+    const kind = this.#occupantOf(nodeId, session.occurrenceId)?.agentKind;
+    if (kind !== "claude" && kind !== "gemini") return undefined;
     // An unread screen leaves the menu refusal, which types nothing either.
     const screen = await this.#readScreen(nodeId, session.paneId)
       .catch((failure: unknown) => new Error(`Input line unread: ${describeFailure(failure)}`));
-    const line = typeof screen === "string" ? readInputLine(screen) : undefined;
+    const line = typeof screen === "string" ? readAgentInputLine(kind, screen) : undefined;
     return line?.state === "text" ? inputLineRows(line.rows) : undefined;
   }
 
