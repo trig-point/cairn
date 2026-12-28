@@ -93,6 +93,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "gateway.move.agents.request", // The lists cover every machine.
   "director.role.request", // The target machine is inside the operation.
   "director.crew.request", // A crew is a name, on whichever machine it runs.
+  "repository.rename.request", // A repository belongs to no machine.
   "agent.restarts.request", // No nodeId asks every machine of the fleet.
   "lane.copies.request", // Likewise.
   "fleet.rail-groups.request",

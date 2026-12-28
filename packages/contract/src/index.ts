@@ -216,7 +216,7 @@ export {
   type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse,
 } from "./linear-ticket.ts";
 export {
-  GITHUB_PULL_REQUEST_PATH, githubPullRequestRequestSchema, githubPullRequestResponseSchema, githubPullRequestSchema, requestGitHubPullRequest,
+  GITHUB_PULL_REQUEST_PATH, githubRepositoryNameSchema, githubPullRequestRequestSchema, githubPullRequestResponseSchema, githubPullRequestSchema, requestGitHubPullRequest,
   type GitHubLookupRefusal, type GitHubPullRequest, type GitHubPullRequestRequest, type GitHubPullRequestResponse,
 } from "./github-pull-request.ts";
 export {
