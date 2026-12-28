@@ -1651,8 +1651,8 @@ async function composeStartedSidecar(
       if (nodeId === config.daemon.nodeId) void localAppliedPaneGeometry?.track(paneId, PINNED_PANE_SIZE, outcome);
     },
   });
-  consumer.setPaneSizes((nodeId, cairnAgentId) => pinnedSizes.rowState(nodeId, cairnAgentId));
-  pinnedSizes.onStateChange((nodeId, cairnAgentId) => consumer.restatePaneSize(nodeId, cairnAgentId));
+  consumer.setPaneSizes((nodeId, row) => pinnedSizes.rowState(nodeId, row));
+  pinnedSizes.onStateChange((nodeId, cairnAgentId, paneId) => consumer.restatePaneSize(nodeId, cairnAgentId, paneId));
   const paneSizing = composedPaneSizing({
     pinned: pinnedSizes,
     machineAuthority,

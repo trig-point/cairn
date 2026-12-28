@@ -56,7 +56,7 @@ export class PinnedSizes {
   /** Missing when the file could not be opened: the host runs, and every view sizes its pane. */
   readonly #database: DatabaseSync | undefined;
   readonly #announced = new Map<string, string>();
-  #changed: ((nodeId: string, cairnAgentId: string) => void) | undefined;
+  #changed: ((nodeId: string, cairnAgentId: string, paneId: string | undefined) => void) | undefined;
   /** The stored settings, with when each agent was last listed. */
   readonly #pinned = new Map<string, number>();
   readonly #listed = new Map<string, Listed>();
@@ -100,10 +100,13 @@ export class PinnedSizes {
   }
 
   /** Hears of each agent whose kept size stands differently than it did. */
-  onStateChange(changed: (nodeId: string, cairnAgentId: string) => void): void { this.#changed = changed; }
+  onStateChange(changed: (nodeId: string, cairnAgentId: string, paneId: string | undefined) => void): void { this.#changed = changed; }
 
-  /** What an agent's row says: state(), or unavailable when the settings file could not be opened. */
-  rowState(nodeId: string, cairnAgentId: string): PinnedSizeState | "unavailable" {
+  /** What a row says. While its ID cannot be read, the pane answers as it stood; undefined when nothing is known. */
+  rowState(nodeId: string, row: Readonly<{ paneId: string; cairnAgentId?: string | null | undefined; cairnAgentIdStatus?: string | undefined }>): PinnedSizeState | "unavailable" | undefined {
+    const cairnAgentId = row.cairnAgentId
+      || (row.cairnAgentIdStatus === "none" ? undefined : this.#listed.get(paneKey(nodeId, row.paneId))?.cairnAgentId);
+    if (!cairnAgentId) return undefined;
     return this.available ? this.state(nodeId, cairnAgentId) : "unavailable";
   }
 
@@ -115,7 +118,8 @@ export class PinnedSizes {
       const state = this.state(nodeId, cairnAgentId);
       if ((this.#announced.get(key) ?? "off") === state) return;
       this.#announced.set(key, state);
-      this.#changed?.(nodeId, cairnAgentId);
+      const listed = [...this.#listed.values()].find((agent) => agentKey(agent.nodeId, agent.cairnAgentId) === key);
+      this.#changed?.(nodeId, cairnAgentId, listed?.paneId);
     });
   }
 
@@ -147,20 +151,18 @@ export class PinnedSizes {
     if (this.#closed) return;
     if (message.type === "agent.gone") {
       const listed = this.#listed.get(paneKey(nodeId, message.paneId));
-      if (listed?.occurrenceId !== message.occurrenceId) return;
-      this.#listed.delete(paneKey(nodeId, message.paneId));
-      this.#stop(agentKey(nodeId, listed.cairnAgentId));
+      // Replaced in its pane: the pane keeps its setting until the new occupant is known.
+      if (listed?.occurrenceId !== message.occurrenceId || message.replacedBy !== undefined) return;
+      this.#leave(listed);
       return;
     }
     if (message.type !== "agent.state") return;
     const before = this.#listed.get(paneKey(nodeId, message.paneId));
-    // An ID that cannot be read for a moment is not an agent without one: the same occurrence keeps its entry.
+    // An ID that cannot be read is not "no agent": the pane keeps its entry, whoever occupies it now.
     const cairnAgentId = message.cairnAgentIdStatus === "bound" ? message.cairnAgentId
-      : message.cairnAgentIdStatus !== "none" && before?.occurrenceId === message.occurrenceId ? before.cairnAgentId : undefined;
-    if (!cairnAgentId) {
-      this.#listed.delete(paneKey(nodeId, message.paneId));
-      return;
-    }
+      : message.cairnAgentIdStatus === "none" ? undefined : before?.cairnAgentId;
+    if (before !== undefined && before.cairnAgentId !== cairnAgentId) this.#leave(before);
+    if (!cairnAgentId) return;
     const listed: Listed = { nodeId, paneId: message.paneId, occurrenceId: message.occurrenceId, agentId: message.agentId,
       sessionId: message.sessionId ?? null, cairnAgentId, rows: message.nativeRows, columns: message.nativeColumns };
     // An agent that moved is only where it was listed last.
@@ -194,6 +196,13 @@ export class PinnedSizes {
   #store(nodeId: string, cairnAgentId: string, seenMs: number): void {
     this.#database?.prepare("INSERT OR REPLACE INTO pinned_sizes VALUES (?, ?, ?)").run(nodeId, cairnAgentId, seenMs);
     this.#pinned.set(agentKey(nodeId, cairnAgentId), seenMs);
+  }
+
+  #leave({ nodeId, paneId, cairnAgentId }: Listed): void {
+    const key = agentKey(nodeId, cairnAgentId);
+    this.#listed.delete(paneKey(nodeId, paneId));
+    this.#stop(key);
+    this.#announced.delete(key);
   }
 
   #stop(key: string): void {

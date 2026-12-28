@@ -35,6 +35,7 @@ import {
   formatSocketFailure,
   holderResizePending,
   paneLeaseChangedEvent,
+  paneSizeEvent,
   paneNotConnected,
   resizeRefusalShown,
   resizeReplyMatches,
@@ -635,6 +636,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
 
   const terminalControllerRef = useRef<ReturnType<typeof createPaneTerminalController> | null>(null);
   terminalControllerRef.current ??= createPaneTerminalController({
+    fixedSize: keepsSize(options.paneSize),
     nodeId,
     sessionId,
     paneId,
@@ -762,10 +764,6 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     }
     terminalAdapterRef.current?.setWatcherPane(paneGrid(watcherPaneColumns, watcherPaneRows), awaitingWatcherWidth);
   }, [awaitingWatcherWidth, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, ownGrid, watcherPaneColumns, watcherPaneRows, watcherTarget]);
-
-  useLayoutEffect(() => {
-    handleMachineEvent({ type: "fixed-size-changed", fixed: fixedSize });
-  }, [fixedSize, handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
   // After the watcher effect, so new rows and columns land as one attach.
   useLayoutEffect(() => {
@@ -1236,30 +1234,25 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     if (currentState === undefined) {
       return;
     }
-    const paneChanged = currentState.nodeId !== nodeId
-      || currentState.sessionId !== sessionId
-      || currentState.paneId !== paneId
-      || currentState.occurrenceId !== occurrenceId;
-    if (paneChanged) {
+    const sizeEvent = paneSizeEvent(currentState, {
+      nodeId,
+      sessionId,
+      paneId,
+      fixedSize,
+      ...(maxReconnectAttempts === undefined ? {} : { maxReconnectAttempts }),
+      ...(reconnect === undefined ? {} : { reconnect }),
+      ...(occurrenceId === undefined ? {} : { occurrenceId }),
+    });
+    if (sizeEvent.type === "config-changed") {
       terminalAdapterRef.current?.setSettledGeometry(nativeRowsRef.current);
-      handleMachineEvent({
-        type: "config-changed",
-        config: {
-          nodeId,
-          sessionId,
-          paneId,
-          ...(maxReconnectAttempts === undefined ? {} : { maxReconnectAttempts }),
-          ...(reconnect === undefined ? {} : { reconnect }),
-          ...(occurrenceId === undefined ? {} : { occurrenceId }),
-        },
-      });
     }
+    handleMachineEvent(sizeEvent);
     handleMachineEvent(paneLeaseChangedEvent(
       leaseKind === undefined || leaseEpoch === undefined
         ? undefined
         : { kind: leaseKind, epoch: leaseEpoch, reason: leaseReason },
     ));
-  }, [handleMachineEvent, leaseEpoch, leaseKind, leaseReason, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
+  }, [fixedSize, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
 
   // Opening a pane in a visible page views it. This runs after the config change above, so it names this pane.
   useEffect(() => {

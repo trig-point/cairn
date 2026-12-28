@@ -1,6 +1,6 @@
 import { useContext, useState } from "react";
 import type { AgentRow } from "../../../shared/fleet/model.ts";
-import { keepsSize, PaneSizeContext } from "../../terminal/fixedSize.ts";
+import { fixedSizeNotice, keepsSize, PaneSizeContext } from "../../terminal/fixedSize.ts";
 import { Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
 
 export type AgentView = "terminal" | "chat";
@@ -77,35 +77,42 @@ export function AgentViewRow({
 function FixedSizeSwitch({ agent }: { agent: AgentRow }): React.JSX.Element | null {
   const send = useContext(PaneSizeContext);
   const { paneSize, cairnAgentId } = agent;
-  const [notSaved, setNotSaved] = useState(false);
-  if (send === null || paneSize === undefined || cairnAgentId === undefined) return null;
-  const unavailable = paneSize === "unavailable";
+  const [notSavedFor, setNotSavedFor] = useState<string>();
+  if (send === null || paneSize === undefined) return null;
+  const key = JSON.stringify([agent.machine, cairnAgentId ?? agent.id]);
+  const notice = fixedSizeNotice(paneSize, notSavedFor, key);
   return (
     <>
       <label
         className="flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
-        title={unavailable ? "Not available on the host" : "120x40 on every device"}
+        title="120x40 on every device"
       >
         <input
           checked={keepsSize(paneSize)}
           className="size-4"
           data-fixed-size-toggle
           data-touch-exempt="agent-header"
-          disabled={unavailable}
+          // With no readable ID there is nothing to store a press under.
+          disabled={paneSize === "unavailable" || cairnAgentId === undefined}
           onChange={(event) => {
-            setNotSaved(false);
+            if (cairnAgentId === undefined) return;
+            setNotSavedFor(undefined);
             void send({ nodeId: agent.machine, paneId: agent.paneId, cairnAgentId }, event.currentTarget.checked)
-              .then((saved) => setNotSaved(!saved));
+              .then((saved) => setNotSavedFor(saved ? undefined : key));
           }}
           type="checkbox"
         />
         Fixed size
       </label>
-      {notSaved
-        ? <span className="whitespace-nowrap text-step--1 text-ink" role="status">Not saved</span>
-        : paneSize === "cannot-keep"
-          ? <span className="whitespace-nowrap text-step--1 text-ink" role="status" title="A Herdr window on that machine sets its own size">Can't keep the size.</span>
-          : null}
+      {notice === undefined ? null : (
+        <span
+          className="whitespace-nowrap text-step--1 text-ink"
+          role="status"
+          title={paneSize === "cannot-keep" ? "A Herdr window on that machine sets its own size" : undefined}
+        >
+          {notice}
+        </span>
+      )}
     </>
   );
 }

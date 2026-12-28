@@ -780,18 +780,18 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private paneSizes: ((nodeId: string, cairnAgentId: string) => AgentStateMessage["paneSize"]) | undefined;
+  private paneSizes: ((nodeId: string, row: AgentStateMessage) => AgentStateMessage["paneSize"]) | undefined;
 
   /** Sets where each row's kept size comes from. */
-  public setPaneSizes(read: (nodeId: string, cairnAgentId: string) => AgentStateMessage["paneSize"]): void {
+  public setPaneSizes(read: (nodeId: string, row: AgentStateMessage) => AgentStateMessage["paneSize"]): void {
     this.paneSizes = read;
   }
 
-  public restatePaneSize(nodeId: string, cairnAgentId: string): void {
+  public restatePaneSize(nodeId: string, cairnAgentId: string, paneId: string | undefined): void {
     const machine = this.machines.get(nodeId);
     if (this.closed || machine?.available !== true) return;
     for (const { message } of machine.agents.values()) {
-      if (message?.cairnAgentId !== cairnAgentId) continue;
+      if (message === undefined || (message.cairnAgentId ? message.cairnAgentId !== cairnAgentId : message.paneId !== paneId)) continue;
       this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
     }
   }
@@ -815,7 +815,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   /** Every delivered or listed row passes here, so none leaves without its label. */
   private attributed(nodeId: string, message: AgentStateMessage): AttributedAgentStateMessage {
     const oneShot = message.role === "lane" && this.reservations?.isOneShot(nodeId, message) === true;
-    const paneSize = message.cairnAgentId ? this.paneSizes?.(nodeId, message.cairnAgentId) : undefined;
+    const paneSize = this.paneSizes?.(nodeId, message);
     return attributedState(nodeId, { ...message,
       ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}), ...(paneSize === undefined ? {} : { paneSize }) });
   }

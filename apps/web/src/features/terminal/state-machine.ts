@@ -1,3 +1,4 @@
+import { PINNED_PANE_SIZE } from "@cairn/contract";
 import type {
   ErrorMessage,
   PaneAttachMessage,
@@ -88,6 +89,8 @@ export interface PaneConnectionConfig {
   readonly occurrenceId?: string;
   readonly maxReconnectAttempts?: number;
   readonly reconnect?: boolean;
+  /** The host keeps the pane at one size, so this page sends none. */
+  readonly fixedSize?: boolean;
 }
 
 export type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
@@ -285,7 +288,8 @@ function noChange(
 }
 
 function attachCommand(state: PaneMachineState, requestId: string): PaneMachineCommand {
-  const geometry = state.geometry;
+  // A kept pane is never attached at an older fit of this page.
+  const geometry = state.fixedSize ? { width: PINNED_PANE_SIZE.columns, height: PINNED_PANE_SIZE.rows } : state.geometry;
   return {
     type: "attach",
     message: state.occurrenceId === undefined
@@ -1160,7 +1164,7 @@ export function createPaneMachineState(config: PaneConnectionConfig): PaneMachin
     viewFocused: undefined,
     ownFit: undefined,
     layoutHeld: false,
-    fixedSize: false,
+    fixedSize: config.fixedSize ?? false,
   };
 }
 
@@ -1272,8 +1276,17 @@ export function reducePaneMachine(
 // Turning it off counts as a new view, so the pane gets this page's size again.
 function reduceFixedSize(state: PaneMachineState, fixed: boolean): PaneMachineTransition {
   if (state.fixedSize === fixed) return noChange(state);
-  return transition(fixed ? { ...state, fixedSize: true }
+  return transition(fixed
+    ? { ...state, fixedSize: true, resizeRecovery: false, resizeReverted: false, latestResizeSend: undefined }
     : { ...state, fixedSize: false, sentResizeGeometry: undefined, viewPending: true });
+}
+
+/** The pane and its setting change in one event, so a new pane's setting never reaches the old pane. */
+export function paneSizeEvent(state: PaneMachineState, config: PaneConnectionConfig & Readonly<{ fixedSize: boolean }>): PaneMachineEvent {
+  return state.nodeId === config.nodeId && state.sessionId === config.sessionId && state.paneId === config.paneId
+    && state.occurrenceId === config.occurrenceId
+    ? { type: "fixed-size-changed", fixed: config.fixedSize }
+    : { type: "config-changed", config };
 }
 
 function reduceViewFocus(state: PaneMachineState, focused: boolean): PaneMachineTransition {

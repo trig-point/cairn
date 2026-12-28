@@ -15,6 +15,13 @@ export function keepsSize(state: PaneSizeState): boolean {
   return state === "kept" || state === "setting" || state === "cannot-keep";
 }
 
+/** The line beside the switch. A press that was not saved belongs to the agent it was made for. */
+export function fixedSizeNotice(state: PaneSizeState, notSavedFor: string | undefined, agent: string): string | undefined {
+  if (notSavedFor === agent) return "Not saved";
+  if (state === "unavailable") return "Not available on the host";
+  return state === "cannot-keep" ? "Can't keep the size." : undefined;
+}
+
 /** The grid a view of a kept pane draws: the machine's own only when the size cannot be kept. */
 export function keptGrid(state: PaneSizeState, native: PaneGeometry | undefined): PaneGeometry | undefined {
   if (!keepsSize(state)) return undefined;

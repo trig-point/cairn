@@ -12,7 +12,7 @@ import {
   type PaneMachineState,
 } from "../src/features/terminal/state-machine.ts";
 import { LeaseStateStore, type LeaseState } from "../src/features/lease/state.ts";
-import { createPaneSizeSender, keptGrid } from "../src/features/terminal/fixedSize.ts";
+import { createPaneSizeSender, fixedSizeNotice, keptGrid } from "../src/features/terminal/fixedSize.ts";
 
 const paneConfig: PaneConnectionConfig = { nodeId: "node-1", sessionId: "session-1", paneId: "pane-1" };
 const ownFit = { width: 150, height: 44 } as const;
@@ -359,4 +359,22 @@ void test("a press the host did not save answers false, by its result or its err
   sender.receive({ type: "agent.pane-size.set.result", requestId: sent[2]!, outcome: "done" });
   assert.deepEqual(await Promise.all(presses), [false, false, true]);
   assert.equal(await createPaneSizeSender(() => false).press(target, true), false);
+});
+
+void test("once a pane is kept an attach names the kept grid, never a resize that had timed out", () => {
+  const sent = run(attachedPage(undefined), { type: "lease-changed", authority: { kind: "yours", epoch: 1 } });
+  const timedOut = run(sent.state, { type: "resize-timed-out", requestId: sent.state.latestResizeSend!.requestId, nativeGeometry: watchedGrid });
+  const fixed = run(timedOut.state, { type: "fixed-size-changed", fixed: true });
+  assert.equal(fixed.state.resizeRecovery ?? false, false);
+  const attached = run(fixed.state, { type: "socket-status", status: "reconnecting" }, { type: "socket-status", status: "authenticated" });
+  const attach = attached.commands.find((command) => command.type === "attach");
+  assert.deepEqual(attach?.type === "attach" && "geometry" in attach.message ? attach.message.geometry : undefined, { width: 120, height: 40 });
+});
+
+void test("the switch's line says what failed for this agent only, and why it cannot be pressed", () => {
+  assert.equal(fixedSizeNotice("off", "a", "a"), "Not saved");
+  assert.equal(fixedSizeNotice("off", "a", "b"), undefined);
+  assert.equal(fixedSizeNotice("cannot-keep", undefined, "a"), "Can't keep the size.");
+  assert.equal(fixedSizeNotice("unavailable", undefined, "a"), "Not available on the host");
+  assert.equal(fixedSizeNotice("kept", undefined, "a"), undefined);
 });
