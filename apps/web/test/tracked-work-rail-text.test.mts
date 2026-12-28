@@ -6,6 +6,7 @@ import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
 import type { BoardList, RailEntry, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 
+import type { TrackedWorkPageView as TrackedWorkPageViewComponent } from "../src/app/pages/TrackedWorkPage.tsx";
 import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
 import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives, readyNote } from "../src/features/tracked-work/initiativeModel.ts";
 import type { InitiativeSummary as InitiativeSummaryComponent } from "../src/features/tracked-work/InitiativeSummary.tsx";
@@ -311,4 +312,10 @@ void test("CAI-7359: the summary says once that lanes are not set up, and names 
   const unset = summary({ ...page, notSetUp: ["lanes"] }, "web");
   assert.match(unset, /\|Lanes not set up\|/u);
   assert.doesNotMatch(unset, /Ready with no lane/u);
+});
+
+void test("a host without a Linear key shows one line that says to add one, linked to Settings", async () => {
+  const [{ TrackedWorkPageView }] = await loadWebSsrModules(["/src/app/pages/TrackedWorkPage.tsx"]) as [{ TrackedWorkPageView: typeof TrackedWorkPageViewComponent }];
+  const markup = renderToStaticMarkup(createElement(TrackedWorkPageView, { page: null, status: "Add a Linear key to see your projects" } as Parameters<typeof TrackedWorkPageViewComponent>[0]));
+  assert.match(markup, /<p role="status" class="tracked-work__empty"><a [^>]*href="\/settings#linear-access"[^>]*>Add a Linear key to see your projects<\/a><\/p>/u);
 });

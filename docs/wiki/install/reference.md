@@ -293,7 +293,7 @@ reached, so spawn one agent of each kind to check.
 Gemini on the gateway serves your Gemini (`agy`) agents and small apps. Once
 the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
 refused with the reason if the gateway cannot take it. Without a Gemini gateway, each machine uses its own sign-in. A conversation
-keeps the route it began on. A new setup includes Gemini unless you leave it out. A rerun or an upgrade never adds it.
+keeps the route it began on. Setup adds Gemini only when you name it.
 
 To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),
 or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then sign in with a Google account in Settings, or add a

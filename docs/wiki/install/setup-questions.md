@@ -25,11 +25,11 @@ The node ID is this machine's permanent name in your fleet. It defaults to the m
 
 ## Claude Code and Codex
 
-Setup asks `Use Claude Code here?` and `Use Codex here?`. You need at least one.
+Setup asks `Use Claude Code here?` and `Use Codex here?`. You need at least one. If setup can't find an agent, the question says `(not found)` and Enter means no. If you answer yes, setup lists the agent as missing and stops until you install it. If neither is found and you answer no to both, setup stops and shows where to get them.
 
 ## Model gateway
 
-On the host, setup asks `Which model gateways (claude, codex, gemini or none)?` for the whole fleet, including agents used only by members. Type one or more names; Enter takes the offered ones, which on a new setup are all three. Unless you answer `none`, setup then asks `Gateway machine's node ID?`. If you choose a gateway but leave out Claude or Codex, agents of that kind don't start on any machine; setup says so before you confirm. Gemini is for Gemini (`agy`) agents and small apps; when you choose it, setup ends with the command that adds its key. [Model routes](reference.md#member-model-routes) and [Gemini on the gateway](reference.md#gemini-on-the-gateway) have the details.
+On the host, setup asks `Which model gateways (claude, codex, gemini or none)?` for the whole fleet, including agents used only by members. Type one or more names. On a new setup, Enter means `none`: agents use the logins on their own machine, and you can [add a gateway later](day-two.md#add-a-model-gateway). Unless you answer `none`, setup then asks `Gateway machine's node ID?`. If you choose a gateway but leave out Claude or Codex, agents of that kind don't start on any machine; setup says so before you confirm. Gemini is for Gemini (`agy`) agents and small apps; when you choose it, setup ends with the command that adds its key. [Model routes](reference.md#member-model-routes) and [Gemini on the gateway](reference.md#gemini-on-the-gateway) have the details.
 
 On a rerun, Enter keeps the installed gateways. If you leave one out, setup says what stops before you confirm. Its container and accounts or keys stay on the gateway machine, and choosing it again brings it back. An answers file that doesn't name `gemini` leaves an installed Gemini in place. Setup can't go back to no gateway at all.
 

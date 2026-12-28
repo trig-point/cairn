@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
+import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isCiRunnerJob, MATRIX_SHARDS } from "./ci-runner.mts";
 import { REST_PARTS } from "./ci-test-selection.mts";
@@ -77,7 +78,7 @@ export type TimingReport = Readonly<{
   reruns: Readonly<{ attempts: number; run_ids: readonly number[] }>;
 }>;
 
-const apiBase = "repos/trig-point/cairn/actions";
+const apiBase = `repos/${CAIRN_SOURCE_REPOSITORY}/actions`;
 const workflows: readonly Readonly<{ name: WorkflowName; id: number }>[] = [
   { name: "CI", id: 346332834 },
   { name: "OpenSpec", id: 358788302 },

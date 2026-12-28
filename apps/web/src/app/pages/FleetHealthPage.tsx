@@ -246,7 +246,11 @@ function HealthSnapshot({ snapshot, clock, member, hash }: {
   // A balancer without a probe reading on its machine, as Gemini can be, still needs its line.
   const unplaced = keyFailures.filter(failure => !services.some(row => keyFailureFor(row) === failure));
   const selected = [...members].filter(nodeId => filter === undefined || nodeId === filter);
+  const hostNodeId = snapshot.readings.find(row => row.kind === "host")?.nodeId;
+  const host = selected.filter(nodeId => nodeId === hostNodeId);
+  const others = selected.filter(nodeId => nodeId !== hostNodeId);
   const servicesHeadingId = useId();
+  const hostHeadingId = useId();
   const membersHeadingId = useId();
   const servicesSection = useRef<HTMLElement>(null);
   const targetSection = useRef<HTMLElement>(null);
@@ -278,6 +282,31 @@ function HealthSnapshot({ snapshot, clock, member, hash }: {
     observer.observe(content);
     return () => observer.disconnect();
   }, [hash, target]);
+  // "All members" stands once, on the first section of machines.
+  const heading = (id: string, name: "Host" | "Members") => (
+    <div className="flex items-baseline justify-between gap-3">
+      <h2 className="m-0 text-step-1 font-semibold" id={id}>{name}</h2>
+      {filter !== undefined && (name === "Host" || host.length === 0)
+        && <Link className={linkClass} to="/fleet/health" search={{ member: undefined }}>All members</Link>}
+    </div>
+  );
+  const memberCard = (nodeId: string) => {
+        const feed = feeds.get(nodeId);
+        const memberLanes = lanes.filter(row => row.nodeId === nodeId);
+        const memberReviews = reviews.filter(row => row.nodeId === nodeId);
+        return (
+          <section className="mt-3 rounded border border-border px-4 py-3" key={nodeId} aria-label={nodeId}
+            ref={nodeId === target ? targetSection : undefined}>
+            <h3 className="m-0 break-words text-step-0 font-semibold">{nodeId}</h3>
+            <ul className="m-0 list-none divide-y divide-border p-0">
+              {feed === undefined ? <li className="py-3 text-ink-2">Member feed unknown</li> : <ServiceRow reading={feed} clock={clock} />}
+              {memberLanes.map(row => <LaneSeat key={row.agent} reading={row} clock={clock} />)}
+              {memberReviews.map(row => <ReviewSeat key={row.seat} reading={row} clock={clock} />)}
+            </ul>
+            {memberLanes.length + memberReviews.length === 0 && <p className="text-ink-2">Credential readings unavailable</p>}
+          </section>
+        );
+  };
   return (
     <>
       {hash !== "" && target === undefined && <p className="m-0 text-ink-2" role="status">No health section for {hash}</p>}
@@ -295,30 +324,19 @@ function HealthSnapshot({ snapshot, clock, member, hash }: {
           ))}
         </ul>
       </section>
-      <section aria-labelledby={membersHeadingId}>
-        <div className="flex items-baseline justify-between gap-3">
-          <h2 className="m-0 text-step-1 font-semibold" id={membersHeadingId}>Members</h2>
-          {filter !== undefined && <Link className={linkClass} to="/fleet/health" search={{ member: undefined }}>All members</Link>}
-        </div>
-        {selected.length === 0 && <p className="text-ink-2">{filter === undefined ? "No member readings" : "Member unavailable"}</p>}
-        {selected.map(nodeId => {
-          const feed = feeds.get(nodeId);
-          const memberLanes = lanes.filter(row => row.nodeId === nodeId);
-          const memberReviews = reviews.filter(row => row.nodeId === nodeId);
-          return (
-            <section className="mt-3 rounded border border-border px-4 py-3" key={nodeId} aria-label={nodeId}
-              ref={nodeId === target ? targetSection : undefined}>
-              <h3 className="m-0 break-words text-step-0 font-semibold">{nodeId}</h3>
-              <ul className="m-0 list-none divide-y divide-border p-0">
-                {feed === undefined ? <li className="py-3 text-ink-2">Member feed unknown</li> : <ServiceRow reading={feed} clock={clock} />}
-                {memberLanes.map(row => <LaneSeat key={row.agent} reading={row} clock={clock} />)}
-                {memberReviews.map(row => <ReviewSeat key={row.seat} reading={row} clock={clock} />)}
-              </ul>
-              {memberLanes.length + memberReviews.length === 0 && <p className="text-ink-2">Credential readings unavailable</p>}
-            </section>
-          );
-        })}
-      </section>
+      {host.length > 0 && (
+        <section aria-labelledby={hostHeadingId}>
+          {heading(hostHeadingId, "Host")}
+          {host.map(memberCard)}
+        </section>
+      )}
+      {(others.length > 0 || host.length === 0) && (
+        <section aria-labelledby={membersHeadingId}>
+          {heading(membersHeadingId, "Members")}
+          {selected.length === 0 && <p className="text-ink-2">{filter === undefined ? "No member readings" : "Member unavailable"}</p>}
+          {others.map(memberCard)}
+        </section>
+      )}
       <p className="m-0 text-step--1 text-ink-2">Assisted sign-in is unavailable on this fleet.</p>
       {target !== undefined && <div aria-hidden="true" className="-mt-6" ref={scrollTail} />}
     </>
