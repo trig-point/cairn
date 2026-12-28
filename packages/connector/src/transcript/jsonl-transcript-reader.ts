@@ -126,19 +126,17 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
       }
       if (request.direction === "before") {
         const older = pageBefore(state, cursor, request.limit, this.codec, toTranscriptItem);
-        return cursor?.kind === "position" ? older : { ...older, ...await this.newestPart(request.sessionId, state) };
+        return cursor?.kind === "position" ? older : { ...older, ...await this.newestPart?.(request.sessionId, state) };
       }
       const room = itemRoom(this.shared.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES, request.envelopeBytes);
       const { page, skipped } = pageAfter(state, cursor, request.limit, room, this.codec, toTranscriptItem);
       if (skipped > 0) this.shared.onDiagnostic(`${this.name()} transcript ${request.sessionId}: skipped ${skipped} repeated item(s) too large for the reply frame beside the anchor`);
-      return { ...page, ...await this.newestPart(request.sessionId, state) };
+      return { ...page, ...await this.newestPart?.(request.sessionId, state) };
     });
   }
 
   /** What a vendor says beside the newest entries. */
-  protected newestPart(_sessionId: string, _state: JsonlSessionState<TIndex>): Promise<Partial<TranscriptReaderPage>> {
-    return Promise.resolve({});
-  }
+  protected newestPart?(sessionId: string, state: JsonlSessionState<TIndex>): Promise<Partial<TranscriptReaderPage>>;
 
   public droppedKinds(sessionId: string): ReadonlyMap<string, number> | undefined {
     return this.sessions.get(sessionId)?.index.drops;
