@@ -321,6 +321,8 @@ keel tasks as a dependency diagram, one column per wave, with the critical path 
 `cairn keel check <tasks.md | ->` checks a keel block before you rely on the map. It prints
 `Valid: N tasks, M ready`, with a count of unknown ticket states when present. A task with
 `waitsFor` is not counted as ready. It exits non-zero with the problem if the block is invalid (`packages/cli/src/keel-command.ts`).
+It also refuses a section with an open task whose name is a date or a catch-all such as `Later` or
+`The rest`, and names the line: put each ticket into the section of the work it is part of.
 
 ### Keel log
 
