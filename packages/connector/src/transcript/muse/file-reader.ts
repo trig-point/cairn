@@ -27,7 +27,7 @@ export async function openMuseSessionFile(
   let stats;
   try { stats = await fileSystem.lstat(path); } catch (error: unknown) {
     if (isMissingFileError(error)) throw missingJsonlFileError(missingCode, MUSE_VENDOR_LABEL, makeError);
-    throw new JsonlFileReaderError("reader-unavailable", "Muse session file could not be inspected");
+    throw Object.assign(new JsonlFileReaderError("reader-unavailable", "Muse session file could not be inspected"), { cause: error });
   }
   if (!stats.isFile()) throw missingJsonlFileError("not-found", MUSE_VENDOR_LABEL, makeError);
   return await openRegularJsonlFile(path, fileSystem, MUSE_VENDOR_LABEL, makeError);
@@ -42,17 +42,17 @@ async function findSessionFolder(
   let names: string[];
   try {
     if (!(await fileSystem.lstat(parent)).isDirectory()) return undefined;
-    if (dateLevels === 0) return parent;
+    if (dateLevels === 0) {
+      const folder = join(parent, sessionId);
+      return (await fileSystem.lstat(folder)).isDirectory() ? folder : undefined;
+    }
     names = (await fileSystem.readdir(parent)).filter((name) => /^\d+$/u.test(name)).sort().reverse();
   } catch (error: unknown) {
     if (isMissingFileError(error)) return undefined;
-    throw new JsonlFileReaderError("reader-unavailable", "Muse session directory could not be inspected");
+    throw Object.assign(new JsonlFileReaderError("reader-unavailable", "Muse session directory could not be inspected"), { cause: error });
   }
   for (const name of names) {
-    const child = join(parent, name);
-    const match = dateLevels === 1
-      ? await findSessionFolder(join(child, sessionId), sessionId, 0, fileSystem)
-      : await findSessionFolder(child, sessionId, dateLevels - 1, fileSystem);
+    const match = await findSessionFolder(join(parent, name), sessionId, dateLevels - 1, fileSystem);
     if (match !== undefined) return match;
   }
   return undefined;

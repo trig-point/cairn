@@ -993,6 +993,7 @@ const transcriptItemField = {
       text: { kind: "string", nullable: true },
       clip: transcriptClipField,
       abandoned: { kind: "boolean" },
+      noFullOutput: { kind: "boolean", optional: true },
     },
     divider: {
       ...transcriptItemBaseFields,

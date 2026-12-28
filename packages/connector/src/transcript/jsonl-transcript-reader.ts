@@ -169,7 +169,7 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
   }
 
   private async buildOnce(sessionId: string, mask: TextMask): Promise<JsonlSessionState<TIndex> | undefined> {
-    const parsed: ParsedRecord[] = [];
+    const parsed: TRecord[] = [];
     let followCursor: FollowCursor | undefined;
     let beforeCursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined;
     for (;;) {

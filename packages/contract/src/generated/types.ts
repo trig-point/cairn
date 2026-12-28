@@ -2881,6 +2881,7 @@ export type TranscriptPageMessage = {
       totalBytes?: number | undefined;
     };
     abandoned: boolean;
+    noFullOutput?: boolean | undefined;
   } | {
     kind: "divider";
     itemId: string;

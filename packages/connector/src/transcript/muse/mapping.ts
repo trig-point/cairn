@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { findSentIds, type SentId } from "@cairn/contract";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
-  boundedLine, clipText, inputSummaryOf, isRecord, itemIdFor, kindName, recordedAtOf, sentIdProblems, stringField,
+  boundedLine, clipText, inputSummaryOf, isRecord, kindName, recordedAtOf, sentIdProblems, stringField,
   type ClippedText,
 } from "../indexed-paging.ts";
 import {
@@ -17,7 +17,7 @@ import {
   type ReadJsonlAfterResult, type ReadJsonlBackwardsResult,
 } from "../jsonl-file-reader.ts";
 import {
-  JsonlSessionIndex, JsonlTranscriptReader, NO_TEXT, type IndexedItem, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
+  JsonlSessionIndex, JsonlTranscriptReader, type IndexedItem, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
 } from "../jsonl-transcript-reader.ts";
 import type { MaskedText, TextMask } from "../mask.ts";
 import { MUSE_VENDOR_LABEL, openMuseSessionFile } from "./file-reader.ts";
@@ -177,14 +177,17 @@ function eventsOf(record: Record<string, unknown>, clipBytes: number, drops: str
   if (event.kind === "context_compaction_installed") return [{ kind: "compaction", key: String(record.id) }];
   if (event.kind === "terminal" && event.terminal === "failed") {
     const reason = stringField(event, "reason");
-    return reason === undefined ? [] : [{ kind: "agent", key: `turn:${String(payload.run_id)}`, text: clipped(reason) }];
+    return reason === undefined ? drop("turn:failed-without-reason") : [{ kind: "agent", key: `turn:${String(payload.run_id)}`, text: clipped(reason) }];
   }
   return drop(kindName("event:", event.kind));
 }
 
 function parsedJson(text: unknown): unknown {
   if (typeof text !== "string") return undefined;
-  try { return JSON.parse(text); } catch { return undefined; }
+  try { return JSON.parse(text); } catch (error: unknown) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return undefined;
+  }
 }
 
 function listOf(value: unknown): Record<string, unknown>[] {

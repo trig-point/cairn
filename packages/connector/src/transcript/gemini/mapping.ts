@@ -17,7 +17,7 @@ import {
   boundedLine, clipText, inputSummaryOf, isRecord, kindName, outputSliceOf, recordedAtOf, rereadIndexedRecord,
   sentIdProblems, stringField, type ClippedText,
 } from "../indexed-paging.ts";
-import type { MaskedText, TextMask } from "../mask.ts";
+import type { MaskedText, OpenMask, TextMask } from "../mask.ts";
 import {
   JsonlSessionIndex, JsonlTranscriptReader, refusalFor, type IndexedItem, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
 } from "../jsonl-transcript-reader.ts";

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 import type { MaskedText } from "../src/transcript/mask.ts";
 import { MuseTranscriptReader } from "../src/transcript/muse/mapping.ts";
 import { TranscriptReaderRegistry, type TranscriptReaderPage, type TranscriptReadRequest } from "../src/transcript/registry.ts";
@@ -44,9 +45,11 @@ const shown = (page: TranscriptReaderPage) => page.entries.map(({ item }) =>
 const CALL = "tool:bash:seq 1 2:1\n2\n";
 const BEFORE_COMPACTION = ["you:example request", "agent:example reply", CALL, "agent:example reply"];
 
-test("a recorded Muse session shows the messages, each call's output and not its envelope, the compaction and the failed turn", { timeout }, async (context) => {
+void test("a recorded Muse session shows the messages, each call's output and not its envelope, the compaction and the failed turn", { timeout }, async (context) => {
   const { read, reader, diagnostics } = opened((await home(context, RECORDED)).museHome);
-  assert.equal(new TranscriptReaderRegistry({ muse: reader }).readerFor("muse"), reader);
+  const served = await new TranscriptReaderRegistry({ muse: reader }).readerFor("muse")
+    .read({ sessionId: SESSION, direction: "after", limit: 200, signal: new AbortController().signal });
+  assert.deepEqual(served.entries.filter(({ item }) => item.kind === "tool").map(({ item }) => item.kind === "tool" && item.noFullOutput), [true, true]);
   const items = shown(await read());
   assert.deepEqual(items.slice(0, 5), [...BEFORE_COMPACTION, "divider"]);
   assert.equal(items.filter((item) => item === CALL).length, 2);
@@ -54,7 +57,7 @@ test("a recorded Muse session shows the messages, each call's output and not its
   assert.match(diagnostics.join(" "), /event:reasoning_committed=1.*retained-marker=1/u);
 });
 
-test("messages from before a Muse compaction stay, in an open chat and in a new one", { timeout }, async (context) => {
+void test("messages from before a Muse compaction stay, in an open chat and in a new one", { timeout }, async (context) => {
   const session = await home(context, RECORDED.slice(0, COMPACTION));
   const open = opened(session.museHome);
   const first = await open.read();
@@ -66,7 +69,7 @@ test("messages from before a Muse compaction stay, in an open chat and in a new 
   assert.deepEqual(fresh.slice(0, 4), BEFORE_COMPACTION);
 });
 
-test("a Muse call without a result is running until its result is appended", { timeout }, async (context) => {
+void test("a Muse call without a result is running until its result is appended", { timeout }, async (context) => {
   const session = await home(context, RECORDED.slice(0, RESULT));
   const { read } = opened(session.museHome);
   const first = await read();
@@ -75,7 +78,7 @@ test("a Muse call without a result is running until its result is appended", { t
   assert.deepEqual(shown(await read({ cursor: first.cursor })), [CALL]);
 });
 
-test("reading a Muse session an item at a time gives what one read gives", { timeout }, async (context) => {
+void test("reading a Muse session an item at a time gives what one read gives", { timeout }, async (context) => {
   const { read } = opened((await home(context, RECORDED)).museHome);
   const whole = shown(await read());
   const walked: string[] = [];
@@ -89,7 +92,17 @@ test("reading a Muse session an item at a time gives what one read gives", { tim
   assert.deepEqual(walked, whole);
 });
 
-test("a Muse ! command shows as a shell call with its output", { timeout }, async (context) => {
+void test("two records framed in one Muse line can be paged between", { timeout }, async (context) => {
+  const record = (id: string, text: string) => JSON.stringify({ payload_type: "runtime.session", recorded_at: 1_798_430_000_000_000,
+    payload: { kind: "run", event: { kind: "assistant_message_committed", message_id: id, text } } });
+  const frame = JSON.stringify({ children: [{ record_json: record("one", "first") }, { record_json: record("two", "second") }] });
+  const { read } = opened((await home(context, [frame])).museHome);
+  const newest = await read({ direction: "before", limit: 1 });
+  assert.deepEqual(shown(newest), ["agent:second"]);
+  assert.deepEqual(shown(await read({ direction: "before", limit: 1, cursor: newest.cursor })), ["agent:first"]);
+});
+
+void test("a Muse ! command shows as a shell call with its output", { timeout }, async (context) => {
   const record = (payload_type: string, payload: object) => JSON.stringify({ payload_type, recorded_at: 1_798_430_000_000_000, payload: { record: payload } });
   const { read } = opened((await home(context, [
     record("user_shell.command", { command_id: "command-1", command_text: "cat example.txt" }),
@@ -98,11 +111,18 @@ test("a Muse ! command shows as a shell call with its output", { timeout }, asyn
   assert.deepEqual(shown(await read()), ["tool:shell:cat example.txt:example output"]);
 });
 
-test("an unknown Muse session and a symlinked session file read as no conversation", { timeout }, async (context) => {
+void test("an unknown Muse session and a symlinked session file read as no conversation", { timeout, skip: fileSymlinkSkip }, async (context) => {
   const session = await home(context, RECORDED);
   assert.deepEqual((await opened(session.museHome).read({ sessionId: "00000000-0000-7000-8000-000000000099" })).entries, []);
   await rm(session.file);
   await writeFile(join(session.folder, "elsewhere"), `${RECORDED.join("\n")}\n`);
   await symlink(join(session.folder, "elsewhere"), session.file);
   assert.deepEqual((await opened(session.museHome).read()).entries, []);
+});
+
+void test("a failed Muse turn without a reason is counted as left out", { timeout }, async (context) => {
+  const failed = JSON.stringify({ payload_type: "runtime.session", payload: { kind: "run", run_id: "run-1", event: { kind: "terminal", terminal: "failed" } } });
+  const { read, diagnostics } = opened((await home(context, [failed])).museHome);
+  assert.deepEqual((await read()).entries, []);
+  assert.match(diagnostics.join(" "), /turn:failed-without-reason=1/u);
 });
