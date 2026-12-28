@@ -1132,7 +1132,7 @@ void test("every refused switch step has its fixed words", () => {
     launchUnreadable: "Could not recognize Claude in this pane",
     github: "GitHub worktree unavailable",
     trust: "Claude workspace trust unconfirmed", geminiTrust: "Gemini workspace trust unconfirmed",
-    busy: "Agent is busy", question: "A question is waiting",
+    busy: "Agent is busy", question: "A question is waiting", geminiElsewhere: "Another Gemini agent runs here",
     draft: "Input box is not empty",
     input: "Input box unreadable",
     outsideChild: "Shell has another child",

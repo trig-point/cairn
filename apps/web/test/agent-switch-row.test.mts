@@ -66,3 +66,9 @@ void test("a running agent never reads as not come back, and is offered no Start
 void test("the row of an agent away for its stopped switch offers Start", () => {
   assert.equal(switchReading(saved({ state: "stopped" }), { running: runsOnRow({ away: true }) })?.start, true);
 });
+
+void test("a switch that waits for another Gemini agent says so", () => {
+  for (const state of ["waiting", "starting"] as const) {
+    assert.equal(switchReading(saved({ state, detail: "Another Gemini agent runs here" }))?.line, "Another Gemini agent runs here");
+  }
+});

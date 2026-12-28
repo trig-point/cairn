@@ -269,7 +269,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
-  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true };
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[] };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -281,7 +281,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
     agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
-    ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:agy", kind: "id", value: sessionId } }) };
+    ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId } }) };
   const info = { shell_pid: 10, foreground_process_group_id: 11,
     foreground_processes: [{ pid: 11, argv: [options.agy === undefined ? "claude.exe" : "agy.exe"] }] };
   const sent: string[] = [];
@@ -341,7 +341,8 @@ async function switchEndFixture(context: test.TestContext, options: {
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
     seedTrust: () => Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
-    switchGeminiConversation: () => Promise.resolve(sessionId),
+    switchGeminiConversation: () => Promise.resolve(options.agy?.unlocked === true ? undefined : sessionId),
+    agyProcesses: () => Promise.resolve((options.agy?.others ?? []).map((line, index) => ({ pid: 900 + index, line }))),
     ...(options.agy?.gateway === true ? { startAttempts: { geminiConversationRoute: () => "gateway", close: () => undefined } as never,
       switchGeminiRoute: () => new LaunchRouteTable(undefined).managedSelection("gemini")?.route } : {}),
     sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
@@ -2396,6 +2397,20 @@ void test("a question at agy's last look is named, and nothing is sent", async (
   const reply = await fixture.end();
   assert.deepEqual(reply.outcome === "refused" && reply.reason,
     { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.question });
+  assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
+
+void test("a Windows agy that names no conversation is switched by the one Herdr lists for its pane", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { unlocked: true } });
+  assert.equal((await fixture.end()).outcome, "ok");
+  assert.deepEqual(fixture.sent, ["/exit"]);
+});
+
+void test("nothing ends on Windows while another agy could hold the conversation", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { unlocked: true, others: ["agy.exe"] } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.geminiElsewhere });
   assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
 });
 

@@ -37,7 +37,7 @@ import type { ProcessTableRead } from "../src/process-table.ts";
 import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
-import { geminiIsBack, geminiRunningHerdr } from "../src/gemini-restart.ts";
+import { geminiElsewhereOnWindows, geminiIsBack, geminiRunningHerdr } from "../src/gemini-restart.ts";
 import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
 import { tryTakeRunLock } from "@cairn/host-service";
@@ -149,7 +149,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     claudeSessions: () => sessions.sessionsByProcess(),
     liveClaudeSessions: () => sessions.liveSessions(),
     commandLines: () => Promise.resolve([]),
-    agyCommandLines: () => Promise.resolve([]),
+    agyProcesses: () => Promise.resolve([]),
     geminiBack: () => Promise.resolve(false),
     geminiHeld: () => Promise.resolve(false),
     checkProfile: () => Promise.resolve(),
@@ -234,7 +234,7 @@ const two = record(2, { lastBoundTerminalId: "old-2" });
 const ROWS: readonly Row[] = [
   { name: "no pane", panes: [], reason: "no pane" },
   { name: "a Windows Gemini whose conversation another agy names", records: [gemini()], panes: [geminiPane()],
-    options: { ...windows, agyCommandLines: () => Promise.resolve([`"C:\\agy\\agy.exe" --conversation="${sessionOf(1)}"`]) }, reason: "running elsewhere" },
+    options: { ...windows, agyProcesses: () => Promise.resolve([{ pid: 900, line: `"C:\\agy\\agy.exe" --conversation="${sessionOf(1)}"` }]) }, reason: "running elsewhere" },
   { name: "a Windows Gemini in a busy pane", records: [gemini()], panes: [geminiPane()],
     options: { ...windows, processInfo: () => Promise.resolve(front(10, 11)) }, reason: "waiting" },
   { name: "a Windows Gemini whose folder is gone", records: [gemini()], panes: [geminiPane()],
@@ -368,11 +368,28 @@ void test("a lost Gemini is started in its restored shell and is back only when 
   assert.deepEqual(made.reasons(), []);
 });
 
+void test("an agy counts for a Windows conversation unless a pane or its arguments place it elsewhere", async () => {
+  const row = (pid: number, parentPid: number) => ({ kind: "valid", pid, parentPid, startedAtMs: 1, state: undefined, basename: "agy.exe" }) as const;
+  const look = async (line: string, parent: number, over: Partial<Parameters<typeof geminiElsewhereOnWindows>[0]> = {}) =>
+    await geminiElsewhereOnWindows({ conversation: sessionOf(1), otherSaved: new Set([sessionOf(9)]), own: 700,
+      processes: [{ pid: 900, line }], panes: () => Promise.resolve([{ paneId: "w1:p2", conversation: sessionOf(2) }]),
+      processInfo: () => Promise.resolve(front(20)), onUnread: () => undefined,
+      table: () => Promise.resolve({ kind: "ok", rows: [row(900, parent), row(30, 20)], durationMs: 1 }), ...over });
+  assert.deepEqual([await look("agy.exe", 30), await look("agy.exe", 700), await look("agy.exe", 5),
+    await look(`agy.exe --conversation ${sessionOf(9)}`, 5), await look(`agy.exe --conversation=${sessionOf(1)}`, 30),
+    await look("agy.exe", 30, { processInfo: () => Promise.reject(new Error("unread")) }),
+    await look("agy.exe", 30, { panes: () => Promise.resolve([{ paneId: "w1:p2", conversation: sessionOf(1) }]) }),
+    await look("agy.exe", 30, { processes: undefined })],
+  ["nobody", "nobody", "another", "nobody", "this", "another", "another", undefined]);
+});
+
+const agys = (lines: readonly string[]) => lines.map((line, index) => ({ pid: 900 + index, line }));
+
 void test("two lost Windows Geminis both come back, the one just started being no stranger to the other", async (context) => {
   const second = record(2, { agentKind: "gemini", tuple: { ...geminiTuple, value: sessionOf(2) } });
   const lines: string[] = [];
   let busy = true;
-  const made = await rig(context, [gemini(), second], { ...windows, agyCommandLines: () => Promise.resolve([...lines]),
+  const made = await rig(context, [gemini(), second], { ...windows, agyProcesses: () => Promise.resolve(agys(lines)),
     processInfo: (paneId) => Promise.resolve(paneId === "w1:p2" && busy ? front(10, 11) : front(10)) });
   made.state.answer = () => {
     lines.push(`agy.exe --conversation ${made.state.started.at(-1)!.sessionId}`);
@@ -395,7 +412,7 @@ void test("a Windows Gemini waits while an agy of unknown conversation runs, and
     [undefined, "agy processes unreadable"],
   ] as const) {
     let running: readonly string[] | undefined = lines;
-    const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => Promise.resolve(running) });
+    const made = await rig(context, [gemini()], { ...windows, agyProcesses: () => Promise.resolve(running && agys(running)) });
     await made.list([geminiPane()]);
     await made.list([geminiPane()]);
     assert.deepEqual([made.state.started.length, made.reasons()], [0, [reason]], String(lines));
@@ -434,7 +451,7 @@ void test("on Windows a gateway Gemini is back by the identity its start recorde
 
 void test("the read right before a Windows Gemini is typed joins no other one", async (context) => {
   let reads = 0;
-  const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => { reads += 1; return Promise.resolve([]); } });
+  const made = await rig(context, [gemini()], { ...windows, agyProcesses: () => { reads += 1; return Promise.resolve([]); } });
   await made.list([geminiPane()]);
   const [target] = made.state.started;
   reads = 0;
@@ -445,7 +462,7 @@ void test("the read right before a Windows Gemini is typed joins no other one", 
 void test("a Windows Gemini whose agent records cannot be read at its start is asked again", async (context) => {
   let stored: string | undefined;
   let path = "";
-  const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => {
+  const made = await rig(context, [gemini()], { ...windows, agyProcesses: () => {
     if (stored === undefined) { stored = readFileSync(path, "utf8"); writeFileSync(path, "not json"); }
     return Promise.resolve([]);
   } });
@@ -1305,7 +1322,7 @@ void test("the reasons the page reads again on are the words the sweep sends", a
   await unread.list([geminiPane()]);
   sent.push(...unread.reasons());
   for (const lines of [undefined, ["agy.exe"]]) {
-    const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => Promise.resolve(lines) });
+    const made = await rig(context, [gemini()], { ...windows, agyProcesses: () => Promise.resolve(lines && agys(lines)) });
     await made.list([geminiPane()]);
     await made.list([geminiPane()]);
     sent.push(...made.reasons());
@@ -2321,6 +2338,19 @@ void test("a saved gateway Gemini switch waits out a move longer than a start's 
   for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
   assert.deepEqual([made.state.started.length, (await made.standing())[0]], [0, "waiting"]);
   moving = false;
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("a saved Gemini switch waits past a start's time while another agy runs, and says so", async (context) => {
+  let running = agys(["agy.exe"]);
+  const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) } });
+  const made = await switchRig(context, goneSwitch(), { platform: "win32", agyProcesses: () => Promise.resolve(running) }, [gemini]);
+  for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.standing())[0]], [0, "waiting"]);
+  assert.ok(JSON.stringify(await made.standing()).includes(AGENT_SWITCH_REFUSALS.geminiElsewhere));
+  running = [];
   await made.list([shellPane()]);
   assert.equal(made.state.started.length, 1);
 });

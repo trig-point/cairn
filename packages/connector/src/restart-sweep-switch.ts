@@ -1,5 +1,5 @@
 import { geminiRefusalVerdict } from "./gemini-restart.ts";
-import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -41,7 +41,7 @@ export type SwitchSweep = Readonly<{
   processInfo(paneId: string): Promise<unknown>;
   /** Whether the pane's foreground process is on the conversation; undefined where that cannot be read. */
   holds(record: AgentIdentityRecord, paneId: string): Promise<boolean | undefined>;
-  runningElsewhere(record: AgentIdentityRecord): Promise<boolean | undefined>;
+  runningElsewhere(record: AgentIdentityRecord): Promise<boolean | "another agy" | undefined>;
   /** Why the sweep would not start it: "waiting" passes by itself. */
   refusal(record: AgentIdentityRecord, records: readonly AgentIdentityRecord[], pane: ListedPane, lists: RestartLists, saved: SavedSwitch):
     Promise<Readonly<{ reason: string }> | Readonly<{ folder: string }>>;
@@ -108,6 +108,13 @@ export class SwitchStarts {
     }
   }
 
+  /** The row says why nothing is started yet, and stops saying it once the other agy is gone. */
+  private async sayElsewhere(saved: SavedSwitch, runs: boolean): Promise<void> {
+    const words = AGENT_SWITCH_REFUSALS.geminiElsewhere;
+    if ((saved.detail === words) === runs) return;
+    await this.sweep.switches.update(saved.id, (current) => runs ? { ...current, detail: words } : without(current, "detail"));
+  }
+
   private async judge(record: AgentIdentityRecord, saved: SavedSwitch, records: readonly AgentIdentityRecord[], lists: RestartLists,
     epoch: number): Promise<void> {
     const progress = this.progress.get(saved.id) ?? {};
@@ -119,6 +126,12 @@ export class SwitchStarts {
     const live = await this.sweep.runningElsewhere(record);
     if (!this.sweep.current(epoch)) return;
     if (live === undefined) return saw(saved, progress, { reason: "start-refused", detail: "Sessions unread" });
+    await this.sayElsewhere(saved, live === "another agy");
+    if (live === "another agy") {
+      // Waited for without a limit, as after a Herdr restart: it ends by itself or a person closes it.
+      progress.moving = true;
+      return saw(saved, progress, { reason: "start-refused", detail: AGENT_SWITCH_REFUSALS.geminiElsewhere });
+    }
     if (live) return await this.found(record, saved, home?.pane, lists, progress);
     if (saved.state === "stopped") {
       // "mode-unread" says that it runs, which no longer holds once the process is gone.
@@ -305,6 +318,10 @@ export class SwitchStarts {
       if (held === UNPROVED || held === BUSY || held === UNREAD) {
         return await this.stop({ ...saved, state: "starting" }, "start-refused", held === BUSY ? BUSY : UNPROVED);
       }
+      if (held === AGENT_SWITCH_REFUSALS.geminiElsewhere) {
+        this.pause(progress);
+        return await this.takeBack(saved, held);
+      }
       await this.refusedStart(saved, progress, error, held, claude);
     }
   }
@@ -330,7 +347,9 @@ export class SwitchStarts {
       if (now.session !== undefined && now.session.value !== saved.sessionId) return "Pane taken";
       // Without a session it may be the ended agent, still named.
       if (now.agent !== undefined) return now.session === undefined ? BUSY : "Pane taken";
-      if (await this.sweep.runningElsewhere(record) !== false) return "Conversation open elsewhere";
+      const live = await this.sweep.runningElsewhere(record);
+      if (live === "another agy") return AGENT_SWITCH_REFUSALS.geminiElsewhere;
+      if (live !== false) return "Conversation open elsewhere";
       // Last, because the question before it is slow and Ctrl+C would reach a program begun meanwhile.
       const prompt = await this.prompt(paneId, await this.sweep.shellState(paneId));
       if (prompt === "prompt") return undefined;

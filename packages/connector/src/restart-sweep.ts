@@ -18,8 +18,9 @@ import { argvNamesSession } from "./launch-readback.ts";
 import { LocalResumeRefusal, type LocalResume, withoutClosingSeparator } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
-import { geminiCommandLineHolder, geminiRefusalVerdict } from "./gemini-restart.ts";
+import { geminiElsewhereOnWindows, geminiRefusalVerdict } from "./gemini-restart.ts";
 import { SwitchStarts, type RestartLists, type SwitchStartOptions } from "./restart-sweep-switch.ts";
+import type { ProcessLine } from "./windows-command-lines.ts";
 import type { ProcessTableRead } from "./process-table.ts";
 
 /** One agent that was running and is not back. */
@@ -52,8 +53,8 @@ export type RestartSweepOptions = Readonly<{
   geminiBack(pane: Readonly<{ paneId: string; terminalId: string }>, info: unknown, sessionId: string): Promise<boolean>;
   /** Whether anyone holds the conversation's lock; undefined where it cannot be told. */
   geminiHeld(sessionId: string): Promise<boolean | undefined>;
-  /** Windows only, where the lock cannot be read: every agy's command line but the connector's own. */
-  agyCommandLines(): Promise<readonly string[] | undefined>;
+  /** Windows only, where the lock cannot be read: every agy but the connector's own. */
+  agyProcesses(): Promise<readonly ProcessLine[] | undefined>;
   /** Every process's command line; undefined where that cannot be read. */
   commandLines(): Promise<readonly string[] | undefined>;
   /** Read on Windows only; each read starts a process. */
@@ -124,7 +125,7 @@ export class RestartSweep {
   private again = false;
   private inFlight = 0;
   /** Starts that ask at once share one read. */
-  private agyRead: Promise<readonly string[] | undefined> | undefined;
+  private agyRead: Promise<readonly ProcessLine[] | undefined> | undefined;
   /** Held while any start runs. */
   private upgradeLock: RunLock | undefined;
   /** What the list was worked out from when the host link dropped, while Herdr stays the same. */
@@ -580,8 +581,7 @@ export class RestartSweep {
       },
       runningElsewhere: async (record) => {
         if (record.agentKind !== "gemini") return await this.runningElsewhere(record);
-        const held = await this.geminiElsewhere(record, "own read");
-        return held === "another agy" ? undefined : held;
+        return await this.geminiElsewhere(record, "own read");
       },
       refusal: async (record, records, pane, lists, saved) => {
         const assessed = await this.assess(record, records, pane, lists, saved);
@@ -771,8 +771,8 @@ export class RestartSweep {
   ): Promise<boolean | "another agy" | undefined> {
     if (this.options.platform !== "win32") return await this.options.geminiHeld(tuple.value);
     // An earlier start's read is too old to stand for the moment before the line is typed.
-    const lines = await (read === "own read" ? this.options.agyCommandLines()
-      : this.agyRead ??= this.options.agyCommandLines().finally(() => { this.agyRead = undefined; }));
+    const lines = await (read === "own read" ? this.options.agyProcesses()
+      : this.agyRead ??= this.options.agyProcesses().finally(() => { this.agyRead = undefined; }));
     if (lines === undefined) return undefined;
     let records: readonly AgentIdentityRecord[];
     try { records = await this.records(); }
@@ -780,10 +780,21 @@ export class RestartSweep {
       this.logOnce("restart sweep: agents unread", error);
       return undefined;
     }
-    const others = new Set(records
-      .filter((other) => other.cairnAgentId !== cairnAgentId && other.agentKind === "gemini").map((other) => other.tuple.value));
-    const holder = geminiCommandLineHolder(lines, tuple.value, others);
-    return holder === "unknown" ? "another agy" : holder === "this";
+    const holder = await geminiElsewhereOnWindows({
+      conversation: tuple.value,
+      otherSaved: new Set(records
+        .filter((other) => other.cairnAgentId !== cairnAgentId && other.agentKind === "gemini").map((other) => other.tuple.value)),
+      processes: lines,
+      panes: () => Promise.resolve((this.lists?.agents ?? []).flatMap((row) => {
+        const conversation = row.agent === "agy" ? listedTuple(row)?.value : undefined;
+        return conversation === undefined ? [] : [{ paneId: row.pane_id, conversation }];
+      })),
+      processInfo: async (paneId) => await this.options.processInfo(paneId),
+      table: async () => await this.options.processTable(),
+      onUnread: (error) => this.logOnce("restart sweep: agy panes unread", error),
+    });
+    if (holder === undefined) return undefined;
+    return holder === "another" ? "another agy" : holder === "this";
   }
 
   /** Claude's or Codex's; undefined where it cannot be told. */

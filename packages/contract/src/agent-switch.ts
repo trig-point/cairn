@@ -80,6 +80,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   geminiTrust: "Gemini workspace trust unconfirmed",
   busy: "Agent is busy",
   question: "A question is waiting",
+  geminiElsewhere: "Another Gemini agent runs here",
   draft: "Input box is not empty",
   input: "Input box unreadable",
   outsideChild: "Shell has another child",

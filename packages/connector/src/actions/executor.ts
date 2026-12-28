@@ -272,6 +272,9 @@ import {
   type IdentityPlatform,
   type ProcessCapture,
 } from "../process-capture.ts";
+import { geminiElsewhereOnWindows } from "../gemini-restart.ts";
+import type { ProcessLine } from "../windows-command-lines.ts";
+import { geminiSessionOf } from "./unrouted-gemini.ts";
 
 const SWITCH_END_MAX_SCREEN_AGE_MS = 5_000;
 /** Claude takes the second Ctrl+C only shortly after the first, so its hint is not waited for longer. */
@@ -475,6 +478,8 @@ export type ActionExecutorOptions = Readonly<{
   switchClaudeSessions?: (() => Promise<ReadonlyMap<number, string> | undefined>) | undefined;
   /** The conversation this agy holds the lock of; undefined where it cannot be read. */
   switchGeminiConversation?: ((pid: number) => Promise<string | undefined>) | undefined;
+  /** Windows only: every agy but the connector's own, to see whether one may hold a switched conversation. */
+  agyProcesses?: () => Promise<readonly ProcessLine[] | undefined>;
   switchGeminiRoute?: (() => ManagedRoute | undefined) | undefined;
   switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
   switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
@@ -1196,6 +1201,7 @@ export class ActionExecutor {
   private readonly switchClaudeSessions: ActionExecutorOptions["switchClaudeSessions"];
   private readonly switchGeminiConversation: ActionExecutorOptions["switchGeminiConversation"];
   private readonly switchGeminiRoute: ActionExecutorOptions["switchGeminiRoute"];
+  private readonly agyProcesses: ActionExecutorOptions["agyProcesses"];
   private readonly switchRoute: ActionExecutorOptions["switchRoute"];
   private readonly switchGatewayReady: ActionExecutorOptions["switchGatewayReady"];
   private readonly switchEndWrites: SwitchEndWrites = new Map();
@@ -1319,6 +1325,7 @@ export class ActionExecutor {
     this.switchClaudeSessions = options.switchClaudeSessions;
     this.switchGeminiConversation = options.switchGeminiConversation;
     this.switchGeminiRoute = options.switchGeminiRoute;
+    this.agyProcesses = options.agyProcesses;
     this.switchRoute = options.switchRoute;
     this.switchGatewayReady = options.switchGatewayReady;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
@@ -5067,8 +5074,34 @@ export class ActionExecutor {
   }
 
   /** Asks what a Gemini start would refuse on, so that nothing ends which could not be started again. */
+  /** The start would wait or refuse over another agy, so nothing is ended while one may hold the conversation. */
+  private async refuseOtherAgy(entry: PendingAction, { home, sessionId, process: target }: SavedSwitch): Promise<void> {
+    if (this.platform !== "win32") return;
+    const stored = await this.identities?.read();
+    if (stored?.kind !== "ok") throw switchRefusal("unreadable");
+    const holder = await this.switchCheck("process", async () => await geminiElsewhereOnWindows({
+      conversation: sessionId,
+      own: target.pid,
+      otherSaved: new Set(stored.records.filter((record) => record.agentKind === "gemini" && record.tuple.value !== sessionId)
+        .map((record) => record.tuple.value)),
+      processes: await this.agyProcesses?.(),
+      panes: async () => (await this.listStartAgents(entry)).flatMap((row) => {
+        const conversation = row.pane_id === home.paneId ? undefined : geminiSessionOf(row.agent_session);
+        return conversation === undefined ? [] : [{ paneId: row.pane_id, conversation }];
+      }),
+      processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
+        "pane_process_info", undefined, { readOnly: true })).process_info,
+      table: async () => await this.readTable(entry, this.requireProcessTable()),
+      onUnread: (error) => this.onDiagnostic("Could not read the other agy panes", error),
+    }));
+    if (holder === undefined) throw switchRefusal("process");
+    if (holder === "this") throw switchRefusal("twoPanes");
+    if (holder === "another") throw switchRefusal("geminiElsewhere");
+  }
+
   private async checkGeminiSwitchStart(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
     const { home: { paneId }, sessionId, permissionMode } = saved;
+    await this.refuseOtherAgy(entry, saved);
     const payload: AgentStartActionPayload = { kind: "gemini", name, paneId, resumeSessionId: sessionId, workingDirectory: cwd,
       permissionMode, args: [] };
     const folder = await this.switchCheck("folderUnavailable", async () => await this.geminiResumeFolder(entry, payload)) ?? cwd;
@@ -5136,7 +5169,7 @@ export class ActionExecutor {
     if (pane.cwd !== home.cwd) throw this.switchChanged(saved, "pane folder other");
     const gemini = await this.isGeminiSwitch(saved);
     const sessions = await this.switchCheck("process", async () => gemini
-      ? await this.geminiSwitchSessions(saved, readInfo) : await this.switchClaudeSessions?.());
+      ? await this.geminiSwitchSessions(saved, () => Promise.resolve(pane)) : await this.switchClaudeSessions?.());
     const running = sessions?.get(target.pid);
     // Not read is not changed: only another session that was read is another conversation.
     if (sessions === undefined || running === undefined) throw switchRefusal("process");
@@ -5275,12 +5308,14 @@ export class ActionExecutor {
   }
 
   /** The conversation the checked agy holds. Windows names no lock, so its starting arguments stand for it. */
-  private async geminiSwitchSessions({ process: target, sessionId }: SavedSwitch,
-    readInfo: () => Promise<unknown>): Promise<ReadonlyMap<number, string> | undefined> {
+  private async geminiSwitchSessions({ process: target }: SavedSwitch,
+    readPane: () => Promise<Record<string, unknown> | undefined>): Promise<ReadonlyMap<number, string> | undefined> {
     const held = await this.switchGeminiConversation?.(target.pid);
     if (held !== undefined) return new Map([[target.pid, held]]);
-    if (this.platform !== "win32" || !argvNamesSession("gemini", await readInfo(), sessionId)) return undefined;
-    return new Map([[target.pid, sessionId]]);
+    if (this.platform !== "win32") return undefined;
+    // Windows names no lock, so what Herdr lists in the pane stands for it, over a command line that shows none.
+    const listed = geminiSessionOf((await readPane())?.agent_session);
+    return listed === undefined ? undefined : new Map([[target.pid, listed]]);
   }
 
   private async isGeminiSwitch({ id }: SavedSwitch): Promise<boolean> {

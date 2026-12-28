@@ -55,7 +55,7 @@ import type { ProcessTableRead } from "./process-table.ts";
 import type { ProcessReadBounds } from "./agent-process-reader.ts";
 import type { ProcessIdentity } from "./agent-identities.ts";
 import { readPosixCommandLines } from "./posix-command-lines.ts";
-import { readWindowsCommandLines } from "./windows-command-lines.ts";
+import { readWindowsAgyProcesses, readWindowsCommandLines, type ProcessLine } from "./windows-command-lines.ts";
 import { RestoredWorkspaces } from "./restored-workspaces.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
@@ -851,6 +851,7 @@ export class FleetConnector {
           switchRoute: () => ({ managed: options.managedRoutes?.().claude, current: options.launchRoutes?.().claude }),
           switchGatewayReady: options.switchGatewayReady,
           switchGeminiRoute: () => options.managedRoutes?.().gemini,
+          agyProcesses: async () => await this.agyProcesses(),
           switchGeminiConversation: async (pid: number) => {
             const held = (await readHeldConversations([pid], this.geminiLockOptions())).get(pid);
             return typeof held === "object" ? held.conversation : undefined;
@@ -1192,8 +1193,7 @@ export class FleetConnector {
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
         ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
-      agyCommandLines: async () => await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES,
-        this.localReviewStop.signal, message => this.onDiagnostic(message), "agy"),
+      agyProcesses: async () => await this.agyProcesses(),
       commandLines: async () => process.platform === "win32"
         ? await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal,
           message => this.onDiagnostic(message))
@@ -1956,6 +1956,11 @@ export class FleetConnector {
     const startedAtMs = process.platform === "win32" ? await readWindowsProcessStartedAtMs(pid, bounds.timeoutMs, bounds.signal)
       : await readPosixProcessStartedAtMs({ pid, signal: bounds.signal, timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
     return startedAtMs === undefined ? undefined : { pid, startedAtMs };
+  }
+
+  private async agyProcesses(): Promise<readonly ProcessLine[] | undefined> {
+    return await readWindowsAgyProcesses(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal,
+      message => this.onDiagnostic(message));
   }
 
   private museProofOptions(): Pick<ActionExecutorOptions, "museProof"> {

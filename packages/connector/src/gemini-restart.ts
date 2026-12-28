@@ -7,6 +7,8 @@ import type { StartAttempts } from "./actions/start-attempts.ts";
 import { WINDOWS_GEMINI_PROOF_MS } from "./gemini-agent-proof.ts";
 import type { GeminiSentence } from "./herdr-run.ts";
 import { readHeldConversations, type GeminiLockOptions } from "./gemini-lock.ts";
+import type { ProcessTableRead } from "./process-table.ts";
+import type { ProcessLine } from "./windows-command-lines.ts";
 import { agentProcessId, argvNamesSession, harnessArgv, programName } from "./launch-readback.ts";
 import { markedProcess } from "./managed-pane-launch.ts";
 
@@ -58,20 +60,71 @@ export function geminiRunningHerdr(
   };
 }
 
+export type AgyPane = Readonly<{ paneId: string; conversation: string }>;
+
+export type AgyLook = Readonly<{
+  conversation: string;
+  otherSaved: ReadonlySet<string>;
+  /** The process that is being switched; its children are its own. */
+  own?: number;
+  processes: readonly ProcessLine[] | undefined;
+  /** The other panes Herdr lists an agy in, each with the conversation listed there. */
+  panes(): Promise<readonly AgyPane[]>;
+  processInfo(paneId: string): Promise<unknown>;
+  table(): Promise<ProcessTableRead>;
+  onUnread(error: unknown): void;
+}>;
+
 /**
- * Whom the command lines show in this conversation. An agy that does not name another agent's saved one may be in it.
- * Windows only: a `/resume` inside agy does not show here.
+ * Whether an agy may hold this conversation; Windows only, where the lock cannot be read. An agy that nothing places
+ * elsewhere may be in it, and so may one behind a read that failed. A `/clear` shows once agy tells Herdr.
  */
-export function geminiCommandLineHolder(lines: readonly string[], conversation: string, others: ReadonlySet<string>):
-  "this" | "unknown" | "nobody" {
-  let holder: "unknown" | "nobody" = "nobody";
-  for (const line of lines) {
+export async function geminiElsewhereOnWindows(look: AgyLook): Promise<"this" | "another" | "nobody" | undefined> {
+  if (look.processes === undefined) return undefined;
+  const unexplained: number[] = [];
+  for (const { pid, line } of look.processes) {
+    if (pid === look.own) continue;
     const words = line.replace(/["']/gu, "").split(/[\s=]+/u);
-    if (words.includes(conversation)) return "this";
+    if (words.includes(look.conversation)) return "this";
     const named = words.flatMap((word, index) => word === "--conversation" ? [words[index + 1] ?? ""] : []);
-    if (named.length !== 1 || !others.has(named[0]!)) holder = "unknown";
+    if (named.length !== 1 || !look.otherSaved.has(named[0]!)) unexplained.push(pid);
   }
-  return holder;
+  if (unexplained.length === 0) return "nobody";
+  return await explainedByPanes(look, unexplained) ? "nobody" : "another";
+}
+
+/** Whether each of these is the switched agy's child, or runs in a pane that lists another conversation. */
+async function explainedByPanes(look: AgyLook, pids: readonly number[]): Promise<boolean> {
+  try {
+    const read = await look.table();
+    if (read.kind !== "ok") return false;
+    const parents = new Map(read.rows.flatMap((row) => row.kind === "valid" ? [[row.pid, row.parentPid] as const] : []));
+    const under = (pid: number, roots: ReadonlySet<number>) => {
+      const seen = new Set<number>();
+      for (let next: number | undefined = pid; next !== undefined && !seen.has(next); next = parents.get(next)) {
+        if (roots.has(next)) return true;
+        seen.add(next);
+      }
+      return false;
+    };
+    let left = look.own === undefined ? pids : pids.filter((pid) => !under(pid, new Set([look.own!])));
+    for (const pane of await look.panes()) {
+      if (left.length === 0) break;
+      if (pane.conversation === look.conversation) continue;
+      const roots = paneRoots(await look.processInfo(pane.paneId));
+      left = left.filter((pid) => !under(pid, roots));
+    }
+    return left.length === 0;
+  } catch (error: unknown) {
+    look.onUnread(error);
+    return false;
+  }
+}
+
+function paneRoots(info: unknown): ReadonlySet<number> {
+  const { shell_pid: shell, foreground_processes: front } = (info ?? {}) as { shell_pid?: unknown; foreground_processes?: unknown };
+  const listed = Array.isArray(front) ? front.map((process) => (process as { pid?: unknown } | null)?.pid) : [];
+  return new Set([shell, ...listed].filter((pid): pid is number => typeof pid === "number" && pid > 0));
 }
 
 /**

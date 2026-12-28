@@ -1,4 +1,4 @@
-import { SWITCH_ASKS_ABOUT_BACKGROUND_WORK, type AgentSwitchReason } from "@cairn/contract";
+import { AGENT_SWITCH_REFUSALS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK, type AgentSwitchReason } from "@cairn/contract";
 
 import type { AgentRow, RowSwitch } from "../../shared/fleet/model.ts";
 
@@ -53,6 +53,7 @@ export function switchReading({ state, permissionMode, reason, detail }: RowSwit
   const still = (line: string) => ({ line, start: false });
   if (state === "switched") return undefined;
   if (state === "waiting" && detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK) return still("Claude is asking in the terminal");
+  if ((state === "waiting" || state === "starting") && detail === AGENT_SWITCH_REFUSALS.geminiElsewhere) return still(AGENT_SWITCH_REFUSALS.geminiElsewhere);
   if (state === "waiting" || state === "starting") return still(`Switching to ${permissionMode}`);
   const why = reasonWords(paneGone && state === "stopped" ? "no-home-pane" : reason, detail);
   if (state === "closed") {
