@@ -15,11 +15,11 @@ export function museRow(): Readonly<Record<string, unknown>> & Readonly<{ pane_i
 
 /** A Herdr on a real socket that answers the reads the feed and the client start with. */
 export async function fakeHerdr(socketPath: string): Promise<Readonly<{ close(): Promise<void> }>> {
-  const results: Record<string, unknown> = {
-    ping: frames.ping.reply.result,
-    "agent.list": { type: "agent_list", agents: [museRow()] },
-    "pane.list": { type: "pane_list", panes: [] },
-  };
+  const results = new Map<string, unknown>([
+    ["ping", frames.ping.reply.result],
+    ["agent.list", { type: "agent_list", agents: [museRow()] }],
+    ["pane.list", { type: "pane_list", panes: [] }],
+  ]);
   const open = new Set<Socket>();
   const server = createServer((socket) => {
     open.add(socket);
@@ -32,7 +32,7 @@ export async function fakeHerdr(socketPath: string): Promise<Readonly<{ close():
       if (!text.includes("\n")) return;
       const { id, method } = JSON.parse(text.slice(0, text.indexOf("\n"))) as { id: string; method: string };
       // An event stream stays open and says nothing.
-      if (results[method] !== undefined) socket.end(`${JSON.stringify({ id, result: results[method] })}\n`);
+      if (results.has(method)) socket.end(`${JSON.stringify({ id, result: results.get(method) })}\n`);
     });
   });
   await rm(socketPath, { force: true });

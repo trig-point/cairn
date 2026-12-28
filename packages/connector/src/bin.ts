@@ -456,8 +456,7 @@ export async function buildConnector(
   const corpusInbox = connectorConfig.corpusPublisher === undefined
     ? undefined
     : await canonicalCorpusInbox(config.corpus.canonicalNodeId, credential.nodeId, undefined, {config, environment});
-  // A Mac only, until somebody has seen Muse hold its registry file elsewhere: an unread row raises a false ask.
-  const museSessions = process.platform === "darwin" ? new MuseSessions() : undefined;
+  const museSessions = readMuseSessions();
   const daemonOptions: ConstructorParameters<typeof HerdrDaemonClient>[0] = {
     nodeId: credential.nodeId,
     stateFeedUrl: config.daemon.stateFeedUrl,
@@ -465,7 +464,7 @@ export async function buildConnector(
     maxReplyFrameBytes: connectorConfig.daemon.maxFrameBytes,
     onDescriptorMissing: () => writeDiagnostic("Plain terminal typing may stutter: Node gave no socket descriptor"),
   };
-  const daemonClient = museSessions === undefined ? new HerdrDaemonClient(daemonOptions) : new MuseDaemonClient(daemonOptions, museSessions);
+  const daemonClient = museDaemonClient(museSessions, daemonOptions);
   const herdrSession = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
   const connectorHolder: { connector: FleetConnector | undefined } = { connector: undefined };
   let reportLockFailure: (() => void) | undefined;
@@ -785,7 +784,7 @@ export async function buildConnector(
       dialTimeoutMs: dialTimeoutWithin(config.attach.rebaselineTimeoutMilliseconds),
     },
     appliedPaneGeometry,
-    ...(museSessions === undefined ? {} : { museSessions }),
+    ...museOption(museSessions),
     feedSource: tapMuseFeed(museSessions, claudeSettingsFiles.tapFeed(tapGatewayFeed(modelGateway, new HerdrSocketFeedSource({
       appliedPaneGeometry,
       nodeId: credential.nodeId,
@@ -1005,6 +1004,19 @@ export function closeOperationStore(connector: FleetConnector): void {
 
 function withGatewayCa(report: (() => string | undefined) | undefined): Readonly<{ gatewayCa?: () => string | undefined }> {
   return report === undefined ? {} : { gatewayCa: report };
+}
+
+// A Mac only, until somebody has seen Muse hold its registry file elsewhere: an unread row raises a false ask.
+function readMuseSessions(): MuseSessions | undefined {
+  return process.platform === "darwin" ? new MuseSessions() : undefined;
+}
+
+function museDaemonClient(muse: MuseSessions | undefined, options: ConstructorParameters<typeof HerdrDaemonClient>[0]): HerdrDaemonClient {
+  return muse === undefined ? new HerdrDaemonClient(options) : new MuseDaemonClient(options, muse);
+}
+
+function museOption(muse: MuseSessions | undefined): Readonly<{ museSessions?: MuseSessions }> {
+  return muse === undefined ? {} : { museSessions: muse };
 }
 
 function tapMuseFeed(muse: MuseSessions | undefined, source: DaemonFeedSource): DaemonFeedSource {

@@ -341,10 +341,9 @@ function attachmentUpdates(
   const boundPanes = new Set([...bound.values()].map((agent) => agent.pane_id));
   const updates: (AttachmentUpdate | IdentityHintUpdate)[] = [];
   const goneSince = new Map<string, number>();
-  for (const record of records) {
+  // The restart leaves Muse out, so a Muse gets no mark of where it was.
+  for (const record of records.filter(({ agentKind }) => agentKind !== "muse")) {
     const { cairnAgentId, attached } = record;
-    // The restart leaves Muse out, so a Muse gets no mark of where it was.
-    if (record.agentKind === "muse") continue;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
       if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, view));
