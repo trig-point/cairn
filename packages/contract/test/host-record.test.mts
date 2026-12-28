@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveFleetStatePath, resolveMachineReportsPath } from "../src/config.ts";
 import { nodeConfigWriteOperations } from "../src/config-writer.ts";
-import { hostStandingProblem, readAnnouncedRole, readGatewayWritesPaused, readHostRefusal, readHostStanding, readMoveRefusal, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, saveRecordCopy, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
+import { hostStandingProblem, noteAnnouncedGateways, readAnnouncedRole, readGatewayStanding, readGatewayWritesPaused, readHostRefusal, readHostStanding, readMoveRefusal, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, saveRecordCopy, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
 
 const AT = "2027-01-15T18:30:00.000Z";
 const entry = (number: number, machine: string, rest: Partial<HostRecordEntry> = {}): HostRecordEntry =>
@@ -55,6 +55,62 @@ void test("the newest host entry that did not go back decides, and a fault holds
     if (row.entries !== undefined) await save(recordPath, { version: 1, entries: row.entries });
     if (row.fault !== undefined) await save(faultPath, row.fault);
     assert.partialDeepStrictEqual(await readHostStanding(environment, "this"), row.standing, row.name);
+  }
+});
+
+void test("an entry decides what a gateway machine runs, and no entry changes nothing", async (context) => {
+  const gateways = (number: number, name: string, previousMachine: string, outcome: HostRecordEntry["outcome"]) =>
+    entry(number, name, { role: "gateways", previousMachine, outcome });
+  const rows: ReadonlyArray<Readonly<{ name: string; entries: HostRecordEntry[]; standing: object }>> = [
+    { name: "only a host entry", entries: [entry(1, "other")], standing: { kind: "no-entry" } },
+    { name: "open, on the old machine", entries: [gateways(2, "other", "this", "open")], standing: { kind: "serves" } },
+    { name: "started, on the old machine", entries: [gateways(2, "other", "this", "started")], standing: { kind: "serves" } },
+    { name: "done, on the old machine", entries: [gateways(2, "other", "this", "done")], standing: { kind: "closed", machine: "other", number: 2 } },
+    { name: "open, on the new machine", entries: [gateways(2, "this", "other", "open")], standing: { kind: "relay-check" } },
+    { name: "started, on the new machine", entries: [gateways(2, "this", "other", "started")], standing: { kind: "serves" } },
+    { name: "open, on a third machine", entries: [gateways(2, "new", "old", "open")], standing: { kind: "closed", machine: "old", number: 2 } },
+    { name: "went back, on the old machine", entries: [gateways(2, "other", "this", "went-back")], standing: { kind: "serves" } },
+    { name: "went back, on the new machine", entries: [gateways(2, "this", "other", "went-back")], standing: { kind: "closed", machine: "other", number: 2 } },
+    { name: "went back to an earlier entry", entries: [gateways(2, "other", "this", "done"), gateways(3, "this", "other", "went-back")],
+      standing: { kind: "closed", machine: "other", number: 3 } },
+  ];
+  for (const row of rows) {
+    const { environment, recordPath, save } = await machine(context);
+    await save(recordPath, { version: 1, entries: row.entries });
+    assert.partialDeepStrictEqual(await readGatewayStanding(environment, "this"), row.standing, row.name);
+  }
+});
+
+void test("the host's numbered word for another machine holds until the record has that move", async (context) => {
+  const { environment, recordPath, gatewayFaultPath, save } = await machine(context);
+  const gateways = (number: number, name: string) => entry(number, name, { role: "gateways" });
+  assert.equal(await noteAnnouncedGateways({ machine: "this", number: 4 }, "this", environment), "agrees");
+  await assert.rejects(readFile(gatewayFaultPath), { code: "ENOENT" });
+  assert.equal(await noteAnnouncedGateways({ machine: "other", number: 2 }, "this", environment), "stops");
+  assert.partialDeepStrictEqual(await readGatewayStanding(environment, "this"), { kind: "closed", machine: "other", number: 2 });
+  await save(recordPath, { version: 1, entries: [gateways(3, "this")] });
+  assert.deepEqual(await readGatewayStanding(environment, "this"), { kind: "serves" });
+  assert.equal(await noteAnnouncedGateways({ machine: "other", number: 2 }, "this", environment), "lower");
+  assert.equal(await noteAnnouncedGateways({ machine: "other", number: 3 }, "this", environment), "stops");
+  assert.partialDeepStrictEqual(await readGatewayStanding(environment, "this"), { kind: "closed", machine: "other" });
+});
+
+void test("the host's word stops an old machine whose record never saw its move end", async (context) => {
+  for (const outcome of ["open", "started"] as const) {
+    const { environment, recordPath, save } = await machine(context);
+    await save(recordPath, { version: 1, entries: [entry(2, "new", { role: "gateways", previousMachine: "this", outcome })] });
+    assert.deepEqual(await readGatewayStanding(environment, "this"), { kind: "serves" }, `${outcome}, nothing heard`);
+    assert.equal(await noteAnnouncedGateways({ machine: "new", number: 2 }, "this", environment), "stops", outcome);
+    assert.partialDeepStrictEqual(await readGatewayStanding(environment, "this"), { kind: "closed", machine: "new" }, outcome);
+  }
+});
+
+void test("a damaged stop file only adds a stop, so a record that says no still closes", async (context) => {
+  const { environment, recordPath, gatewayFaultPath, save } = await machine(context);
+  await save(gatewayFaultPath, "");
+  for (const [name, expected] of [["other", "closed"], ["this", "unreadable"]] as const) {
+    await save(recordPath, { version: 1, entries: [entry(2, name, { role: "gateways" })] });
+    assert.equal((await readGatewayStanding(environment, "this")).kind, expected, name);
   }
 });
 

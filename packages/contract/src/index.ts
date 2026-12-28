@@ -23,7 +23,7 @@ export {
   SETUP_FINAL_AGENTS,
   SETUP_FINAL_CHECK_TIMEOUT_MS,
 } from "./protocol.ts";
-export { directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
+export { AGENT_ROLES, directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {
   PROMPT_SENDER_ID_PATTERN, PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS,
   findSentIds, formatPromptSenderLine, isSlashPrompt, WRITES_LANDED_PHRASE, parsePromptSenderHeaders, prependPromptSenderLine, resolveRelativeAgentSender, sentImageId, type ToolsReconnectNotice, withoutSenderLine,
