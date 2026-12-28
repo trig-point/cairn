@@ -5653,7 +5653,7 @@ export class ActionExecutor {
     const asksGateway = this.asksGeminiGateway(request.payload, folder);
     const resolveRoute = () => this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway);
     const early = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway, resolveRoute);
-    const gemini = early?.childEnv === undefined && kind !== "gemini" ? undefined : early;
+    const gemini = geminiStartOutcome(kind, early);
     const permissionFlags = this.agentPermissionFlags(request);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
       : { accepted: true, flags: [] } as const;
@@ -9660,6 +9660,11 @@ function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
 
 async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void> {
   await verifyGatewayRoute(route.verify);
+}
+
+/** The early route also answers for Muse; only Gemini's own, or a gateway launch, counts for the Gemini steps. */
+function geminiStartOutcome<Route extends Readonly<{ childEnv?: unknown }>>(kind: string, early: Route | undefined): Route | undefined {
+  return early?.childEnv === undefined && kind !== "gemini" ? undefined : early;
 }
 
 /** Run before each write of a Muse start, a retry after a busy pane included. */
