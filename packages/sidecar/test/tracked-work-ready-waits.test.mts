@@ -777,7 +777,7 @@ void test("a ticket name is an issue by a present key, then an earlier one, then
   outside.set("GONE-1", answer(NOW, null));
   assert.equal(said("GONE-1"), "not-known", "no team has the prefix, so it may be a renamed team's key");
   assert.deepEqual(["cai-1", "OLD-2", "CAI-2", "OLD-1", "PER-1", "PER-2", "PER-3", "PER-4", "PER-5", "PER-6"].map(said),
-    ["id-CAI-1", "id-CAI-2", "id-CAI-2", "not-known", "uuid-9", "no-ticket", "not-known", "not-known", "uuid-9", "not-known"]);
+    ["id-CAI-1", "id-CAI-2", "id-CAI-2", "not-known", "uuid-9", "no-ticket", "uuid-9", "uuid-9", "uuid-9", "not-known"]);
   // A ticket's key is the newest counted read's, also when a project given up is listed after it.
   const dropped = run.register("dropped", false);
   run.later(1);
@@ -1063,6 +1063,35 @@ void test("two tasks that name one ticket judge neither, and nothing after them 
     assert.deepEqual([run.answer(itemId).waits, run.answer(itemId).cannotTell, detail.nextStep, orderOf(run, itemId)], [[], [], null, "not-judged"]);
     assert.deepEqual(detail.keel?.tasks.map(({ task, state, notRead }) => [task, state, notRead]).sort(), [["1.1", "not-read", "named-twice"], ["1.2", "not-read", "named-twice"], ["1.3", "waiting", undefined]]);
     assert.deepEqual([detail.keelNotes.notInKeel, railStatus(run, itemId)], [[issue("CAI-9")], { word: "blocked", reason: "Waits for CAI-404" }]);
+  });
+});
+
+void test("a name answered once keeps its ticket through a failed try, which readies nothing and frees no hold", async (context) => {
+  const failure = { at: at(NOW), reason: "offline" };
+  const entry = (failed: boolean, category: WorkflowCategory): OutsideEntry => ({ failure: failed ? failure : null,
+    answer: { readAt: at(NOW), ticket: { issueId: "uuid-9", key: "NEW-1", url: `${LINEAR}/cai/issue/NEW-1`, statusName: category, category, blockedBy: [], descriptionWait: null } } });
+  const planned = (inner: TestContext, tasks: readonly Task[], entries: ReadonlyArray<readonly [string, OutsideEntry]>) => {
+    const run = host(inner);
+    const itemId = run.register("board");
+    run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" });
+    run.links("CAI-1");
+    run.links("CAI-2");
+    run.keel("board", tasks);
+    run.store.saveOutsideTickets("linear", new Map(entries));
+    run.pass();
+    return { waits: readyIds(run, itemId), states: pageDetail(run, itemId).keel?.tasks.map(({ state }) => state) };
+  };
+  await context.test("two names of one ticket stay doubled when one of them fails", (inner) => {
+    assert.deepEqual(planned(inner, [{ ticket: "OLD-1" }, { ticket: "NEW-1" }], [["OLD-1", entry(true, "unstarted")], ["NEW-1", entry(false, "unstarted")]]).states, ["not-read", "not-read"]);
+  });
+  await context.test("what comes after an open ticket whose try failed is not ready", (inner) => {
+    assert.deepEqual(planned(inner, [{ ticket: "OLD-1" }, { ticket: "CAI-2", dependsOn: ["1.1"] }], [["OLD-1", entry(true, "unstarted")]]).waits, ["id-CAI-1"]);
+  });
+  await context.test("a finished ticket stays done", (inner) => {
+    assert.deepEqual(planned(inner, [{ ticket: "OLD-1" }, { ticket: "CAI-2", dependsOn: ["1.1"] }], [["OLD-1", entry(true, "completed")]]).states?.[0], "done");
+  });
+  await context.test("it puts no other ticket in doubt", (inner) => {
+    assert.deepEqual(planned(inner, [{ ticket: "OLD-1" }], [["OLD-1", entry(true, "unstarted")]]).waits, ["id-CAI-1", "id-CAI-2"]);
   });
 });
 

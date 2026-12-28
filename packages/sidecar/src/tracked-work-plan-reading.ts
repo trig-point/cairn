@@ -1,6 +1,6 @@
 import type { ExternalRef, StoredSnapshot, TrackedItem } from "@cairn/contract/tracked-work";
 import { isPlanMissing, keelObservation } from "./tracked-work-keel-notes.ts";
-import { isFinished, tooOld, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
+import { tooOld, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { keelLinkUnreadable, newestConfirmed, refKey, type ItemEvidence, type ResolvedPlan, type ResolvedTask, type ResolvePlan } from "./tracked-work-state.ts";
 export type { ResolvedPlan, ResolvedTask, ResolvePlan };
 
@@ -103,8 +103,8 @@ export function planNaming(item: TrackedItem, entries: readonly PlanEntry[], nam
 
 /**
  * The one place that turns a name (a plan's key, a lane's, a session's, a start's or a stored one) into an issue of the
- * connection. A member's present key wins over a member's earlier one, and Linear's answer to the name comes last. An
- * answer that failed or is too old is not known, except that a finished ticket keeps the name it was found by. Linear
+ * connection. A member's present key wins over a member's earlier one, and Linear's answer to the name comes last. A name
+ * once answered with an issue keeps it. Linear
  * says "no such ticket" also for a renamed team's old key, so that counts only for a prefix a team has today.
  */
 export function ticketNaming(entries: readonly TicketEntry[], connectionId: string, outside: OutsideEntries,
@@ -138,10 +138,11 @@ export function ticketNaming(entries: readonly TicketEntry[], connectionId: stri
     if (issueRef !== undefined) return another === undefined ? { kind: "issue", issueRef } : { kind: "not-known" };
     const entry = outside.get(key);
     const answer = entry?.answer;
-    if (answer == null || entry!.failure !== null) return { kind: "not-known" };
-    const finished = answer.ticket !== null && isFinished(answer.ticket.category);
-    if (!finished && tooOld(answer.readAt, now, staleAfterMs)) return { kind: "not-known" };
+    if (answer == null) return { kind: "not-known" };
+    // Which issue a name stands for does not change with a later failure or with age; those belong to the issue's entry.
     if (answer.ticket !== null) return { kind: "issue", issueRef: { connectionId, externalId: answer.ticket.issueId } };
+    // A ticket can appear later, so "no such ticket" has to be current.
+    if (entry!.failure !== null || tooOld(answer.readAt, now, staleAfterMs)) return { kind: "not-known" };
     return hasTeam(connectionId, key.slice(0, key.lastIndexOf("-"))) ? { kind: "no-ticket" } : { kind: "not-known" };
   };
   // The list of a project given up is never read again, so a counted read's key goes before it.
