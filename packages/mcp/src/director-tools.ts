@@ -250,7 +250,7 @@ function roleAnswer(reply: ServerMessage, action: "set" | "clear") {
 	return line(`${action === "set" ? "Orchestrator set." : "Your role was taken back."} ${ROLE_TOOLS_NOTE}`);
 }
 
-const PANE_SIZE_STATES = {
+export const PANE_SIZE_STATES = {
 	off: "Off: each view sizes the terminal.",
 	kept: "On: the terminal keeps its size.",
 	setting: "On: the size is being set.",

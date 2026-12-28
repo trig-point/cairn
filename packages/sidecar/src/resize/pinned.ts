@@ -23,7 +23,7 @@ type Listed = Readonly<{
   nodeId: string; paneId: string; occurrenceId: string; agentId: string; sessionId: string | null;
   cairnAgentId: string; rows: number | undefined; columns: number | undefined;
 }>;
-type Keeping = { tries: number; cancel: (() => void) | undefined; heldSince?: number | undefined };
+type Keeping = { tries: number; cancel: (() => void) | undefined; heldSince?: number | undefined; gaveUp?: boolean };
 
 export type PinnedSizesOptions = Readonly<{
   path: string;
@@ -128,8 +128,11 @@ export class PinnedSizes {
       return;
     }
     if (message.type !== "agent.state") return;
-    const { cairnAgentId } = message;
-    if (message.cairnAgentIdStatus !== "bound" || !cairnAgentId) {
+    const before = this.#listed.get(paneKey(nodeId, message.paneId));
+    // An ID that cannot be read for a moment is not an agent without one: the same occurrence keeps its entry.
+    const cairnAgentId = message.cairnAgentIdStatus === "bound" ? message.cairnAgentId
+      : message.cairnAgentIdStatus !== "none" && before?.occurrenceId === message.occurrenceId ? before.cairnAgentId : undefined;
+    if (!cairnAgentId) {
       this.#listed.delete(paneKey(nodeId, message.paneId));
       return;
     }
@@ -196,6 +199,10 @@ export class PinnedSizes {
     if (keeping !== undefined) keeping.heldSince = undefined;
     if (keeping?.cancel !== undefined) return;
     if (keeping === undefined || keeping.tries < PINNED_SIZE_RETRY_MS.length) this.#try(key, listed, keeping ?? { tries: 0, cancel: undefined });
+    else if (keeping.gaveUp !== true) {
+      keeping.gaveUp = true;
+      this.#options.onDiagnostic(`pinned size pane ${listed.paneId} on ${listed.nodeId} cannot be kept after ${keeping.tries} tries`);
+    }
   }
 
   #try(key: string, listed: Listed, keeping: Keeping): void {
@@ -218,7 +225,12 @@ export class PinnedSizes {
       const current = [...this.#listed.values()].find((agent) => agentKey(agent.nodeId, agent.cairnAgentId) === key);
       if (current !== undefined) this.#keep(current);
     }, delay);
-    const settled = outcome.settled.then(({ settlement }) => trackedResizeOutcome(settlement));
+    const settled = outcome.settled.then(({ settlement }) => {
+      if (settlement.outcome === "refused" || settlement.outcome === "unsupported") {
+        this.#options.onDiagnostic(`pinned size pane ${paneId} on ${nodeId} refused: ${JSON.stringify(settlement.reason)}`);
+      }
+      return trackedResizeOutcome(settlement);
+    });
     this.#options.onSent?.(nodeId, paneId, settled);
     settled.catch((error: unknown) => {
       this.#options.onDiagnostic(`pinned size pane ${paneId} on ${nodeId} failed: ${String(error)}`);

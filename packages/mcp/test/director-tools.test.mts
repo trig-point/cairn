@@ -20,7 +20,7 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import {makePrivateFixtureDirectory, setFixturePrivacy} from "../../../test-support/fixture-privacy.mts";
-import {askHost, registerDirectorTools} from "../src/director-tools.ts";
+import {askHost, PANE_SIZE_STATES, registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
 
@@ -799,6 +799,15 @@ void test("workflow_change lists the caller's changes for its pane, and a Mac ho
 	assert.match((await lost.call(request)).text, /^\[no-answer\]/u);
 	assert.match((await lost.call({name: "workflow_change", arguments: {action: "withdraw", id: id.toUpperCase()}})).text, /^\[unconfirmed\]/u);
 	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "workflow-change.request", operation: {action: "withdraw", id}});
+});
+
+void test("the answer for each state of a kept terminal size, and there is no other state", () => {
+	assert.deepEqual(PANE_SIZE_STATES, {
+		off: "Off: each view sizes the terminal.",
+		kept: "On: the terminal keeps its size.",
+		setting: "On: the size is being set.",
+		"cannot-keep": "On, but the size cannot be kept: something on that machine, such as an attached Herdr client, puts its own size back.",
+	});
 });
 
 void test("director_crew_set sends the caller's pane and the crew's name, and a Mac host's shared process names the CLI command", async context => {

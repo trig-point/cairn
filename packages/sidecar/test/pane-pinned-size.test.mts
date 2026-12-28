@@ -274,3 +274,35 @@ void test("tries are forgotten only once the size has held for the longest pause
   assert.equal(sent.length, 4);
   assert.equal(elapse(), PINNED_SIZE_RETRY_MS[0], "held long enough starts over");
 });
+
+void test("an ID that cannot be read for a moment keeps the kept size, and only an answer of no ID drops it", async (context) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "cairn-pinned-unreadable-")));
+  let pinned: PinnedSizes | undefined;
+  context.after(async () => {
+    pinned?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const world = paneSizeWorld({ pinned: (authority) => {
+    pinned = new PinnedSizes({ path: join(directory, "pinned.sqlite"), authority, callDeadlineMs: 5_000,
+      onDiagnostic: () => undefined, timer: () => () => undefined });
+    return pinned;
+  } });
+  pinned!.set(NODE_ID, "cairn-one", true);
+  world.ready();
+  world.addAgent("one", { rows: PINNED_PANE_SIZE.rows, columns: PINNED_PANE_SIZE.columns });
+  world.bind("one", "cairn-one");
+  world.setIdUnreadable("one", true);
+  world.page("phone").resize(PHONE);
+  world.setIdUnreadable("one", false);
+  assert.deepEqual(world.sent, [], "the viewer's size is never sent");
+
+  const state = (status: string, occurrenceId = "one") => pinned!.observeFeed({ nodeId: NODE_ID, message: { type: "agent.state", nodeId: NODE_ID,
+    agentId: "agent-one", paneId: "w1:p1", occurrenceId, sessionId: "session-1", cairnAgentIdStatus: status } as unknown as AgentStateMessage });
+  state("unproven");
+  assert.deepEqual(pinned!.sizeFor(NODE_ID, "w1:p1", PHONE), PINNED);
+  state("store-unreadable", "two");
+  assert.equal(pinned!.sizeFor(NODE_ID, "w1:p1", PHONE), PHONE, "another occurrence is not this agent");
+  world.setIdUnreadable("one", false);
+  state("none");
+  assert.equal(pinned!.sizeFor(NODE_ID, "w1:p1", PHONE), PHONE);
+});

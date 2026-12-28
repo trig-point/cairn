@@ -41,11 +41,16 @@ type AgentRecord = {
   columns: number | undefined;
   listed: boolean;
   cairnAgentId?: string;
+  idUnreadable?: boolean;
 };
 
 export type PaneKey = Readonly<{ sessionId: string }> | Readonly<{ occurrenceId: string }>;
 
-export function paneSizeWorld(options: Readonly<{ pinned?: (authority: Pick<MachineAuthorityRegistry, "dispatch">) => PinnedSizes }> = {}) {
+export function paneSizeWorld(options: Readonly<{
+  pinned?: (authority: Pick<MachineAuthorityRegistry, "dispatch">) => PinnedSizes;
+  /** Every send takes this size, as for a pane that keeps one. */
+  kept?: Geometry | undefined;
+}> = {}) {
   // No timer: a lease in these tests lives until it is released.
   const leases = new LeaseRegistry({ ttlMs: 60_000, schedule: () => () => undefined });
   const sent: SentResize[] = [];
@@ -123,7 +128,9 @@ export function paneSizeWorld(options: Readonly<{ pinned?: (authority: Pick<Mach
     },
   };
   const pinned = options.pinned?.(recording);
+  const { kept } = options;
   const reconciler = new PaneSizeReconciler({
+    ...(kept === undefined ? {} : { sizeFor: () => kept }),
     ...(pinned === undefined ? {} : { sizeFor: (nodeId, paneId, asked) => pinned.sizeFor(nodeId, paneId, asked) }),
     authority: {
       controlReadiness: (nodeId) => authority.controlReadiness(nodeId),
@@ -162,7 +169,8 @@ export function paneSizeWorld(options: Readonly<{ pinned?: (authority: Pick<Mach
       state: "waiting",
       ...(agent.rows === undefined ? {} : { nativeRows: agent.rows }),
       ...(agent.columns === undefined ? {} : { nativeColumns: agent.columns }),
-      ...(agent.cairnAgentId === undefined ? {} : { cairnAgentId: agent.cairnAgentId, cairnAgentIdStatus: "bound" }),
+      ...(agent.cairnAgentId === undefined ? {} : agent.idUnreadable === true ? { cairnAgentIdStatus: "store-unreadable" }
+        : { cairnAgentId: agent.cairnAgentId, cairnAgentIdStatus: "bound" }),
     } as unknown as AgentStateMessage;
     pinned?.observeFeed({ nodeId: NODE_ID, message });
     reconciler.observeFeed({ nodeId: NODE_ID, message });
@@ -236,6 +244,10 @@ export function paneSizeWorld(options: Readonly<{ pinned?: (authority: Pick<Mach
     /** The agent's Cairn ID becomes confirmed. */
     bind(occurrenceId: string, cairnAgentId: string): void {
       agents.get(occurrenceId)!.cairnAgentId = cairnAgentId;
+      publish(occurrenceId);
+    },
+    setIdUnreadable(occurrenceId: string, unreadable: boolean): void {
+      agents.get(occurrenceId)!.idUnreadable = unreadable;
       publish(occurrenceId);
     },
     republish(occurrenceId: string): void {
