@@ -682,14 +682,14 @@ void test("while the gateways move every start through them is refused with the 
   const follower = follow(directory, clientRoute(join(directory, "ca.pem")), { recordedMove: () => recorded });
   const calls: string[] = [];
   const launch = follower.launchRoute((_account, kind) => { calls.push(kind); return accepted; });
-  const starts = () => Promise.all(([["codex", "work"], ["claude", "work"]] as const).map(async ([kind, account]) =>
+  const starts = () => Promise.all(([["codex", "work"], ["claude", "work"], ["muse", null]] as const).map(async ([kind, account]) =>
     refusalOf(await launch(account, kind, "pane-1", 1_000))));
   const moving = { code: "gateway-unreachable", reason: "Gateways are moving" };
   follower.hostMove(true);
-  assert.deepEqual(await starts(), [moving, moving]);
+  assert.deepEqual(await starts(), [moving, moving, moving]);
   follower.hostMove(false);
   recorded = true;
-  assert.deepEqual(await starts(), [moving, moving], "the machine's own record");
+  assert.deepEqual(await starts(), [moving, moving, moving], "the machine's own record");
   assert.deepEqual(calls, []);
   recorded = false;
   assert.equal((await starts()).some((refusal) => refusal?.reason === moving.reason), false);

@@ -1,13 +1,12 @@
 import { lstat } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { PublishPrivacy } from "@cairn/corpus-core";
+import { RIGHTS_CHECK_MILLISECONDS, type PublishPrivacy } from "@cairn/corpus-core";
 import {
   inspectNativeFiles, isPrivateNativeReading, isSafeAncestorNativeReading, nativeHandleIdentity,
   type NativeFileReading, type NativeFileRequest,
 } from "@cairn/host-service/native-file";
 import { withWindowsScriptSignal } from "@cairn/host-service/windows-powershell";
 
-const RIGHTS_CHECK_MILLISECONDS = 10_000;
 
 /** Owner and mode bits say nothing on Windows, so the rights are read from each access list, in one batch. */
 export function windowsPublishPrivacy(limit = () => AbortSignal.timeout(RIGHTS_CHECK_MILLISECONDS)): PublishPrivacy {
