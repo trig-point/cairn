@@ -245,9 +245,9 @@ export async function readProofs(github: GitHub, files: readonly ReleaseFile[]):
     const commit = buildProofCommit(file.name);
     if (commit === undefined || isOrphanProof(file, files)) continue;
     const listed = await readAgainFor(github, files, buildFileNames(commit));
-    const bytes = await downloadPublic(github, file.name).catch((error: Error) => {
-      // A clean-up deleted the proof after it was listed.
-      if (error.cause === 404) return undefined;
+    const bytes = await downloadPublic(github, file.name).catch(async (error: Error) => {
+      // A 404 alone proves nothing, and a proof left out lets a clean-up delete its build: only the list says it is gone.
+      if (error.cause === 404 && !(await readBuildFiles(github)).some(found => found.name === file.name)) return undefined;
       throw error;
     });
     if (bytes === undefined) continue;

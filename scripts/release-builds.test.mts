@@ -206,13 +206,29 @@ void test("a file that one reading misses takes no proof back", async () => {
   assert.equal(fake.state.files.filter(file => file.name.endsWith(".proof.json")).length, 1);
 });
 
-void test("a listed proof that is gone when downloaded does not stop the clean-up", async context => {
-  context.mock.method(console, "log", () => undefined);
-  const fake = fakeGitHub({ intercept: (_method, path) => path.endsWith(".proof.json") ? new Response(null, { status: 404 }) : undefined });
+/** Three builds and build 1's proof, whose download answers 404; `deleted` also drops it from the list, as a clean-up does. */
+function proofAnswering404(deleted: boolean) {
+  const fake = fakeGitHub({ intercept: (_method, path) => {
+    if (!path.endsWith(".proof.json")) return undefined;
+    if (deleted) fake.state.files = fake.state.files.filter(file => !file.name.endsWith(".proof.json"));
+    return new Response(null, { status: 404 });
+  } });
   for (let index = 1; index <= 3; index += 1) addBuild(fake, index, index);
   addProof(fake, 1);
+  return fake;
+}
+
+void test("a proof deleted after it was listed does not stop the clean-up", async context => {
+  context.mock.method(console, "log", () => undefined);
+  const fake = proofAnswering404(true);
   await cleanBuilds(fake.github, 2);
   assert.equal(left(fake, 1), 0);
+});
+
+void test("a proof that answers 404 but is still listed stops the clean-up, which deletes nothing", async () => {
+  const fake = proofAnswering404(false);
+  await assert.rejects(cleanBuilds(fake.github, 2), /Public download failed after 10 tries: .*proof\.json: HTTP 404/u);
+  assert.equal(fake.state.files.length, 13);
 });
 
 void test("a refused archive says whether it is not in the list or its bytes differ", async () => {
