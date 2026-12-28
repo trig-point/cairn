@@ -69,9 +69,6 @@ const RESTART_OUTCOME_WORDS = {
 
 function failureWords(errorCode: RestartRecord["errorCode"]): string {
   switch (errorCode) {
-    case "no-lease":
-    case "already-owned":
-      return "Input held elsewhere";
     case "machine-not-connected":
       return "Machine offline";
     case "target-not-found":
