@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { GITHUB_ACCESS_REVISION_HEADER } from "@cairn/contract";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { runDaySteps, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
+import { commandRunner, removeGitHubKey, runDaySteps, runOneComputerDay, runRecordedDay, saveGitHubKey, type DayActions } from "../support/one-computer-day.mts";
 import { COMMIT_STEP, PULL_REQUEST_STEP } from "../support/stand-in-work.mts";
 
 const STEPS = ["page opened", "GitHub key saved", "agent started on the page", "file changed and committed", "pull request opened"];
@@ -23,10 +23,13 @@ function day(broken?: string): DayActions {
         return wanted.done;
       };
     },
-    pullRequest: async startAgent => {
+    pullRequest: async (startAgent, opened) => {
+      await step("checks")();
       const ask = await startAgent();
       await ask(COMMIT_STEP, "one");
       await ask(PULL_REQUEST_STEP, "two");
+      opened();
+      await step("removal")();
     },
   };
 }
@@ -37,8 +40,65 @@ void test("a day step made to fail is named as failed, and the steps after it st
     const at = broken === undefined ? STEPS.length : STEPS.indexOf(broken);
     const outcomes = STEPS.map((_, index) => index < at ? "passed" : index === at ? "failed" : "not tested");
     assert.deepEqual(parts.map(({ outcome }) => outcome), [outcomes[0], "not built yet", ...outcomes.slice(1), "not built yet", "not built yet", "not built yet"], broken);
-    assert.equal(failure?.message, broken && `The day failed at the step "${broken}"`);
+    assert.equal(failure?.message, broken && `The day failed at the step "${broken}": made to fail`);
   }
+});
+
+void test("a failed check before the agent is the key step's, a failed removal of the branch is no step's, and no secret is repeated", async () => {
+  const checks = await runDaySteps(day("checks"));
+  assert.equal(checks.parts.find(({ outcome }) => outcome === "failed")?.part, "GitHub key saved");
+  const removal = await runDaySteps(day("removal"));
+  assert.deepEqual(removal.parts.filter(({ outcome }) => outcome === "passed").map(({ part }) => part), STEPS);
+  assert.equal(removal.failure?.message, "The day failed after its last step: made to fail");
+  const caused = { ...day(), openPage: () => Promise.reject(new Error("fill refused", { cause: new Error("made-up-key was quoted") })) };
+  assert.equal((await runDaySteps(caused, ["made-up-key"])).failure?.message, 'The day failed at the step "page opened": fill refused; [redacted] was quoted');
+});
+
+void test("the steps are recorded and then the key is removed, after a pass and after a failure, and a failed removal is red", async () => {
+  for (const broken of [undefined, "page opened"]) {
+    const order: string[] = [];
+    const record = () => Promise.resolve(void order.push("recorded"));
+    const { failure } = await runRecordedDay({ actions: day(broken), record, secrets: [], removeKey: () => Promise.resolve(void order.push("removed")) });
+    assert.deepEqual([order, failure === undefined], [["recorded", "removed"], broken === undefined]);
+  }
+  const kept = await runRecordedDay({ actions: day(), record: () => Promise.resolve(), secrets: [], removeKey: () => Promise.reject(new Error("HTTP 409")) });
+  assert.equal(kept.failure?.message, "The saved GitHub key was not removed: HTTP 409");
+});
+
+void test("the saved key is removed with the listed revision, and nothing is sent when none is saved", async () => {
+  for (const [rows, bodies] of [[[{ owner: "trig-point" }], [JSON.stringify({ operation: "remove", owner: "trig-point" })]], [[], []]] as const) {
+    const sent: unknown[] = [];
+    await removeGitHubKey({ url: "http://127.0.0.1:1", origin: "http://127.0.0.1:2", assertion: "made-up-assertion", signal: new AbortController().signal }, (_url, init) => {
+      if (init?.method === "POST") sent.push(init.body);
+      return Promise.resolve(Response.json({ rows }, { headers: { [GITHUB_ACCESS_REVISION_HEADER]: "listed" } }));
+    });
+    assert.deepEqual(sent, bodies);
+  }
+});
+
+void test("each command has a limit of its own, so one that ran out does not stop the cleanup", async () => {
+  const limits = [AbortSignal.abort(), new AbortController().signal];
+  const run = commandRunner(() => limits.shift()!);
+  await assert.rejects(run(process.execPath, ["-e", ""], {}), { name: "AbortError" });
+  assert.equal(await run(process.execPath, ["-e", "process.stdout.write('removed')"], {}), "removed");
+});
+
+void test("a run without a key file starts nothing and says so, and an empty one or an unset repository fails", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "one-computer-nokey-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const recorded: string[] = [], keyFile = join(folder, "one-computer.key"), missing = join(folder, "not-read");
+  const run = () => runOneComputerDay({ keyFile, configFile: missing, answersFile: missing, spawnDirectory: missing, swap: { configPath: missing, environment: {}, stateDirectory: missing },
+    record: parts => Promise.resolve(void recorded.push(parts.map(({ outcome, detail }) => `${outcome} ${detail ?? ""}`).join(","))) });
+  assert.equal((await run()).failure, undefined);
+  assert.match(recorded[0]!, /^not tested no key,not built yet CAI-7554,not tested no key,/u);
+  await writeFile(keyFile, "\n");
+  assert.equal((await run()).failure?.message, "The test repository's key file is empty");
+  await writeFile(keyFile, "made-up-key");
+  const before = process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID;
+  delete process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID;
+  context.after(() => { if (before !== undefined) process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID = before; });
+  await assert.rejects(run(), { message: "Set CAIRN_ONE_COMPUTER_REPOSITORY_ID to the test repository's numeric id" });
+  await assert.rejects(readFile(keyFile), { code: "ENOENT" });
 });
 
 void test("the key is saved with the listed revision by the run's operator, and a refusal never repeats it", async () => {

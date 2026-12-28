@@ -861,9 +861,8 @@ async function recordSkippedBalancerStage(stage: string, state: State): Promise<
 
 async function oneComputerStage(state: State): Promise<string> {
   const { runOneComputerDay } = await import("./one-computer-day.mts");
-  const { parts, failure } = await runOneComputerDay({ keyFile: join(dirname(required("CAIRN_REPLICA_INPUT")), DAY_KEY_FILE),
+  const { parts, failure } = await runOneComputerDay({ record: found => privateJson(join(dirname(required("GITHUB_STEP_SUMMARY")), dayFile), found), keyFile: join(dirname(required("CAIRN_REPLICA_INPUT")), DAY_KEY_FILE),
     configFile: join(required("XDG_CONFIG_HOME"), "cairn/config.json"), answersFile: state.inputs.answersFile, spawnDirectory: state.inputs.spawnDirectory, swap: swapOptions() });
-  await privateJson(join(dirname(required("GITHUB_STEP_SUMMARY")), dayFile), parts);
   if (failure !== undefined) throw failure;
   return dayOutcome(parts);
 }

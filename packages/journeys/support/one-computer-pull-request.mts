@@ -126,6 +126,8 @@ export type Ask = (step: Step, prompt: string) => Promise<string>;
  */
 export async function runOneComputerPullRequest(options: Readonly<{
   folder: string; settings?: Settings; run: Runner; startAgent: () => Promise<Ask>; number?: number;
+  /** Called once the pull request is the expected one, before it is removed. */
+  opened?: () => void;
 }>): Promise<void> {
   const { id, key } = options.settings ?? oneComputerSettings();
   // Without a key, gh would fall back to whatever sign-in the machine has saved.
@@ -147,6 +149,7 @@ export async function runOneComputerPullRequest(options: Readonly<{
     const head = await requireExpectedCommit(context, options.folder, branch, base);
     await step(PULL_REQUEST_STEP);
     await requireExpectedPullRequest(context, branch, head);
+    options.opened?.();
   } catch (error) {
     failures.push(error);
   }
