@@ -631,6 +631,10 @@ If a host update left a Windows host broken, follow [Go back after a Windows hos
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
+A release from before the **Checks for** line under **Failed reads in this
+project** may not read a board status that the newer one stored. If Tracked Work
+fails to load after you go back, update the host again.
+
 If the machine you move back runs the Gemini gateway, first run `cairn model-gateway close gemini` on it, before you stop the sidecar or install the older release. It prints `Gemini page is off.` If it fails, go on: going back matters more.
 
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.

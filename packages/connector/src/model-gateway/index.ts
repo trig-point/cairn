@@ -1,3 +1,4 @@
+import type { GatewayRecordGate } from "./record-gate.ts";
 import { isNativeGeminiRoute, isNativeMuseRoute, MODEL_BALANCER_IDS, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason, type ManagedRoutes } from "@cairn/contract/fleet";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -55,6 +56,8 @@ export type ModelGatewayOptions = Readonly<{
   geminiRestoreGate?: HerdrRestoreGate;
   agyProblem?: () => AgyProblem | undefined;
   windowsPrivacy?: WindowsPrivacy;
+  /** A gateway machine's reading of the operator's record; a member has none. */
+  recordGate?: GatewayRecordGate;
   onDiagnostic: (message: string) => void;
 }>;
 
@@ -111,9 +114,11 @@ export class ModelGateway {
   private geminiReady: Promise<void> | undefined;
   private pool: GatewayStreamPool | undefined;
   private readonly geminiRestoreGate: HerdrRestoreGate | undefined;
+  private readonly recordGate: GatewayRecordGate | undefined;
 
   public constructor(options: ModelGatewayOptions) {
     this.options = options;
+    this.recordGate = options.recordGate;
     const config = options.config;
     const platform = options.platform ?? process.platform;
     const windowsPrivacy = platform === "win32" ? options.windowsPrivacy ?? powershellPrivacy() : undefined;
@@ -135,6 +140,7 @@ export class ModelGateway {
         paidCodexIngressPortPath: join(options.stateRoot, "paid-codex-ingress-port") }),
       ...(this.geminiRestoreGate === undefined ? {} : { geminiRestoreGate: this.geminiRestoreGate }),
       ...(options.agyProblem === undefined ? {} : { agyProblem: options.agyProblem }),
+      ...(this.recordGate === undefined ? {} : { held: () => this.held() }),
       onDiagnostic: options.onDiagnostic,
     });
     const docker = options.keyAdmin?.docker ?? systemDockerRunner(platform, config.dockerHost);
@@ -166,6 +172,33 @@ export class ModelGateway {
           }
         : {}),
     });
+  }
+
+  /** Why this machine's agents and seats get nothing of the gateways now; always undefined on a member. */
+  public held(): string | undefined {
+    return this.recordGate?.held();
+  }
+
+  /**
+   * Starts what the operator's record lets this machine run, and follows its changes. Without a gate, which
+   * is every member, it is `start`.
+   */
+  public async startRecorded(signal?: AbortSignal): Promise<void> {
+    const gate = this.recordGate;
+    if (gate === undefined) {
+      await this.start(signal);
+      return;
+    }
+    await gate.start(async (access) => {
+      await this.close();
+      if (access.kind === "serves") await this.start(signal);
+      else if (access.kind === "relay-check") this.startPorts(true);
+    });
+  }
+
+  /** The host's word on who carries the gateways, at each new contact. */
+  public heard(announced: Readonly<{ gatewayNodeId: string; recorded?: Readonly<{ number: number }> | undefined }> | undefined): void {
+    void this.recordGate?.heard(announced?.gatewayNodeId, announced?.recorded?.number);
   }
 
   /** Settings files are kept at stop, so running agents get their proxy ports back on restart. */
@@ -246,6 +279,11 @@ export class ModelGateway {
   }
 
   public async stop(): Promise<void> {
+    await this.recordGate?.stop();
+    await this.close();
+  }
+
+  private async close(): Promise<void> {
     this.geminiStartup?.abort();
     this.route.stop();
     await Promise.all([this.pool?.stop(), this.clientPorts?.stop(), this.geminiClientPort?.stop()]);
@@ -259,6 +297,8 @@ export class ModelGateway {
     if (kind === "muse") {
       return { reachable: false, hop: "balancer", detail: `${kind} has no gateway balancer` };
     }
+    const held = this.held();
+    if (held !== undefined) return { reachable: false, hop: "balancer", detail: held };
     const { config, secret } = this.options;
     const clock = this.options.clock ?? systemClock;
     const port = this.ports()[kind];
@@ -296,7 +336,7 @@ export class ModelGateway {
     return this.route.tapFeed(source);
   }
 
-  private startPorts(): void {
+  private startPorts(refuseStreams = false): void {
     const clock = this.options.clock ?? systemClock;
     const { config, secret, onDiagnostic } = this.options;
     if (config.mode === "client") {
@@ -319,6 +359,7 @@ export class ModelGateway {
       clock,
       onRefusal: (refusal) => onDiagnostic(`model gateway: pool socket refused: ${describeRefusal(refusal)}`),
       onDiagnostic,
+      ...(refuseStreams ? { refuseStreams } : {}),
     });
     this.pool.start();
   }
@@ -387,10 +428,18 @@ function managedRoutesWith(table: LaunchRouteTable, gateway: ModelGateway | unde
   return routes;
 }
 
+/** The refusal of a start that needs a gateway this machine doesn't run now. */
+function heldLaunch(account: LaunchAccount, gateway: Partial<Pick<ModelGateway, "held">> | undefined, kind: string,
+  requireGateway: boolean | undefined): LaunchRouteOutcome | undefined {
+  const needed = kind === "claude" || kind === "codex" || account !== null || requireGateway === true;
+  const held = needed ? gateway?.held?.() : undefined;
+  return held === undefined ? undefined : { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: held };
+}
+
 export function launchArgsWith(
   account: LaunchAccount,
   table: LaunchRouteTable,
-  gateway: (Pick<ModelGateway, "route" | "probe"> & GeminiPortWait) | undefined,
+  gateway: (Pick<ModelGateway, "route" | "probe"> & GeminiPortWait & Partial<Pick<ModelGateway, "held">>) | undefined,
   kind: string,
   paneId: string,
   waitMs: number,
@@ -404,9 +453,10 @@ export function launchArgsWith(
   extraSettings?: Readonly<Record<string, unknown>>,
   onDiagnostic?: (message: string) => void,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
-  const paid = account === null ? undefined
-    : paidLaunch(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed, extraSettings);
-  if (paid !== undefined) return paid;
+  const early = heldLaunch(account, gateway, kind, requireGateway)
+    ?? (account === null ? undefined
+    : paidLaunch(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed, extraSettings));
+  if (early !== undefined) return early;
   if (kind === "gemini" && requireGateway === true) {
     if (!gateway?.route.covers(kind)) return geminiRefusal("route-missing");
     return geminiGatewayLaunchArgs(gateway, paneId, waitMs, workingDirectory, profileSettings, managed);

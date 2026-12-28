@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { githubOwnerSchema } from "./github-access.ts";
 
 export const GITHUB_APPS_PATH = "/settings/github-apps";
@@ -46,19 +47,23 @@ export const githubWorkflowAppVaultSchema = z.array(githubWorkflowAppVaultRowSch
 /** `unreadable` names the kinds whose vault could not be read, so their absence from `apps` says nothing. */
 export const githubAppListSchema = z.object({ apps: z.array(githubAppSchema), unreadable: z.array(githubAppKindSchema).optional() }).strict();
 export const githubAppBeginSchema = z.object({
-  action: z.string().url(),
+  action: z.string().url().startsWith(`${GITHUB_WEB_ORIGIN}/`),
   manifest: z.record(z.string(), z.unknown()),
 }).strict();
 export const githubAppSavedSchema = z.object({ app: githubAppSchema }).strict();
+/** An app's public page on GitHub; no other address is linked. */
+export const githubAppPageSchema = z.string().url().startsWith(`${GITHUB_WEB_ORIGIN}/apps/`);
 const githubAppStatusSchema = z.object({
   appId: z.number().int().positive(),
   status: z.enum(["not-installed", "all", "selected", "suspended", "unverified"]),
+  url: githubAppPageSchema.optional(),
 }).strict();
 export type GitHubAppStatus = z.infer<typeof githubAppStatusSchema>;
 export const githubAppStatusListSchema = z.object({ statuses: z.array(githubAppStatusSchema) }).strict();
 
 // GitHub's answers, cut to the fields that are stored or compared: no webhook secret is read, and each kind reads only its own secret.
 const githubNumberSchema = z.object({ id: z.number().int().positive() });
+export const githubAppDetailSchema = z.object({ html_url: githubAppPageSchema });
 export const githubAccountSchema = githubNumberSchema.extend({ type: z.enum(["User", "Organization"]) });
 const githubConvertedAppSchema = githubNumberSchema.extend({
   name: z.string().min(1).max(100),
