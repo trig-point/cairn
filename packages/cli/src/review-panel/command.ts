@@ -665,6 +665,13 @@ async function endOfPinnedRun(options: PanelOptions, execution: { calibration: b
   return { stored, problem: `${words}; finished reviews are in ${run.sidecarDir}` };
 }
 
+function watchCalibration(admission: ReviewAdmission, runId: string, abort: AbortController) {
+  return setInterval(() => {
+    try { admission.assertCalibrationRunning(runId); }
+    catch (error) { abort.abort(roundStop("Calibration check failed", { error })); }
+  }, 250).unref();
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
@@ -697,10 +704,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   let settled = 0;
   const progress = () => process.stderr.write(`Review panel: ${settled}/${options.seats.length} seats settled, ${Math.floor((performance.now() - started) / 1000)}s elapsed\n`);
   const interval = setInterval(progress, 15_000).unref();
-  const calibrationWatcher = calibration ? setInterval(() => {
-    try { admission.assertCalibrationRunning(runId); }
-    catch (error) { abort.abort(roundStop("Calibration check failed", { error })); }
-  }, 250).unref() : undefined;
+  const calibrationWatcher = calibration ? watchCalibration(admission, runId, abort) : undefined;
   const riskQuestion = new AbortController();
   try {
     let snapshot: Checkout | null = null;
