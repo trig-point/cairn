@@ -377,16 +377,19 @@ stays.
 ## Managed lanes
 
 `cairn lane start` starts an agent on any fleet machine and hands it a brief. A managed lane ties
-that start to an approved ticket:
+that start to a ticket:
 
 ```
 cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effort <effort> --brief <file> --parent <name> --ticket <KEY> --managed
 ```
 
-- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. `--managed` takes tickets from the
-  Cairn team only; `--ticket` without `--managed` takes a ticket from any Linear team.
+- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. Both take a ticket from any Linear
+  team, such as `ABC-123`.
+- With `--managed`, a team that none of your connected Linear workspaces has is refused before anything starts:
+  `No connected Linear workspace has the team ABC`. Connect the workspace that has it, or check the key. If Cairn has
+  not been able to read your teams, or no Linear workspace is connected, the lane starts.
 - The lane's name gains the ticket key in lower case, unless it already has it.
-- Cairn checks that the ticket is approved for a lane before it starts anything.
+- If you have installed your own start checks, Cairn runs them on the ticket before it starts anything.
 - Leave out `--machine` and the host places the lane; give `--cwd` relative to the workspace.
   Cairn prints the launch route it chose.
 - A new Claude Code or Codex lane requires a verified agent profile. Muse and Gemini lanes, and
@@ -396,7 +399,7 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
 - The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
   Needs you or Unknown.
 
-`--ticket` without `--managed` runs the same approval check but starts on the `--machine` you name.
+`--ticket` without `--managed` runs only your own start checks, with no team check, and starts on the `--machine` you name.
 Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
