@@ -87,8 +87,9 @@ export function recheckReceipts(options: ReceiptCheckOptions): void {
   // A result that cannot be saved must not stop the entries from being read.
   try {
     const inForce = readDesignDecisionsInForce(options.database, options.onError);
+    if (inForce.kind === "unreadable") return;
     const db = options.database();
-    if (inForce.kind === "unreadable" || db === undefined) return;
+    if (db === undefined) return;
     for (const { entry, check } of inForce.decisions.filter((decision) => canChange(decision.check))) {
       const next = checkReceipt(options, entry.receipt, entry.words);
       if ("refused" in next || (next.result === check.result && next.reason === check.reason)) continue;

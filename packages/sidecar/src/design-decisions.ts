@@ -101,8 +101,10 @@ export function designDecisionDisposition(options: Options): Handler {
   }
 
   async function list(offset: number, readTickets: ReadTickets): Promise<Result> {
+    let inForce = readDesignDecisionsInForce(options.database, options.onError);
+    if (inForce.kind === "unreadable") return UNREADABLE;
     recheckReceipts(receipts);
-    const inForce = readDesignDecisionsInForce(options.database, options.onError);
+    inForce = readDesignDecisionsInForce(options.database, options.onError);
     if (inForce.kind === "unreadable") return UNREADABLE;
     const page = inForce.decisions.slice(offset, offset + DESIGN_DECISION_PAGE_SIZE);
     const read = await readTickets(page.flatMap(({ entry }) => entry.tickets));
