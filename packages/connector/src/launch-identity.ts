@@ -70,6 +70,7 @@ export type LaunchIdentityRequest = Readonly<{
   identities: LaunchIdentityStore | undefined;
   progress: LaunchProgress;
   githubRepo?: string;
+  hiddenSkills?: readonly string[];
   journalCodexProfile?: (sessionId: string) => string;
   /** Present when only a recorded session may launch: the refusal for every other outcome. */
   unrecordedRefusal?: () => Error;
@@ -214,6 +215,7 @@ export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Pro
       tuple,
       ...codexProfileFields(request, sessionValue),
       ...(request.githubRepo === undefined ? {} : { githubRepo: request.githubRepo, githubRepoVerified: true as const }),
+      ...(request.hiddenSkills === undefined || request.hiddenSkills.length === 0 ? {} : { hiddenSkills: request.hiddenSkills }),
       ...launchFields,
     }, listedTuples);
   } catch (error: unknown) {
@@ -352,6 +354,8 @@ export type ResumeIdentityRequest = Readonly<{
   priorLaunch?: AgentIdentityRecord;
   /** The resume's model, effort and resolved role; the record takes them as they are. */
   resumeSettings?: Omit<SavedLaunchSettings, "permissionMode">;
+  hiddenSkills?: readonly string[];
+  preserveSavedHiddenSkills?: true;
   bypass: boolean;
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
@@ -397,6 +401,14 @@ function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMo
     ...(settings?.paidKey === undefined ? {} : { paidKey: settings.paidKey }),
     permissionMode: bypass ? "bypass" : "default",
   };
+}
+
+function savedResumeHiddenSkills(
+  request: ResumeIdentityRequest,
+  held: AgentIdentityRecord | undefined,
+): readonly string[] | undefined {
+  if (request.hiddenSkills !== undefined) return request.hiddenSkills;
+  return request.preserveSavedHiddenSkills === true && held?.hiddenSkills?.length ? held.hiddenSkills : undefined;
 }
 
 async function assertMuseFree(request: ResumeIdentityRequest, live: () => Error): Promise<void> {
@@ -468,6 +480,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   const launchTerminalId = await resumeTerminal(request);
   // A relaunch replaces every launch field, so a resume writes its own settings or a later restore loses them.
   const resumeSettings = request.resumeSettings;
+  const savedHiddenSkills = savedResumeHiddenSkills(request, held);
   const launch = {
     herdrSession: identities.herdrSession,
     launchPaneId: request.paneId,
@@ -479,6 +492,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     }),
     ...(request.bypass ? { permissionMode: "bypass" as const } : {}),
     ...(request.repoVerified ? { githubRepoVerified: true as const } : {}),
+    ...(savedHiddenSkills === undefined ? {} : { hiddenSkills: savedHiddenSkills }),
   } satisfies RelaunchIdentityRequest["launch"];
   request.assertRunnable();
   if (held !== undefined) {

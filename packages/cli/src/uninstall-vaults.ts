@@ -1,14 +1,17 @@
 import { join } from "node:path";
-import { GITHUB_APPS_VAULT_DIRECTORY } from "@cairn/contract";
+import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "@cairn/contract";
 import { entryAt } from "./uninstall-files.ts";
 import type { StatePlan } from "./uninstall-state.ts";
 
-const vaultFolder = (cairnState: string) => join(cairnState, GITHUB_APPS_VAULT_DIRECTORY);
+const VAULT_DIRECTORIES = [GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY];
 
-/** A Mac keeps the keys in the Keychain, outside the folder; the folder shows there is an entry to erase. */
+/** A Mac keeps the keys in the Keychain, outside the folders; a folder shows there is an entry to erase. */
 async function holdsEntries(state: StatePlan, cairnState: string, platform: NodeJS.Platform): Promise<boolean> {
-  const folder = vaultFolder(cairnState);
-  return platform === "darwin" && state.remove.includes(folder) && await entryAt(folder) !== undefined;
+  if (platform !== "darwin") return false;
+  for (const folder of VAULT_DIRECTORIES.map(directory => join(cairnState, directory))) {
+    if (state.remove.includes(folder) && await entryAt(folder) !== undefined) return true;
+  }
+  return false;
 }
 
 export async function previewVaults(state: StatePlan, cairnState: string, platform: NodeJS.Platform): Promise<string[]> {
