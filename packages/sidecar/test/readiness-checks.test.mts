@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readReadinessChecks, type ReadinessSource } from "../src/readiness-checks-reader.ts";
+import type { BranchChecks } from "../src/tracked-work-store.ts";
+
+type Fields = Record<string, unknown>;
+const ACTIONS = 15368;
+const OWN = 77;
+const required = (...checks: readonly (readonly [string, number | null])[]): BranchChecks =>
+  ({ checks: checks.map(([name, app]) => ({ name, app, sources: ["rule"] as const })) });
+const CI = required(["ci-result", ACTIONS]);
+
+/** A check run; with `run`, one a workflow made. */
+const check = (name: string, conclusion: string | null, run?: readonly [id: number, attempt?: number, workflow?: number], app = ACTIONS) => ({
+  __typename: "CheckRun", name, status: conclusion === null ? "IN_PROGRESS" : "COMPLETED", conclusion,
+  checkSuite: { app: { databaseId: app }, workflowRun: run === undefined ? null : { databaseId: run[0], runAttempt: run[1] ?? 1, event: "pull_request", workflow: { databaseId: run[2] ?? 1 } } },
+});
+const status = (context: string, state: string) => ({ __typename: "StatusContext", context, state });
+const workflowRun = (id: number, state: "completed" | "queued" = "completed", attempt = 1, workflow = 1) =>
+  ({ id, run_attempt: attempt, workflow_id: workflow, event: "pull_request", status: state });
+
+type Commit = Readonly<{ contexts?: readonly unknown[][]; runs?: readonly unknown[][]; merge?: readonly unknown[]; mergeable?: string; queue?: boolean; errors?: readonly Fields[]; head?: string }>;
+
+/** `contexts` and `runs` are answered one page or one read at a time, the last one again after that. */
+function source({ contexts = [[]], runs = [[]], merge = [], mergeable = "MERGEABLE", queue = false, errors = [], head = "abc" }: Commit): ReadinessSource {
+  let runsRead = 0;
+  return {
+    query: ({ variables }) => {
+      const page = variables.after === null ? 0 : Number(variables.after);
+      const pageInfo = { hasNextPage: page + 1 < contexts.length, endCursor: String(page + 1) };
+      const rollup = { contexts: { pageInfo, nodes: contexts[page] } };
+      const pullRequest = { headRefOid: head, mergeable, isMergeQueueEnabled: queue,
+        potentialMergeCommit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: merge } } },
+        commits: { nodes: [{ commit: { oid: head, statusCheckRollup: rollup } }] } };
+      return Promise.resolve({ data: { repository: { pullRequest } }, errors: [...errors], readAt: new Date(0) });
+    },
+    rest: () => {
+      const items = runs[Math.min(runsRead++, runs.length - 1)]!;
+      return Promise.resolve({ body: { total_count: items.length, workflow_runs: items } });
+    },
+  };
+}
+const judge = (commit: Commit, list: BranchChecks = CI) =>
+  readReadinessChecks(source(commit), { owner: "trig-point", name: "cairn", number: 1, head: "abc" }, list, OWN);
+const named = async (commit: Commit, list: BranchChecks = CI) => {
+  const answer = await judge(commit, list);
+  return "checks" in answer ? [answer.answer, ...answer.checks.map((entry) => `${entry.name}: ${entry.answer}`)] : [answer.answer];
+};
+
+const OLD_PASS = check("ci-result", "SUCCESS", [1]);
+const rows: readonly (readonly [string, Commit, string, BranchChecks?])[] = [
+  ["a rerun of all jobs, with the old result still green", { contexts: [[OLD_PASS]], runs: [[workflowRun(1, "queued", 2)]] }, "running"],
+  ["draft to ready, with the old result still green", { contexts: [[OLD_PASS]], runs: [[workflowRun(1), workflowRun(2, "queued")]] }, "running"],
+  ["two workflows with a job of one name, one red", { contexts: [[OLD_PASS, check("ci-result", "FAILURE", [2, 1, 2])]], runs: [[workflowRun(1), workflowRun(2, "completed", 1, 2)]] }, "failed"],
+  ["a check and a status that disagree", { contexts: [[OLD_PASS, status("ci-result", "FAILURE")]], runs: [[workflowRun(1)]] }, "failed", required(["ci-result", null])],
+  ["a newest run that ended without the job", { contexts: [[OLD_PASS]], runs: [[workflowRun(1), workflowRun(2)]] }, "missing"],
+  ["a required name nothing reports", { contexts: [[check("lint", "SUCCESS", [1])]], runs: [[workflowRun(1)]] }, "missing"],
+  ["a required name nothing reports while a run is going", { runs: [[workflowRun(1, "queued")]] }, "running"],
+  ["the name from another app than the rule's", { contexts: [[check("ci-result", "SUCCESS", undefined, 5)]] }, "missing"],
+  ["a status under a rule that names an app", { contexts: [[status("ci-result", "SUCCESS")]] }, "not-read"],
+  ["a failed check the branch does not require", { contexts: [[OLD_PASS, check("optional", "FAILURE", [1])]], runs: [[workflowRun(1)]] }, "passed"],
+  ["a skipped required check", { contexts: [[check("ci-result", "SKIPPED", [1])]], runs: [[workflowRun(1)]] }, "skipped"],
+  ["a neutral required check", { contexts: [[check("ci-result", "NEUTRAL", [1])]], runs: [[workflowRun(1)]] }, "neutral"],
+  ["a required check on the second page", { contexts: [[check("lint", "SUCCESS", [1])], [OLD_PASS]], runs: [[workflowRun(1)]] }, "passed"],
+  ["a required check only on the test merge commit", { merge: [OLD_PASS] }, "not-read"],
+  ["a newer run that appears before passed is said", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)], [workflowRun(1), workflowRun(2, "queued")]] }, "running"],
+  ["a merge queue", { contexts: [[OLD_PASS]], queue: true }, "merge-queue"],
+  ["a conflict", { contexts: [[OLD_PASS]], mergeable: "CONFLICTING" }, "conflict"],
+  ["a merge state GitHub has not worked out", { contexts: [[OLD_PASS]], mergeable: "UNKNOWN" }, "not-read"],
+  ["a list of required checks that was not read", { contexts: [[OLD_PASS]] }, "list-not-read", { failure: "http-403" }],
+  ["a private repository that refuses single checks", { errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }] }, "not-read"],
+  ["a head that moved", { head: "def", contexts: [[OLD_PASS]] }, "not-read"],
+  ["a branch that requires nothing", {}, "nothing-required", required()],
+];
+for (const [name, commit, answer, list] of rows) {
+  void test(`CAI-7437: ${name}`, async () => assert.equal((await judge(commit, list)).answer, answer));
+}
+
+void test("CAI-7437: the ledger's own check is left out by name and app together", async () => {
+  const commit: Commit = { contexts: [[OLD_PASS, check("Tidewaiter readiness", null, undefined, OWN)]], runs: [[workflowRun(1)]] };
+  assert.deepEqual(await named(commit, required(["ci-result", ACTIONS], ["Tidewaiter readiness", null])), ["passed", "ci-result: passed"]);
+  const other: Commit = { contexts: [[OLD_PASS, check("Tidewaiter readiness (trial)", "FAILURE", undefined, 5)]], runs: [[workflowRun(1)]] };
+  assert.deepEqual(await named(other, required(["Tidewaiter readiness (trial)", 5])), ["failed", "Tidewaiter readiness (trial): failed"]);
+});

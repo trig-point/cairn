@@ -274,3 +274,10 @@ export {
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
 export { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
+export {
+  READINESS_CHECK_NAMES,
+  REQUIRED_CHECK_ANSWERS,
+  type JudgedCheck,
+  type ReadinessChecks,
+  type RequiredCheckAnswer,
+} from "./readiness-checks.ts";
