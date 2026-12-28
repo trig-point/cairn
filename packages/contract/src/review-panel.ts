@@ -2,6 +2,9 @@ import { extractMachineVerdict } from "./review-verdict.ts";
 export const previousReviewEnvelopeVersion = 10;
 export const currentEnvelopeVersion = 11;
 export const museReviewSeatId = "musewonder-1.0";
+/** The companies whose models review. */
+export const REVIEW_COMPANIES = ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot", "minimax", "ember", "alibaba", "meta", "xai", "xiaomi"] as const;
+export type ReviewCompany = (typeof REVIEW_COMPANIES)[number];
 /** The most tokens one gateway reviewer request may ask for, thinking and answer together. The yo adapter refuses more. */
 export const gatewayAnswerTokenLimit = 131_072;
 export const museRefusalStatuses = ["signed_out", "quota_exhausted"] as const;

@@ -1,3 +1,4 @@
+import type { ReviewCompany } from "@cairn/contract/review-panel";
 import { accessSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { homedir } from "node:os";
@@ -8,6 +9,8 @@ export interface ReviewHistoryOptions {
   readonly databasePath?: string;
   readonly environment?: Readonly<NodeJS.ProcessEnv>;
   readonly homeDirectory?: string;
+  /** Companies the config says must have read every file for a review to count. */
+  readonly requiredCompanies?: readonly ReviewCompany[] | undefined;
 }
 
 export interface JudgeClock { wallMs: number; elapsedMs: number; bootId: string }

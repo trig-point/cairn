@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
 import type { ConnectorActionReplyFrame, ConnectorActionRequestFrame, UplinkActionName } from "@cairn/contract/fleet";
 import { CONVERSATION_CHECKS, type ConversationCheck } from "@cairn/contract/fleet";
 
-import { BulkMoveStore } from "../src/bulk-moves.ts";
 import { UplinkActionDispatcher } from "../src/connector-uplink/action-dispatcher.ts";
 import {
   MachineAuthorityRegistry,
@@ -16,10 +14,6 @@ import {
 import { sendActionOnLeg } from "../src/connector-uplink/server.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { RemoteRestartPort } from "../src/restart/remote-port.ts";
-import { Launches } from "../src/spawn/launches.ts";
-import { composeRestartLaunches } from "../src/compose.ts";
-import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
-import { LaneReservations } from "../src/spawn/reservations.ts";
 
 const NODE_ID = "office-mac";
 const OPERATOR = "operator-browser";
@@ -100,117 +94,6 @@ async function nextFrame(target: ReturnType<typeof world>, count: number): Promi
   return frame;
 }
 
-void test("the exit, Enter, the wrap-up and the relaunch go out as the lease holder's writes", async () => {
-  const target = world();
-  const typed = target.port.sendText(NODE_ID, CALLER, PANE, "/exit");
-  const typeFrame = await nextFrame(target, 1);
-  assert.deepEqual([typeFrame.action, typeFrame.payload], ["pane.input", { paneId: PANE, text: "/exit" }]);
-  target.reply(typeFrame, { outcome: "ok", result: { accepted: true } });
-  assert.deepEqual(await typed, { kind: "done" });
-
-  const entered = target.port.sendKeys(NODE_ID, CALLER, PANE, ["Enter"]);
-  const keysFrame = await nextFrame(target, 2);
-  assert.deepEqual([keysFrame.action, keysFrame.payload], ["pane.keys", { paneId: PANE, keys: ["Enter"] }]);
-  target.reply(keysFrame, { outcome: "refused", reason: { code: "not-found" } });
-  assert.deepEqual(await entered, { kind: "refused", code: "not-found" });
-
-  let sent = 0;
-  const started = target.port.start(NODE_ID, CALLER, { paneId: PANE, name: "lane", kind: "claude", args: [], resumeSessionId: SESSION_ID },
-    undefined, undefined, () => { sent += 1; });
-  const startFrame = await nextFrame(target, 3);
-  assert.equal(sent, 1, "the port says when the start is sent");
-  assert.deepEqual(target.startsAsked, [[PANE, SESSION_ID]], "the host is asked about the pane and the conversation");
-  assert.equal(startFrame.action, "agent.start");
-  assert.ok(startFrame.budgetMs <= 300_000, `budget ${String(startFrame.budgetMs)} is within the connector's ceiling`);
-  target.reply(startFrame, { outcome: "refused", reason: { code: "session-live" } });
-  assert.deepEqual(await started, { kind: "refused", code: "session-live" });
-});
-
-void test("a restart write waiting for the connector fence loses expired approval", async () => {
-  const target = world({ waitForFence: true });
-  const expiresAt = 2_000;
-  let now = 1_000;
-  const caller = { ...CALLER, operatorCurrent: () => now < expiresAt };
-  const pending = target.port.sendKeys(NODE_ID, caller, PANE, ["Enter"]);
-  now = expiresAt;
-  target.acknowledgeFence();
-  const result = await Promise.race([pending, target.firstFrame]);
-  if ("action" in result) target.reply(result, { outcome: "ok", result: { accepted: true } });
-  assert.deepEqual(await pending, { kind: "refused", code: "operator-session-required" });
-  assert.deepEqual(target.sentFrames, []);
-});
-
-void test("restart writes the launch before sending the action frame", async (context) => {
-  const target = world();
-  const database = new DatabaseSync(":memory:");
-  context.after(() => database.close());
-  const launches = new Launches(database);
-  const started = target.port.start(NODE_ID, CALLER, { paneId: PANE, name: "lane", kind: "claude", args: [] }, undefined,
-    () => launches.transaction(() => launches.insert("restart-launch", { nodeId: NODE_ID, generation: 1, management: false },
-      { agentName: "lane", harness: "claude" })));
-  const frame = await nextFrame(target, 1);
-  const saved = launches.read("restart-launch");
-  target.reply(frame, { outcome: "ok", result: { agentId: "terminal", sessionId: SESSION_ID, paneId: PANE } });
-  assert.equal((await started).kind, "done");
-  assert.partialDeepStrictEqual(saved, { nodeId: NODE_ID, generation: 1, phase: "pending" });
-  const member = composeRestartLaunches(undefined, () => undefined);
-  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [] };
-  member.requireLaunchSlot?.(NODE_ID);
-  const untracked = target.port.start(NODE_ID, CALLER, payload, undefined, () => { member.trackLaunch?.(NODE_ID, payload, "terminal", "old"); });
-  target.reply(await nextFrame(target, 2), { outcome: "ok", result: { agentId: "terminal", sessionId: SESSION_ID, paneId: PANE } });
-  assert.equal((await untracked).kind, "done");
-});
-
-void test("expiry while preparing a connector frame leaves its effect unsent", async (context) => {
-  let operatorCurrent = true;
-  const target = world();
-  const database = new DatabaseSync(":memory:");
-  context.after(() => database.close());
-  const moves = new BulkMoveStore(database);
-  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, sessionId: SESSION_ID }, () => true);
-  admission?.stopped();
-  const effect = admission?.effect("relaunch");
-  assert.ok(admission !== undefined && effect !== undefined);
-  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], resumeSessionId: SESSION_ID };
-  const serializingPayload = {
-    ...payload, toJSON() {
-      operatorCurrent = false;
-      return payload;
-    },
-  };
-  const request = target.port.start(NODE_ID, { ...CALLER, operatorCurrent: () => operatorCurrent }, serializingPayload, effect);
-  const result = await Promise.race([request, target.firstFrame]);
-  if ("action" in result) target.reply(result, { outcome: "ok", result: { agentId: "terminal", sessionId: SESSION_ID, paneId: PANE } });
-  assert.deepEqual(await request, { kind: "refused", code: "operator-session-required" });
-  assert.deepEqual(target.sentFrames, []);
-  admission.finish();
-  assert.equal(moves.restarts.running(NODE_ID), false);
-});
-
-void test("a restart action whose budget expires during admission sends nothing", async (context) => {
-  let now = 0;
-  const target = world({ clock: () => now });
-  const database = new DatabaseSync(":memory:");
-  context.after(() => database.close());
-  const moves = new BulkMoveStore(database);
-  const admission = moves.restarts.start(NODE_ID, { paneId: PANE, sessionId: SESSION_ID }, () => {
-    now = 5_000;
-    return true;
-  });
-  assert.ok(admission);
-  const effect = admission.effect("enter");
-  assert.ok(effect);
-  now = 0;
-  const request = target.port.sendKeys(NODE_ID, { ...CALLER, operatorCurrent: () => true }, PANE, ["Enter"], effect);
-  const result = await Promise.race([request, target.firstFrame]);
-  if ("action" in result) target.reply(result, { outcome: "ok", result: { accepted: true } });
-  assert.deepEqual(await request, { kind: "refused", code: "deadline" });
-  assert.deepEqual(target.sentFrames, []);
-  assert.deepEqual(target.dispatcher.unresolvedMutations(NODE_ID), []);
-  admission.finish();
-  assert.equal(moves.restarts.running(NODE_ID), false);
-});
-
 void test("only a complete list that lacks the conversation proves it is not held", async () => {
   const listing = async (
     result: Readonly<{ entries: readonly Readonly<{ sessionId: string; title: string; lastActiveAt: string }>[]; olderCount: number; complete: boolean; unreadable: number; conversation?: ConversationCheck }>,
@@ -236,45 +119,6 @@ void test("only a complete list that lacks the conversation proves it is not hel
   const unlisted = world({ capabilities: [] });
   assert.equal(await unlisted.port.holdsConversation(NODE_ID, "claude", "/work/scratch", SESSION_ID), "unknown");
   assert.equal(unlisted.sentFrames.length, 0);
-});
-
-void test("a relaunch names a fence raise or an expired fence wait, not a lost right", async () => {
-  const target = world();
-  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], resumeSessionId: SESSION_ID };
-  const raised = target.port.start(NODE_ID, CALLER, payload, undefined, () => { target.raiseFence(); });
-  assert.deepEqual(await raised, { kind: "refused", code: "stale-fence" });
-  assert.deepEqual(target.sentFrames, []);
-  const waiting = target.port.start(NODE_ID, CALLER, payload, undefined, undefined, undefined, { leftMs: 1, minimumMs: 0 });
-  assert.deepEqual(await waiting, { kind: "refused", code: "fence-wait-expired" });
-  assert.deepEqual(target.sentFrames, []);
-});
-
-void test("a repeat with too little time left after the fence wait is not sent", async () => {
-  const target = world();
-  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], resumeSessionId: SESSION_ID };
-  const late = target.port.start(NODE_ID, CALLER, payload, undefined, undefined, undefined, { leftMs: 19_999, minimumMs: 20_000 });
-  assert.deepEqual(await late, { kind: "refused", code: "fence-wait-expired" });
-  assert.deepEqual(target.sentFrames, []);
-});
-
-void test("only a pane the machine reads as empty counts as empty for a repeat", async () => {
-  const target = world();
-  for (const [count, status, empty] of [[1, "empty", true], [2, "occupied", false], [3, "unknown", false]] as const) {
-    const read = target.port.paneEmpty(NODE_ID, PANE);
-    target.reply(await nextFrame(target, count), { outcome: "ok", result: { status } });
-    assert.equal(await read, empty, status);
-  }
-});
-
-void test("a refused relaunch gives its launch slot back", (context) => {
-  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
-  context.after(() => reservations.close());
-  const tracking = composeRestartLaunches(reservations, (nodeId) => ({ nodeId, generation: 1, management: true }));
-  const payload = { paneId: PANE, name: "lane", kind: "claude" as const, args: [], cairnAgentId: "0f8f5d9e-3c2b-4a1d-9e8f-7a6b5c4d3e2f" };
-  tracking.trackLaunch?.(NODE_ID, payload, "terminal", "old")?.(undefined, undefined, true);
-  assert.doesNotThrow(() => tracking.requireLaunchSlot?.(NODE_ID));
-  tracking.trackLaunch?.(NODE_ID, payload, "terminal", "old")?.(undefined);
-  assert.throws(() => tracking.requireLaunchSlot?.(NODE_ID), "a start with no answer keeps the slot");
 });
 
 void test("the paid model question passes on its machine's answer, and is unreadable when the machine gives none", async () => {

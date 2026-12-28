@@ -7745,6 +7745,36 @@ for (const lineCase of lineCases) {
   });
 }
 
+const AGY_RULE = "─".repeat(40);
+for (const [name, text, code] of [
+  ["a question", "Requesting permission for:\n   ping\nRun this command?\n> 1. Yes, run command\n  4. No, cancel", "prompt-menu-open"],
+  ["typed text", `  done\n${AGY_RULE}\n> half a draft\n${AGY_RULE}\n? for shortcuts`, "prompt-draft-present"],
+] as const) {
+  void test(`a guarded prompt types nothing into agy over ${name}`, async () => {
+    const client = lineClient({ title: name, screens: [text] }, "agy", new FakeClock());
+    // The composer guard, the line check and the strict read each ask which agent is there.
+    for (let ask = 0; ask < 2; ask += 1) client.enqueue("agent.get", { result: { agent: { agent: "agy",
+      agent_session: { agent: "agy", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+    const world = actionWorld(client);
+    world.executor.receive(actionRequest("agent.prompt",
+      { paneId: "pane-a", text: "wrap up", inputLineCheck: true, composerGuard: true }, "marked"), world.link);
+    await flushActionWork(400);
+    assert.equal(client.calls.filter((call) => call.method === "agent.prompt" && call.written).length, 0);
+    assert.equal((refusalReason(world.link) as { code?: string } | undefined)?.code, code);
+  });
+}
+
+void test("a guarded prompt types nothing into agy when the next read of the agent fails", async () => {
+  const client = lineClient({ title: "failed read", screens: [`  done\n${AGY_RULE}\n>\n${AGY_RULE}\n? for shortcuts`] }, "agy", new FakeClock());
+  client.enqueue("agent.get", { error: new Error("read failed") });
+  const world = actionWorld(client);
+  world.executor.receive(actionRequest("agent.prompt",
+    { paneId: "pane-a", text: "wrap up", inputLineCheck: true, composerGuard: true }, "marked"), world.link);
+  await flushActionWork(400);
+  assert.equal(client.calls.filter((call) => call.method === "agent.prompt" && call.written).length, 0);
+  assert.equal(replies(world.link)[0]?.outcome, "refused");
+});
+
 void test("a marked session command shows the rows ahead of a busy agent", async () => {
   const client = new FakeDaemonClient();
   client.enqueue("agent.get", { result: { agent: { agent: "claude", agent_status: "working",
