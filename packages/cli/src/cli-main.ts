@@ -13,7 +13,7 @@ import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-s
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
 import { HOST_INSTALL_CHECK_USAGE, runInstallCommand, type InstallRequest, type ParsedInstallRequest } from "./install.ts";
 import { installCommandResult } from "./install-command-result.ts";
-import { bindInstallProgress, installPhases, installTiming } from "./install-progress.ts";
+import { bindInstallProgress, installPhases, installTiming, type InstallPhases } from "./install-progress.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { runSignHerdrCommand, SIGN_HERDR_USAGE } from "./herdr-signing/sign-herdr.ts";
 import { parseAdmitArguments, readAdmitInput, AdmitUsageError } from "./admit-arguments.ts";
@@ -521,8 +521,7 @@ function isLaneHelp(args: readonly string[]): boolean {
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
-  const timing = installTiming();
-  const phases = timing === undefined ? undefined : installPhases("install", timing);
+  let phases: InstallPhases | undefined;
   let exitCode = EXIT_REFUSED;
   try {
     let request: ParsedInstallRequest;
@@ -536,6 +535,8 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       }
       throw error;
     }
+    const timing = request.role === "host" ? installTiming() : undefined;
+    if (timing !== undefined) phases = installPhases("install", timing);
     const outcome = await runInstallCommand(request, {
       environment: process.env,
       platform: process.platform,
