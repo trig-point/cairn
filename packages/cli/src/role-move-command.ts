@@ -1,6 +1,6 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { removeHostMove, removeMoveYes } from "@cairn/contract/host-move";
-import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, type HostRecordEntry } from "@cairn/contract/host-record";
+import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
 import { canStillStartASide, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { emitCommandRun } from "./command-telemetry.ts";
 import type { Output } from "./tracked-work-rollback.ts";
@@ -22,6 +22,7 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
     return exitCode = action === "status" ? await showMove(context) : await endMove(context, giveUp);
   } catch (error) {
     context.warn(error instanceof Error ? error.message : String(error));
+    if (error instanceof UnreadableHostFile && args[0] === "status") context.warn(`See ${recordGuide("gateways")}`);
     return exitCode;
   } finally { await emitCommandRun("role-move-command.ts", started, exitCode, context.environment); }
 }
@@ -46,9 +47,15 @@ async function showMove({ environment, print, warn, now = Date.now }: Context): 
     warn(await whyItMustStay(environment, now()) ?? "To remove it: cairn role-move end");
     return 1;
   }
-  for (const line of reading.kind === "none" ? ["No move is running."] : describe(reading.run)) print(line);
+  for (const line of reading.kind === "none" ? [await withoutProgram(environment)] : describe(reading.run)) print(line);
   if (reading.kind === "run" && isStuck(reading.run)) for (const line of await wayOut(reading.run, environment)) print(line);
   return 0;
+}
+
+/** The record can hold an open move on a machine where no move program has a journal. */
+async function withoutProgram(environment: ConfigEnvironment): Promise<string> {
+  const move = await readRunningMove(environment);
+  return move === undefined ? "No move is running." : `Moving ${move.role} to ${move.machine} (number ${String(move.number)}) is ${move.outcome}. No steps are saved here.`;
 }
 
 type Entries = readonly HostRecordEntry[];
