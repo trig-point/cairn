@@ -342,6 +342,9 @@ void test("a delivered text ends only what was typed before it, so the same text
   const late = geminiWaiting(line("yes", 1_000) + line("first", 2_000) + line("yes", 3_000) + line("second", 4_000), CONVERSATION, 0,
     { sendIds: new Set(), prompts: [{ text: "yes", at: 9_000 }] }, new Set());
   assert.deepEqual(late?.map(({ at }) => at), [2_000, 3_000, 4_000], "one delivery takes one line, between two that wait");
+  // The delivery's own line is gone, as one typed before this agy started is.
+  const earlier = geminiWaiting(line("first", 5_000) + line("yes", 7_000), CONVERSATION, 0, { sendIds: new Set(), prompts: [{ text: "yes", at: 1_000 }] }, new Set());
+  assert.deepEqual(earlier?.map(({ at }) => at), [5_000, 7_000], "no delivery takes a line typed after it");
 });
 
 void test("a line older than the reader makes a Gemini queue unknown, and another conversation's broken line does not", () => {
