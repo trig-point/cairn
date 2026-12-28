@@ -232,12 +232,16 @@ The shared diagram holds no keel rules; 5.2 and 5.3 own them, and a later whiteb
   Tests: an open blocker, a leading wait and unread blockers on the row and as the next step; an old read of the plan.
 - [ ] 6.60 A ticket without a row in the plan is judged from Linear and shown as ready, in projects with and without a plan (CAI-7292)
   Follows 6.58 and 6.59: a ticket with no row gets the same readiness rule.
-- [ ] 6.61 The board names the project whose unreadable plan leaves other projects' tickets in doubt (CAI-7425)
-  Split from 6.60.
+- [ ] 6.61 The project page names what stops it: the ticket or project it can't judge, and no line about things nobody uses (CAI-7425)
+  Split from 6.60. Today a ticket in a project that isn't on the board hides the next step without a word, every page says that the mirror is not set up, and pull requests of an archived repository stand as open work. Tests: the stopping ticket or project is named with its reason; a certain next step stays; a configured mirror that fails is still shown.
 - [ ] 6.62 may-start gives the same answer as the board: it reads Linear's blockers and the start of the description too (CAI-7293)
   The check before a lane start follows the board's readiness rule.
 - [ ] 6.63 The notices about ready tickets cover tickets without a row, and a crew gets one short message for all of them (CAI-7294)
   Comes before 4.8, the switch to the host's notices.
+- [ ] 6.64 The board says "In CI" while checks run again, instead of "CI failed", also in private repositories (CAI-7633)
+  A replaced run doesn't count already, except in repositories where single checks can't be read. Tests: a canceled run that a newer one replaced; a newer run still going; no readable run says "not read".
+- [ ] 6.65 The board shows the lane that works on a ticket, also when the lane was started for another one (CAI-7635)
+  The lane's branch or its open pull request names the ticket. Tests: exactly one ticket named; two different ones change nothing; a ticket set by hand stays until the branch changes.
 
 Group 6 is the keel and roll-up work from the Dec 6 approach gate plus the orchestrator checks the operator asked for on Dec 9. Section 5 shows the keel; this group builds the rules around it.
 
@@ -352,6 +356,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Today one click reads the facts of every project, about 1.3 seconds on the real host, and the board's pass reads them all again for each listed project. Tests: two reads without a change; a change of a ticket, a merge and a project; a removed project; a restored store; a pass over several projects.
 - [ ] 9.39 The board says "clear to merge" once a passed review's findings are repaired and the checks are green (CAI-7365)
   Follows 6.60.
+- [x] 9.40 The Tracked work page leaves out what Cairn never recorded (CAI-7448) (merged: #1193)
+- [x] 9.41 Without a Linear key, the board says in one line what to do (CAI-7506) (merged: #1214)
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -477,6 +483,8 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "6.61", "ticket": "CAI-7425", "noPr": null, "dependsOn": ["6.60"], "complexity": "standard", "gate": "none" },
     { "task": "6.62", "ticket": "CAI-7293", "noPr": null, "dependsOn": ["6.60"], "complexity": "standard", "gate": "none" },
     { "task": "6.63", "ticket": "CAI-7294", "noPr": null, "dependsOn": ["6.60"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.64", "ticket": "CAI-7633", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.65", "ticket": "CAI-7635", "noPr": null, "dependsOn": ["6.60"], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-5820", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "7.2", "ticket": "CAI-5503", "noPr": null, "dependsOn": ["7.9"], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-5523", "noPr": null, "dependsOn": ["7.2"], "complexity": "standard", "gate": "mutation" },
@@ -532,7 +540,9 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.36", "ticket": "CAI-7089", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.37", "ticket": "CAI-7083", "noPr": null, "dependsOn": ["9.30"], "complexity": "standard", "gate": "none" },
     { "task": "9.38", "ticket": "CAI-7064", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "9.39", "ticket": "CAI-7365", "noPr": null, "dependsOn": ["6.60"], "complexity": "standard", "gate": "none" }
+    { "task": "9.39", "ticket": "CAI-7365", "noPr": null, "dependsOn": ["6.60"], "complexity": "standard", "gate": "none" },
+    { "task": "9.40", "ticket": "CAI-7448", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.41", "ticket": "CAI-7506", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

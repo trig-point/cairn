@@ -244,6 +244,11 @@ export {
   type LaneTemplate,
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
+export { isSafeLaneSkillName } from "./lane-skills.ts";
 export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS } from "./agent-switch.ts";
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
-export { isSafeLaneSkillName } from "./lane-skills.ts";
+export {
+  codexPasteMarker,
+  stripControlsForPaste,
+  type PromptDeliveryAgentKind,
+} from "./fleet/prompt-delivery.ts";
