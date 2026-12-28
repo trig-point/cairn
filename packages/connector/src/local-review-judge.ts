@@ -12,7 +12,7 @@ import {
 import type { OwnedSocket } from "./uplink/socket.ts";
 
 export const localJudgeBudgetMs = 2 * REVIEW_HISTORY_ATTEMPT_MS;
-/** The ceiling for one subscription round; its start may use time up to it, and the first score pulls the end in. */
+/** The ceiling for one subscription round; its start may use time up to it, and the end is pulled in when the start is over. */
 export const subscriptionJudgeResponseMs = 540_000;
 /** The ceiling for one paid round, which scores each finding with one model call: room for 43 findings at the per-finding reserve. */
 export const paidJudgeResponseMs = 900_000;

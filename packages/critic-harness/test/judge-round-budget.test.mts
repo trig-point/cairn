@@ -213,7 +213,7 @@ void test("a hung score in a one-finding round ends where it did before, after a
     work.schedule(work.executeUntil, () => fired.push(`execute ${clock.now()}`));
     budget.schedule(budget.replyUntil, () => fired.push(`reply ${clock.now()}`));
     clock.step(20_000);
-    work.startScoring();
+    work.endStart();
     assert.deepEqual([work.launchUntil(1), work.drainDeadline(), budget.replyUntil], [111_000, 114_000, 120_000]);
     clock.step(111_000);
     clock.step(120_000);
@@ -233,4 +233,34 @@ void test("a start of 20 s goes on in a round with room, and a round without spa
     const readiness = { name: "judge.preflight", arguments: { subscription: 1, check: "readiness", roundKey: "round" } } as const;
     assert.equal(budget.historyUntil(readiness), work.launchUntil(5));
   }
+});
+
+void test("after a quick start, six findings keep the end and the first score's time they had before", () => {
+  const clock = steppedClock();
+  const budget = new JudgeRoundBudget(clock, 540_000, subscriptionJudgeShares, floorMs);
+  const window = budget.plan(6, true);
+  clock.step(3_000);
+  window.endStart();
+  assert.deepEqual([window.launchUntil(6), budget.replyUntil], [35_000, 144_000]);
+});
+
+void test("a round with no findings, once its start is over, stops a hung last write where it did before", () => {
+  const clock = steppedClock();
+  const budget = new JudgeRoundBudget(clock, 540_000, subscriptionJudgeShares, floorMs);
+  const window = budget.plan(0, true);
+  clock.step(3_000);
+  window.endStart();
+  const write = { name: "judge.complete", operationId: "complete", arguments: { judgeRunId: "run", details: {} } } as unknown as Parameters<JudgeRoundBudget["historyUntil"]>[0];
+  const ended: number[] = [];
+  void budget.historyRetry(write, 600_000).then(() => ended.push(clock.now()));
+  clock.step(116_000);
+  return Promise.resolve().then(() => assert.deepEqual([ended, budget.replyUntil], [[116_000], 120_000]));
+});
+
+void test("the window reads its execute and drain deadlines from the budget after the start is over", () => {
+  const clock = steppedClock();
+  const window = new JudgeRoundBudget(clock, 540_000, subscriptionJudgeShares, floorMs).plan(1, true);
+  assert.deepEqual([window.executeUntil, window.drainUntil], [531_000, 534_000]);
+  window.endStart();
+  assert.deepEqual([window.executeUntil, window.drainUntil], [111_000, 114_000]);
 });

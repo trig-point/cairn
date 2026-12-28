@@ -41,7 +41,7 @@ export type PlannedSeatWindow = Readonly<{
   drainUntil: number;
   drainDeadline: () => number;
   launchUntil: (launchesLeft: number) => number;
-  startScoring: () => void;
+  endStart: () => void;
   schedule: (deadline: number, callback: () => void) => () => void;
 }>;
 
@@ -55,7 +55,7 @@ export class JudgeRoundTooLargeError extends Error {
 /**
  * One round's time, split into named phases and shortened as a whole when the connector stops.
  * The end starts at the ceiling; `plan` pulls it in to what the finding count needs, never below the floor. A round whose
- * start may use spare time is pulled in at its first score instead.
+ * start may use spare time is pulled in when that start is over.
  */
 export class JudgeRoundBudget {
   private readonly clock: JudgeClock;
@@ -146,22 +146,25 @@ export class JudgeRoundBudget {
       ? this.qualifyUntil : this.end - this.executeReserveMs() - Math.max(0, Math.min(launchesLeft - 1, findings)) * scoreMs);
     this.qualifyUntil = startUsesSpare ? launchUntil(findings + 1) : planNow + qualificationMs;
     this.rearmPast(this.end);
+    const executeUntil = () => this.executeUntil;
+    const drainUntil = () => this.cleanupUntil;
     return {
       now: () => this.clock.now(),
-      executeUntil: this.executeUntil,
-      drainUntil: this.cleanupUntil,
+      // Admission reads these again after the start, which may have pulled the end in.
+      get executeUntil() { return executeUntil(); },
+      get drainUntil() { return drainUntil(); },
       drainDeadline: () => this.cleanupUntil,
       launchUntil,
-      startScoring: () => { if (startUsesSpare) this.keepForScores(findings); },
+      endStart: () => { if (startUsesSpare) this.keepForScores(findings, planNow + needMs); },
       schedule: (deadline, callback) => this.schedule(deadline, callback),
     };
   }
 
-  /** Spare time was the start's: from the first score the round has only what its findings need. */
-  private keepForScores(findings: number): void {
+  /** Spare time was the start's: after it the round ends as planned, or later if its scores still need that. */
+  private keepForScores(findings: number, plannedEnd: number): void {
     const needMs = findings * this.shares.scoreMs + this.executeReserveMs();
     const executeWas = this.executeUntil;
-    this.end = Math.min(this.end, Math.max(this.floorEnd, this.clock.now() + needMs));
+    this.end = Math.min(this.end, Math.max(this.floorEnd, plannedEnd, this.clock.now() + needMs));
     // Only clamping to the new end would let the execute timer eat the cleanup and answer time.
     for (const armed of [...this.armed]) {
       this.clock.clearTimeout(armed.handle);
