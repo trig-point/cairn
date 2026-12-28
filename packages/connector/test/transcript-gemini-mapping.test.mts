@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { appendFile, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,6 +8,7 @@ import type { TranscriptItem } from "@cairn/contract/fleet";
 import { CAIRN_CODEX_SESSION_LINE } from "../src/codex-thread.ts";
 import { GeminiFileReaderError, readGeminiSessionAfter } from "../src/transcript/gemini/file-reader.ts";
 import { GeminiTranscriptReader } from "../src/transcript/gemini/mapping.ts";
+import { geminiWaiting } from "../src/transcript/gemini/waiting.ts";
 import { transcriptMask } from "../src/transcript/mask.ts";
 import { TranscriptReadRefusal, TranscriptReaderRegistry } from "../src/transcript/registry.ts";
 
@@ -283,5 +285,84 @@ void test("an agy prompt names its sent IDs from the whole record, and a dropped
     await itemsOf(reader);
     assert.deepEqual(diagnostics.slice(1), [1, 2].map((count) =>
       `gemini transcript ${SESSION_ID}: prompt records with a sender ID problem: dropped-with-readable-id (gemini unknown)=${String(count)}`));
+  });
+});
+
+const captured = readFileSync(new URL("fixtures/gemini-queue/history.jsonl", import.meta.url), "utf8").trimEnd().split("\n");
+const capturedPrompts = readFileSync(new URL("fixtures/gemini-queue/transcript-user-input.jsonl", import.meta.url), "utf8").trimEnd().split("\n")
+  .map((line) => (JSON.parse(line) as { content: string }).content);
+const capturedDelivered = {
+  sendIds: new Set(capturedPrompts.flatMap((content) => [...content.matchAll(/id=([0-9a-f]{32})/gu)].map((match) => match[1]!))),
+  // No time given, so each may be any line of its text.
+  prompts: capturedPrompts.map((content) => ({ text: /<USER_REQUEST>\n([\s\S]*?)\n<\/USER_REQUEST>/u.exec(content)![1]!.trim(), at: Infinity })),
+};
+const CONVERSATION = "00000000-0000-4000-8000-000000000000";
+const TAKEN_BACK = "2".repeat(32);
+
+void test("what waits in a captured agy history is what was typed after the last delivered line", () => {
+  const waitingAfter = (lines: number, tookBack: readonly string[] = [], since = 0) =>
+    geminiWaiting(`${captured.slice(0, lines).join("\n")}\n`, CONVERSATION, since, capturedDelivered, new Set(tookBack))?.map(({ sendId }) => sendId?.slice(0, 1));
+  assert.deepEqual(waitingAfter(3), ["6", "6"]);
+  assert.deepEqual(waitingAfter(6), [], "a delivered line ends what waited before it");
+  assert.deepEqual(waitingAfter(17), ["2"]);
+  assert.deepEqual(waitingAfter(17, [TAKEN_BACK]), [], "a taken-back line stays in the file and waits no more");
+  assert.deepEqual(waitingAfter(3, [], Number.MAX_SAFE_INTEGER), [], "an earlier process's lines left with it");
+  assert.equal(geminiWaiting(captured[0]!, CONVERSATION, 0, capturedDelivered, new Set()), undefined, "an unfinished last line");
+});
+
+void test("a Gemini reader says nothing waits only with a known process start and a readable history", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    await writeTranscript(geminiHome, []);
+    let started: number | undefined = 0;
+    const reader = new GeminiTranscriptReader({ openMask: transcriptMask([]), geminiHome, inlineClipBytes: CLIP, onDiagnostic: () => undefined,
+      processStartedAt: () => started, keptSince: 0 });
+    assert.equal(await reader.readQueue(SESSION_ID), undefined, "no history.jsonl");
+    const line = { display: `[cairn-sender: operator id=${TAKEN_BACK}]\nwait`, timestamp: 5, conversationId: SESSION_ID };
+    await writeFile(join(geminiHome, "history.jsonl"), `${JSON.stringify(line)}\n`);
+    assert.deepEqual((await reader.readQueue(SESSION_ID))?.waiting.map(({ sendId }) => sendId), [TAKEN_BACK]);
+    const newest = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, envelopeBytes: 0, signal: new AbortController().signal });
+    assert.deepEqual(newest.waiting, [TAKEN_BACK], "the newest page names what waits");
+    reader.tookBack(SESSION_ID, [TAKEN_BACK]);
+    assert.deepEqual((await reader.readQueue(SESSION_ID))?.waiting, []);
+    await writeFile(join(geminiHome, "history.jsonl"), `${JSON.stringify(line)}\n${JSON.stringify({ ...line, display: "typed later" })}\n`);
+    assert.deepEqual((await reader.readQueue(SESSION_ID))?.waiting.map(({ content }) => content), ["typed later"], "a changed history is read again");
+    started = undefined;
+    assert.equal(await reader.readQueue(SESSION_ID), undefined);
+  });
+});
+
+void test("a delivered text ends only what was typed before it, so the same text again hides nothing", () => {
+  const line = (display: string, timestamp: number) => `${JSON.stringify({ display, timestamp, conversationId: CONVERSATION })}\n`;
+  const history = line("yes", 1_000) + line(`[cairn-sender: operator id=${"7".repeat(32)}]\nfirst`, 5_000) + line("second", 6_000) + line("yes", 7_000);
+  const waiting = geminiWaiting(history, CONVERSATION, 0, { sendIds: new Set(), prompts: [{ text: "yes", at: 1_000 }] }, new Set());
+  assert.deepEqual(waiting?.map(({ at }) => at), [5_000, 6_000, 7_000]);
+  const after = geminiWaiting(history + line("third", 8_000), CONVERSATION, 0, { sendIds: new Set(), prompts: [{ text: "yes", at: 1_000 }] }, new Set());
+  assert.equal(after?.length, 4, "a repeated text after them");
+  // Delivered late, so its time alone would let it take either line.
+  const late = geminiWaiting(line("yes", 1_000) + line("first", 2_000) + line("yes", 3_000) + line("second", 4_000), CONVERSATION, 0,
+    { sendIds: new Set(), prompts: [{ text: "yes", at: 9_000 }] }, new Set());
+  assert.deepEqual(late?.map(({ at }) => at), [2_000, 3_000, 4_000], "one delivery takes one line, between two that wait");
+  // The delivery's own line is gone, as one typed before this agy started is.
+  const earlier = geminiWaiting(line("first", 5_000) + line("yes", 7_000), CONVERSATION, 0, { sendIds: new Set(), prompts: [{ text: "yes", at: 1_000 }] }, new Set());
+  assert.deepEqual(earlier?.map(({ at }) => at), [5_000, 7_000], "no delivery takes a line typed after it");
+});
+
+void test("a line older than the reader makes a Gemini queue unknown, and another conversation's broken line does not", () => {
+  const mine = `${JSON.stringify({ display: "wait", timestamp: 5_000, conversationId: CONVERSATION })}\n`;
+  const none = { sendIds: new Set<string>(), prompts: [] };
+  assert.equal(geminiWaiting(mine, CONVERSATION, 0, none, new Set(), 6_000), undefined);
+  assert.equal(geminiWaiting(mine, CONVERSATION, 0, none, new Set(), 5_000)?.length, 1);
+  assert.equal(geminiWaiting(`{"conversationId":"other", broken\n${mine}`, CONVERSATION, 0, none, new Set())?.length, 1);
+  assert.equal(geminiWaiting(`{"conversationId":"${CONVERSATION}", broken\n`, CONVERSATION, 0, none, new Set())?.[0]?.sendId, undefined);
+});
+
+void test("a half-written transcript record makes a Gemini queue unknown", async () => {
+  await withGeminiHome(async (geminiHome) => {
+    await writeTranscript(geminiHome, []);
+    await writeFile(join(geminiHome, "history.jsonl"), "");
+    await appendFile(join(geminiHome, "brain", SESSION_ID, ".system_generated", "logs", "transcript_full.jsonl"), '{"step_index":1,');
+    const reader = new GeminiTranscriptReader({ openMask: transcriptMask([]), geminiHome, inlineClipBytes: CLIP, onDiagnostic: () => undefined,
+      processStartedAt: () => 0, keptSince: 0 });
+    assert.equal(await reader.readQueue(SESSION_ID), undefined);
   });
 });
