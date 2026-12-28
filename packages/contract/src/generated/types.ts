@@ -1,4 +1,4 @@
-import type { DirectorReport, DirectorStatus } from "../director-inbox.ts";
+import type { DirectorReport, DirectorStatus, DirectorEntryBody } from "../director-inbox.ts";
 import type { BoardSettingChangeRequest } from "../tracked-work.ts";
 export type FleetHealthGetMessage = {
   type: "fleet.health.get";
@@ -363,7 +363,7 @@ export type DirectorInboxResultMessage = {
         value: string;
       };
       postedAt: string;
-      body: DirectorReport;
+      body: DirectorEntryBody;
       acknowledgedAt: string | null;
       askId: string | null;
       readAt?: string | undefined;
@@ -384,7 +384,7 @@ export type DirectorInboxResultMessage = {
         value: string;
       };
       postedAt: string;
-      body: DirectorReport;
+      body: DirectorEntryBody;
       acknowledgedAt: string | null;
       askId: string | null;
       readAt?: string | undefined;

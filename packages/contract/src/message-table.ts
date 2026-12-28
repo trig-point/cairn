@@ -785,6 +785,9 @@ const boardSettingField = { kind: "object", fields: {
 const directorInboxReportBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxReportSchema", type: "DirectorReport",
 };
+const directorInboxEntryBody: FieldDefinition = {
+  kind: "schema", module: "../director-inbox.ts", schema: "directorInboxEntryBodySchema", type: "DirectorEntryBody",
+};
 const directorInboxStatusBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxStatusSchema", type: "DirectorStatus",
 };
@@ -795,7 +798,7 @@ const directorInboxEntry: FieldDefinition = {
     sender: directorRefField,
     director: directorRefField,
     postedAt: utcMillisecondTimestampField,
-    body: directorInboxReportBody,
+    body: directorInboxEntryBody,
     acknowledgedAt: { ...utcMillisecondTimestampField, nullable: true },
     askId: { ...askIdField, nullable: true },
     readAt: { ...utcMillisecondTimestampField, optional: true },
