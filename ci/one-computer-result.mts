@@ -14,12 +14,15 @@ export function oneComputerResults(env: NodeJS.ProcessEnv) {
     const key = platform.toUpperCase(), job = env[`${key}_JOB`] || "unknown", system = parseSystem(parseReceiptJson(env[`${key}_SYSTEM`] ?? ""), platform, env);
     if (system === undefined) return [{ platform, outcome: ["failure", "cancelled"].includes(job) ? "failed" : "not tested", detail: accountHasSteps(account, platform) ? `no result, job ${job}` : "no steps for this account yet" }];
     problems.push(...[otherAccount(system.account, `The results job for ${platform}`, env)].filter(problem => problem !== undefined));
+    problems.push(...system.parts.filter(({ part }) => !requiredParts.includes(part)).map(({ part }) => `Unknown step for ${platform}: ${part}`));
     const unexplained = job !== "success" && !system.parts.some(({ outcome }) => outcome === "failed");
     const missing = requiredParts.filter(name => !system.parts.some(({ part }) => part === name));
     return [...system.parts.map(part => ({ platform, ...part })), ...missing.map(part => ({ platform, part, outcome: "not tested", detail: "no result" } as const)), ...(unexplained ? [{ platform, part: "the whole job", outcome: "failed", detail: job } as const] : [])];
   });
   const outcome = problems.length > 0 || rows.some(row => row.outcome === "failed") ? "failed" : rows.every(row => row.outcome === "passed") ? "passed" : "not tested";
-  return { passed: outcome === "passed", summary: [`One computer, account ${account}: ${outcome}`, ...problems,
+  const open = rows.filter(row => row.outcome !== "passed").map(({ platform, part }) => part ? `${platform} ${part}` : platform);
+  const headline = `One computer, account ${account}: ${outcome}${open.length ? `. Not passed: ${open.join(", ")}` : ""}`;
+  return { passed: outcome === "passed", summary: [headline, ...problems,
     ...rows.map(({ platform, part, outcome, detail }) => `${[account, platform, ...(part ? [part] : [])].join(", ")}: ${outcome}${detail ? ` (${detail})` : ""}`)].map(line => `${line}\n`).join("") };
 }
 
