@@ -11,6 +11,8 @@ interface SendRecordFields {
   readonly sentAt: string;
   readonly status: string;
   readonly deliveryNote?: string;
+  readonly delivery?: "now" | "queue";
+  readonly deliveryOutcome?: "held" | "unconfirmed";
 }
 
 /** Statuses that end the wait for a receipt: refused, received, or past the time limit. */
@@ -35,8 +37,17 @@ const dataUrl = ({ data }: Readonly<{ data: string }>): string => `data:image/${
 
 function toChatEcho(send: SendRecordFields, images: readonly Readonly<{ data: string }>[] | undefined): ChatSentPrompt {
   const echo = { sendId: send.id, text: send.text, sentAt: send.sentAt, ...(images === undefined ? {} : { images: images.map(dataUrl) }) };
-  if (send.status !== "not-seen" && send.status !== "unconfirmed") return echo;
-  return { ...echo, statusLabel: send.deliveryNote === "Prompt not submitted" ? "Not sent" : "Not confirmed" };
+  if (send.deliveryOutcome === "held") return { ...echo, statusLabel: "Held" };
+  if (send.status === "not-seen" || send.status === "unconfirmed" || send.status === "unknown") {
+    return { ...echo, statusLabel: send.deliveryNote === "Prompt not submitted" ? "Not sent" : "Not confirmed" };
+  }
+  if (send.delivery === "queue" && (send.status === "sent" || send.status === "delivered" || send.status === "pending")) {
+    return { ...echo, statusLabel: "Queued" };
+  }
+  if (send.delivery === "now" && send.status === "sent") {
+    return { ...echo, statusLabel: "Sending" };
+  }
+  return echo;
 }
 
 interface EchoTracking {

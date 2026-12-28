@@ -19,7 +19,7 @@ for (const kind of ["codex", "muse"] as const) void test(`automatic placement co
     const request = requests.at(-1);
     assert.ok(request && "placement" in request && request.placement.mode === "automatic");
     const { startId, confirmation } = request.placement;
-    const route = { label: kind === "muse" ? "Own login" : "Local login", revision: "f".repeat(64), ...(kind === "muse" ? { native: kind } : {}) };
+    const route = { label: kind === "muse" ? "Muse gateway" : "Local login", revision: "f".repeat(64) };
     assert.deepEqual(request.profile, kind === "muse" ? null : { identity });
     const offer = { startId, kind, nodeId: facts.nodeId, route };
     if (confirmation === undefined) {
@@ -75,7 +75,7 @@ void test("an offer or reusable refusal on replay leaves the start read-only", (
 }));
 
 void test("a start refused for a missing sign-in or first start keeps no journal entry", () => {
-  for (const code of ["claude-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out", "codex-sign-in-expired", "lane-team-not-connected"]) {
+  for (const code of ["claude-never-opened", "claude-signed-out", "codex-signed-out", "gemini-signed-out", "codex-sign-in-expired", "lane-team-not-connected"]) {
     assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code }), true, code);
   }
 });

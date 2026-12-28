@@ -36,6 +36,7 @@ import type {
   SessionInputMessage,
   SessionKeysMessage,
   InputLineRows,
+  PromptDeliveryWay,
   TranscriptItemReadMessage,
   TranscriptReadMessage,
 } from "@cairn/contract";
@@ -220,6 +221,7 @@ export interface UseLiveFleetSourceResult {
     epoch: number,
     text: string,
     attachments?: readonly EncodedPromptAttachment[],
+    delivery?: PromptDeliveryWay,
   ) => boolean;
   attachmentsNegotiated: () => boolean;
   sendAnswer: (
@@ -329,6 +331,7 @@ export interface LiveFleetSocketBridge {
     epoch: number,
     text: string,
     attachments?: readonly EncodedPromptAttachment[],
+    delivery?: PromptDeliveryWay,
   ) => boolean;
   attachmentsNegotiated: () => boolean;
   sendAnswer: (
@@ -1152,6 +1155,7 @@ export function createLiveFleetSocketBridge(
     kind: SendKind,
     terminalKeystroke = false,
     attachments?: readonly EncodedPromptAttachment[],
+    delivery?: PromptDeliveryWay,
   ): boolean => {
     const takeover = inputTakesOver(key);
     if (!inputPermitted(key, epoch, takeover) || refusesOccurrenceTarget(key)) {
@@ -1163,7 +1167,6 @@ export function createLiveFleetSocketBridge(
     }
 
     const requestId = kind === "prompt" ? createPromptRequestId() : createClientRequestId(kind);
-    const target = targetOccurrenceField(key.targetOccurrenceId);
     if (!sendStore.begin({
       requestId,
       kind,
@@ -1172,34 +1175,21 @@ export function createLiveFleetSocketBridge(
       ...(key.targetOccurrenceId === undefined ? {} : { targetOccurrenceId: key.targetOccurrenceId }),
       text,
       ...(attachments === undefined ? {} : { attachments }),
+      ...(delivery === undefined ? {} : { delivery }),
     })) {
       return false;
     }
-    const takeoverField = takeover ? { takeover: true } : {};
-    const message = kind === "input"
-      ? {
-          type: "session.input" as const,
-          requestId,
-          nodeId: key.nodeId,
-          sessionId: key.sessionId,
-          ...target,
-          epoch,
-          data: text,
-          ...(terminalKeystroke ? { terminalKeystroke: true } : {}),
-          ...takeoverField,
-        }
-      : {
-          type: "session.prompt" as const,
-          requestId,
-          nodeId: key.nodeId,
-          sessionId: key.sessionId,
-          ...target,
-          epoch,
-          prompt: text,
-          ...(attachments === undefined ? {} : { attachments }),
-          ...takeoverField,
-        };
-    const payload = JSON.stringify(message);
+    const payload = JSON.stringify(buildSessionTextMessage({
+      requestId,
+      key,
+      epoch,
+      text,
+      kind,
+      terminalKeystroke,
+      attachments,
+      delivery,
+      takeover,
+    }));
     if (attachments !== undefined && !clientFrameFits(payload)) {
       // Exceeding the sidecar frame limit closes the socket without an error the composer can display.
       sendStore.receive({ type: "error", requestId, code: "validation-failed", message: FRAME_TOO_LARGE_TEXT });
@@ -1229,7 +1219,8 @@ export function createLiveFleetSocketBridge(
     epoch: number,
     text: string,
     attachments?: readonly EncodedPromptAttachment[],
-  ): boolean => sendSessionText(key, epoch, text, "prompt", false, attachments);
+    delivery?: PromptDeliveryWay,
+  ): boolean => sendSessionText(key, epoch, text, "prompt", false, attachments, delivery);
 
   const sendKeys: UseLiveFleetSourceResult["sendKeys"] = (key, epoch, data, onHeldDelivery, purpose) => {
     if (purpose === "stop") {
@@ -2218,6 +2209,47 @@ function takeoverInputAvailable(negotiatedVersion: number | undefined): boolean 
 
 function occurrenceTargetAvailable(negotiatedVersion: number | undefined): boolean {
   return negotiatedVersion !== undefined;
+}
+
+function buildSessionTextMessage(options: Readonly<{
+  requestId: string;
+  key: SendKey;
+  epoch: number;
+  text: string;
+  kind: SendKind;
+  terminalKeystroke: boolean;
+  attachments?: readonly EncodedPromptAttachment[] | undefined;
+  delivery?: PromptDeliveryWay | undefined;
+  takeover: boolean;
+}>) {
+  const { requestId, key, epoch, text, kind, terminalKeystroke, attachments, delivery, takeover } = options;
+  const target = targetOccurrenceField(key.targetOccurrenceId);
+  const takeoverField = takeover ? { takeover: true } : {};
+  if (kind === "input") {
+    return {
+      type: "session.input" as const,
+      requestId,
+      nodeId: key.nodeId,
+      sessionId: key.sessionId,
+      ...target,
+      epoch,
+      data: text,
+      ...(terminalKeystroke ? { terminalKeystroke: true } : {}),
+      ...takeoverField,
+    };
+  }
+  return {
+    type: "session.prompt" as const,
+    requestId,
+    nodeId: key.nodeId,
+    sessionId: key.sessionId,
+    ...target,
+    epoch,
+    prompt: text,
+    ...(attachments === undefined ? {} : { attachments }),
+    ...(delivery === undefined ? {} : { delivery }),
+    ...takeoverField,
+  };
 }
 
 function targetOccurrenceField(targetOccurrenceId: string | undefined): { readonly occurrenceId?: string } {

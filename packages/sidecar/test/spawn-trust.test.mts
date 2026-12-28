@@ -111,7 +111,8 @@ void test("the route a lane started on travels back in the spawn reply", async (
 
 void test("a sent Gemini start that outlives its deadline reads as unconfirmed", async () => {
   for (const [kind, sent, line] of [["gemini", true, /^Gemini start is unconfirmed/u], ["gemini", false, /timed out within/u],
-    ["claude", true, /timed out within/u]] as const) {
+    ["claude", true, /timed out within/u],
+    ["muse", true, /^Muse start is unconfirmed/u]] as const) {
     let now = 0;
     let expire: () => void = () => undefined;
     const port = new RecordingPort(undefined);
@@ -125,9 +126,9 @@ void test("a sent Gemini start that outlives its deadline reads as unconfirmed",
       startTimeoutMs: 1_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, agentArgs: [],
       allowedKinds: [kind],
       clock: () => now, timer: (callback) => { expire = callback; return () => undefined; } });
-    const response = await handler.handleClientMessage({ ...SPAWN_MESSAGE, kind }, { ownerId: "spawn-owner", profile: null, profileException: "gemini" });
+    const response = await handler.handleClientMessage({ ...SPAWN_MESSAGE, kind }, { ownerId: "spawn-owner", profile: null, profileException: kind === "muse" ? "muse" : "gemini" });
     assert.match(response?.type === "error" ? response.message : String(response?.type), line, `${kind} ${String(sent)}`);
     assert.equal(response?.type === "error" ? response.daemonCode : undefined,
-      kind === "gemini" && sent ? GEMINI_UNCONFIRMED_FAILURE : undefined, `${kind} ${String(sent)}`);
+      (kind === "gemini" || kind === "muse") && sent ? GEMINI_UNCONFIRMED_FAILURE : undefined, `${kind} ${String(sent)}`);
   }
 });

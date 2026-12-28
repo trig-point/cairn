@@ -98,6 +98,7 @@ export type FeedConsumerOptions = Readonly<{
   launchEnvironmentFor?: (nodeId: string) => LaunchEnvironment | undefined;
   corpusHelperFor?: (nodeId: string) => CorpusHelperReading | undefined;
   machineNameFor?: (nodeId: string) => string | undefined;
+  osFor?: (nodeId: string) => ContractAgentFeedStatusMessage["os"];
   corpusHostFor?: (nodeId: string) => ContractAgentFeedStatusMessage["corpusHost"];
   fleetSettingsFor?: (nodeId: string) => FleetSettings | undefined;
   /** Absent leaves harness off the status. */
@@ -1698,6 +1699,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       if (record.snapshot.pane_id === paneId && record.away !== true) {
         const snapshot = { ...withoutSessionStamp(record.snapshot), agent_status: agentStatus };
         if (record.sessionId !== undefined) delete snapshot.interactive_ready;
+        // A turn that began ends the old one, though no list may show the agent working.
+        if (agentStatus === "working") delete snapshot.last_turn;
         this.applyAgentSnapshot(machine, agentId, snapshot, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)), false, false);
         return;
       }
@@ -2500,7 +2503,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         };
     const corpusHost = machine.available ? this.options.corpusHostFor?.(machine.source.nodeId) : undefined;
     const machineName = this.options.machineNameFor?.(machine.source.nodeId);
-    const parsedMessage = parseServerMessage({ ...message, ...this.corpusHelperStatus(machine), ...(machineName === undefined ? {} : { machineName }), ...(corpusHost === undefined ? {} : { corpusHost }) });
+    const os = this.options.osFor?.(machine.source.nodeId);
+    const parsedMessage = parseServerMessage({ ...message, ...this.corpusHelperStatus(machine), ...(machineName === undefined ? {} : { machineName }), ...(os === undefined ? {} : { os }), ...(corpusHost === undefined ? {} : { corpusHost }) });
     if (parsedMessage.type !== "agent.feed.status") {
       throw new Error("Feed status mapping produced an unexpected server message");
     }
@@ -2793,6 +2797,7 @@ export function sameAgentState(
     && previousMessage.cairnAgentIdStatus === currentMessage.cairnAgentIdStatus
     && previousMessage.permissionMode === currentMessage.permissionMode
     && previousMessage.livePermissionMode === currentMessage.livePermissionMode
+    && JSON.stringify(previousMessage.lastTurn) === JSON.stringify(currentMessage.lastTurn)
     && previousMessage.geminiRoute === currentMessage.geminiRoute
     && JSON.stringify(previousMessage.agentSwitch) === JSON.stringify(currentMessage.agentSwitch)
     && previousMessage.away === currentMessage.away

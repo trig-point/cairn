@@ -1,3 +1,4 @@
+import type { MuseLaunch } from "../muse-launch-env.ts";
 import type { MuseSessionServer } from "../muse-session.ts";
 import type { CodexAppServerClient } from "../transcript/codex/app-server.ts";
 import { findResumableClaudeSession, listClaudeSessions, type ClaudeSessionFileSystem } from "./claude.ts";
@@ -12,7 +13,7 @@ export type SessionListerOptions = Readonly<{
   claudeHome: string;
   codexServer: CodexAppServerClient;
   /** Builds a dedicated serve client for each muse find; absent, a muse find refuses as unreadable. */
-  startMuseServer?: () => MuseSessionServer;
+  startMuseServer?: (muse: MuseLaunch) => MuseSessionServer;
   /** Builds a dedicated ACP client for each gemini find; absent, a gemini find refuses as unreadable. */
   startGeminiServer?: (request: SessionFindRequest) => MuseSessionServer | Promise<MuseSessionServer>;
   platform?: NodeJS.Platform;
@@ -64,14 +65,16 @@ export function createSessionLister(options: SessionListerOptions): SessionListe
 
 async function findHeldMuseSession(
   options: SessionListerOptions,
-  request: Readonly<{ sessionId: string; aliases: readonly string[]; resolvedDirectory: string; signal: AbortSignal; remainingMs: () => number }>,
+  request: SessionFindRequest,
   platform: NodeJS.Platform,
 ): Promise<boolean> {
-  if (options.startMuseServer === undefined) {
+  const { startMuseServer } = options;
+  const { muse } = request;
+  if (startMuseServer === undefined || muse === undefined) {
     throw new SessionListRefusal("muse conversations could not be read");
   }
   return await findMuseSession({
-    startServer: options.startMuseServer,
+    startServer: () => startMuseServer(muse),
     sessionId: request.sessionId,
     aliases: request.aliases,
     resolvedDirectory: request.resolvedDirectory,

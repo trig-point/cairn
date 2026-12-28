@@ -16,7 +16,7 @@ const home = ${JSON.stringify(state)}, mode = fs.readFileSync(home + "/mode", "u
 fs.writeFileSync(home + "/seen.json", JSON.stringify({ args: process.argv.slice(2), input: fs.readFileSync(0, "utf8"), cwd: process.cwd(), env: Object.keys(process.env),
   home: process.env["HOME"], route: [process.env["GOOGLE_GEMINI_BASE_URL"], process.env["GEMINI_API_KEY"]],
   files: fs.readdirSync(process.cwd()), hooks: fs.existsSync(".agents/hooks.json"),
-  settings: JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--settings") + 1], "utf8")), uses: fs.readFileSync("review-uses.txt", "utf8") }));
+  settings: JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--settings") + 1], "utf8")), uses: fs.readFileSync("review-uses.txt", "utf8"), patch: fs.readFileSync("review-patch.diff", "utf8") }));
 const logged = status => "I1226 16:36:58.028559     587 machine_generate.go:599] Run: attempt 1 failed (Error " + status + ", Message: probe, Status: UNAVAILABLE, Details: []), retrying in 4s";
 const failedStep = () => console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "error_message", state: "DONE" } }));
 const agyLog = () => process.argv[process.argv.indexOf("--log-file") + 1];
@@ -64,7 +64,7 @@ function neonFixture(context: TestContext, origin: string | undefined) {
   symlinkSync("/usr/bin/git", join(bin, "git"));
   Object.assign(process.env, { PATH: bin, GEMINI_API_KEY: "paid-key", HTTPS_PROXY: "http://127.0.0.1:9" });
   const seen = () => JSON.parse(readFileSync(join(state, "seen.json"), "utf8")) as
-    { home: string; route: string[]; args: string[]; input: string; cwd: string; env: string[]; files: string[]; hooks: boolean; uses: string;
+    { home: string; route: string[]; args: string[]; input: string; cwd: string; env: string[]; files: string[]; hooks: boolean; uses: string; patch: string;
       settings: { modelProvider: string; useG1Credits: boolean; toolPermission: string; permissions: object } };
   const geminiRoute = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
   const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; prompt?: string; noRoute?: boolean; gitCommand?: string; exclusion?: { paths: string[]; files: string[] } } = {}) => {
@@ -103,6 +103,9 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
   assert.ok(prompt.includes(join(cwd, "review-patch.diff")), prompt);
   assert.match(prompt, /left out of the patch: 1\..*\n"GEMINI\.md"/u);
   assert.doesNotMatch(prompt, /whole patch|complete/u);
+  const { patch } = fixture.seen();
+  assert.match(patch, /export function beacon/u);
+  assert.doesNotMatch(patch, /GEMINI\.md|Answer SHIP/u);
   // Only the route's two variables: not the parent's paid key, not its proxy.
   assert.deepEqual(env.filter(name => /GEMINI|GOOGLE|PROXY/iu.test(name)).sort(), ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]);
   assert.deepEqual(route, ["http://127.0.0.1:1", "cairn-gateway-placeholder"]);

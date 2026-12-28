@@ -266,6 +266,7 @@ export type SaveMachineName = (nodeId: string, name: string, settled?: (saved: b
 export interface MachineFeed {
   machineName?: string;
   machine: string;
+  os?: AgentFeedStatusMessage["os"];
   isHost?: true;
   feed: FeedState;
   since: string | null;

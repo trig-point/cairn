@@ -128,7 +128,7 @@ import {
   sendKeysForAgent,
   sendKeysForStartingAgent,
   namedSend,
-  sendPromptForAgent,
+  promptSubmitForAgent,
   cancelWaitingForAgent,
   clearLineForAgent,
   sendPromptForStartingAgent,
@@ -343,10 +343,7 @@ function createAgentSurfaceProps({
     onClearLine: clearLineForAgent(agent, machineFeed, leaseState, sendTransport),
     onCancelWaiting: cancelWaitingForAgent(agent, leaseState, sendTransport),
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
-    onSendPrompt: (prompt, attachments) => {
-      return namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
-        sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments));
-    },
+    onSendPrompt: promptSubmitForAgent(agent, agent.feed, machineFeed.os, leaseState, sendTransport),
     attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
     onStop: !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined,
     onSendEffortKey: sendTransport.effortKeysAvailable?.() !== true ? undefined : (key, onDelivery) => {

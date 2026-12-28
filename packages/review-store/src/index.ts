@@ -1,3 +1,4 @@
+export { checkReviewHistory, createReviewHistory } from "./create.ts";
 export { ReviewHistoryError, resolveReviewStorePath } from "./history-path.ts";
 export type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 export { REVIEW_HISTORY_CHANGED_FROM } from "./schema.ts";
