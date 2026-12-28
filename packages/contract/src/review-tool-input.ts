@@ -242,7 +242,6 @@ export type CompaniesNow = z.output<typeof companiesNowSchema>;
 /** What setup says about its own computer, so that the answer counts before that computer's next review. */
 export const panelSetUpInput = z.strictObject({ runId: storedRunId, setUp: setUpReviewers });
 export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
-export const panelSetUpRecorded = z.object({ ok: z.literal(true), companies: companiesNowSchema });
 
 export const panelRunReadInput = z.union([
   // Stored names and commits are lower case, so a caller's capitals are folded on the way in.

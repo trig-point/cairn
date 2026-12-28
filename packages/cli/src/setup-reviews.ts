@@ -42,8 +42,9 @@ export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Conte
       reviewersSetUp(reviewPanelRoster, readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
       AbortSignal.timeout(SET_UP_LIMIT_MILLISECONDS), environment));
     return companies.state === "not-read" ? undefined : companiesLine(companies, browserOrigin);
-  } catch {
+  } catch (error) {
     // Setup has finished; a notice never fails it.
+    console.error(`Reviewers could not be checked: ${firstLine(error)}`);
     return undefined;
   }
 }

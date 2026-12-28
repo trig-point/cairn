@@ -113,7 +113,8 @@ function companiesNow(database: DatabaseSync): CompaniesNow {
   try {
     // A computer whose clock runs ahead still counts.
     return companiesNowOf(setUpReports(database, new Date().toISOString(), "9999"));
-  } catch {
+  } catch (error) {
+    console.error("Reviewer companies could not be read:", error instanceof Error ? error.message : error);
     return { state: "not-read" };
   }
 }

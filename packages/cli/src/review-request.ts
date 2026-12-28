@@ -364,8 +364,9 @@ async function askCompanies(operation: ReviewHistoryOperation, signal: AbortSign
     const body = reply.result.result.content[0]?.text;
     const answer = JSON.parse(typeof body === "string" ? body : "{}") as { companies?: unknown };
     return companiesNowSchema.parse(answer.companies);
-  } catch {
+  } catch (error) {
     // A host that cannot be asked, or an older one, never reads as fine.
+    console.error(`Reviewer companies could not be read: ${error instanceof Error ? error.message : String(error)}`);
     return { state: "not-read" };
   }
 }
