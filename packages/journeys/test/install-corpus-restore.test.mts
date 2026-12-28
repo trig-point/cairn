@@ -113,3 +113,12 @@ void test("a restore that is stopped leaves its printed lines, without the token
   assert.deepEqual(lines, [REFUSED.output, "Copying 6 files, [REDACTED]"]);
   assert.deepEqual(setups, []);
 }));
+
+void test("a stopped restore keeps its own error when its lines can't be saved", { timeout: HANG_CEILING_MS }, () => withMachine(async ({ lines, prove }) => {
+  const stopped = Object.assign(new Error("The operation was aborted"), { privateOutput: "Copying 6 files" });
+  await assert.rejects(prove(async (folder, corpus) => {
+    if ((await digestFolder(corpus))["_inbox/in-the-way.md"] !== undefined) return REFUSED;
+    lines.push = () => { throw new Error("no space left"); };
+    throw stopped;
+  }), error => error === stopped);
+}));

@@ -59,10 +59,11 @@ export async function proveCorpusRestore({ drivers, configPath, environment, res
   const backup = join(drivers, BACKUP), listed = JSON.parse(await readFile(join(drivers, DIGESTS), "utf8")) as Digests;
   const config = JSON.parse(await readFile(configPath, "utf8")) as { sidecar?: { authToken?: string }; corpus: { authoringRoot: string }; connector: { corpusMcpHost: { nodePath: string; serverPath: string } } };
   const corpus = config.corpus.authoringRoot, blocker = join(corpus, IN_THE_WAY);
-  // A stopped restore still says how far it came.
+  // A stopped restore still says how far it came, and its own error stays the stage's.
   const restore = (folder: string) => runRestore(folder).catch(async (error: unknown) => {
     const { privateOutput } = error as { privateOutput?: unknown };
-    if (typeof privateOutput === "string" && privateOutput.trim() !== "") await report(redactStageError(privateOutput.trim(), config.sidecar?.authToken));
+    try { if (typeof privateOutput === "string" && privateOutput.trim() !== "") await report(redactStageError(privateOutput.trim(), config.sidecar?.authToken)); }
+    catch (unsaved) { console.error(`Restore lines not saved: ${unsaved instanceof Error ? unsaved.message : String(unsaved)}`); }
     throw error;
   });
   const requireRestored = async (mayAdd: boolean) => {
