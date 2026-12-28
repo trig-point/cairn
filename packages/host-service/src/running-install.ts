@@ -3,7 +3,7 @@ import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { describeLockRefusal, protectInstallLock, tryTakeRunLock } from "./run-lock.ts";
 import { isAnyTaskRunning } from "./windows-powershell.ts";
 
-/** Every task that updates the host or puts it back begins with this. Set in scripts/host-deploy-runner.mts (TASK_NAME). */
+/** Every task that updates the host or puts it back begins with this. Set in scripts/host-deploy-runner.mts (TASK_NAME, RESUME_TASK_NAME). */
 const HOST_UPDATE_TASKS = "Cairn-deploy-";
 
 /** What installs or updates Cairn on this machine now, in words, or undefined. A throw means "can't tell". */

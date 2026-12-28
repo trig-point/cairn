@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
-import { TASK_NAME } from "../../../scripts/host-deploy-runner.mts";
+import { RESUME_TASK_NAME, TASK_NAME } from "../../../scripts/host-deploy-runner.mts";
 import { readRunningInstall } from "../src/running-install.ts";
 import { tryTakeRunLock } from "../src/run-lock.ts";
 
@@ -43,5 +43,5 @@ void test("on Windows a running host update counts too, and a task nobody can re
   await assert.rejects(readRunningInstall(environment, "win32", task(() => Promise.reject(new Error("access denied")))), /access denied/u);
   assert.equal(await readRunningInstall(environment, "darwin", task(() => Promise.resolve(true))), undefined);
   assert.deepEqual(asked, ["Cairn-deploy-", "Cairn-deploy-", "Cairn-deploy-"]);
-  assert.ok(TASK_NAME.startsWith("Cairn-deploy-"));
+  for (const name of [TASK_NAME, RESUME_TASK_NAME]) assert.ok(name.startsWith("Cairn-deploy-"), name);
 });
