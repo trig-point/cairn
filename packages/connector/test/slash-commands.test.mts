@@ -524,22 +524,23 @@ void test("Muse skills are listed without the disabled ones, and a failed read l
 void test("a failed Muse skill read keeps the last list and is tried again at the next refresh", async () => {
   const { SlashCommandReader } = await import("../src/slash-commands.ts");
   const skill = (name: string) => [{ name, description: "" }];
-  const reads = [() => Promise.resolve(skill("/first")), () => Promise.reject(new Error("timed out")),
-    () => Promise.resolve(undefined), () => Promise.resolve(skill("/second"))];
+  const answer = (name: string) => () => Promise.resolve(skill(name));
+  let muse: () => Promise<ReturnType<typeof skill> | undefined> = answer("/first");
   let now = 0;
   const root = await mkdtemp(join(tmpdir(), "slash-muse-retry-"));
   try {
     const reader = new SlashCommandReader({ homeDirectory: root, claudeHome: root, codexHome: join(root, "codex"),
-      now: () => now, readMuseSkills: () => reads.shift()!(), onDiagnostic: () => undefined });
-    const listed = async (afterMs: number) => {
+      now: () => now, readMuseSkills: () => muse(), onDiagnostic: () => undefined });
+    const listed = async (afterMs: number, read: typeof muse) => {
       now += afterMs;
+      muse = read;
       await reader.refreshMuseSkills();
       await reader.refresh();
       return reader.current()!.muse.map(command => command.name);
     };
-    assert.deepEqual(await listed(0), ["/first"]);
-    assert.deepEqual(await listed(10 * 60_000), ["/first"]);
-    assert.deepEqual(await listed(60_000), ["/first"]);
-    assert.deepEqual(await listed(60_000), ["/second"]);
+    assert.deepEqual(await listed(0, answer("/first")), ["/first"]);
+    assert.deepEqual(await listed(10 * 60_000, () => Promise.reject(new Error("timed out"))), ["/first"]);
+    assert.deepEqual(await listed(60_000, () => Promise.resolve(undefined)), ["/first"]);
+    assert.deepEqual(await listed(60_000, answer("/second")), ["/second"]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
