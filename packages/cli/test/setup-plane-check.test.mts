@@ -7,7 +7,7 @@ import { chmod, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { composeSidecar } from "@cairn/sidecar";
+import { GEMINI_REFUSED_FAILURE, composeSidecar } from "@cairn/sidecar";
 import { configSchema, readMachineName } from "@cairn/contract/config";
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
 import { runMachineRenameCommand } from "../src/machine-rename.ts";
@@ -31,6 +31,8 @@ const SOCKET = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 function status(nodeId: string, overrides: Partial<AgentFeedStatusMessage> = {}): AgentFeedStatusMessage {
   return { type: "agent.feed.status", nodeId, status: "feed-available", agentCliPresence: { claude: "present", codex: "present" }, ...overrides };
 }
+const gemini = (route: NonNullable<NonNullable<AgentFeedStatusMessage["launchRoutes"]>["gemini"]>) => ({ launchRoutes: { gemini: route } });
+const GEMINI_GATEWAY = gemini({ route: "configured", label: "Gemini gateway" });
 const signal = () => AbortSignal.timeout(BACKUP_TEST_HANG_CEILING_MILLISECONDS);
 const success: typeof checkPlaneAgent = input => Promise.resolve({ ...input, name: "test", ok: true, stage: "gone", cleanup: "gone", evidence: [{
   type: "agent.gone", nodeId: input.machine, agentId: "test", paneId: "w1:p1", sessionId: "session", occurrenceId: "occurrence", reason: "pane-closed",
@@ -149,7 +151,7 @@ void test("fresh fleet snapshots cover every reported machine and installed kind
   const statuses = [status("host")];
   const plane = await startFakePlane({ statuses });
   const inputs: string[] = [];
-  const runtime = { loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }), checkAgent: (async (input, environment, ports) => {
+  const runtime = { loadEndpoint: () => Promise.resolve(plane.endpoint), checkAgent: (async (input, environment, ports) => {
     inputs.push(`${input.machine}/${input.kind}/${input.workingDirectory}`);
     const outcome = await (input.kind === "codex" ? seedCodexTrust : seedClaudeTrust)({ kind: input.kind,
       workingDirectory: join(host.root, input.workingDirectory), spawnRoot: host.root, homeDirectory: host.root });
@@ -171,7 +173,7 @@ void test("a named check starts agents on that machine and on no other", SOCKET,
   const plane = await startFakePlane({ statuses: [status("host"), status("member", { agentCliPresence: { codex: "present" } }), status("other", { status: "feed-unavailable" })] });
   const checked: string[] = [];
   try {
-    const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve({ ...plane.endpoint, expectedMachines: ["host", "member", "gone"], gatewayServesGemini: false }),
+    const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve({ ...plane.endpoint, expectedMachines: ["host", "member", "gone"] }),
       checkAgent: (input, environment, ports) => { checked.push(`${input.machine}/${input.kind}`); return success(input, environment, ports); } });
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepEqual([checked, result.machines], [["member/codex"], [{ nodeId: "member", kinds: ["codex"] }]]);
@@ -186,7 +188,7 @@ void test("a named machine that is unreported, offline or without agents fails a
   ] as const) {
     const plane = await startFakePlane({ statuses: [status("host"), member] });
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { only: name, loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }), checkAgent: () => assert.fail("must not spawn") });
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: name, loadEndpoint: () => Promise.resolve(plane.endpoint), checkAgent: () => assert.fail("must not spawn") });
       assert.deepEqual([result.ok, result.failure], [false, { machine: name, kind: "unknown", stage: "start", reason }]);
     } finally { await plane.close(); }
   }
@@ -197,7 +199,7 @@ void test("a single reported agent kind passes inventory and checks only that ki
     const plane = await startFakePlane({ statuses: [status("host", { agentCliPresence: { [kind]: "present" } })] });
     const checked: string[] = [];
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }),
+      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve(plane.endpoint),
         checkAgent: (input, environment, ports) => { checked.push(input.kind); return success(input, environment, ports); } });
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.deepEqual(result.machines, [{ nodeId: "host", kinds: [kind] }]);
@@ -215,7 +217,7 @@ void test("missing, offline, empty and unreported inventory fails before any age
   ] as const) {
     const plane = await startFakePlane({ statuses });
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }), checkAgent: () => assert.fail("must not spawn") });
+      const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.resolve(plane.endpoint), checkAgent: () => assert.fail("must not spawn") });
       assert.equal(result.ok, false);
       assert.equal(result.failure?.machine, "host");
       assert.equal(result.failure?.stage, "start");
@@ -340,7 +342,7 @@ void test("a configured admitted member missing from the feed cannot be silently
 void test("Gemini is checked when reported and the fleet gateway serves Gemini", SOCKET, async context => {
   const host = await hostFixture();
   context.after(() => rm(host.root, { recursive: true, force: true }));
-  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "present", codex: "present", gemini: "present" } })] });
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { ...GEMINI_GATEWAY, agentCliPresence: { claude: "present", codex: "present", gemini: "present" } })] });
   const checked: string[] = [];
   try {
     await writeFile(host.path, JSON.stringify({ ...host.config,
@@ -438,7 +440,7 @@ void test("Gemini notice stays in the failure report when a later machine fails 
   } finally { await plane.close(); }
 });
 
-void test("the check starts a served Gemini agent only when the gateway is not known to lack an account", SOCKET, async () => {
+void test("the check starts a Gemini agent on the gateway only when the gateway is not known to lack an account", SOCKET, async () => {
   const noAccount = "Gemini skipped: no account or key. On the gateway machine, run: cairn model-gateway login gemini";
   const unread = "Gemini account unknown; checking it anyway.";
   const readAt = "2026-01-01T00:00:00.000Z";
@@ -461,15 +463,51 @@ void test("the check starts a served Gemini agent only when the gateway is not k
     ["no account and only Gemini", { gemini: "present" }, [geminiReading(0)], { checked: [], notices: undefined,
       failure: "The Gemini gateway has no account or key, and no other agent is installed. On the gateway machine, run: cairn model-gateway login gemini" }],
   ] as const) {
-    const plane = await startFakePlane({ statuses: [status("host", { agentCliPresence: presence }), status("member", { agentCliPresence: presence })] });
+    const plane = await startFakePlane({ statuses: [status("host", { ...GEMINI_GATEWAY, agentCliPresence: presence }), status("member", { ...GEMINI_GATEWAY, agentCliPresence: presence })] });
     const checked: string[] = [];
     const left: GeminiUsage[] = [...replies];
     try {
       const result = await checkSetupPlane(["host"], {}, signal(), { pause: () => Promise.resolve(),
-        loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: true }),
+        loadEndpoint: () => Promise.resolve(plane.endpoint),
         readGeminiUsage: () => { const next = left.length > 1 ? left.shift() : left[0]; return next === undefined ? Promise.reject(new Error("no plane")) : Promise.resolve(next); },
         checkAgent: (input, environment, ports) => { checked.push(`${input.machine}/${input.kind}`); return success(input, environment, ports); } });
       assert.deepEqual({ checked, notices: result.notices, failure: result.failure?.reason }, expected, name);
+    } finally { await plane.close(); }
+  }
+});
+
+void test("beside another agent only a Gemini that cannot start yet is one line; alone, or once started, it fails", SOCKET, async () => {
+  const signedOut = { code: "spawn-failed" as const, daemonCode: "gemini-signed-out", message: `Gemini is not signed in on ${REMOTE_NODE}; run agy and sign in` };
+  const unusable = { code: "spawn-failed" as const, daemonCode: GEMINI_REFUSED_FAILURE, message: "agy was never opened on this machine." };
+  const offline = { code: "machine-not-connected" as const, message: "Machine is not connected." };
+  const own = gemini({ route: "none" }), broken = gemini({ route: "unusable", reason: "agy-never-opened" });
+  const noAnswer = "Agent exited before replying.";
+  for (const [name, routes, others, start, expected] of [
+    ["signed out beside Claude", own, { claude: "present" }, signedOut, { notices: [signedOut.message], failure: undefined }],
+    ["unusable beside Claude", broken, { claude: "present" }, unusable, { notices: [`${REMOTE_NODE}: ${unusable.message}`], failure: undefined }],
+    ["signed out alone", own, {}, signedOut, { notices: undefined, failure: signedOut.message }],
+    ["unusable alone", broken, {}, unusable, { notices: undefined, failure: unusable.message }],
+    ["the gateway refuses beside Claude", GEMINI_GATEWAY, { claude: "present" }, unusable, { notices: undefined, failure: unusable.message }],
+    ["the machine leaves beside Claude", broken, { claude: "present" }, offline, { notices: undefined, failure: offline.message }],
+    ["no answer beside Claude", own, { claude: "present" }, noAnswer, { notices: undefined, failure: noAnswer }],
+    ["no answer on an unusable route beside Claude", broken, { claude: "present" }, noAnswer, { notices: undefined, failure: noAnswer }],
+  ] as const) {
+    const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { ...routes, agentCliPresence: { ...others, gemini: "present" } }), status("member", { agentCliPresence: { codex: "present" } })],
+      ...(typeof start === "string" ? {} : { spawnError: start }) });
+    const checked: string[] = [];
+    try {
+      const result = await checkSetupPlane([REMOTE_NODE], {}, signal(), { loadEndpoint: () => Promise.resolve(plane.endpoint), readGeminiUsage,
+        checkAgent: (input, environment, ports) => {
+          checked.push(`${input.machine}/${input.kind}`);
+          if (input.kind !== "gemini") return success(input, environment, ports);
+          return typeof start === "string" ? Promise.resolve({ ...input, name: "test", ok: false, stage: "reply", cleanup: "gone", reason: start, evidence: [] })
+            : checkPlaneAgent(input, environment, ports);
+        } });
+      assert.deepEqual({ notices: result.notices, failure: result.failure?.reason.replace(" No agent was started.", "") }, expected, name);
+      assert.equal(result.ok, expected.failure === undefined, name);
+      assert.equal(checked.includes("member/codex"), result.ok, name);
+      if (result.ok) assert.deepEqual(result.machines[0], { nodeId: REMOTE_NODE, kinds: ["claude"] }, name);
+      assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result, name);
     } finally { await plane.close(); }
   }
 });
