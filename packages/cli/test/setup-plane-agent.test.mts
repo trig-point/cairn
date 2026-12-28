@@ -603,6 +603,7 @@ for (const [name, items, fault, code] of [
   ["no call", [], "uncertain", "tool-not-called"],
   ["an unreachable host", [toolItem("[host-unreachable] The corpus host cannot be reached.")], "uncertain", "tool-no-answer"],
   ["a tool the agent does not have", [toolItem("Error: No such tool available: mcp__cairn-corpus__index_status")], "uncertain", "tool-missing"],
+  ["a call with no result yet", [toolItem("")], "uncertain", "tool-no-answer"],
 ] as const) {
   void test(`a tool check with ${name} fails as ${fault}`, SOCKET_TEST, async () => withPlane({ transcript: { items: [asked(), ...items, reply()] } }, async ({ plane, runtime }) => {
     const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
@@ -672,3 +673,10 @@ for (const [daemonCode, fault] of [
     assert.deepEqual([result.ok, result.fault, result.code], [false, fault, daemonCode], result.reason);
   }));
 }
+
+void test("a machine that disconnects while its reply is read keeps the plane's code", SOCKET_TEST, async () => {
+  await withPlane({ transcript: "offline" }, async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.deepEqual([result.ok, result.stage, result.fault, result.code], [false, "reply", "uncertain", "machine-not-connected"], result.reason);
+  });
+});

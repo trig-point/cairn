@@ -35,7 +35,7 @@ export type FakePlaneOptions = Readonly<{
   /** Answers agent.spawn with this error in place of a start. */
   spawnError?: Omit<Extract<ServerMessage, { type: "error" }>, "type" | "requestId">;
   prompt?: PromptOutcome;
-  transcript?: Readonly<{ items: readonly TranscriptPageMessage["items"][number][]; sessionId?: string }> | "error" | "gone" | "absent";
+  transcript?: Readonly<{ items: readonly TranscriptPageMessage["items"][number][]; sessionId?: string }> | "error" | "offline" | "gone" | "absent";
   briefTranscript?: FakePlaneOptions["transcript"];
   kill?: "refused" | "unknown" | "stalled" | "absent";
   goneIdentity?: Partial<Pick<AgentGoneMessage, "nodeId" | "agentId" | "occurrenceId" | "sessionId" | "paneId">>;
@@ -274,6 +274,7 @@ function answerTranscript(message: Extract<ClientMessage, { type: "transcript.re
   const transcript = brief ? options.briefTranscript ?? { items: [{ itemId: "brief-answer", revision: 0, recordedAt: null,
     kind: "agent" as const, text: "READY", clip: { clipped: false }, abandoned: false }] } : options.transcript;
   if (transcript === "absent") return;
+  if (transcript === "offline") return reply({ type: "error", requestId: message.requestId, code: "machine-not-connected", message: "The machine is not connected: offline." });
   if (transcript === "error") return reply({ type: "error", requestId: message.requestId, code: "not-found", message: "Reader unavailable" });
   if (transcript === "gone") reply({ ...laneState("waiting", LANE_SESSION), type: "agent.gone", reason: "pane-closed" });
   reply({ type: "transcript.page", requestId: message.requestId, nodeId: message.nodeId,

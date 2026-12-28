@@ -1,5 +1,6 @@
 import { setupCheckAgentNamePrefix } from "@cairn/contract";
 import type { SetupAgent } from "./setup-agent-types.ts";
+import { SetupInputError } from "./setup-answer-schema.ts";
 import type { SetupCheckFault } from "./setup-check-fault.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 
@@ -14,8 +15,8 @@ export type SetupToolProof = "answered" | "answered-locally" | "not-registered" 
 export type SetupCheckExpectation = Readonly<{ kinds?: readonly SetupFinalAgent[]; build?: string }>;
 export function readExpectation(kinds: string | undefined, build: string | undefined): SetupCheckExpectation {
   const named = kinds?.split(",").map(kind => kind.trim());
-  if (named !== undefined && named.some(kind => !(SETUP_FINAL_AGENTS as readonly string[]).includes(kind))) throw new Error(`Expected kinds are ${SETUP_FINAL_AGENTS.join(", ")}.`);
-  if (build !== undefined && !/^[a-f0-9]{40}$/u.test(build)) throw new Error("A build is a full commit.");
+  if (named !== undefined && named.some(kind => !(SETUP_FINAL_AGENTS as readonly string[]).includes(kind))) throw new SetupInputError(`Expected kinds are ${SETUP_FINAL_AGENTS.join(", ")}.`);
+  if (build !== undefined && !/^[a-f0-9]{40}$/u.test(build)) throw new SetupInputError("A build is a full commit.");
   return { ...(named === undefined ? {} : { kinds: named as SetupFinalAgent[] }), ...(build === undefined ? {} : { build }) };
 }
 

@@ -28,6 +28,8 @@ export const setupCommandLog: OutsideCommandSink = (line) => {
 export class OutsideCommandFailure extends Error {
   readonly logPath: string;
   readonly note?: string;
+  /** Set when the command's own time limit ended it, not its caller. */
+  limitReached?: true;
   constructor(reason: string, logPath: string | undefined, cause: unknown, note?: string) {
     super(`${reason}${logPath === undefined ? "" : ` Log: ${logPath}`}${note === undefined ? "" : ` (${note})`}`, { cause });
     this.logPath = logPath ?? "unavailable";
@@ -275,7 +277,9 @@ export async function runOutsideCommand<Value>(context: CommandContext, request:
     // On Windows, the scope end publishes these lines; publishing here would wait on the queue this request still holds.
     const note = log === undefined || context.platform === "win32" ? undefined : await publishLog(context, log);
     const reason = commandFailureReason(tool, context.signal, scope?.step, controller.signal, limitMs, elapsed, outcome.exitCode);
-    throw new OutsideCommandFailure(`${reason}${failureIdentity(request, identity, signal)}`, log === undefined ? undefined : log.path ?? "unavailable", cause, note);
+    const failure = new OutsideCommandFailure(`${reason}${failureIdentity(request, identity, signal)}`, log === undefined ? undefined : log.path ?? "unavailable", cause, note);
+    if (controller.signal.aborted) failure.limitReached = true;
+    throw failure;
   }
   return { value: value as Value, logPath: log?.path ?? "unavailable", ...(logNote === undefined ? {} : { note: logNote }) };
 }

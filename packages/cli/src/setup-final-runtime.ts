@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { SetupContext } from "./setup-runner.ts";
+import { OutsideCommandFailure } from "./outside-command.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import type { ToolProcessOptions, ToolProcessResult } from "./setup-tool-process-types.ts";
 import { SETUP_FINAL_CHECK_TIMEOUT_MS, readInterruptedSetupPlaneOutput, readSetupPlaneOutput, type SetupCheckExpectation, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
@@ -58,7 +59,12 @@ export function createSetupFinalRuntime(context: SetupContext<SetupCheckMachines
           context.environment, { ...options, cancelViaStdin: true, limitMs: SETUP_FINAL_CHECK_TIMEOUT_MS, maxOutputBytes: 8 * 1024 * 1024, killGraceMs: 35_000,
             onResult: captured => { output = captured; } });
         signal.throwIfAborted();
-      } catch (error) { return recoverFailure(error, expected); }
+      } catch (error) {
+        const recovered = await recoverFailure(error, expected);
+        // The helper sees only a closed stdin, so only this side knows that the time limit closed it.
+        if (error instanceof OutsideCommandFailure && error.limitReached && recovered.failure?.code === "interrupted") recovered.failure.code = "time-limit";
+        return recovered;
+      }
       let saveFailure: unknown;
       try { await save(undefined, new AbortController().signal); }
       catch (error) { saveFailure = error; }

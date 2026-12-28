@@ -1181,10 +1181,13 @@ async function composeStartedSidecar(
         },
         saveMachineReport: (nodeId, generation, report) => {
           // A refused connector dials again several times a second, so only a change goes to the pages.
-          if (machineReports.record(nodeId, generation, report)) restateHost();
+          const changed = machineReports.record(nodeId, generation, report);
+          const said = () => JSON.stringify([reportedBuilds.get(nodeId), reportedCorpusTools.get(nodeId)]);
+          const before = said();
           reportedBuilds.set(nodeId, report.build);
           // A refused connector's report names no tools, so the last full hello's stay.
           if (report.corpusTools !== undefined) reportedCorpusTools.set(nodeId, report.corpusTools);
+          if (changed || before !== said()) restateHost();
           machineUpdates.current?.reported(nodeId, report.build);
         },
         joinDestination: hostJoinDestination(config),

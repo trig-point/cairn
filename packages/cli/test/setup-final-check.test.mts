@@ -5,11 +5,13 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { SYSTEM_TOOL_CLOCK } from "../src/herdr-signing/mac-tools.ts";
 import { test, type TestContext } from "node:test";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { ensureSetupProbeDirectory, runSetupPlaneProbe, setupProbeDirectoryStep } from "../src/setup-final-check.ts";
 import { createSetupFinalRuntime } from "../src/setup-final-runtime.ts";
-import { parseSetupPlaneReport, readInterruptedSetupPlaneOutput, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, parseSetupPlaneReport, readInterruptedSetupPlaneOutput, type SetupPlaneReport, type SetupFinalRuntime } from "../src/setup-final-types.ts";
 import type { SetupContext } from "../src/setup-runner.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
@@ -229,6 +231,27 @@ await test("Windows final runtime opts into EOF cancellation", TEST, async conte
   const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, progress: false, machine: "member",
     expect: { kinds: ["codex"], build: "a".repeat(40) } }, new AbortController().signal);
   assert.deepEqual(passed, member, world.lines.join("\n"));
+});
+
+await test("a check the time limit ends says time-limit, not interrupted", TEST, async context => {
+  const world = await fixture(context);
+  await mkdir(join(world.root, "packages/cli/dist"), { recursive: true });
+  const marker = join(world.root, "started");
+  await writeFile(join(world.root, "packages/cli/dist/setup-plane-check.js"), `import { writeFileSync } from 'node:fs';
+console.log(JSON.stringify({ version: 1, progress: { machine: 'host', kind: 'codex', name: 'setup-check-0123456789abcdef0123' } }));
+writeFileSync(${JSON.stringify(marker)}, '');
+process.stdin.on('end', () => process.exit(1)); process.stdin.resume();`);
+  const environment = { ...world.context.environment, ...(process.platform === "win32" ? { SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) } : {}) };
+  let fire: (() => void) | undefined;
+  const clock = { set: (callback: () => void, milliseconds: number) => {
+    if (milliseconds !== SETUP_FINAL_CHECK_TIMEOUT_MS) return SYSTEM_TOOL_CLOCK.set(callback, milliseconds);
+    fire = callback;
+    return undefined;
+  }, clear: (handle: unknown) => { if (handle !== undefined) SYSTEM_TOOL_CLOCK.clear(handle); } };
+  const running = createSetupFinalRuntime({ ...world.context, platform: process.platform, environment }, { clock }).plane(new AbortController().signal);
+  const poll = setInterval(() => { if (fire !== undefined && existsSync(marker)) { clearInterval(poll); fire(); } }, 20);
+  try { assert.equal((await running).failure?.code, "time-limit"); }
+  finally { clearInterval(poll); }
 });
 
 const SETUP_USER = "S-1-5-21-1-2-3-1001";

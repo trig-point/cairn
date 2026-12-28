@@ -262,6 +262,12 @@ function transientRead(page: ServerMessage): boolean {
   return page.type === "error" && (page.code === "too-soon" || page.code === "feed-unavailable");
 }
 
+// A machine that dropped off keeps the plane's code, so the caller can tell it from a reply that never came.
+function readRefusal(page: Extract<ServerMessage, { type: "error" }>): Error {
+  const reason = `Cannot read this agent's reply: reply read answered error ${page.code}: ${page.message}`;
+  return page.code === "machine-not-connected" ? new SetupCheckFailure("uncertain", page.code, reason) : new Error(reason);
+}
+
 const PROMPT_SEARCH_PAGES = 10;
 
 /** Every row after the check's own prompt, read back as far as its oldest copy. */
@@ -274,6 +280,7 @@ async function rowsSincePrompt(plane: PlaneConnection, target: Target, kind: Set
     const older = await readPage(plane, session, kind, last.cursor, signal);
     if (transientRead(older)) { await wait(signal); continue; }
     evidence.push(older);
+    if (older.type === "error") throw readRefusal(older);
     if (older.type !== "transcript.page") throw new Error(`Cannot read this agent's reply: reply read answered ${older.type}.`);
     rows = [...older.items, ...rows];
     last = older;
@@ -299,7 +306,7 @@ async function readReply(plane: PlaneConnection, target: Target, kind: SetupFina
       requireAgentPresent(plane, target);
       if (page.type === "error") {
         const detail = `error ${page.code}: ${page.message}`;
-        if (!transientRead(page)) throw new Error(`Cannot read this agent's reply: reply read answered ${detail}`);
+        if (!transientRead(page)) throw readRefusal(page);
         lastError = detail;
       } else if (matched) return page;
       await wait(signal);

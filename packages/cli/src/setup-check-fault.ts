@@ -50,8 +50,8 @@ const CHECK_TOOL = new RegExp(`cairn-corpus(?:__|[._])${SETUP_CHECK_CORPUS_TOOL}
 export function requireToolAnswer(sincePrompt: TranscriptPageMessage["items"]): void {
   const calls = sincePrompt.flatMap(item => item.kind === "tool" && !item.abandoned && CHECK_TOOL.test(item.toolName) ? [item] : []);
   if (calls.some(call => /^engine: \S/mu.test(call.text ?? "") && /^docs: \d+$/mu.test(call.text ?? ""))) return;
-  const answer = calls.at(-1)?.text;
-  if (answer === undefined || answer === null) throw new SetupCheckFailure("uncertain", "tool-not-called", "The agent did not call Cairn's tool.");
+  if (calls.length === 0) throw new SetupCheckFailure("uncertain", "tool-not-called", "The agent did not call Cairn's tool.");
+  const answer = calls.at(-1)?.text ?? "";
   if (answer.includes("No such tool available")) throw new SetupCheckFailure("uncertain", "tool-missing", "Cairn's tool is missing from the agent.");
   throw new SetupCheckFailure("uncertain", "tool-no-answer", "Cairn's tool did not answer.");
 }

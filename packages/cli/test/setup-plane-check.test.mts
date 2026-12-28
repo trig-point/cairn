@@ -464,6 +464,26 @@ void test("a machine that changes its build or its tools during the check is unc
   }
 });
 
+void test("a machine that drops off after its own check is uncertain", SOCKET, async () => {
+  const statuses = [status("member", { agentCliPresence: { claude: "present" } })];
+  const plane = await startFakePlane({ statuses });
+  try {
+    const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }),
+      checkAgent: (input, environment, ports) => { statuses[0] = status("member", { agentCliPresence: { claude: "present" }, status: "feed-unavailable" }); return success(input, environment, ports); } });
+    assert.deepEqual([result.ok, result.failure?.machine, result.failure?.fault, result.failure?.code], [false, "member", "uncertain", "machine-offline"], result.failure?.reason);
+  } finally { await plane.close(); }
+});
+
+void test("a check that fails while an agent is being checked keeps its name", SOCKET, async () => {
+  const plane = await startFakePlane({ statuses: [status("member", { agentCliPresence: { claude: "present" } })] });
+  try {
+    let named = "";
+    const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve({ ...plane.endpoint, gatewayServesGemini: false }),
+      progress: progress => { named = progress.name; }, checkAgent: () => Promise.reject(new Error("Broke.")) });
+    assert.deepEqual([result.failure?.reason, result.failure?.name], ["Broke.", named]);
+  } finally { await plane.close(); }
+});
+
 void test("a fleet check that cannot start names a code", SOCKET, async () => {
   const result = await checkSetupPlane(["host"], {}, signal(), { loadEndpoint: () => Promise.reject(new Error("Installed host configuration is missing.")) });
   assert.deepEqual([result.failure?.fault, result.failure?.code], ["uncertain", "check-failed"]);
@@ -507,7 +527,7 @@ for (const [name, member, expect, kind, fault, code] of [
 
 for (const [name, node, corpusTools, asked, proof, notice] of [
   ["a member with the tool", "member", { claude: "registered" }, true, "answered", "Cairn's tools answer: claude."],
-  ["the host with the tool", "host", { claude: "registered" }, true, "answered-locally", "Cairn's tools answer on this machine: claude."],
+  ["the host with the tool", "host", { claude: "registered" }, true, "answered-locally", "Cairn's tools answer on the host: claude."],
   ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools are not registered: claude."],
   ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools are not reported: claude."],
 ] as const) {

@@ -177,7 +177,7 @@ function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAg
 function toolNotices(results: SetupPlaneReport["results"]): string[] {
   const kinds = (proof: SetupToolProof) => [...new Set(results.filter(result => result.tools === proof).map(result => result.kind))].join(", ");
   return ([
-    ["answered", "Cairn's tools answer"], ["answered-locally", "Cairn's tools answer on this machine"],
+    ["answered", "Cairn's tools answer"], ["answered-locally", "Cairn's tools answer on the host"],
     ["not-registered", "Cairn's tools are not registered"], ["not-reported", "Cairn's tools are not reported"],
   ] as const).flatMap(([proof, line]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}.`]);
 }
@@ -204,9 +204,13 @@ function passed(report: SetupPlaneReport): void {
   if (notices.length > 0) report.notices = notices;
 }
 
-// A machine can change its build or its tools while its agents are checked.
+// A machine can drop off, or change its build or its tools, while its agents are checked.
 function requireUnchanged(machines: SetupPlaneReport["machines"], before: Map<string, AgentFeedStatusMessage>, after: Map<string, AgentFeedStatusMessage>, visit: (node: string) => void): void {
   for (const { nodeId } of machines) {
+    if (after.get(nodeId)?.status !== "feed-available") {
+      visit(nodeId);
+      throw new SetupCheckFailure("uncertain", "machine-offline", "The machine went offline during the check.");
+    }
     const said = (status: AgentFeedStatusMessage | undefined) => JSON.stringify([status?.build, ...SETUP_FINAL_AGENTS.map(kind => status?.corpusTools?.[kind])]);
     if (said(before.get(nodeId)) === said(after.get(nodeId))) continue;
     visit(nodeId);
@@ -214,8 +218,8 @@ function requireUnchanged(machines: SetupPlaneReport["machines"], before: Map<st
   }
 }
 
-function startFailure(machine: string, kind: SetupFinalAgent | "unknown", error: unknown, signal: AbortSignal): NonNullable<SetupPlaneReport["failure"]> {
-  return { machine, kind, stage: "start", reason: error instanceof Error ? error.message : "Cannot check the fleet.",
+function startFailure(machine: string, kind: SetupFinalAgent | "unknown", name: string | undefined, error: unknown, signal: AbortSignal): NonNullable<SetupPlaneReport["failure"]> {
+  return { machine, kind, stage: "start", ...(name === undefined ? {} : { name }), reason: error instanceof Error ? error.message : "Cannot check the fleet.",
     ...(error instanceof SetupCheckFailure ? { fault: error.fault, code: error.code }
       : { fault: "uncertain", code: fallbackCode(signal, error instanceof PlaneConnectionError, "check-failed") }) };
 }
@@ -241,6 +245,7 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
   const expect = namedExpectation(runtime);
   let machine = only ?? expected[0] ?? "unknown";
   let kind: SetupFinalAgent | "unknown" = "unknown";
+  let name: string | undefined;
   try {
     if (expected.length === 0 || expected.some(node => !node.trim())) throw new Error("Expected machines are required.");
     const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, expected[0]!);
@@ -263,22 +268,24 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
         machine = target.nodeId; kind = agentKind;
         signal.throwIfAborted();
         const nonce = randomUUID();
-        runtime.progress?.({ machine, kind, name: planeAgentCheckName(nonce) });
+        name = planeAgentCheckName(nonce);
+        runtime.progress?.({ machine, kind, name });
         const plan = toolPlan(statuses.get(machine), kind);
         const result = await (runtime.checkAgent ?? checkPlaneAgent)(agentInput(machine, kind, plan), environment, {
           loadEndpoint: () => Promise.resolve(endpoint), openPlane: open, signal, nonce: () => nonce,
           ...pauseOptions(runtime.pause),
         });
-        report.results.push(withProof(result, plan, machine === expected[0]));
+        report.results.push(withProof(result, plan, machine === expected.at(-1)));
         if (!result.ok) {
           report.failure = agentFailure(result);
           return report;
         }
+        name = undefined;
       }
     }
     requireUnchanged(report.machines, statuses, await readFleetSnapshot(endpoint, open, expected[0]!, signal), node => { machine = node; });
     passed(report);
-  } catch (error) { report.failure = startFailure(machine, kind, error, signal); }
+  } catch (error) { report.failure = startFailure(machine, kind, name, error, signal); }
   return report;
 }
 
