@@ -2522,11 +2522,16 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ? versions : undefined;
   }
 
-  private takeGeminiLaunchModels(leg: AdmittedLeg, report: LaunchModels | undefined, currentControl: boolean): boolean {
-    if (!currentControl || leg.geminiKind !== true || report?.gemini === undefined) return false;
-    if (isDeepStrictEqual(leg.launchModels?.gemini, report.gemini)) return false;
-    leg.launchModels = { ...leg.launchModels, gemini: report.gemini };
-    return true;
+  private takeLateLaunchModels(leg: AdmittedLeg, report: LaunchModels | undefined, currentControl: boolean): boolean {
+    if (!currentControl || leg.geminiKind !== true || report === undefined) return false;
+    let changed = false;
+    for (const kind of ["gemini", "muse"] as const) {
+      const models = report[kind];
+      if (models === undefined || isDeepStrictEqual(leg.launchModels?.[kind], models)) continue;
+      leg.launchModels = { ...leg.launchModels, [kind]: models };
+      changed = true;
+    }
+    return changed;
   }
 
   private takeHeartbeat(
@@ -2541,7 +2546,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       launchEnvironment: leg.launchEnvironment,
     };
     const presenceBefore = leg.agentCliPresence;
-    const modelsChanged = this.takeGeminiLaunchModels(leg, frame.launchModels, currentControl);
+    const modelsChanged = this.takeLateLaunchModels(leg, frame.launchModels, currentControl);
     const helperChanged = this.takeCorpusHelper(nodeId, leg, frame.corpusHelper);
     if (currentControl) {
       this.takeGatewayHealth(leg, frame.gatewayHealth);

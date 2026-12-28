@@ -2909,11 +2909,11 @@ type ParseConnectorFrameOptions = Readonly<{
   onLaunchStatusDropped?: LaunchModelsDroppedListener;
 }>;
 
-function launchModelListOf(value: unknown): readonly string[] | string {
+function launchModelListOf(value: unknown, mayBeEmpty: boolean): readonly string[] | string {
   if (!Array.isArray(value)) {
     return "not a list";
   }
-  if (value.length === 0) {
+  if (value.length === 0 && !mayBeEmpty) {
     return "empty list";
   }
   const entries: string[] = [];
@@ -2945,7 +2945,8 @@ function optionalLaunchModelsOf(
   const launchModels: Partial<Record<SupportedAgentKind, readonly string[]>> = {};
   const dropped: string[] = [];
   for (const [kind, list] of Object.entries(value)) {
-    const models = launchModelListOf(list);
+    // An empty Muse list is the gateway saying it offers none, unlike a list that was not read.
+    const models = launchModelListOf(list, kind === "muse");
     if (!isSupportedAgentKind(kind)) {
       dropped.push(`${kind}: unknown agent kind`);
     } else if (typeof models === "string") {

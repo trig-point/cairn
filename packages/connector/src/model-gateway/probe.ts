@@ -176,17 +176,28 @@ function geminiProbeFailure(detail: string): GatewayReach {
   return { reachable: false, hop: "balancer", detail };
 }
 
-// Without a Meta sign-in the balancer still answers 200, with other providers' models, so only a Muse name counts.
-function museCatalogReading(body: string): GatewayReach {
+function museCatalog(body: string): { ids: readonly string[] } | { failure: GatewayReach } {
   const list = catalogList(body, "data", "Muse");
-  if ("failure" in list) return list.failure;
+  if ("failure" in list) return list;
   const { models } = list;
   if (!Array.isArray(models) || !models.every((model: unknown) =>
     typeof model === "object" && model !== null && "id" in model && typeof model.id === "string")) {
-    return geminiProbeFailure("invalid Muse model catalog");
+    return { failure: geminiProbeFailure("invalid Muse model catalog") };
   }
-  const muse = (models as readonly Readonly<{ id: string }>[]).some(model => model.id.startsWith("muse-"));
-  return muse ? { reachable: true } : geminiProbeFailure(MUSE_NO_UPSTREAM);
+  return { ids: (models as readonly Readonly<{ id: string }>[]).map(model => model.id).filter(id => id.startsWith("muse-")) };
+}
+
+/** The Muse models a catalog body lists, none included; undefined when the body cannot be read. */
+export function museModelIds(body: string): readonly string[] | undefined {
+  const catalog = museCatalog(body);
+  return "ids" in catalog ? catalog.ids : undefined;
+}
+
+// Without a Meta sign-in the balancer still answers 200, with other providers' models, so only a Muse name counts.
+function museCatalogReading(body: string): GatewayReach {
+  const catalog = museCatalog(body);
+  if ("failure" in catalog) return catalog.failure;
+  return catalog.ids.length > 0 ? { reachable: true } : geminiProbeFailure(MUSE_NO_UPSTREAM);
 }
 
 export type ModelCatalog = Readonly<{ name: "Gemini" | "Muse"; path: string; read: (body: string) => GatewayReach }>;

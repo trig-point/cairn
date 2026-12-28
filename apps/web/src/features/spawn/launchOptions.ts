@@ -15,8 +15,7 @@ export function availableAgentKinds(
   machineFeed: Pick<MachineFeed, "feed" | "agentCliPresence"> | undefined,
   explicitMachine = true,
 ): readonly SupportedAgentKind[] {
-  return SUPPORTED_AGENT_KINDS.filter((kind) => kind !== "muse"
-    && (explicitMachine || kind !== "gemini")
+  return SUPPORTED_AGENT_KINDS.filter((kind) => (explicitMachine || (kind !== "gemini" && kind !== "muse"))
     && machineFeed?.feed === "live" && machineFeed.agentCliPresence?.[kind] === "present");
 }
 

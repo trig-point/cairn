@@ -87,12 +87,14 @@ for (const present of ["claude", "codex"]) void test(`spawn offers only the repo
   assert.equal(submitDisabled(renderForm(snapshot, missing)), true);
 });
 
-void test("spawn picker offers raw gemini only on an explicit machine and never under Automatic or with muse", () => {
+void test("spawn picker offers raw gemini and muse only on an explicit machine, and muse only where its program is installed", () => {
   const snapshot = snapshotWith({ agentCliPresence: { codex: "present", muse: "present", gemini: "present" } });
   const explicit = renderForm(snapshot, "gemini", "mac");
   assert.match(explicit, /<option[^>]*value="gemini"[^>]*>gemini<\/option>/u);
-  assert.doesNotMatch(explicit, /value="muse"/u);
-  assert.doesNotMatch(renderForm(snapshot, "gemini", ""), /value="gemini"/u);
+  assert.match(explicit, /<option[^>]*value="muse"[^>]*>muse<\/option>/u);
+  assert.doesNotMatch(renderForm(snapshot, "gemini", ""), /value="(?:gemini|muse)"/u);
+  assert.match(renderForm(snapshot, "", ""), /Choose a machine for muse or gemini\./u);
+  assert.doesNotMatch(renderForm(snapshotWith({ agentCliPresence: { codex: "present" } }), "codex"), /value="muse"/u);
 });
 
 void test("Automatic machine shows the gemini note only when a live machine reports gemini present", () => {
@@ -359,3 +361,30 @@ for (const [kind, label] of [["muse", "Muse gateway"], ["gemini", "Gemini gatewa
     assert.deepEqual(offeredLaunchRoute(offer, feed), launchRouteView(kind, feed));
   });
 }
+
+void test("a Muse start on a machine with no gateway is refused in the form, not offered on a CLI login", () => {
+  const snapshot = snapshotWith({ agentCliPresence: { muse: "present" }, launchRoutes: { muse: { route: "none" } } });
+  const view = launchRouteView("muse", macFeed(snapshot));
+
+  assert.equal(view?.route.value, "Muse needs a gateway");
+  assert.equal(view?.refusal, "Muse needs a gateway");
+  assert.equal(submitDisabled(renderForm(snapshot, "muse")), true);
+});
+
+void test("a Muse start from the form is sent directly to the named machine", () => {
+  const message = agentSpawnMessage({ ...emptySpawnDraft, machine: "mac", name: "spark", kind: "muse", workingDirectory: "/workspace/spark" }, "request");
+
+  assert.equal(message.type, "agent.spawn");
+  assert.equal("nodeId" in message && message.nodeId, "mac");
+});
+
+void test("Muse models from the gateway replace the built-in list, an empty report offers none, and no report keeps it", () => {
+  const form = (launchModels?: { muse: string[] }) => renderForm(snapshotWith({ agentCliPresence: { muse: "present" }, ...(launchModels === undefined ? {} : { launchModels }) }), "muse");
+
+  assert.match(form({ muse: ["muse-from-gateway"] }), /value="muse-from-gateway"/u);
+  assert.doesNotMatch(form({ muse: ["muse-from-gateway"] }), /value="muse-spark-1\.3"/u);
+  assert.match(form({ muse: [] }), /No Muse models offered\./u);
+  assert.doesNotMatch(form({ muse: [] }), /value="muse-spark-1\.3"/u);
+  assert.match(form(), /value="muse-spark-1\.3"/u);
+  assert.doesNotMatch(form(), /No Muse models offered/u);
+});

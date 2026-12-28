@@ -497,3 +497,25 @@ void test("an unreadable claudeHome skips the home pane's project scan with one 
     assert.equal(diagnostics.filter((message) => message.includes("cannot read: claude project .claude")).length, 1, diagnostics.join(" | "));
   } finally { context.mock.restoreAll(); syncBuiltinESMExports(); await rm(root, { recursive: true, force: true }); }
 });
+
+void test("Muse skills are listed without the disabled ones, and a failed read lists none", async () => {
+  const { SlashCommandReader, museSkillCommands } = await import("../src/slash-commands.ts");
+  const listed = museSkillCommands(JSON.stringify({ skills: [
+    { name: "plan", description: "Plan\n the change", activation: "on" },
+    { name: "blender", description: "Off", activation: "off" },
+    { name: "bad name", description: "Invalid", activation: "on" },
+  ] }));
+  assert.deepEqual(listed, [{ name: "/plan", description: "Plan the change" }]);
+  assert.equal(museSkillCommands("not json"), undefined);
+
+  const root = await mkdtemp(join(tmpdir(), "slash-muse-"));
+  try {
+    for (const [read, expected] of [[() => Promise.resolve(listed), listed], [() => Promise.reject(new Error("no muse")), []]] as const) {
+      const reader = new SlashCommandReader({ homeDirectory: root, claudeHome: root, codexHome: join(root, "codex"), readMuseSkills: read, onDiagnostic: () => undefined });
+      await reader.refresh();
+      await reader.refreshMuseSkills();
+      await reader.refresh();
+      assert.deepEqual(reader.current()!.muse, expected);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

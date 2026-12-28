@@ -271,6 +271,12 @@ function agyCatalogRunner(options: CodexCatalogRunnerOptions): RunCodexCatalog {
   return async () => catalogRunOf(await run());
 }
 
+/** Muse's own skill list, under the catalog's deadline and output cap. */
+export function museSkillsRunner(options: CodexCatalogRunnerOptions): RunCodexCatalog {
+  const run = nativeAgentCommandRunner("muse", ["skills", "list", "--source", "all", "--json"], options, { sharedDeadline: true });
+  return async () => catalogRunOf(await run());
+}
+
 function parseAgyCatalog(stdout: string): readonly string[] | undefined {
   const models = new Set<string>();
   for (const line of stdout.replace(/^\uFEFF/u, "").split(/\r?\n/u)) {
@@ -582,6 +588,7 @@ export class AgentCliPresenceProbe {
 }
 
 const AGY_REFRESH_MS = 10 * 60_000;
+const MUSE_RETRY_MS = 30_000;
 const agyRefreshTimer: UplinkTimer = {
   setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
   clearTimeout: systemTimer.clearTimeout,
@@ -595,6 +602,10 @@ export class LaunchModelProbe {
   readonly #agyTimer: UplinkTimer;
   #codex: readonly string[] | undefined;
   #gemini: readonly string[] | undefined;
+  readonly #readMuse: (() => Promise<readonly string[] | undefined>) | undefined;
+  #muse: readonly string[] | undefined;
+  #museInFlight: Promise<void> | undefined;
+  #museTimeout: unknown;
   #inFlight: Promise<void> | undefined;
   #agyInFlight: Promise<void> | undefined;
   #agyTimeout: unknown;
@@ -605,10 +616,13 @@ export class LaunchModelProbe {
     runCodex?: RunCodexCatalog;
     agy?: CodexCatalogRunnerOptions;
     agyRefreshTimer?: UplinkTimer;
+    /** The gateway's Muse models; undefined when they could not be read. */
+    readMuse?: () => Promise<readonly string[] | undefined>;
     onDiagnostic: (message: string) => void;
   }) {
     this.#onDiagnostic = options.onDiagnostic;
     this.#agyTimer = options.agyRefreshTimer ?? agyRefreshTimer;
+    this.#readMuse = options.readMuse;
     this.#runCodex = options.runCodex ?? codexCatalogRunner({ onDiagnostic: options.onDiagnostic });
     this.#runAgy = options.agy === undefined ? undefined : agyCatalogRunner({ ...options.agy, onDiagnostic: options.onDiagnostic });
   }
@@ -623,6 +637,7 @@ export class LaunchModelProbe {
       claude: claudeLaunchModels(),
       ...(this.#codex === undefined ? {} : { codex: this.#codex }),
       ...(this.#gemini === undefined ? {} : { gemini: this.#gemini }),
+      ...(this.#muse === undefined ? {} : { muse: this.#muse }),
     };
   }
 
@@ -631,12 +646,13 @@ export class LaunchModelProbe {
     this.#inFlight ??= this.#probe().finally(() => {
       this.#inFlight = undefined;
     });
-    await Promise.all([this.#inFlight, this.#refreshAgy()]);
+    await Promise.all([this.#inFlight, this.#refreshAgy(), this.#refreshMuse()]);
   }
 
   public stop(): void {
     this.#stopped = true;
     if (this.#agyTimeout !== undefined) this.#agyTimer.clearTimeout(this.#agyTimeout);
+    if (this.#museTimeout !== undefined) this.#agyTimer.clearTimeout(this.#museTimeout);
   }
 
   #refreshAgy(): Promise<void> | undefined {
@@ -650,6 +666,32 @@ export class LaunchModelProbe {
     }, AGY_REFRESH_MS);
     this.#agyInFlight = this.#probeAgy(runAgy).finally(() => { this.#agyInFlight = undefined; });
     return this.#agyInFlight;
+  }
+
+  // The gateway's port opens after the first read, so a failed one is tried again much sooner.
+  #refreshMuse(): Promise<void> | undefined {
+    const readMuse = this.#readMuse;
+    if (this.#stopped || readMuse === undefined || this.#museTimeout !== undefined || this.#museInFlight !== undefined) {
+      return this.#museInFlight;
+    }
+    const again = (delayMs: number) => {
+      if (this.#stopped) return;
+      this.#museTimeout = this.#agyTimer.setTimeout(() => {
+        this.#museTimeout = undefined;
+        void this.#refreshMuse();
+      }, delayMs);
+    };
+    this.#museInFlight = readMuse().then(
+      (models) => {
+        if (models !== undefined) this.#muse = models;
+        again(models === undefined ? MUSE_RETRY_MS : AGY_REFRESH_MS);
+      },
+      (error: unknown) => {
+        this.#onDiagnostic(`muse models unavailable (${String(error)})`);
+        again(MUSE_RETRY_MS);
+      },
+    ).finally(() => { this.#museInFlight = undefined; });
+    return this.#museInFlight;
   }
 
   async #probeAgy(runAgy: RunCodexCatalog): Promise<void> {

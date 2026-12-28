@@ -6,7 +6,11 @@ export type BypassAvailability =
   | Readonly<{ available: false; reason: string }>;
 
 /** Whether the chosen machine can start an agent in bypass, and the short reason when it cannot. */
-export function bypassAvailability(machineFeed: MachineFeed | undefined): BypassAvailability {
+export function bypassAvailability(machineFeed: MachineFeed | undefined, kind?: string): BypassAvailability {
+  // The connector refuses every Muse bypass start, so the form does not offer one.
+  if (kind === "muse") {
+    return { available: false, reason: "Not available for Muse" };
+  }
   if (machineFeed === undefined) {
     return { available: false, reason: "Choose a machine first" };
   }

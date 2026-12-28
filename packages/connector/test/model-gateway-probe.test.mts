@@ -14,7 +14,7 @@ import type { LaunchRouteOutcome } from "../src/actions/launch-flags.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { GatewayStreamPool, POOL_BALANCER_PROBE_MILLISECONDS } from "../src/model-gateway/gateway-pool.ts";
 import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.ts";
-import { probeBalancerPort, probeRelayStream } from "../src/model-gateway/probe.ts";
+import { museModelIds, probeBalancerPort, probeRelayStream } from "../src/model-gateway/probe.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { launchArgsWith } from "./support/subscription-launch.mts";
 import { launchRoutesWith, ModelGateway } from "../src/model-gateway/index.ts";
@@ -777,4 +777,11 @@ void test("an own-login Gemini start never probes the gateway that serves Gemini
   const files = new ClaudeSettingsFiles({ routeDirectory: tmpdir() });
   const outcome = await launchArgsWith(table, gateway, "gemini", "w1:p1", WAIT_MS, files);
   assert.equal(outcome.accepted && outcome.childEnv, undefined);
+});
+
+void test("a Muse catalog lists only muse- models, an empty one is read, and an unreadable one is not", () => {
+  assert.deepEqual(museModelIds('{"data":[{"id":"muse-spark-1.3"},{"id":"other"}]}'), ["muse-spark-1.3"]);
+  assert.deepEqual(museModelIds('{"data":[{"id":"other"}]}'), []);
+  assert.equal(museModelIds('{"data":{}}'), undefined);
+  assert.equal(museModelIds("not json"), undefined);
 });

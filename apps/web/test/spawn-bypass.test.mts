@@ -231,3 +231,8 @@ void test("the form shuts one-shot for an orchestrator name", ceiling, async () 
   assert.equal(await page.getByText("(Orchestrators cannot be one-shot)").count(), 1);
   await page.close();
 });
+
+void test("bypass is not offered for Muse, even where the machine allows it", () => {
+  assert.deepEqual(bypassAvailability({ ...liveFeed, bypass: "allowed" }, "muse"), { available: false, reason: "Not available for Muse" });
+  assert.deepEqual(bypassAvailability({ ...liveFeed, bypass: "allowed" }, "codex"), { available: true });
+});

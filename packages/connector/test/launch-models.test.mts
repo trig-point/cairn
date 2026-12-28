@@ -473,3 +473,28 @@ void test("connector probes run Codex from the login shell PATH", { skip: proces
   }
 });
 
+void test("Muse models are reported as read, kept when a later read fails, and absent until one succeeds", async () => {
+  const timer = new ManualTimer();
+  const reads: (readonly string[] | undefined)[] = [undefined, ["muse-spark-1.3"], undefined, []];
+  const probe = new LaunchModelProbe({
+    readMuse: () => Promise.resolve(reads.shift()),
+    agyRefreshTimer: timer,
+    runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
+    onDiagnostic: () => undefined,
+  });
+  const next = async (delayMs: number) => {
+    timer.runDelay(delayMs);
+    await probe.refresh();
+    return probe.reading().muse;
+  };
+  try {
+    await probe.refresh();
+    assert.equal(probe.reading().muse, undefined);
+    assert.deepEqual(await next(30_000), ["muse-spark-1.3"]);
+    assert.deepEqual(await next(agyIntervalMs), ["muse-spark-1.3"]);
+    assert.deepEqual(await next(30_000), []);
+  } finally {
+    probe.stop();
+  }
+  assert.equal(timer.countDelay(agyIntervalMs), 0);
+});

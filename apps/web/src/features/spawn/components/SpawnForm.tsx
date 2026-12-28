@@ -332,6 +332,9 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onCha
           ))}
         </datalist>
       </label>
+      {kind === "muse" && machineFeed?.launchModels?.muse?.length === 0
+        ? <span className="text-step--1 text-ink-3" role="status">No Muse models offered.</span>
+        : null}
 
       <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-effort">
         effort (optional)
@@ -409,8 +412,10 @@ function AgentKindPresenceNotice({
   machineOptions: readonly SpawnMachineOption[];
 }): React.JSX.Element | null {
   if (automatic) {
-    return machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes("gemini"))
-      ? <span className="text-step--1 text-ink-3" role="status">Choose a machine for gemini.</span>
+    const named = (["muse", "gemini"] as const).filter((kind) =>
+      machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes(kind)));
+    return named.length > 0
+      ? <span className="text-step--1 text-ink-3" role="status">Choose a machine for {named.join(" or ")}.</span>
       : null;
   }
   if (selectedMachineOption?.feed?.feed !== "live" || availableAgentKinds(selectedMachineOption.feed).length > 0) return null;
@@ -642,7 +647,7 @@ function prepareTemplateStart(
     ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false))
     : availableAgentKinds(machineOption?.feed);
   const kindAvailable = kinds.some((kind) => kind === templateDraft.kind);
-  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed));
+  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed, templateDraft.kind));
   if (typeof prepared === "string" || templateDraft.machine === "") return prepared;
   return missingSpawnCapability(machineOption?.feed) ?? missingDirectoryCapability(machineOption?.feed) ?? prepared;
 }
@@ -868,7 +873,7 @@ export function SpawnForm({
   const spawnUnavailableReason = automatic ? null : missingSpawnCapability(selectedMachineOption?.feed) ?? directoryUnavailableReason;
   const canBrowseDirectories = selectedMachineOption?.feed?.feed === "live"
     && machineSupportsDirectoryListing(selectedMachineOption.feed);
-  const bypass = bypassAvailability(selectedMachineOption?.feed);
+  const bypass = bypassAvailability(selectedMachineOption?.feed, draft.kind);
   const openSessions = useMemo(() => openSessionsOn(snapshot, draft.machine), [snapshot, draft.machine]);
   const agentKinds = automatic
     ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false)))]

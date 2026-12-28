@@ -32,7 +32,7 @@ import { paidConversationsPath, type LaunchAccount } from "../paid-conversations
 import { gatewayRouteDirectories, GatewayLaunchRoute, removeClaudePortFile } from "./launch-route.ts";
 import type { AgyProblem } from "../gemini-launch-env.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
-import { GEMINI_CATALOG, GEMINI_KEY_REJECTED, GEMINI_NO_UPSTREAM, MUSE_CATALOG, MUSE_KEY_REJECTED, MUSE_NO_UPSTREAM, probeBalancerPort, probeModelCatalog, probeRelayStream, type GatewayReach, type ModelCatalog } from "./probe.ts";
+import { GEMINI_CATALOG, GEMINI_KEY_REJECTED, GEMINI_NO_UPSTREAM, MUSE_CATALOG, MUSE_KEY_REJECTED, MUSE_NO_UPSTREAM, museModelIds, probeBalancerPort, probeModelCatalog, probeRelayStream, type GatewayReach, type ModelCatalog } from "./probe.ts";
 import type { GatewayHealth } from "@cairn/contract/fleet";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 
@@ -307,6 +307,19 @@ export class ModelGateway {
     if (balancer === "gemini" && !reachOnly) return await this.probeGemini(port, clock, waitMs, kind === "muse" ? MUSE_CATALOG : GEMINI_CATALOG);
     if (config.mode === "gateway") return await probeBalancerPort(balancer, port, clock, waitMs);
     return await probeRelayStream({ relayUrl: config.relayUrl, secret, balancer, clock, waitMs });
+  }
+
+  /** The gateway's Muse models, or undefined when its list could not be read. */
+  public async museModels(waitMs: number): Promise<readonly string[] | undefined> {
+    const port = this.ports().gemini;
+    if (this.held() !== undefined || port === undefined) return undefined;
+    let ids: readonly string[] | undefined;
+    const read = (body: string) => {
+      ids = museModelIds(body);
+      return MUSE_CATALOG.read(body);
+    };
+    await this.probeGemini(port, this.options.clock ?? systemClock, waitMs, { ...MUSE_CATALOG, read });
+    return ids;
   }
 
   private async probeGemini(port: number, clock: RelayClock, waitMs: number, catalog: ModelCatalog): Promise<GatewayReach> {

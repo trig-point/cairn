@@ -88,3 +88,13 @@ void test("the shared kind mapping covers every supported kind and translates ag
   assert.equal(ack.type, ackType);
   assert.equal("geminiRelay" in ack && ack.geminiRelay, true);
 });
+
+void test("a heartbeat carries Muse's models beside Gemini's, and an empty Muse list stays empty", () => {
+  const beat = (launchModels: Record<string, readonly string[]>) => {
+    const frame = parseConnectorFrame(JSON.stringify({ type: "connector.heartbeat", nonce: "test", sentAtMilliseconds: 0, launchModels }));
+    return frame.type === "connector.heartbeat" ? frame.launchModels : undefined;
+  };
+
+  assert.deepEqual(beat({ gemini: ["neon"], muse: ["muse-spark-1.3"] }), { gemini: ["neon"], muse: ["muse-spark-1.3"] });
+  assert.deepEqual(beat({ gemini: [], muse: [] }), { muse: [] });
+});

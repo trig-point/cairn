@@ -125,6 +125,15 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
   }
   switch (reported.route) {
     case "none":
+      if (agentKind === "muse") {
+        return {
+          routeState: "unusable",
+          route: { value: "Muse needs a gateway", detail: `${machine} has no gateway that serves Muse.` },
+          billing: { value: "None", detail: "Muse has no start on a CLI login." },
+          apiKey,
+          refusal: "Muse needs a gateway",
+        };
+      }
       return {
         routeState: "cli-login",
         route: { value: agentKind === "gemini" ? "Own sign-in" : "CLI login", detail: `${machine}'s own ${cli} login, settings and shell apply.` },

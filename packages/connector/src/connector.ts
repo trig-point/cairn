@@ -2176,8 +2176,9 @@ export class FleetConnector {
 
   private geminiLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
     if (!currentControl || !this.peerKnowsGemini()) return {};
-    const gemini = this.options.readLaunchModels?.().gemini;
-    return gemini === undefined ? {} : { launchModels: { gemini } };
+    const { gemini, muse } = this.options.readLaunchModels?.() ?? {};
+    if (gemini === undefined && muse === undefined) return {};
+    return { launchModels: { ...(gemini === undefined ? {} : { gemini }), ...(muse === undefined ? {} : { muse }) } };
   }
 
   private sentSlashRevision: string | undefined;

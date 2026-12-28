@@ -589,7 +589,7 @@ export function agentSpawnMessage(
     ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }),
     ...(!isPaidKeyKind(draft.kind) || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
-  if (draft.kind === "gemini" && draft.machine !== "") {
+  if ((draft.kind === "gemini" || draft.kind === "muse") && draft.machine !== "") {
     return { type: "agent.spawn", nodeId: draft.machine, ...shared };
   }
   const placement = { version: "1", startId, ...(confirmation === undefined ? {} : { confirmation }) } as const;

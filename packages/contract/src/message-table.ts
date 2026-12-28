@@ -466,7 +466,7 @@ const launchModelsField = {
   fields: {
     claude: launchModelListField,
     codex: launchModelListField,
-    muse: launchModelListField,
+    muse: { kind: "array", items: { kind: "string", minLength: 1 }, optional: true },
     gemini: launchModelListField,
   } satisfies Readonly<Record<SupportedAgentKind, FieldTable[string]>>,
   optional: true,
