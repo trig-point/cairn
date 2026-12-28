@@ -3,7 +3,7 @@ import { BOARD_AFTER_LIMITS_TEXT, BOARD_AFTER_MAX_BYTES, BOARD_AFTER_MAX_STEPS, 
 import type { SessionTicketStore } from "./session-ticket-store.ts";
 import type { BoardEntry, BoardStep } from "./tracked-work-board-record.ts";
 import { refKey } from "./tracked-work-keys.ts";
-import { newestConfirmed } from "./tracked-work-state.ts";
+import { isClosedByArchive, newestConfirmed } from "./tracked-work-state.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { pullKey } from "./tracked-work-review-tokens.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
@@ -175,7 +175,7 @@ function pullsOf(store: TrackedWorkStore, ticket: ExternalRef): Seen & Readonly<
       ...merges.flatMap(({ confirmed }) => confirmed ? [{ ...confirmed, mergedAt: confirmed.sourceChangedAt }] : []),
       ...statuses.flatMap(({ confirmed }) => confirmed ? [{ ...confirmed, mergedAt: confirmed.snapshot?.mergedAt ?? null }] : []),
     ].sort((left, right) => msOf(right.readAt) - msOf(left.readAt));
-    if (isClosedUnmerged(last?.snapshot?.state ?? null)) closed.push(id);
+    if (isClosedByArchive(last?.snapshot ?? null) || isClosedUnmerged(last?.snapshot?.state ?? null)) closed.push(id);
     if (last?.snapshot?.state !== "merged") return { facts: [], sources: [{ source: "pull-requests", on: id, ...readingOf(last, [...merges, ...statuses]) }] };
     const { readAt, mergedAt, snapshot } = last;
     const about = [id, "deliveredRevision" in snapshot && `commit ${short(snapshot.deliveredRevision)}`, snapshot.headOid && `head ${short(snapshot.headOid)}`].filter(Boolean).join(", ");

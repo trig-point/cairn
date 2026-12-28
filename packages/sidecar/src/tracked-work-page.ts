@@ -916,37 +916,16 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
   return planNextStep({ ...order, held });
 }
 
-/**
- * What puts the project's tickets in doubt elsewhere on the connection: a plan never read, a plan that writes a ticket
- * nobody knows, and the ticket list of a project that holds one of this plan's tickets, when its read is not current.
- */
-function causesElsewhere({ item: own, resolvedTickets }: Selection, input: PageInput): NonNullable<ProjectDetail["failedReads"]> {
-  const { connectionId } = own.projectRef;
-  const resolverOf = planResolver(input.items, input.outsideTickets);
-  const named = (item: TrackedItem, evidence: ItemEvidence) => {
-    const project = newestConfirmed(evidence.project);
-    return { project, name: project?.outcome === "read" ? project.snapshot.name : item.words };
-  };
-  const plans = input.items.flatMap(({ item, evidence }): NonNullable<ProjectDetail["failedReads"]> => {
-    if (item.abandonment !== null || item.projectRef.connectionId !== connectionId) return [];
-    const { snapshot, unread, ofProject } = planNames(item, evidence);
-    const unknown = snapshot === null ? [] : resolverOf(item)(snapshot, null).unknown;
-    // The project's own unread plan is among its own failed reads.
-    const why = unread !== null ? (item.itemId === own.itemId ? null : unread) : unknown.length === 0 ? null : `unknown ticket ${unknown.join(", ")}`;
-    if (why === null) return [];
-    const { project, name } = named(item, evidence);
-    const plan = keelSourceOf(item, project)?.changeId;
-    // One that was not tried yet is only not read yet, never broken.
-    return [{ read: ofProject ? "project" : "keel", subject: oneLine(plan === undefined ? name : `${name}: ${plan}`), failure: why === "unread" ? null : oneLine(why) }];
+/** The reads elsewhere on the board that the judge took as reasons for doubt, each under its project's name. */
+function causesElsewhere({ item: own }: Selection, input: PageInput): NonNullable<ProjectDetail["failedReads"]> {
+  return (input.readyWaits?.get(own.itemId)?.causes ?? []).flatMap(({ itemId, read, failure }) => {
+    const found = input.items.find((entry) => entry.item.itemId === itemId);
+    if (found === undefined) return [];
+    const project = newestConfirmed(found.evidence.project);
+    const name = project?.outcome === "read" ? project.snapshot.name : found.item.words;
+    const plan = read === "membership" ? undefined : keelSourceOf(found.item, project)?.changeId;
+    return [{ read, subject: oneLine(plan === undefined ? name : `${name}: ${plan}`), failure: failure === null ? null : oneLine(failure) }];
   });
-  const holding = new Set([...resolvedTickets.values()].flatMap(({ item }) => item.itemId === own.itemId ? [] : [item.itemId]));
-  const lists = input.items.flatMap(({ item, evidence }): NonNullable<ProjectDetail["failedReads"]> => {
-    const [membership] = evidence.membership;
-    if (!holding.has(item.itemId) || isCurrentRead(membership, input.evaluatedAt, input.policyFor(connectionId).staleAfterMs)) return [];
-    const latest = membership !== undefined && "latest" in membership ? membership.latest : undefined;
-    return [{ read: "membership", subject: oneLine(named(item, evidence).name), failure: latest?.outcome === "failed" ? oneLine(latest.failure) : "last answer too old" }];
-  });
-  return [...plans, ...lists];
 }
 
 /** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */

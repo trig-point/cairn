@@ -919,8 +919,13 @@ void test("an open pull request stays in the review read while its ticket is rea
 void test("an open pull request of an archived repository leaves the review read", async () => {
   const reviews = heldReviews();
   const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
-  run.states.set(cairnPr(1), "archived");
   await run.refresher.start();
+  // A status read from while it was open, and before the archiving.
+  const stored = run.store.beginRefresh({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" }, NOW.toISOString());
+  assert.ok(stored.kind === "begun");
+  run.store.commitRefresh(stored.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null,
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "open", draft: false, checks: "passed", headOid: "a".repeat(40) } });
+  run.states.set(cairnPr(1), "archived");
   run.link("done", [cairnPr(1), cairnPr(2)]);
   await run.poll(6);
   run.fireDue(10);

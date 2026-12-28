@@ -373,7 +373,7 @@ async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link) 
 	let notRead = false;
 	const taken = new Map<string, number>();
 	const sample = rail.filter(entry => {
-		if (entry.readyWaits?.judged !== "readiness-not-confirmed") return false;
+		if (!inDoubt(entry)) return false;
 		const workspace = entry.project?.url.split("/")[3] ?? "";
 		taken.set(workspace, (taken.get(workspace) ?? 0) + 1);
 		return taken.get(workspace)! <= 2;

@@ -377,7 +377,7 @@ void test("the ready tickets read counts every project in one read, and one that
 		{project: "Sample antigravity", waits: ["Cairn has no plan for this project"]},
 		{project: "Sample project muse", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
 	]});
-	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 2, "a doubted project is read once more, for the cause");
+	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 4, "each doubted project of the sample is read once more, for the cause");
 	const bare = await host(context, () => board(null, false));
 	const {projects} = JSON.parse((await (await machine(context, bare.port, {})).call(ready())).text) as {projects: {waits: string[]}[]};
 	assert.deepEqual([...new Set(projects.flatMap(({waits}) => waits))], ["Cannot tell: the host gives no lanes"]);
@@ -417,8 +417,8 @@ void test("each Linear workspace's doubted projects are read for their causes", 
 		const reply = board(null);
 		const summary = JSON.parse(reply.summary) as {rail: {itemId: string; project: {name: string; url: string}; readyWaits: object}[]};
 		const [first, second] = summary.rail;
-		const doubted = (entry: typeof first, itemId: string, workspace: string) => ({...entry, itemId, project: {...entry.project, url: `https://localhost/${workspace}/project/x`}, readyWaits: {...second.readyWaits, judged: "readiness-not-confirmed"}});
-		return {...reply, summary: JSON.stringify({...summary, rail: [doubted(first, "one", "cai"), doubted(second, "two", "cai"), doubted(first, "three", "cai"), doubted(second, "four", "web")]})};
+		const doubted = (entry: typeof first, itemId: string, workspace: string, judged = "readiness-not-confirmed") => ({...entry, itemId, project: {...entry.project, url: `https://localhost/${workspace}/project/x`}, readyWaits: {...second.readyWaits, judged}});
+		return {...reply, summary: JSON.stringify({...summary, rail: [doubted(first, "one", "cai"), doubted(second, "two", "cai"), doubted(first, "three", "cai"), doubted(second, "four", "web", "yes")]})};
 	});
 	const {call} = await machine(context, sidecar.port, {});
 	await call(ready());

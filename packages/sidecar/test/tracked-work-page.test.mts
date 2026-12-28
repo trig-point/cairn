@@ -68,6 +68,15 @@ const item = (itemId: string, tier = "now", registeredMinute = 0, abandoned = fa
 const page = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], request: TrackedWorkPageRequest = ALL): TrackedWorkPage =>
   buildTrackedWorkPage({ request, evaluatedAt: T0, items, policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
 const detail = (built: TrackedWorkPage) => (built.selection.kind === "project" ? built.selection.detail : assert.fail(`selection ${built.selection.kind}`));
+/** The page as the host builds it for the first project: with the judge's own causes of doubt. */
+const judgedPage = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], outside: OutsideEntries = new Map()): TrackedWorkPage => {
+  const [own] = items;
+  const current = ({ membership: [read] }: ItemEvidence) => read !== undefined && "latest" in read && read.latest.outcome === "read";
+  const { causes } = readinessOf(own!.item, own!.evidence, [], boardOf(items), outside,
+    { now: T0, staleAfterMs: null, hasTeam: () => true, holderIsCurrent: (holder) => current(items.find((entry) => entry.item.itemId === holder.itemId)!.evidence) });
+  return buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], outsideTickets: () => outside,
+    readyWaits: new Map([[own!.item.itemId, { waits: [], cannotTell: [], switchedOff: [], judged: "yes", causes }]]) });
+};
 
 void test("CAI-5279: the rail lists now, next and later, then other stored tiers, each by registration time then ID, and only the selection has a body", () => {
   const items = [item("e", "someday"), item("d", "later"), item("a", "now", 5), item("c", "now", 1), item("b", "now", 5), item("f", "next")]
@@ -857,7 +866,7 @@ void test("CAI-6641: a refused plan read names its owner and adds no failed read
   assert.deepEqual([both.noAccess, both.failedReads], [["trig-point"], undefined]);
 });
 
-void test("CAI-5415: failed reads hold only the selected project's failed reads, never its unread or stale reads or, apart from a plan that cannot be read, another project's, so the footer's count can differ", () => {
+void test("CAI-5415: failed reads hold only the selected project's failed reads, never its unread or stale reads or another project's, so the footer's count can differ", () => {
   const [linksFailed, linksUnread] = [member("CAI-1", "done"), member("CAI-2", "done")];
   const selected = { ...evidence([linksFailed, linksUnread]),
     links: [{ subject: linksFailed.issueRef, rows: [failed(row({ role: "links", completion: linksFailed.completion! }, { links: [] }), "linear: 502")] }] };
@@ -865,7 +874,7 @@ void test("CAI-5415: failed reads hold only the selected project's failed reads,
   const stale = { ...policy, staleAfterMs: 60_000 };
   const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0 + 3_600_000, items: [{ item: item("a"), evidence: selected }, { item: item("b", "now", 1), evidence: other }],
     policyFor: () => stale, neglectWindowMs: new Map(), claims: [] });
-  assert.deepEqual([detail(built).itemId, detail(built).failedReads], ["a", [{ read: "project", subject: "Ship b", failure: "linear: 401" }, { read: "links", subject: "CAI-1", failure: "linear: 502" }]]);
+  assert.deepEqual([detail(built).itemId, detail(built).failedReads], ["a", [{ read: "links", subject: "CAI-1", failure: "linear: 502" }]]);
   assert.deepEqual([built.sources.linear.state, built.sources.linear.failedOrUnread], ["stale", 4], "the footer counts both projects' failed and unread reads");
 });
 
@@ -1128,6 +1137,7 @@ void test("a ticket that could not be checked hides no certain next step, and wi
   assert.deepEqual(nextOf(members, { ...oldPlan(plan), plan: oldPlan(plan).plan! }), notRead, "an old read of the plan");
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], [], "lanes-not-read") }), "CAI-2 0", "a doubt elsewhere hides no listed wait");
   assert.deepEqual(nextOf(members, { plan, ready: answer([], [], "lanes-not-read") }), notRead);
+  assert.partialDeepStrictEqual(nextOf(members, { plan, ready: answer([], ["CAI-1"], "lanes-not-read") }), { state: "not-read", ticket: "CAI-1" }, "a doubt elsewhere still names the first that could not be judged");
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-1"]) }), "CAI-2 0", "one it cannot judge is ahead");
   assert.partialDeepStrictEqual(nextOf(members, { plan, ready: answer([], ["CAI-3"]) }), { state: "not-read", ticket: "CAI-3" }, "none is certain");
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-3"]) }), "CAI-2 0", "one behind changes nothing");
@@ -1576,7 +1586,7 @@ void test("a newer ticket read's blockedBy updates a blocker's state, and the pa
 
 void test("a project's failed reads name another project's plan that was never read, with its change and failure", () => {
   const broken = { item: { ...item("b", "now", 1), words: "Other\nplan", keelSource: KEEL_SOURCE }, evidence: { ...evidence([]), project: [], keel: [failed(row(keelScope, KEEL_SNAPSHOT), "forbidden\nby policy")] } };
-  assert.deepEqual(detail(page([{ item: item("a"), evidence: evidence([]) }, broken])).failedReads,
+  assert.deepEqual(detail(judgedPage([{ item: item("a"), evidence: evidence([]) }, broken])).failedReads,
     [{ read: "keel", subject: `Other plan: ${KEEL_SOURCE.changeId}`, failure: "forbidden by policy" }]);
 });
 
@@ -1601,7 +1611,7 @@ void test("another project that cannot be read is named with why, and one just a
     ["just added", [], [{ read: "project", subject: "Other work", failure: null }]],
   ] as const;
   for (const [name, project, expected] of rows) {
-    const shown = detail(page([{ item: item("a"), evidence: evidence([]) }, { item: other, evidence: { ...unread, project: project as typeof unread.project } }]));
+    const shown = detail(judgedPage([{ item: item("a"), evidence: evidence([]) }, { item: other, evidence: { ...unread, project: project as typeof unread.project } }]));
     assert.deepEqual(shown.failedReads, expected, name);
   }
 });
@@ -1612,6 +1622,10 @@ void test("another project's unknown ticket is named, and so is the old ticket l
   const own = { ...evidence([]), keel: planned("CAI-7") };
   const theirs = { ...evidence([member("CAI-7", "todo")]), keel: planned("NOPE-1") };
   const old = { ...theirs, membership: theirs.membership.map((read) => ({ ...read, latest: { ...read.latest, outcome: "failed" as const, failure: "linear: 502" } })) };
-  const shown = detail(page([{ item: { ...item("a"), keelSource: KEEL_SOURCE }, evidence: own }, { item: other, evidence: old }]));
-  assert.deepEqual(shown.failedReads?.map(({ read, failure }) => [read, failure]), [["keel", "unknown ticket NOPE-1"], ["membership", "linear: 502"]]);
+  const causes = (evidenceOfOther: ItemEvidence, outside: OutsideEntries) => detail(judgedPage([{ item: { ...item("a"), keelSource: KEEL_SOURCE }, evidence: own }, { item: other, evidence: evidenceOfOther }], outside))
+    .failedReads?.map(({ read, failure }) => [read, failure]);
+  const answer = (failure: Readonly<{ at: string; reason: string }> | null): OutsideEntries => new Map([["NOPE-1", { failure, answer: failure === null ? { readAt: iso(0), ticket: null } : null }]]);
+  assert.deepEqual(causes(old, answer({ at: iso(0), reason: "linear: 500" })), [["keel", "unknown ticket NOPE-1"], ["membership", "linear: 502"]]);
+  assert.deepEqual(causes(theirs, new Map()), [["keel", null]], "never asked is only not read yet");
+  assert.equal(causes(theirs, answer(null)), undefined, "Linear has no such ticket, so nothing is in doubt");
 });

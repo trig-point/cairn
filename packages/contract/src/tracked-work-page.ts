@@ -141,7 +141,7 @@ export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: 
   return { counts, machines: waits.notConnected.length === 0 ? [] : [`${waits.notConnected.join(", ")} not connected`] };
 }
 
-const FAILED_READ_WORDS = { project: "Project", membership: "Issue list", links: "PR links for", merge: "PR", keel: "Keel" } as const;
+const FAILED_READ_WORDS = { project: "Project", membership: "Issue list", links: "PR links for", merge: "PR", keel: "Keel", checks: "Checks for" } as const;
 
 /** The line for a read whose latest attempt failed: what was not read, then the reader's reason. */
 export const failedReadText = ({ read, subject, failure }: NonNullable<ProjectDetail["failedReads"]>[number]): string => {
@@ -462,7 +462,7 @@ export const projectDetailSchema = zod.object({
   notes: zod.array(zod.discriminatedUnion("code", [subjectNote("review-state-not-set"), subjectNote("linked-pr-missing"), ...keelNoteSchemas])),
   /** The project's reads whose latest attempt failed, without those refused for access, which `noAccess` names. */
   failedReads: zod.array(zod.object({
-    read: zod.enum(["project", "membership", "links", "merge", "keel"]),
+    read: zod.enum(["project", "membership", "links", "merge", "keel", "checks"]),
     /** The ticket identifier for links, the PR for merge, the change for keel; null for the project's own reads. */
     subject: label(200).nullable(),
     /** Null when the reader stored no reason. */

@@ -4,12 +4,16 @@ import { KEEL_NOT_READ_WORDS, READY_DOUBT_TEXT, type NextWhy, type ProjectDetail
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { refKey } from "./tracked-work-state.ts";
 
+/** A read of the board that the judge took as a reason for doubt; `failure` is null while nothing was tried. */
+export type DoubtCause = Readonly<{ itemId: string; read: "project" | "membership" | "keel"; failure: string | null }>;
+
 /** What `ReadyWaits.answer` gives, written here because importing that module would close an import cycle; the compiler compares the two where they meet. */
 export type ReadyWaitsAnswer = Readonly<{
   waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string }>[];
   cannotTell: readonly Readonly<{ issueRef: ExternalRef; planKey: string; reason: ReadyDoubt }>[];
   switchedOff: readonly string[];
   judged: "yes" | "no-plan" | ReadyDoubt;
+  causes?: readonly DoubtCause[];
 }>;
 
 type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
@@ -95,7 +99,7 @@ export function planNextStep(input: NextInput): Pick<ProjectDetail, "nextStep" |
   const listed = order ?? (input.answer === undefined ? null : planReadyOrder({ ...input, answer: { ...input.answer, judged: "yes" } }));
   const certain = listed?.find(({ step }) => step !== null);
   if (certain !== undefined) return { nextStep: { ...certain.step!, ...certain.why !== undefined && { why: certain.why } } };
-  if (order === null) return NOT_READ;
+  if (order === null) return listed?.length ? unreadStep(listed[0]!, input) : NOT_READ;
   if (order.length > 0) return unreadStep(order[0]!, input);
   if (keel === null) return { nextStep: null };
   const waiting = keel.tasks.find(({ state, ticket }) => {
