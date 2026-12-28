@@ -40,14 +40,17 @@ void test("the front page links only into its repository and itself, loads nothi
 });
 
 void test("publishing the front page does nothing until it is switched on, then uploads the page alone", () => {
-  const settings = { CAIRN_SITE_PAGES_PROJECT: "front", CAIRN_PAGES_DEPLOY_TOKEN: "token", CAIRN_CLOUDFLARE_ACCOUNT_ID: "account", UNRELATED: "kept out" };
+  const settings = { CAIRN_SITE_PAGES_PROJECT: "front", CAIRN_PAGES_DEPLOY_TOKEN: "token", CAIRN_CLOUDFLARE_ACCOUNT_ID: "account", CAIRN_DOWNLOADS_PAGE_HOST: "downloads", UNRELATED: "kept out" };
   const uploads: { args: readonly string[]; files: Record<string, string>; env: Record<string, string | undefined> }[] = [];
   const run = (_file: string, args: readonly string[], { cwd, env }: { cwd: string; env: Record<string, string | undefined> }) => {
     uploads.push({ args: args.slice(1), env, files: Object.fromEntries(readdirSync(cwd).map(name => [name, readFileSync(`${cwd}/${name}`, "utf8")])) });
   };
   for (const value of [undefined, "", "off", "ON", "1"]) assert.equal(publishHome({ ...settings, CAIRN_PUBLIC_SITE: value }, run), "off");
-  for (const name of ["CAIRN_SITE_PAGES_PROJECT", "CAIRN_PAGES_DEPLOY_TOKEN", "CAIRN_CLOUDFLARE_ACCOUNT_ID"]) {
+  for (const name of ["CAIRN_SITE_PAGES_PROJECT", "CAIRN_PAGES_DEPLOY_TOKEN", "CAIRN_CLOUDFLARE_ACCOUNT_ID", "CAIRN_DOWNLOADS_PAGE_HOST"]) {
     for (const value of [undefined, ""]) assert.throws(() => publishHome({ ...settings, CAIRN_PUBLIC_SITE: "on", [name]: value }, run), new RegExp(`${name} is not set`, "u"));
+  }
+  for (const host of ["front", "FRONT", ["Front", "pages", "invalid"].join(".")]) {
+    assert.throws(() => publishHome({ ...settings, CAIRN_PUBLIC_SITE: "on", CAIRN_DOWNLOADS_PAGE_HOST: host }, run), /the download page's project/u);
   }
   assert.equal(uploads.length, 0);
   assert.equal(publishHome({ ...settings, CAIRN_PUBLIC_SITE: "on" }, run), "published");

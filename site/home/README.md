@@ -28,5 +28,6 @@ Then set these and run `node site/page-deploy/publish-home.mts` from the reposit
 | `CAIRN_SITE_PAGES_PROJECT` | The name of the page's Pages project. |
 | `CAIRN_PAGES_DEPLOY_TOKEN` | A Cloudflare API token that may deploy Pages. |
 | `CAIRN_CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account that holds the project. |
+| `CAIRN_DOWNLOADS_PAGE_HOST` | The download page's host name. The command refuses to publish over that page's project. |
 
 Only `index.html` is uploaded.

@@ -27,6 +27,9 @@ export function publishHome(env: NodeJS.ProcessEnv, run: Run = runInherited): "o
   const project = required(env, "CAIRN_SITE_PAGES_PROJECT");
   const token = required(env, "CAIRN_PAGES_DEPLOY_TOKEN");
   const account = required(env, "CAIRN_CLOUDFLARE_ACCOUNT_ID");
+  // build-archive.mts names the download page's project after the first label of this host.
+  const downloads = required(env, "CAIRN_DOWNLOADS_PAGE_HOST").split(".")[0]!;
+  if (project.toLowerCase() === downloads.toLowerCase()) throw new Error(`CAIRN_SITE_PAGES_PROJECT is ${project}, the download page's project`);
   const staged = mkdtempSync(join(tmpdir(), "cairn-home-"));
   try {
     copyFileSync(join(folder, "..", "home", "index.html"), join(staged, "index.html"));
