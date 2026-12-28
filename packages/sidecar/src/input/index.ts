@@ -194,7 +194,7 @@ export interface DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
-      requireIdleEmpty?: IdleEmptyPrompt }>,
+      delivery?: SessionPromptMessage["delivery"]; requireIdleEmpty?: IdleEmptyPrompt }>,
   ): Promise<void>;
 }
 
@@ -825,6 +825,9 @@ export function sessionDeliveryRefusal(
   message: SessionInputMessage | SessionPromptMessage,
   deliveryText = message.type === "session.input" ? message.data : message.prompt,
 ): ErrorMessage | undefined {
+  if (message.type === "session.prompt" && message.sessionCommand === true && message.delivery !== undefined) {
+    return createError(message.requestId, "validation-failed", "Session commands cannot set delivery", "delivery");
+  }
   const attachments = message.type === "session.prompt" ? message.attachments : undefined;
   // A terminal keystroke can be a space. Echo confirmation requires non-whitespace text.
   if (!isTerminalKeystroke(message) && normalizePaneText(deliveryText).length === 0 && attachments === undefined) {
@@ -937,6 +940,10 @@ function refusesAutomation(
 
 function sendsAtOnce({ origin, occurrenceId, sender }: Readonly<{ origin?: InputOrigin | undefined; occurrenceId?: string | undefined; sender?: PromptSender | undefined }>): boolean {
   return (origin === "automation" || sender?.via === "ask") && occurrenceId !== undefined;
+}
+
+function skipsQueueBaseline(message: SessionPromptMessage, origin: InputOrigin, sender: PromptSender | undefined): boolean {
+  return message.delivery === "queue" && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender });
 }
 
 /**
@@ -2234,7 +2241,12 @@ export class SessionInputHandler {
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
       const askImages = message.attachments !== undefined && sender?.kind === "operator" && sender.via === "ask";
-      const options = screenCheck(admission, message.requestId, idleEmpty);
+      const baseOptions = screenCheck(admission, message.requestId, idleEmpty);
+      const options = {
+        ...baseOptions,
+        ...(message.delivery === undefined ? {} : { delivery: message.delivery }),
+        ...(askImages ? { requireImageSubmission: true } : {}),
+      };
       try {
         onPromptWriteIssued?.();
         claimKept = true;
@@ -2257,7 +2269,7 @@ export class SessionInputHandler {
             }));
           },
           message.attachments,
-          askImages ? { ...options, requireImageSubmission: true } : options,
+          options,
         );
       } catch (failure: unknown) {
         if (releaseRefusedPrompt(failure, askImages, onPromptNotTyped)) claimKept = false;
@@ -2271,6 +2283,8 @@ export class SessionInputHandler {
         sessionId: message.sessionId,
         epoch: admission.epoch,
       });
+      // Queued sends settle on the returned receipt; firing onPromptDelivered too would send it twice.
+      if (message.delivery === "queue") return receipt;
       onPromptDelivered?.(receipt);
       if (receiptOnly) return receipt;
       const text = promptTextObservation(message, admission.paneId, baselineCount);
@@ -2457,12 +2471,13 @@ export class SessionInputHandler {
 
   async #readSessionBaseline(message: SessionInputMessage | SessionPromptMessage, paneId: string, deliveryText: string,
     origin: InputOrigin, context: SessionPromptContext): Promise<{ count: number | ErrorMessage | undefined; note?: string }> {
-    // The connector's strict read is the only screen check a command takes.
+    // The connector's strict read is the only screen check a command takes; queued sends never wait on start.
+    const { sender } = context;
     if (context.idleEmpty !== undefined) return { count: undefined };
     if (message.type !== "session.prompt") return { count: await this.#readOrdinaryBaseline(message, paneId, deliveryText, "input") };
+    if (skipsQueueBaseline(message, origin, sender)) return { count: undefined };
     // A slash prompt is never matched by text, so only a send-at-once one reads the pane, for the menu check.
     const slash = isSlashPrompt(message.prompt);
-    const { sender } = context;
     if (slash && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) return { count: undefined };
     const { menuOpen, read, ...baseline } = slash
       ? await this.#readOccurrenceBaseline(message, paneId, deliveryText)
