@@ -225,6 +225,8 @@ const presentMemberShape = {
   issueRef: externalRefSchema,
   presence: zod.literal("present"),
   identifier: label(200),
+  /** Keys the issue had before, which plans, lanes and sessions may still use; absent on rows stored before it, which are read again. */
+  previousIdentifiers: zod.array(label(200)).optional(),
   title: label(1000),
   url: sourceUrl,
   teamId: label(200),
@@ -271,6 +273,8 @@ const mergedSnapshot = zod.object({ repositoryRef: externalRefSchema, state: zod
 /** The merge agreement: state, repository and delivered revision. The page's `merge` object is exactly this. */
 export const mergeSnapshotSchema = zod.discriminatedUnion("state", [unmergedSnapshot, mergedSnapshot]);
 
+/** The plan's ref does not exist, which says nothing about the file. */
+export const KEEL_REF_NOT_FOUND = "keel-ref-not-found";
 /** The keel read failure for a change whose tasks.md is not on the default branch yet; it is waiting, not broken. */
 export const KEEL_NOT_FOUND = "keel-not-found";
 

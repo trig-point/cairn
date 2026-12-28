@@ -95,6 +95,25 @@ void test("the host's numbered word for another machine holds until the record h
   assert.partialDeepStrictEqual(await readGatewayStanding(environment, "this"), { kind: "closed", machine: "other" });
 });
 
+void test("the host's word stops an old machine whose record never saw its move end", async (context) => {
+  for (const outcome of ["open", "started"] as const) {
+    const { environment, recordPath, save } = await machine(context);
+    await save(recordPath, { version: 1, entries: [entry(2, "new", { role: "gateways", previousMachine: "this", outcome })] });
+    assert.deepEqual(await readGatewayStanding(environment, "this"), { kind: "serves" }, `${outcome}, nothing heard`);
+    assert.equal(await noteAnnouncedGateways({ machine: "new", number: 2 }, "this", environment), "stops", outcome);
+    assert.partialDeepStrictEqual(await readGatewayStanding(environment, "this"), { kind: "closed", machine: "new" }, outcome);
+  }
+});
+
+void test("a damaged stop file only adds a stop, so a record that says no still closes", async (context) => {
+  const { environment, recordPath, gatewayFaultPath, save } = await machine(context);
+  await save(gatewayFaultPath, "");
+  for (const [name, expected] of [["other", "closed"], ["this", "unreadable"]] as const) {
+    await save(recordPath, { version: 1, entries: [entry(2, name, { role: "gateways" })] });
+    assert.equal((await readGatewayStanding(environment, "this")).kind, expected, name);
+  }
+});
+
 void test("the gateways' machine is announced with its number only once a move to it has started", async (context) => {
   const gateways = (number: number, name: string, rest: Partial<HostRecordEntry> = {}) => entry(number, name, { role: "gateways", ...rest });
   const rows: ReadonlyArray<Readonly<{ name: string; entries?: HostRecordEntry[]; announced: object | undefined }>> = [

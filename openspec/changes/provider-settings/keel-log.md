@@ -123,9 +123,3 @@
 - 2026-12-27 | 4.60 | removed | other | The ticket was canceled.
 - 2026-12-27 | 5.7 | removed | other | Meta bills Muse by use through a gateway.
 - 2026-12-27 | 5.8 | removed | other | Meta bills Muse by use through a gateway.
-- 2026-12-27 | 4.69, 4.73 | dependency | split | They wait for the alert task too.
-- 2026-12-27 | 5.9 | removed | operator | Muse goes through the balancer like Gemini.
-- 2026-12-27 | 5.11 | removed | operator | Muse goes through the balancer like Gemini.
-- 2026-12-27 | 5.12 | added | operator | Muse goes through the balancer like Gemini.
-- 2026-12-27 | 5.13 | added | operator | Muse goes through the balancer like Gemini.
-- 2026-12-27 | 5.5 | removed | operator | Muse goes through the balancer like Gemini.

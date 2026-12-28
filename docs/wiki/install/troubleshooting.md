@@ -325,8 +325,8 @@ machine's tunnel your connector address uses. This is your decision, so make the
 ## This machine doesn't run the gateways
 
 A gateway machine stops serving when your record names another machine for the gateways. Agents
-and review seats on it then refuse to start with `<machine> runs the gateways.` or
-`Gateways are moving.` The connector log has a line that starts `model gateway: closed`. There is
+and review seats on it then refuse to start with `<machine> runs the gateways.`,
+`Gateways are moving.`, `Can't read <path>.` or `The gateway ports did not open.` The connector log has a line that starts `model gateway: closed`. There is
 no alert yet, and machines that only use the gateways aren't affected.
 
 The record is `host-record.json` in Cairn's state folder. The connector also stops when the host
@@ -337,6 +337,7 @@ An old disk that was put back and can't reach the host is noticed only at its ne
 host.
 
 If the record can't be read when the connector starts, nothing of the gateways opens until it can.
+After you repair the file, the gateways open within five minutes, without a restart.
 
 ## No move can start
 

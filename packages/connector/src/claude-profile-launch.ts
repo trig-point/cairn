@@ -11,6 +11,7 @@ import { systemClock } from "@cairn/model-relay";
 import { profileDigest } from "./agent-profile.ts";
 import { parseStoredProfileIdentity, readApprovedProfile, withVerifiedAgentProfile, type VerifiedAgentProfileRead } from "./agent-profile-store.ts";
 import { FleetGatewayFollower, gatewayRouteRequired } from "./fleet-gateway-follower.ts";
+import { askGatewaysMoving } from "./gateway-move.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import { fingerprintNativeExecutable, verifyHistoricalClaudeProfile, verifyHistoricalSelection, verifyPreparedClaudeProfile, verifyStagedClaudeProfile } from "./claude-profile-install.ts";
@@ -161,15 +162,17 @@ export async function prepareMemberClaudeProfile(
     return await prepareClaudeProfileLaunch({ ...target, stateRoot, nodeId: credential.nodeId, route: target.route });
   }
   const follower = memberGatewayFollower(connector, credential.nodeId);
+  follower.hostMove(await askGatewaysMoving(connector) === "moving");
   if (config === undefined && !follower.usesOwnSignIn()) throw new Error(gatewayRouteRequired("claude"));
   const claude = config?.claude;
   if (config !== undefined && claude === undefined) throw new Error("Gateway lacks Claude.");
-  const held = config?.mode === "gateway" ? await readGatewayRefusal() : undefined;
+  const held = config?.mode === "gateway" ? await readGatewayRefusal(target.environment) : undefined;
   if (held !== undefined) throw new Error(held);
   const gateway = config === undefined || claude === undefined ? undefined : {
     route: new GatewayLaunchRoute({
       ports: { claude: claude.port }, clientKeyPath: config.clientKeyPath, claudeCaCertPath: claude.caCertPath,
       claudeHome, routeDirectory: gatewayRouteDirectories(stateRoot).profile,
+      ...(config.mode !== "gateway" ? {} : { held: () => readGatewayRefusal(target.environment) }),
     }),
     probe: () => config.mode === "gateway" ? probeBalancerPort("claude", claude.port, systemClock, ROUTE_CHECK_MS)
       : probeRelayStream({ relayUrl: config.relayUrl, secret: credential.secret, balancer: "claude", clock: systemClock, waitMs: ROUTE_CHECK_MS }),

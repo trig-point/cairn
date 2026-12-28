@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rmdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
+import { createModelGateway, gatewayOptions } from "../src/bin.ts";
 import { prepareMemberClaudeProfile } from "../src/claude-profile-launch.ts";
 import { GatewayClientPorts } from "../src/model-gateway/client-ports.ts";
 import { ModelGateway, launchArgsWith } from "../src/model-gateway/index.ts";
@@ -54,6 +55,8 @@ async function gatewayMachine(context: TestContext) {
     },
     damage: async () => { await writeFile(recordPath, "{"); },
     recordText: () => readFile(recordPath, "utf8"),
+    stopFile: resolveHostRecordPaths(environment).gatewayFaultPath,
+    codexPortFile: join(root, "connector", "codex-ingress-port"),
     /** One connector start: a new gate and gateway over the same files. */
     start: async (watchFolder?: ConstructorParameters<typeof GatewayRecordGate>[0]["watchFolder"]) => {
       const onDiagnostic = (line: string) => { lines.push(line); };
@@ -162,20 +165,11 @@ void test("a closed machine refuses an agent's launch and a review seat with who
   await writeFile(join(machine.environment.HOME, ".config", "cairn", "config.json"), JSON.stringify({ daemon: { nodeId: GATEWAY_NODE } }));
   assert.deepEqual(await openReviewCodexRoute({ modelGateway: machine.config, paths: { stateRoot: join(machine.environment.HOME, "connector") } },
     { environment: machine.environment }), { refusal: "new-machine runs the gateways." });
-  // A profile launch reads the record of the user it runs as.
-  const { HOME: home, XDG_STATE_HOME: stateHome } = process.env;
-  process.env.HOME = machine.environment.HOME;
-  delete process.env.XDG_STATE_HOME;
-  try {
-    const connector = { paths: { stateRoot: join(machine.environment.HOME, "connector") }, transcript: {},
-      modelGateway: { ...machine.config, claude: { port: 1, caCertPath: join(machine.environment.HOME, "ca.pem") } } };
-    await assert.rejects(prepareMemberClaudeProfile(connector as unknown as Parameters<typeof prepareMemberClaudeProfile>[0],
-      { secret: GATEWAY_SECRET, nodeId: GATEWAY_NODE }, { environment: {}, permissionMode: "default", signal: new AbortController().signal } as unknown as Parameters<typeof prepareMemberClaudeProfile>[2]),
-    { message: "new-machine runs the gateways." });
-  } finally {
-    process.env.HOME = home;
-    if (stateHome !== undefined) process.env.XDG_STATE_HOME = stateHome;
-  }
+  const connector = { paths: { stateRoot: join(machine.environment.HOME, "connector") }, transcript: {},
+    modelGateway: { ...machine.config, claude: { port: 1, caCertPath: join(machine.environment.HOME, "ca.pem") } } };
+  await assert.rejects(prepareMemberClaudeProfile(connector as unknown as Parameters<typeof prepareMemberClaudeProfile>[0],
+    { secret: GATEWAY_SECRET, nodeId: GATEWAY_NODE }, { environment: machine.environment, permissionMode: "default", signal: new AbortController().signal } as unknown as Parameters<typeof prepareMemberClaudeProfile>[2]),
+  { message: "new-machine runs the gateways." });
 });
 
 void test("an unread record opens nothing at a start and is tried again, and closes nothing that runs", options, async (context) => {
@@ -183,7 +177,7 @@ void test("an unread record opens nothing at a start and is tried again, and clo
   await machine.damage();
   // No file event arrives, so only the retry can read the repaired record.
   const { gate, gateway } = await machine.start(() => { throw new Error("no watcher here"); });
-  assert.equal(gateway.held(), "The host record is unread.");
+  assert.match(gateway.held() ?? "", /^Can't read .*host-record\.json\.$/u);
   assert.equal(machine.relay.relay.counts().idlePool, 0);
   await machine.record(entry(1, GATEWAY_NODE, "old-machine", "done"));
   machine.relay.clock.advance(5_000);
@@ -207,4 +201,79 @@ void test("a closed machine opens no usage source, and reads one again once it s
   held = false;
   await readers.claude!({ port: 1 }, signal);
   assert.equal(opened, 1);
+});
+
+for (const outcome of ["started", "open"] as const) {
+  void test(`an old machine whose record stayed at "${outcome}" stops on the host's word, and serves again after a move back`, options, async (context) => {
+    const machine = await gatewayMachine(context);
+    const given = entry(2, "new-machine", GATEWAY_NODE, outcome);
+    await machine.record(given);
+    const first = await machine.start();
+    await machine.pooled();
+    await first.gate.heard("new-machine", 2);
+    await machine.closed();
+    await first.gateway.stop();
+    const { gate, gateway } = await machine.start();
+    assert.equal(gateway.held(), "new-machine runs the gateways.");
+    // Recording the move back follows the host's record, where the earlier move is done.
+    const settled = { ...given, outcome: "done" as const };
+    await machine.record(settled, entry(3, GATEWAY_NODE, "new-machine", "open"));
+    await gate.refresh();
+    assert.equal(gateway.held(), "Gateways are moving.");
+    await machine.record(settled, entry(3, GATEWAY_NODE, "new-machine", "done"));
+    await gate.refresh();
+    assert.equal(gateway.held(), undefined);
+  });
+}
+
+void test("the host's word closes before it can be saved or compared, and is saved once it can be", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  const { gate, gateway } = await machine.start();
+  await machine.pooled();
+  await machine.damage();
+  await mkdir(machine.stopFile);
+  await gate.heard("new-machine", 2);
+  await machine.closed();
+  assert.equal(gateway.held(), "new-machine runs the gateways.");
+  await rmdir(machine.stopFile);
+  await writeFile(machine.stopFile, "{", { mode: 0o600 });
+  machine.relay.clock.advance(5_000);
+  await gate.refresh();
+  assert.partialDeepStrictEqual(JSON.parse(await readFile(machine.stopFile, "utf8")), { machine: "new-machine", number: 2 });
+});
+
+void test("a port that fails to open leaves nothing open and is tried again", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.record(entry(1, "new-machine", GATEWAY_NODE, "done"));
+  const { gate, gateway } = await machine.start();
+  await mkdir(machine.codexPortFile, { recursive: true });
+  await machine.record(entry(2, GATEWAY_NODE, "new-machine", "done"));
+  await gate.refresh();
+  await machine.closed();
+  assert.equal(gateway.held(), "The gateway ports did not open.");
+  await rmdir(machine.codexPortFile);
+  machine.relay.clock.advance(5_000);
+  await until(() => gateway.held() === undefined, context.signal);
+  await machine.pooled();
+  assert.equal(await passes(machine.memberPort), true);
+});
+
+void test("a change of the record is applied without a contact or a retry", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  const { gateway } = await machine.start();
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "done"));
+  await until(() => gateway.held() !== undefined, context.signal);
+  assert.equal(gateway.held(), "new-machine runs the gateways.");
+  await machine.closed();
+});
+
+void test("the connector gates a gateway machine and tells the stores it is closed", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "done"));
+  const config = { connector: { paths: { stateRoot: join(machine.environment.HOME, "connector") }, transcript: {}, daemon: { protocolVersion: 20 }, modelGateway: machine.config } };
+  const gateway = createModelGateway(config as unknown as Parameters<typeof createModelGateway>[0], GATEWAY_SECRET, GATEWAY_NODE,
+    { environment: machine.environment, clock: machine.relay.clock })!;
+  context.after(() => gateway.stop());
+  await gateway.startRecorded();
+  assert.equal(gatewayOptions(gateway, {}, machine.environment, () => undefined).gatewaysClosed?.(), true);
 });

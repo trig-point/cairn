@@ -73,7 +73,7 @@ export async function openReviewCodexRoute(
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
-    ports: { codex: gateway.codex.port }, clientKeyPath: gateway.clientKeyPath,
+    ports: { codex: gateway.codex.port }, clientKeyPath: gateway.clientKeyPath, held: () => seatRefusal(gateway, options),
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewCodexRoute(options);
 }
@@ -91,7 +91,7 @@ export async function openReviewGeminiRoute(
   // The only seat on this route refuses on Windows, so no key file is judged there.
   if (platform === "win32") return { refusal: "The Neon seat is unavailable on Windows" };
   return await new GatewayLaunchRoute({
-    ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath,
+    ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath, held: () => seatRefusal(gateway, options),
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewGeminiRoute(options);
 }
@@ -107,7 +107,7 @@ export async function openReviewGeminiKey(
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
-    ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath,
+    ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath, held: () => seatRefusal(gateway, options),
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewGeminiKey(options);
 }
@@ -124,7 +124,7 @@ export async function openReviewClaudeRoute(
   const platform = options.platform ?? process.platform;
   return await new GatewayLaunchRoute({
     ...(platform === "win32" && { windowsPrivacy: options.windowsPrivacy ?? powershellPrivacy() }),
-    ports: { claude: gateway.claude.port }, clientKeyPath: gateway.clientKeyPath, claudeCaCertPath: gateway.claude.caCertPath,
+    ports: { claude: gateway.claude.port }, clientKeyPath: gateway.clientKeyPath, claudeCaCertPath: gateway.claude.caCertPath, held: () => seatRefusal(gateway, options),
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openReviewClaudeRoute(options);
 }
@@ -168,8 +168,8 @@ export type GatewayLaunchRouteOptions = Readonly<{
   now?: () => number;
   paidConversationsPath?: string;
   clock?: RelayClock;
-  /** Why no port to the gateway may open now, or undefined. */
-  held?: () => string | undefined;
+  /** Why no port to the gateway may open now, or undefined. Asked right before each port opens. */
+  held?: () => string | undefined | Promise<string | undefined>;
   /** Receives a line when a recovered lane's proxy port cannot be reopened. */
   onDiagnostic?: (message: string) => void;
   /** Other route directories where recovery retires keyed files; their key-free files belong to another process. */
@@ -345,7 +345,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       ingress = await this.openIngress(port, undefined, undefined, paid);
     } catch (error: unknown) {
       this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorReason(error)})`);
-      return refuse("route-target-unreadable");
+      return error instanceof HeldPort ? { accepted: false, reason: error.message } : refuse("route-target-unreadable");
     }
     const settings = { ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
     let name: string | undefined;
@@ -473,7 +473,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   };
 
   private async openIngress(upstreamPort: number, port?: number, onUnreachable?: () => void, paid?: PaidPort): Promise<LaneIngress> {
-    return await openLaneIngress({ upstreamPort, ...(port === undefined ? {} : { port }), readKey: this.ingressKey,
+    return await this.openPort({ upstreamPort, ...(port === undefined ? {} : { port }), readKey: this.ingressKey,
       ...(paid === undefined ? {} : { row: `${PAID_KEY_PREFIX}${paid.key}`, marker: paid.marker }),
       ...(this.gatewayOptions.clock === undefined ? {} : { clock: this.gatewayOptions.clock }),
       ...(onUnreachable && { onUnreachable }) });
@@ -544,7 +544,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const accepted = await this.openLocalReviewGeminiKey(options);
     if ("refusal" in accepted) return accepted;
     try {
-      const ingress = await openLaneIngress({ upstreamPort: accepted.port, protocol: "gemini", readKey: this.ingressKey });
+      const ingress = await this.openPort({ upstreamPort: accepted.port, protocol: "gemini", readKey: this.ingressKey });
       return { env: geminiChildEnvironment(`http://127.0.0.1:${ingress.port}`).set, release: ingress.close };
     } catch (error: unknown) {
       return { refusal: listenerRefusal(error) };
@@ -564,7 +564,9 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (options.signal?.aborted) return { refusal: CLAUDE_ROUTE_STOPPED };
     if (verdict === "rejected") return { refusal: "The Gemini gateway refused this machine's key" };
     if (verdict !== "accepted") return { refusal: "The Gemini gateway gave no usable answer on its configured port" };
-    return { port: upstreamPort, key };
+    // The seat calls the port itself, so this is the last step that can refuse it.
+    const held = await this.gatewayOptions.held?.();
+    return held === undefined ? { port: upstreamPort, key } : { refusal: held };
   }
 
   private codexReviewTarget(): Readonly<{ upstreamPort: number; key: string }> | Readonly<{ refusal: string }> {
@@ -579,7 +581,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
 
   private async openCodexReviewListener(upstreamPort: number): Promise<ReviewCodexRoute> {
     try {
-      const ingress = await openLaneIngress({ upstreamPort, protocol: "codex", readKey: this.ingressKey });
+      const ingress = await this.openPort({ upstreamPort, protocol: "codex", readKey: this.ingressKey });
       return { route: { flags: this.codexFlags(ingress.port) }, release: ingress.close };
     } catch (error: unknown) {
       return { refusal: listenerRefusal(error) };
@@ -611,9 +613,11 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity);
   }
 
-  private refuseHeld(): void {
-    const held = this.gatewayOptions.held?.();
-    if (held !== undefined) throw new Error(held);
+  /** Every port to the gateway opens here, so a start that lost the race with a closing is refused. */
+  private async openPort(options: LaneIngressOptions): Promise<LaneIngress> {
+    const held = await this.gatewayOptions.held?.();
+    if (held !== undefined) throw new HeldPort(held);
+    return await openLaneIngress(options);
   }
 
   /** A saved number is reused, so a program that outlived a connector restart keeps its route. */
@@ -621,18 +625,17 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     name: "Claude" | "Codex" | "Gemini" | "paid Codex", options: Omit<LaneIngressOptions, "port">, portPath: string | undefined,
     onlySaved = false,
   ): Promise<LaneIngress> {
-    this.refuseHeld();
     const remembered = portPath === undefined ? undefined : rememberedPort(portPath);
     if (onlySaved && remembered === undefined && portPath !== undefined && existsSync(portPath)) {
       throw new Error(`The ${name} port file cannot be read`);
     }
     let ingress: LaneIngress;
     try {
-      ingress = await openLaneIngress({ ...options, ...(remembered === undefined ? {} : { port: remembered }) });
+      ingress = await this.openPort({ ...options, ...(remembered === undefined ? {} : { port: remembered }) });
     } catch (error: unknown) {
       if (remembered === undefined || onlySaved) throw error;
       this.gatewayOptions.onDiagnostic?.(`${name} ingress could not reopen its saved port (${errorCode(error)})`);
-      ingress = await openLaneIngress(options);
+      ingress = await this.openPort(options);
     }
     if (portPath === undefined || ingress.port === remembered) return ingress;
     const saved = writeFileDurably(portPath, `${String(ingress.port)}\n`, 0o600);
@@ -758,7 +761,10 @@ function errorReason(error: unknown): string {
   return code === "unknown" && error instanceof Error ? error.message : code;
 }
 
+class HeldPort extends Error {}
+
 function listenerRefusal(error: unknown): string {
+  if (error instanceof HeldPort) return error.message;
   const code = errorCode(error);
   return `The pool listener could not open (${code})`;
 }

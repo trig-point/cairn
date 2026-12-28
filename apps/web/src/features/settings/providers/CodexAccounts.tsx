@@ -7,20 +7,23 @@ import {
 import { MAX_USAGE_MEASUREMENT_AGE_MS } from "@cairn/contract/fleet";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
+import { fileOnMain } from "../../../shared/repositoryFiles.ts";
 import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
 import { EditorButtons, RowActions } from "../github-access/credentialSection.tsx";
 import { CodexSignIn, type Flow } from "./CodexSignIn.tsx";
 import { listLine } from "./listLine.ts";
 
 export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
-  // These two have their own lines, see UsageRows.
+  // These three have their own lines, see UsageRows.
   "not-configured": null,
+  "not-in-gateway": null,
   "no-login": null,
   "wrong-machine": "usage is read from another machine",
   "port-mismatch": "usage port differs from codex-lb",
   "login-file-unusable": "no usable codex-lb login",
   "authentication-failed": "login refused",
   "read-failed": "read failed",
+  "container-stopped": "Gateway is stopped",
   "too-large": "too many accounts",
   "invalid-inventory": "unexpected reply",
   moving: "Gateways are moving",
@@ -153,6 +156,10 @@ export function useListAfterChange(queryKey: readonly string[], list: Readonly<{
   return { unread, readAgain };
 }
 
+export function DocsLink({ path, children }: Readonly<{ path: string; children: string }>): React.JSX.Element {
+  return <a className="w-fit text-step--1 underline" href={fileOnMain(path)} target="_blank" rel="noreferrer">{children}</a>;
+}
+
 /** The Usage rows, and why there is no live list when they hold no account. */
 export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonly<{
   unread: boolean;
@@ -160,14 +167,23 @@ export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonl
   snapshot: UsageProviderState | undefined; listLabel: string;
 }>): React.JSX.Element {
   const empty = snapshot?.status !== "fresh" || snapshot.accounts.length === 0;
-  const lines = !empty ? undefined
-    : reason === "not-configured" ? [`${kind} gateway not installed`, `Setup: docs/${kind.toLowerCase()}-accounts-in-settings.md`]
-    : reason === "no-login" ? ["No codex-lb login for Cairn", "Setup: docs/codex-accounts-in-settings.md"]
+  // A balancer taken out of the gateway keeps running, so its accounts can show while no agent starts.
+  const note = reason === "not-in-gateway" ? { text: `Gateway doesn't include ${kind}: agents can't start`, link: "Add it to the gateway",
+    path: "docs/wiki/install/day-two.md#include-another-agent-kind-in-the-gateway" }
+    : !empty ? undefined
+    : reason === "not-configured" ? { text: "Agents use their machine's own sign-in", link: "Set up shared accounts",
+      path: `docs/${kind.toLowerCase()}-accounts-in-settings.md#set-up-shared-accounts` }
+    : reason === "no-login" ? { text: "No codex-lb login for Cairn", link: "Set up the login", path: "docs/codex-accounts-in-settings.md#set-it-up" }
     : undefined;
   return (
     <>
-      {lines?.map((line) => <p key={line} role="status" className="m-0 text-step--1 text-ink-2">{line}</p>)}
-      {snapshot === undefined || (unread && empty && snapshot.status === "fresh") || (lines !== undefined && snapshot.status === "unconfigured") ? null
+      {note === undefined ? null : (
+        <>
+          <p role="status" className="m-0 text-step--1 text-ink-2">{note.text}</p>
+          <DocsLink path={note.path}>{note.link}</DocsLink>
+        </>
+      )}
+      {snapshot === undefined || (unread && empty && snapshot.status === "fresh") || (note !== undefined && snapshot.status === "unconfigured") ? null
         : <ProviderAccounts provider={snapshot} listLabel={listLabel} />}
     </>
   );

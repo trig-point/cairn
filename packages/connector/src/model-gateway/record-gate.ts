@@ -1,12 +1,13 @@
 import { watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { noteAnnouncedGateways, readGatewayStanding, resolveHostRecordPaths, type GatewayStanding } from "@cairn/contract/host-record";
+import { noteAnnouncedGateways, readGatewayStanding, resolveHostRecordPaths, type GatewayStanding, type GatewayWord } from "@cairn/contract/host-record";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
 import type { ProviderUsageOptions } from "../uplink/provider-usage.ts";
 
 const FIRST_RETRY_MILLISECONDS = 5_000;
 const LONGEST_RETRY_MILLISECONDS = 5 * 60_000;
+const PORTS_FAILED = "The gateway ports did not open.";
 
 /** What the connector runs of the gateways: everything, the relay check of a move, or nothing and why. */
 export type GatewayAccess = Readonly<{ kind: "serves" }> | Readonly<{ kind: "relay-check" | "closed"; line: string }>;
@@ -47,6 +48,9 @@ export class GatewayRecordGate {
   private stopped = false;
   private started = false;
   private readonly logged = new Set<string>();
+  /** The host's word for another machine, held until the record settles it, saved or not. */
+  private word: GatewayWord | undefined;
+  private unread: string | undefined;
 
   public constructor(options: GatewayRecordGateOptions) {
     this.options = options;
@@ -56,7 +60,7 @@ export class GatewayRecordGate {
   public held(): string | undefined {
     // Nothing is opened before `start`, so there is nothing to hold yet.
     if (!this.started) return undefined;
-    if (this.access === undefined) return "The host record is unread.";
+    if (this.access === undefined) return this.unread ?? `Can't read ${resolveHostRecordPaths(this.options.environment).recordPath}.`;
     return this.access.kind === "serves" ? undefined : this.access.line;
   }
 
@@ -65,7 +69,9 @@ export class GatewayRecordGate {
     this.apply = apply;
     this.started = true;
     this.watchRecord();
-    await this.next(async () => { await this.read(); });
+    let failed: Readonly<{ error: unknown }> | undefined;
+    await this.next(async () => { failed = await this.read(); });
+    if (failed !== undefined) throw failed.error;
   }
 
   /** The record may have changed: a file event, a new contact with the host, or the retry of an unread one. */
@@ -77,13 +83,10 @@ export class GatewayRecordGate {
 
   /** The host's numbered word at a contact. Without a number it says nothing. */
   public heard(machine: string | undefined, number: number | undefined): Promise<void> {
-    if (machine === undefined || number === undefined) return this.refresh();
-    return this.next(async () => {
-      const said = await noteAnnouncedGateways({ machine, number }, this.options.nodeId, this.options.environment);
-      if (said === "lower") this.logOnce(`model gateway: the host still announces ${machine} (number ${String(number)})`);
-    }).catch((error: unknown) => {
-      this.options.onDiagnostic(`model gateway: the host's gateway machine was not noted (${reasonOf(error)})`);
-    }).then(() => this.refresh());
+    if (machine !== undefined && number !== undefined && machine !== this.options.nodeId && number >= (this.word?.number ?? 0)) {
+      this.word = { machine, number };
+    }
+    return this.refresh();
   }
 
   public async stop(): Promise<void> {
@@ -99,27 +102,57 @@ export class GatewayRecordGate {
     return done;
   }
 
-  private async read(): Promise<void> {
-    const standing = await readGatewayStanding(this.options.environment, this.options.nodeId);
+  /** Returns an opening's failure, which only the first start hands on. */
+  private async read(): Promise<Readonly<{ error: unknown }> | undefined> {
+    const standing = await readGatewayStanding(this.options.environment, this.options.nodeId, this.word);
     if (standing.kind === "unreadable") {
-      if (this.access !== undefined) return;
+      if (this.access !== undefined) return undefined;
+      this.unread = `Can't read ${standing.path}.`;
       this.logOnce(`model gateway: stays closed, can't read ${standing.path}: ${standing.cause}`);
       this.scheduleRetry();
-      return;
+      return undefined;
     }
-    const access = accessFor(standing);
+    try {
+      return await this.turnTo(accessFor(standing));
+    } finally {
+      // Saved only after the ports are closed.
+      await this.saveWord();
+    }
+  }
+
+  private async turnTo(access: GatewayAccess): Promise<Readonly<{ error: unknown }> | undefined> {
     const before = this.access;
-    if (before?.kind === access.kind && (before.kind === "serves" || access.kind !== "serves" && before.line === access.line)) return;
+    if (before?.kind === access.kind && (before.kind === "serves" || access.kind !== "serves" && before.line === access.line)) return undefined;
     // Held from here on, so nothing is launched while the ports close.
     this.access = access;
     if (access.kind !== "serves") this.options.onDiagnostic(`model gateway: ${access.kind === "closed" ? "closed" : "relay check only"}. ${access.line}`);
-    else if (before !== undefined) this.options.onDiagnostic("model gateway: serving again");
     try {
       await this.apply(access);
     } catch (error: unknown) {
-      // An opening that failed is tried again at the next read; a closing is never undone.
-      if (access.kind === "serves") this.access = before;
-      throw error;
+      // A closing is never undone; an opening that failed closes what it opened and is tried again.
+      if (access.kind === "closed") throw error;
+      this.access = { kind: "closed", line: PORTS_FAILED };
+      await this.apply(this.access);
+      this.options.onDiagnostic(`model gateway: closed. ${PORTS_FAILED} (${reasonOf(error)})`);
+      this.scheduleRetry();
+      return { error };
+    }
+    if (access.kind === "serves" && before !== undefined) this.options.onDiagnostic("model gateway: serving again");
+    this.retryDelay = FIRST_RETRY_MILLISECONDS;
+    return undefined;
+  }
+
+  private async saveWord(): Promise<void> {
+    const word = this.word;
+    if (word === undefined) return;
+    try {
+      const said = await noteAnnouncedGateways(word, this.options.nodeId, this.options.environment);
+      if (said === "stops") return;
+      if (said === "lower") this.logOnce(`model gateway: the host still announces ${word.machine} (number ${String(word.number)})`);
+      if (this.word === word) this.word = undefined;
+    } catch (error: unknown) {
+      this.logOnce(`model gateway: the host's gateway machine was not saved (${reasonOf(error)})`);
+      this.scheduleRetry();
     }
   }
 

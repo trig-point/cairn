@@ -456,7 +456,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Closed without a change of its own: since CAI-5912 a parent is chosen by its stored role.
 - [x] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
   - One condition is left, and it may ride along with the next pull request that changes that check. No approach review.
-- [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows (depends on: 12.90)
+- [x] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows (depends on: 12.90)
   - The approach is approved: after a Herdr restart Cairn closes its own empty workspaces whose text has not changed since the restore and whose shell has no child. A pane that a saved switch needs stays.
 - [ ] 12.22 CAI-4790 SPIKE (no PR): prove on macOS that a lane can start by replacing its pane's shell with the agent
   - Starts only if the approach gate of 12.21 chooses that way. Otherwise it is closed as not needed.
@@ -527,7 +527,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Counted on Dec 24: nothing would be refused today. Waits for its trigger, which is on the ticket.
 - [x] 12.65 CAI-6949 A skill empties one machine before a planned restart: finished agents end, working lanes go on from a handoff on another machine
   - The quick version in agent-config. The full one, which moves the conversation too, is `move-agents-off-machine`.
-- [ ] 12.66 CAI-6957 After Herdr restarts, attached Gemini agents come back through the connector too (depends on: 12.32, 12.71, 12.79)
+- [x] 12.66 CAI-6957 After Herdr restarts, attached Gemini agents come back through the connector too (depends on: 12.32, 12.71, 12.79)
   - The Gemini half of 12.32. Agents that go through the gateway first, and the machine's own sign-in by the same rule.
 - [x] 12.67 CAI-6961 Herdr's own restore can be turned off by a checked edit that keeps the earlier value, and the CLI can read which agents are not back (depends on: 12.39)
   - Split from 12.6. No install calls the edit before 12.6.
@@ -560,20 +560,61 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The installer skips every file named herdr-*, so the fix of 12.82 reaches no machine.
 - [x] 12.85 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 12.83)
 - [ ] 12.86 CAI-7050 An agent comes back after a restart when Herdr gave it the pane ID of an older agent that is gone (depends on: 12.66)
+  - Waits for: It is moved from Known issues back into this project.
 - [ ] 12.87 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 12.89, 12.91, 12.93, 12.94, 12.95, 12.96, 12.98, 12.99)
 - [ ] 12.88 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 12.66, 12.79)
+  - Waits for: Version 1.0.0 is released.
 - [x] 12.89 CAI-7063 A permission switch ends exactly the checked Claude process, on Mac, Linux and Windows, and never types /exit (depends on: 12.90) (merged: #1049)
 - [x] 12.90 CAI-7066 A permission switch is saved on the agent's own machine before anything is closed (depends on: 12.73) (merged: #974)
 - [x] 12.91 CAI-7067 The row shows an open permission switch, with Start and Cancel when the agent does not come back (depends on: 12.90, 12.93) (merged: #1074)
 - [ ] 12.92 CAI-7068 A Gemini agent's permission switch is saved first too, so it comes back when it ends late (depends on: 12.87, 12.66)
 - [x] 12.93 CAI-7069 The agent's own machine starts an agent again from its saved permission switch, once and in the same pane, whatever ended it (depends on: 12.90) (merged: #1052)
 - [x] 12.94 CAI-7156 On Windows a saved permission switch ends Claude cleanly and starts it again by itself in a PowerShell pane, once the shell stands at its prompt (depends on: 12.93) (merged: #1087)
-- [ ] 12.95 CAI-7279 A saved permission switch keeps its own login, its own mark and its true end before the page saves one (depends on: 12.93, 12.94)
-- [ ] 12.96 CAI-7364 A Claude agent switched or restarted into bypass shows its Bypass mark in the list before its next turn
-- [ ] 12.97 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
-- [ ] 12.98 CAI-7280 The host saves a permission switch, wraps the agent up and asks for the end, and an open switch holds the pane and the conversation; nothing calls it yet (depends on: 12.89, 12.90, 12.93, 12.94)
-- [ ] 12.99 CAI-7410 The host keeps the lane and name of an agent that is away for its permission switch, and closes the lane if the switch ends without it (depends on: 12.98)
-- [ ] 12.100 CAI-7510 A refusal for a missing GitHub token gives the address of the host's Settings, in the same words from git and gh
+- [x] 12.95 CAI-7279 A saved permission switch keeps its own login, its own mark and its true end before the page saves one (depends on: 12.93, 12.94)
+- [x] 12.96 CAI-7364 A Claude agent switched or restarted into bypass shows its Bypass mark in the list before its next turn
+- [x] 12.97 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
+- [x] 12.98 CAI-7280 The host saves a permission switch, wraps the agent up and asks for the end, and an open switch holds the pane and the conversation; nothing calls it yet (depends on: 12.89, 12.90, 12.93, 12.94)
+- [x] 12.99 CAI-7410 The host keeps the lane and name of an agent that is away for its permission switch, and closes the lane if the switch ends without it (depends on: 12.98)
+- [x] 12.100 CAI-7510 A refusal for a missing GitHub token gives the address of the host's Settings, in the same words from git and gh
+
+## 13. An agent's own copy of the code
+
+- [ ] 13.1 CAI-7602 A machine can make, check and take away an agent's own copy of the code; nothing uses it yet
+- [ ] 13.2 CAI-7603 Cairn lists the agents' own copies of the code: folder, agent, ticket, branch and why each is still there (depends on: 13.1)
+- [ ] 13.3 CAI-7541 An agent that starts on a ticket gets its own copy of the code (depends on: 13.1)
+- [ ] 13.4 CAI-7560 After the merge, Cairn removes the agent's own copy of the code, and never one that still holds work (depends on: 13.2, 13.3)
+- [ ] 13.5 CAI-7561 The web's start form takes a ticket, and the agent then starts in its own copy of the code (depends on: 13.3)
+
+## 14. Messages between agents, and the guides
+
+- [ ] 14.1 CAI-4634 An agent sends a message to another agent with one command, by name and machine, and learns whether it arrived
+  - Waits for: CAI-7400 (a message to a working agent goes now or into the queue) is merged.
+- [ ] 14.2 CAI-7566 Agents send each other messages with an MCP tool too, by the same rules as the command (depends on: 14.1)
+- [ ] 14.3 CAI-4747 Cairn gives an orchestrator its guide for the lifetime of its session
+  - Waits for: CAI-7550 (setup brings short instructions for each kind of agent) and CAI-7473 are merged.
+- [ ] 14.4 CAI-7540 Agents get two short guides: from a wish to a plan and small tickets, and what a director does
+  - Waits for: CAI-7550 (setup brings short instructions for each kind of agent) and CAI-7292 are merged.
+
+## 15. Starts, restarts and pushes
+
+- [x] 15.1 CAI-7625 A push to this repository starts no build on the machine: the push hook and everything that served it go
+- [ ] 15.2 CAI-7626 Cairn no longer counts running push checks
+- [ ] 15.3 CAI-7223 A lane that builds or reviews code starts without the skills its machine's settings name
+- [ ] 15.4 CAI-7535 After a restart on Windows, Gemini agents come back by themselves too
+- [ ] 15.5 CAI-7558 After a restart, a Claude agent that worked in a worktree doesn't go on in the main checkout without knowing it
+  - Waits for: Version 1.0.0 is released.
+- [ ] 15.6 CAI-5311 On the Windows host, a lane's commands run without console windows on the desktop
+  - Waits for: The window log on the Windows host shows a new window. A day without one closes the ticket.
+- [ ] 15.7 CAI-7637 The Windows test of the pane's CLI probe no longer fails because one folder has two names
+
+## 16. Later
+
+- [ ] 16.1 CAI-7264 An orchestrator answers its lane's on-screen question on another machine from the command line, by naming the option
+  - Waits for: Version 1.0.0 is released.
+- [ ] 16.2 CAI-7253 A lane started with the same folder and parent as a running lane joins that lane's tab
+  - Waits for: Version 1.0.0 is released.
+- [ ] 16.3 CAI-7356 Spec: OpenCode as an agent kind in Cairn, like Claude Code, Codex, Gemini and Muse
+  - Waits for: Muse lanes work on every machine, and there is room beside the work for 1.0.0.
 
 ## Keel
 
@@ -827,9 +868,9 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.83", "ticket": "CAI-7035", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" },
     { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
-    { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" },
+    { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "waitsFor": "It is moved from Known issues back into this project.", "complexity": "standard", "gate": "none" },
     { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93", "12.94", "12.95", "12.96", "12.98", "12.99"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "waitsFor": "Version 1.0.0 is released.", "complexity": "judgment", "gate": "none" },
     { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
     { "task": "12.90", "ticket": "CAI-7066", "noPr": null, "dependsOn": ["12.73"], "complexity": "judgment", "gate": "none" },
     { "task": "12.91", "ticket": "CAI-7067", "noPr": null, "dependsOn": ["12.90", "12.93"], "complexity": "standard", "gate": "none" },
@@ -841,7 +882,26 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.97", "ticket": "CAI-7200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.98", "ticket": "CAI-7280", "noPr": null, "dependsOn": ["12.89", "12.90", "12.93", "12.94"], "complexity": "judgment", "gate": "none" },
     { "task": "12.99", "ticket": "CAI-7410", "noPr": null, "dependsOn": ["12.98"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.100", "ticket": "CAI-7510", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
+    { "task": "12.100", "ticket": "CAI-7510", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "13.1", "ticket": "CAI-7602", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "13.2", "ticket": "CAI-7603", "noPr": null, "dependsOn": ["13.1"], "complexity": "standard", "gate": "none" },
+    { "task": "13.3", "ticket": "CAI-7541", "noPr": null, "dependsOn": ["13.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "13.4", "ticket": "CAI-7560", "noPr": null, "dependsOn": ["13.2", "13.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "13.5", "ticket": "CAI-7561", "noPr": null, "dependsOn": ["13.3"], "complexity": "standard", "gate": "none" },
+    { "task": "14.1", "ticket": "CAI-4634", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7400 (a message to a working agent goes now or into the queue) is merged.", "complexity": "judgment", "gate": "none" },
+    { "task": "14.2", "ticket": "CAI-7566", "noPr": null, "dependsOn": ["14.1"], "complexity": "standard", "gate": "none" },
+    { "task": "14.3", "ticket": "CAI-4747", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7550 (setup brings short instructions for each kind of agent) and CAI-7473 are merged.", "complexity": "judgment", "gate": "none" },
+    { "task": "14.4", "ticket": "CAI-7540", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7550 (setup brings short instructions for each kind of agent) and CAI-7292 are merged.", "complexity": "judgment", "gate": "none" },
+    { "task": "15.1", "ticket": "CAI-7625", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "15.2", "ticket": "CAI-7626", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "15.3", "ticket": "CAI-7223", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "15.4", "ticket": "CAI-7535", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "15.5", "ticket": "CAI-7558", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "standard", "gate": "none" },
+    { "task": "15.6", "ticket": "CAI-5311", "noPr": null, "dependsOn": [], "waitsFor": "The window log on the Windows host shows a new window. A day without one closes the ticket.", "complexity": "standard", "gate": "none" },
+    { "task": "15.7", "ticket": "CAI-7637", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "16.1", "ticket": "CAI-7264", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "standard", "gate": "none" },
+    { "task": "16.2", "ticket": "CAI-7253", "noPr": null, "dependsOn": [], "waitsFor": "Version 1.0.0 is released.", "complexity": "standard", "gate": "none" },
+    { "task": "16.3", "ticket": "CAI-7356", "noPr": null, "dependsOn": [], "waitsFor": "Muse lanes work on every machine, and there is room beside the work for 1.0.0.", "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

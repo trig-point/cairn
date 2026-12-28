@@ -2,6 +2,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { REVIEWS_SUBJECT, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
 import { loadBoardFacts, type BoardFacts, type BoardSources } from "./tracked-work-board-facts.ts";
 import { sameAnswer, type BoardEnd, type BoardFinding, type BoardPass, type BoardSubject, type ReadyOrder } from "./tracked-work-board-record.ts";
+import { ticketNaming, type HasTeam } from "./tracked-work-plan-reading.ts";
 import { BOARD_RULES_VERSION, BOARD_STOPS, boardStep, endsWithTicket, groupAndAction, isStopGone, RETURNING_STOPS, type BoardInput, type BoardSettings } from "./tracked-work-board-step.ts";
 import { BOARD_PASS_MISSED_AFTER_MS, BOARD_STOP_COUNTS_AFTER_MS } from "./tracked-work-limits.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
@@ -14,7 +15,7 @@ import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the host hands in. Every source is read-only. */
 export type BoardPassReaders = Pick<BoardSources, "sessions" | "starts"> & Readonly<{ fleet: () => FleetReading; questions: () => BoardSources["questions"] }>;
-type BoardPassOptions = BoardPassReaders & Readonly<{ store: TrackedWorkStore; now?: () => number; diagnostics?: (message: unknown) => void }>;
+type BoardPassOptions = BoardPassReaders & Readonly<{ store: TrackedWorkStore; hasTeam: HasTeam; now?: () => number; diagnostics?: (message: unknown) => void }>;
 
 type Answer = BoardFinding["answer"];
 /** `givenIn` is the last pass that gave the answer again, none since the host started when it is left out. */
@@ -68,7 +69,7 @@ export class BoardPasses {
     this.#now = options.now ?? Date.now;
     this.#startedAt = this.#now();
     // It only answers here, as for the page. The pass itself reports lanes that could not be read.
-    this.#waits = new ReadyWaits({ store: options.store, fleet: options.fleet, now: this.#now });
+    this.#waits = new ReadyWaits({ store: options.store, fleet: options.fleet, hasTeam: options.hasTeam, now: this.#now });
   }
 
   /** The answers that count and that the last pass gave again and wrote, none once a pass was missed. An answer is no permission to act on it. */
@@ -122,8 +123,14 @@ export class BoardPasses {
   #keepTickets({ projectRef }: TrackedItem, memory: Memory, { judged }: Run, finished?: Facts["finished"]): void {
     const { store } = this.#options;
     const keep = (issue: string) => { if (finished?.get(issue) !== "nothing-left") judged.add(issue); };
-    const named = new Set((newestConfirmed(store.listObservations("keel", projectRef))?.snapshot?.tasks ?? []).map(({ ticket }) => ticket?.toUpperCase()));
-    for (const { subject, projects, ticketKey } of memory.open.values()) if (ticketKey !== null && (isIn(projects, projectRef) || named.has(ticketKey.toUpperCase()))) keep(refKey(subject.ref));
+    // The plan may name a ticket by an earlier key, so its names are turned into issues like everywhere else.
+    const entries = store.listItems().map((item) => ({ item, evidence: { membership: store.listObservations("membership", item.projectRef) } }));
+    const naming = ticketNaming(entries, projectRef.connectionId, store.outsideTickets(projectRef.connectionId), { now: this.#now(), staleAfterMs: null, hasTeam: this.#options.hasTeam });
+    const named = new Set((newestConfirmed(store.listObservations("keel", projectRef))?.snapshot?.tasks ?? []).flatMap(({ ticket }) => {
+      const found = ticket === null ? undefined : naming.named(ticket);
+      return found?.kind === "issue" ? [refKey(found.issueRef)] : [];
+    }));
+    for (const { subject, projects, ticketKey } of memory.open.values()) if (ticketKey !== null && (isIn(projects, projectRef) || named.has(refKey(subject.ref)))) keep(refKey(subject.ref));
     const members = newestConfirmed(store.listObservations("membership", projectRef))?.snapshot?.members ?? [];
     for (const { issueRef, presence } of members) if (presence === "present") keep(refKey(issueRef));
   }
@@ -214,7 +221,7 @@ export class BoardPasses {
     };
     const staleOrNull = (connectionId: string) => staleAfterMs(connectionId) ?? null;
     const [fleet, now] = [this.#read("lanes", this.#options.fleet), this.#now()];
-    const facts = loadBoardFacts(item, { store, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
+    const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
     const order = this.#read(`ready tickets of ${item.itemId}`, () => readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
       policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf, run.outsideTickets))) ?? "not-judged";
     return { ...facts, isReviewed, order, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };

@@ -310,7 +310,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Functions the move program calls. Packing only reads stopped gateways into one stream; unpacking makes fresh volumes and private files, checks every one, and removes what it made after any failure.
 
-- [x] 4.67 A gateway machine without the operator's record serves nobody, and the operator gets an alert (CAI-7299)
+- [ ] 4.67 A gateway machine without the operator's record serves nobody, and the operator gets an alert (CAI-7299)
 
 - [x] 4.68 While the gateways move, nothing writes to them (CAI-7300)
 
@@ -372,11 +372,15 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   `cairn lane start --kind muse` supports unmanaged starts using native sign-in and existing pane readiness.
 
+- [ ] 5.5 Later: agents sign the Muse CLI in through agent-browser (CAI-4382)
+
+  Needed only when a machine's Muse sign-in runs out. Muse lanes start on every machine with the CLI (CAI-5667).
+
 - [x] 5.6 SPIKE (no PR): Muse Code runs through an isolated CLIProxyAPI, first without an account, then with a Meta plan sign-in (CAI-7311)
 
-- [ ] 5.12 Muse's requests pass the gateway: Gemini's local port and both ends of the relay let Muse's three paths through, for Muse models only (CAI-7320)
+- [ ] 5.9 OPS (no PR): Muse agents answer on the M1 and on the UM870, with each machine's own sign-in (CAI-7630)
 
-- [ ] 5.13 A Muse lane started by Cairn goes through the gateway without a Meta sign-in on the machine, and Muse never holds the gateway key (CAI-7321)
+- [ ] 5.11 The Usage page and the director's tool show how much of the Muse plan's five hours and week is used (CAI-7632)
 
 ## 6. Antigravity lanes
 
@@ -701,8 +705,8 @@ Their numbers are not used again.
 | 4.26 | The Claude port passes on listed targets only (CAI-6609). Claude reads any website through that port, so a list breaks lanes. 4.27 covers it. |
 | 3.3, 3.4 | One eligibility check and saved policy across upgrades. They need 3.2, which is not scheduled. |
 | 5.3, 5.4 | Managed Muse. It waits for CAI-2684 in the project "Muse Code harness". One active Muse account stays a requirement in the spec. |
-| 5.5, 5.9, 5.11 | A Muse sign-in outside the gateway. Muse goes through CLIProxyAPI like Gemini (operator, Dec 27, 2026). |
 | 4.60 | It repaired the WSL of one machine (CAI-7147, canceled). |
+| 5.7, 5.8 | Muse through the gateway (CAI-7320, CAI-7321, canceled). Meta bills Muse by use there, as 5.6 showed. Muse runs in its own program with the machine's own sign-in, on the plan. |
 | 8.1 to 8.4 | A checklist per provider. Claude, Codex, Muse and Antigravity lanes already start on the fleet's machines (CAI-5662, CAI-5667), and the paid routes that these lists would check are not scheduled. |
 
 ## Related work elsewhere
@@ -789,11 +793,11 @@ Their numbers are not used again.
     { "task": "4.66", "ticket": "CAI-7298", "noPr": null, "dependsOn": ["4.62", "4.63"], "complexity": "judgment", "gate": "none" },
     { "task": "4.67", "ticket": "CAI-7299", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.68", "ticket": "CAI-7300", "noPr": null, "dependsOn": [], "waitsFor": "The operator's recorded yes (CAI-7287).", "complexity": "judgment", "gate": "none" },
-    { "task": "4.69", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.84", "4.68", "4.74", "4.75", "4.76"], "waitsFor": "CAI-7307 and CAI-7386.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.69", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.68", "4.74", "4.75", "4.76"], "waitsFor": "CAI-7307 and CAI-7386.", "complexity": "judgment", "gate": "none" },
     { "task": "4.70", "ticket": "CAI-7302", "noPr": null, "dependsOn": ["4.69"], "complexity": "judgment", "gate": "none" },
     { "task": "4.71", "ticket": "CAI-7303", "noPr": "OPS", "dependsOn": ["4.70"], "complexity": "judgment", "gate": "none" },
     { "task": "4.72", "ticket": "CAI-7275", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "4.73", "ticket": "CAI-7285", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.84", "4.68", "4.69", "4.70", "4.71", "4.74", "4.75", "4.76"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.73", "ticket": "CAI-7285", "noPr": null, "dependsOn": ["4.62", "4.63", "4.64", "4.66", "4.67", "4.68", "4.69", "4.70", "4.71", "4.74", "4.75", "4.76"], "complexity": "judgment", "gate": "none" },
     { "task": "4.74", "ticket": "CAI-7407", "noPr": null, "dependsOn": ["4.68"], "complexity": "judgment", "gate": "none" },
     { "task": "4.75", "ticket": "CAI-7412", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
     { "task": "4.76", "ticket": "CAI-7417", "noPr": null, "dependsOn": ["4.68"], "complexity": "standard", "gate": "none" },
@@ -813,9 +817,10 @@ Their numbers are not used again.
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
+    { "task": "5.5", "ticket": "CAI-4382", "noPr": null, "dependsOn": [], "waitsFor": "A machine's Muse sign-in runs out.", "complexity": "judgment", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-7311", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The operator signs in to Meta.", "complexity": "standard", "gate": "none" },
-    { "task": "5.12", "ticket": "CAI-7320", "noPr": null, "dependsOn": ["5.6"], "complexity": "standard", "gate": "none" },
-    { "task": "5.13", "ticket": "CAI-7321", "noPr": null, "dependsOn": ["5.12"], "complexity": "standard", "gate": "none" },
+    { "task": "5.9", "ticket": "CAI-7630", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.11", "ticket": "CAI-7632", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "6.2", "ticket": "CAI-4770", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
     { "task": "6.3", "ticket": "CAI-4673", "noPr": null, "dependsOn": ["6.2"], "waitsFor": "A Gemini lane on Windows fails because the service cannot find agy.", "complexity": "judgment", "gate": null },
