@@ -78,7 +78,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -195,7 +195,7 @@ import {
   type FeedLeaseRouterControllerOptions,
   type RouterHandlerContext,
 } from "./router/index.ts";
-import { PaneResizeHandler, PaneSizeReconciler, type PaneSizeReconcilerOptions } from "./resize/index.ts";
+import { directorPaneSizeDisposition, PaneResizeHandler, PaneSizeReconciler, PinnedSizes, type PaneSizeReconcilerOptions } from "./resize/index.ts";
 import { AgentForgetHandler } from "./forget/index.ts";
 import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
@@ -1611,7 +1611,18 @@ async function composeStartedSidecar(
     observationLines: config.input.observationLines,
     activity: feedSessionActivity(consumer),
   });
+  const pinnedSizes = new PinnedSizes({
+    path: `${statePath}.pinned-sizes.sqlite`,
+    authority: machineAuthority,
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
+    onDiagnostic: (message) => diagnostics(message),
+    // Columns are known only from this record, for the host's own panes.
+    onSent: (nodeId, paneId, outcome) => {
+      if (nodeId === config.daemon.nodeId) void localAppliedPaneGeometry?.track(paneId, PINNED_PANE_SIZE, outcome);
+    },
+  });
   const paneSizing = composedPaneSizing({
+    pinned: pinnedSizes,
     machineAuthority,
     leases,
     consumer,
@@ -1811,6 +1822,7 @@ async function composeStartedSidecar(
     resizeDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
     fenceTimer: options.fenceReadinessTimer,
+    sizeFor: (nodeId, paneId, asked) => pinnedSizes.sizeFor(nodeId, paneId, asked),
     forgetSizes: (nodeId, paneId) => {
       paneSizing.forgetPane(nodeId, paneId);
       if (nodeId === config.daemon.nodeId) localAppliedPaneGeometry?.forget(paneId);
@@ -2012,6 +2024,8 @@ async function composeStartedSidecar(
         diagnostics,
       }),
       "director.role.request": directorRoleDisposition(directorRoleOptions),
+      "director.pane-size.request": directorPaneSizeDisposition({ ...directorRoleOptions, pinned: pinnedSizes,
+        forgetPane: (nodeId, paneId) => paneSizing.forgetPane(nodeId, paneId) }),
       "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
         crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew, onError: error => diagnostics(error) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
@@ -2261,6 +2275,7 @@ async function composeStartedSidecar(
     controller.close();
     removeDaemonAvailabilitySubscription();
     paneSizing.removeSubscriptions();
+    pinnedSizes.close();
     removeAuthorityCapabilitySubscription?.();
     removeAuthorityLeaseSubscription?.();
     transcripts.removeSubscription();
@@ -2452,6 +2467,7 @@ function composedPaneSizing(options: Readonly<{
   callDeadlineMs: number;
   onDiagnostic: NonNullable<PaneSizeReconcilerOptions["onDiagnostic"]>;
   onResizeStarted: NonNullable<PaneSizeReconcilerOptions["onResizeStarted"]>;
+  pinned: PinnedSizes;
 }>): Readonly<{ resizeHandler: PaneResizeHandler; forgetPane: PaneSizeReconciler["forgetPane"]; removeSubscriptions: () => void }> {
   const { machineAuthority, leases, consumer } = options;
   const offeredCapabilitiesFor = (nodeId: string): readonly string[] =>
@@ -2467,17 +2483,19 @@ function composedPaneSizing(options: Readonly<{
   });
   const removers = [
     consumer.subscribe((message) => reconciler.observeFeed(message)),
+    consumer.subscribe((message) => options.pinned.observeFeed(message)),
     leases.onLeaseEvent((event) => {
       if (event.kind === "transferred") {
         reconciler.leaseChanged(event.fromKey);
         reconciler.leaseChanged(event.toKey);
       } else reconciler.leaseChanged(event.key);
     }),
-    machineAuthority.onFenceAcknowledged((nodeId) => reconciler.readinessChanged(nodeId)),
-    machineAuthority.onControlAdmitted((nodeId) => reconciler.readinessChanged(nodeId)),
+    machineAuthority.onFenceAcknowledged((nodeId) => { reconciler.readinessChanged(nodeId); options.pinned.retry(nodeId); }),
+    machineAuthority.onControlAdmitted((nodeId) => { reconciler.readinessChanged(nodeId); options.pinned.retry(nodeId); }),
   ];
   return {
-    resizeHandler: new PaneResizeHandler({ leases, feed: consumer, offeredCapabilitiesFor, reconciler }),
+    resizeHandler: new PaneResizeHandler({ leases, feed: consumer, offeredCapabilitiesFor, reconciler,
+      sizeFor: (nodeId, paneId, asked) => options.pinned.sizeFor(nodeId, paneId, asked) }),
     forgetPane: (nodeId, paneId) => reconciler.forgetPane(nodeId, paneId),
     removeSubscriptions: () => {
       for (const remove of removers) {

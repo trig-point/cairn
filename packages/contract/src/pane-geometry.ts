@@ -23,5 +23,11 @@ export const PANE_RESIZE_DEBOUNCE_MS = 250;
  * the measured close latency (56 ms, Windows host 2026-09-24); the window covers herdr's 250 ms idle
  * loop poll (headless.rs:174) plus one interval.
  */
+/** The size a pane keeps when its agent is set to keep one. */
+export const PINNED_PANE_SIZE = { columns: 120, rows: 40 } as const;
+
+export const PINNED_SIZE_STATES = ["off", "kept", "setting", "cannot-keep"] as const;
+export type PinnedSizeState = (typeof PINNED_SIZE_STATES)[number];
+
 export const PANE_RESIZE_CONFIRM_INTERVAL_MS = 60;
 export const PANE_RESIZE_CONFIRM_WINDOW_MS = 300;

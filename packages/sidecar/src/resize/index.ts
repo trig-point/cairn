@@ -2,10 +2,12 @@ import type { PaneResizeMessage as AnyPaneResize, ServerMessage } from "@cairn/c
 import type { LeaseRegistry } from "../lease/index.ts";
 import type { PaneSizeReconciler } from "./reconciler.ts";
 import { leaseHolder, resolvePaneSizeTarget, viewerMayResize, type PaneSizeFeed } from "./target.ts";
+import type { PinnedSizes } from "./pinned.ts";
 
 /** An agent pane's resize; a plain terminal's is the terminal view's. */
 type PaneResizeMessage = Extract<AnyPaneResize, { nodeId: string }>;
 
+export { PinnedSizes, directorPaneSizeDisposition } from "./pinned.ts";
 export { PaneSizeReconciler, type PaneSizeReconcilerOptions } from "./reconciler.ts";
 export type { PaneSizeFeed } from "./target.ts";
 
@@ -15,6 +17,8 @@ export type ResizeHandlerOptions = Readonly<{
   /** What the machine's current leg offered at its hello, unfiltered by the fence. */
   offeredCapabilitiesFor: (nodeId: string) => readonly string[];
   reconciler: PaneSizeReconciler;
+  /** Replaces a viewer's size for a pane that keeps one. */
+  sizeFor?: PinnedSizes["sizeFor"];
 }>;
 
 /**
@@ -27,12 +31,14 @@ export class PaneResizeHandler {
   readonly #feed: PaneSizeFeed;
   readonly #offeredCapabilitiesFor: ResizeHandlerOptions["offeredCapabilitiesFor"];
   readonly #reconciler: PaneSizeReconciler;
+  readonly #sizeFor: ResizeHandlerOptions["sizeFor"];
 
   public constructor(options: ResizeHandlerOptions) {
     this.#leases = options.leases;
     this.#feed = options.feed;
     this.#offeredCapabilitiesFor = options.offeredCapabilitiesFor;
     this.#reconciler = options.reconciler;
+    this.#sizeFor = options.sizeFor;
   }
 
   public handle(
@@ -70,7 +76,8 @@ export class PaneResizeHandler {
         this.#leases.touch(key, ownerId, message.epoch);
       }
     }
-    this.#reconciler.desire(target, { message, ownerId, reply, current });
+    const geometry = this.#sizeFor?.(message.nodeId, message.paneId, message.geometry) ?? message.geometry;
+    this.#reconciler.desire(target, { message: { ...message, geometry }, ownerId, reply, current });
     return undefined;
   }
 }

@@ -39,7 +39,7 @@ export type PaneSizeSetter = Readonly<{
   reply: (message: ServerMessage) => void;
 }>;
 
-type TrackedResizeOutcome = Readonly<{ kind: string; confirmedRows?: number }>;
+export type TrackedResizeOutcome = Readonly<{ kind: string; confirmedRows?: number }>;
 
 export type PaneSizeReconcilerOptions = Readonly<{
   authority: Pick<MachineAuthorityRegistry, "dispatch" | "controlReadiness">;
@@ -115,7 +115,7 @@ const UNWRITTEN_REPLY_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 /** What the local width record learns: `not-admitted` for a resize known never to have been written. */
-function trackedResizeOutcome(
+export function trackedResizeOutcome(
   settlement: DispatchedSettlement<"pane.resize">,
 ): TrackedResizeOutcome {
   if (settlement.outcome === "ok") {
