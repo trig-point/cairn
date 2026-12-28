@@ -1,9 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
-import { killWindowsTree } from "../../launch-models.ts";
-import { isProcessGroupAlive } from "../codex/app-server.ts";
-
 export type MuseServeFailureReason =
   | "executable-missing"
   | "spawn-failed"
@@ -67,8 +64,6 @@ export type MuseServeCall = Readonly<{
 const MAX_REPLY_LINE_LENGTH = 16 * 1024 * 1024;
 /** How long a stopped child gets to exit on SIGTERM before SIGKILL; a bound, never an expectation. */
 const STOP_GRACE_MS = 5_000;
-/** `muse` is a launcher whose worker is a second process, so the group is asked, not only the child. */
-const GROUP_PROBE_INTERVAL_MS = 50;
 
 type PendingCall = {
   resolve(result: unknown): void;
@@ -117,78 +112,33 @@ export class MuseServeClient {
     return this.#options.label ?? "muse serve";
   }
 
-  /**
-   * Ends the child and everything it started, and resolves true only once that was observed:
-   * its process group on POSIX, `taskkill /T` on Windows.
-   */
+  /** Ends the child's stdin, signals it, and resolves true only once its exit was observed. */
   public async stopAndWaitForExit(): Promise<boolean> {
     this.#stopped = true;
     const child = this.#child;
-    if (child === undefined) {
+    if (child === undefined || this.#gone) {
       return true;
-    }
-    // A child from the test seam was not spawned here, so it has no tree of ours to signal.
-    const pid = this.#options.startChild === undefined ? child.pid : undefined;
-    const windows = process.platform === "win32";
-    const group = windows ? undefined : pid;
-    const gone = (): boolean => this.#gone && (group === undefined || !isProcessGroupAlive(group));
-    if (gone()) {
-      return true;
-    }
-    const signal = (name: NodeJS.Signals): void => {
-      if (group === undefined) {
-        child.kill(name);
-        return;
-      }
-      try {
-        process.kill(-group, name);
-      } catch (error: unknown) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
-          this.#options.onDiagnostic(`${this.#label()} process group ${String(group)} could not be signalled`, error);
-        }
-      }
-    };
-    // taskkill finds descendants only under a live parent, so it runs before stdin ends.
-    if (windows && pid !== undefined) {
-      if (!this.#gone && await killWindowsTree(pid) === "failed") {
-        this.#options.onDiagnostic(`${this.#label()} process tree ${String(pid)} could not be stopped`);
-        return false;
-      }
-      return await this.#waitFor(gone, STOP_GRACE_MS);
     }
     try {
       child.stdin?.end();
     } catch {
       // The kill below is the guarantee; a broken stdin changes nothing.
     }
-    if (!gone()) {
-      signal("SIGTERM");
+    if (!this.#gone) {
+      child.kill("SIGTERM");
     }
-    if (await this.#waitFor(gone, STOP_GRACE_MS)) {
-      return true;
-    }
-    signal("SIGKILL");
-    return group !== undefined && await this.#waitFor(gone, STOP_GRACE_MS);
-  }
-
-  /** Settles true as soon as `done` holds: at the child's exit, or at a probe of its group. */
-  #waitFor(done: () => boolean, boundMs: number): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-      let probe: NodeJS.Timeout | undefined;
-      const finish = (result: boolean): void => {
-        clearTimeout(bound);
-        clearTimeout(probe);
-        resolve(result);
-      };
-      const bound = setTimeout(() => finish(false), boundMs);
-      const check = (): void => {
-        if (done()) {
-          finish(true);
-        } else if (this.#gone) {
-          probe = setTimeout(check, GROUP_PROBE_INTERVAL_MS);
+    return await new Promise<boolean>((resolve) => {
+      const grace = setTimeout(() => {
+        if (!this.#gone) {
+          child.kill("SIGKILL");
         }
-      };
-      void this.#waitGone().then(check);
+        resolve(false);
+      }, STOP_GRACE_MS);
+      grace.unref();
+      void this.#waitGone().then(() => {
+        clearTimeout(grace);
+        resolve(true);
+      });
     });
   }
 
@@ -247,8 +197,6 @@ export class MuseServeClient {
       env: this.#options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
-      // Its own process group on POSIX, so the stop reaches the worker behind the launcher.
-      detached: process.platform !== "win32",
     });
   }
 

@@ -1,6 +1,11 @@
 /** A person's own Muse keys: no Muse that Cairn starts inherits them. A start may still set its own. */
 export const MUSE_INHERITED_KEYS = ["META_API_KEY", "META_AI_KEY"] as const;
 
+/** The environment of every process Cairn itself runs a CLI in; a pane's start unsets the same names. */
+export function withoutMuseKeys(base: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  return childEnvironment(base, {}, MUSE_INHERITED_KEYS, platform);
+}
+
 /** A child's variables: `base` without the unset names, with the set ones added. */
 export function childEnvironment(base: NodeJS.ProcessEnv, set: Readonly<Record<string, string>>, unset: readonly string[],
   platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {

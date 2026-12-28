@@ -499,8 +499,8 @@ type SessionRecheck =
 
 /** `live` is the last answer's values. `shown` and `live` stay on the row while a re-read is in flight. */
 type CacheEntry =
-  | Readonly<{ kind: "pending"; shown: ReadLaunch | undefined; live: ObservedLaunchValues | undefined }>
-  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; live?: ObservedLaunchValues; recheck?: SessionRecheck }>;
+  | Readonly<{ kind: "pending"; shown: ReadLaunch | undefined; live: MuseRecordedLaunch | undefined }>
+  | Readonly<{ kind: "read"; launch: ReadLaunch; settled: boolean; live?: MuseRecordedLaunch; recheck?: SessionRecheck }>;
 
 type ReadEntry = Extract<CacheEntry, { kind: "read" }>;
 
@@ -735,7 +735,9 @@ export class LaunchReadback {
     }
     const launch = joinMuseLaunch(recorded, museLaunch(argv));
     const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
-    return { kind: "read", launch, settled, ...(recheck === undefined ? {} : { recheck }) };
+    // As a Gemini row: what the session recorded is live, so it outranks the host's launch record.
+    const live = Object.keys(recorded).length === 0 ? {} : { live: recorded };
+    return { kind: "read", launch, settled, ...live, ...(recheck === undefined ? {} : { recheck }) };
   }
 
   /**
@@ -803,7 +805,7 @@ function liveOf(recorded: ObservedLaunchValues): Readonly<{ live?: ObservedLaunc
   return recorded.model === undefined ? {} : { live: answerValues(recorded) };
 }
 
-function withLiveLaunch(snapshot: RawAgentSnapshot, live: ObservedLaunchValues | undefined, unconfirmed: boolean): RawAgentSnapshot {
+function withLiveLaunch(snapshot: RawAgentSnapshot, live: MuseRecordedLaunch | undefined, unconfirmed: boolean): RawAgentSnapshot {
   if (live === undefined && !unconfirmed) return snapshot;
   return { ...snapshot, live_launch: { ...live, ...(unconfirmed ? { unconfirmed: true as const } : {}) } };
 }

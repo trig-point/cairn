@@ -15,10 +15,9 @@ import {
 import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
 
 import { parseAgentSignIn, type AgentSignIn } from "./agent-sign-in.ts";
-import type { MuseSessionServer } from "./muse-session.ts";
-import { plausibleModel } from "./claude-settings-launch.ts";
 import { AGY_PATH_KEY, createAgentCliResolver, runResolvedAgentCli, withWindowsAgentPath, type AgentCliResolution } from "@cairn/host-service";
 import type { UplinkTimer } from "./uplink/socket.ts";
+import { withoutMuseKeys } from "./child-environment.ts";
 
 /**
  * Result of running `codex debug models`. `missing` means no codex is installed, the only case
@@ -72,53 +71,6 @@ export function parseCodexCatalog(stdout: string): readonly string[] | undefined
     return undefined;
   }
   return listed.sort((left, right) => left.priority - right.priority).map((entry) => entry.slug);
-}
-
-/** The visible model ids of one `model/list` reply, in its order; an empty or unshaped reply reads as no catalog. */
-export function parseMuseModelList(reply: unknown): readonly string[] | undefined {
-  if (typeof reply !== "object" || reply === null || !("models" in reply)) return undefined;
-  const models: unknown = reply.models;
-  if (!Array.isArray(models)) return undefined;
-  const listed = new Set<string>();
-  for (const entry of models as readonly unknown[]) {
-    if (typeof entry !== "object" || entry === null) return undefined;
-    const model = plausibleModel((entry as Record<string, unknown>).modelId);
-    if (model === undefined) return undefined;
-    listed.add(model);
-  }
-  return listed.size === 0 ? undefined : [...listed];
-}
-
-export type RunMuseCatalog = () => Promise<readonly string[] | undefined>;
-
-/**
- * Muse lists its models only over `muse serve` (`model/list`, measured on 1.5.5), so one short-lived
- * serve child answers and is stopped before this settles; an unconfirmed exit reads as no catalog.
- */
-export function museCatalogRunner(
-  startServer: () => MuseSessionServer,
-  options: Readonly<{ deadlineMs?: number; onDiagnostic?: (message: string, error?: unknown) => void }> = {},
-): RunMuseCatalog {
-  const deadlineMs = options.deadlineMs ?? CODEX_CATALOG_DEADLINE_MS;
-  return async () => {
-    const server = startServer();
-    const limit = new AbortController();
-    const timer = setTimeout(() => limit.abort(), deadlineMs);
-    timer.unref();
-    const deadline = Date.now() + deadlineMs;
-    let models: readonly string[] | undefined;
-    try {
-      models = parseMuseModelList(await server.call({
-        method: "model/list", params: {}, remainingMs: () => deadline - Date.now(), signal: limit.signal,
-      }));
-    } catch (error: unknown) {
-      options.onDiagnostic?.("muse model list unreadable; muse launch list absent", error);
-      models = undefined;
-    } finally {
-      clearTimeout(timer);
-    }
-    return await server.stopAndWaitForExit() ? models : undefined;
-  };
 }
 
 /** Claude Code lists no models, so this is produced here rather than probed: aliases, then names. */
@@ -240,7 +192,7 @@ function runBounded(
     let settled = false;
     const child = context.spawnProbe?.(command, args) ?? spawn(command, args, {
       shell,
-      env: context.env,
+      env: withoutMuseKeys(context.env, context.platform),
       cwd: context.cwd,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -629,34 +581,27 @@ export class AgentCliPresenceProbe {
 }
 
 const AGY_REFRESH_MS = 10 * 60_000;
-/** Muse's list costs a serve host, so it is asked no more often than this, whatever the hellos. */
-const MUSE_REFRESH_MS = 10 * 60_000;
 const agyRefreshTimer: UplinkTimer = {
   setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
   clearTimeout: systemTimer.clearTimeout,
 };
 
-/** Codex refreshes at startup and hello. Gemini and Muse refresh at most once per interval. */
+/** Codex refreshes at startup and hello. Gemini refreshes at most once per interval. */
 export class LaunchModelProbe {
   readonly #runCodex: RunCodexCatalog;
-  readonly #runMuse: RunMuseCatalog | undefined;
   readonly #runAgy: RunCodexCatalog | undefined;
   readonly #onDiagnostic: (message: string) => void;
   readonly #agyTimer: UplinkTimer;
   #codex: readonly string[] | undefined;
-  #muse: readonly string[] | undefined;
   #gemini: readonly string[] | undefined;
   #inFlight: Promise<void> | undefined;
   #agyInFlight: Promise<void> | undefined;
   #agyTimeout: unknown;
-  #museTimeout: unknown;
-  #museInFlight: Promise<void> | undefined;
   #agyUnavailableReason: string | undefined;
   #stopped = false;
 
   public constructor(options: {
     runCodex?: RunCodexCatalog;
-    runMuse?: RunMuseCatalog;
     agy?: CodexCatalogRunnerOptions;
     agyRefreshTimer?: UplinkTimer;
     onDiagnostic: (message: string) => void;
@@ -664,7 +609,6 @@ export class LaunchModelProbe {
     this.#onDiagnostic = options.onDiagnostic;
     this.#agyTimer = options.agyRefreshTimer ?? agyRefreshTimer;
     this.#runCodex = options.runCodex ?? codexCatalogRunner({ onDiagnostic: options.onDiagnostic });
-    this.#runMuse = options.runMuse;
     this.#runAgy = options.agy === undefined ? undefined : agyCatalogRunner({ ...options.agy, onDiagnostic: options.onDiagnostic });
   }
 
@@ -677,15 +621,12 @@ export class LaunchModelProbe {
     return {
       claude: claudeLaunchModels(),
       ...(this.#codex === undefined ? {} : { codex: this.#codex }),
-      ...(this.#muse === undefined ? {} : { muse: this.#muse }),
       ...(this.#gemini === undefined ? {} : { gemini: this.#gemini }),
     };
   }
 
   public async refresh(): Promise<void> {
     if (this.#stopped) return;
-    // Not awaited: a stuck Muse must hold up neither the connector's start nor Codex' next read.
-    this.#refreshMuse();
     this.#inFlight ??= this.#probe().finally(() => {
       this.#inFlight = undefined;
     });
@@ -695,7 +636,6 @@ export class LaunchModelProbe {
   public stop(): void {
     this.#stopped = true;
     if (this.#agyTimeout !== undefined) this.#agyTimer.clearTimeout(this.#agyTimeout);
-    if (this.#museTimeout !== undefined) this.#agyTimer.clearTimeout(this.#museTimeout);
   }
 
   #refreshAgy(): Promise<void> | undefined {
@@ -720,25 +660,6 @@ export class LaunchModelProbe {
       this.#onDiagnostic(`agy models unavailable (${reason}); Gemini launch list absent`);
     }
     this.#agyUnavailableReason = reason;
-  }
-
-  #refreshMuse(): void {
-    const runMuse = this.#runMuse;
-    if (this.#stopped || runMuse === undefined || this.#museTimeout !== undefined || this.#museInFlight !== undefined) return;
-    this.#museTimeout = this.#agyTimer.setTimeout(() => {
-      this.#museTimeout = undefined;
-      this.#refreshMuse();
-    }, MUSE_REFRESH_MS);
-    this.#museInFlight = this.#probeMuse(runMuse)
-      .catch((error: unknown) => this.#onDiagnostic(`muse models unavailable (${String(error)})`))
-      .finally(() => { this.#museInFlight = undefined; });
-  }
-
-  async #probeMuse(runMuse: RunMuseCatalog): Promise<void> {
-    const muse = await runMuse();
-    if (this.#stopped) return;
-    // An unread catalog keeps the last list; only a read replaces it, and absence falls back to the built-in list.
-    if (muse !== undefined) this.#muse = muse;
   }
 
   async #probe(): Promise<void> {

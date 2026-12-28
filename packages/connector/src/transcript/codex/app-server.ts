@@ -865,7 +865,7 @@ function spawnAppServer(executable: string, args: readonly string[], launch: App
   });
 }
 
-export function isProcessGroupAlive(processGroupId: number): boolean {
+function isProcessGroupAlive(processGroupId: number): boolean {
   try {
     process.kill(-processGroupId, 0);
     return true;

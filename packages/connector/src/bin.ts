@@ -83,9 +83,10 @@ import { trustReceiptRun } from "./trust/shared.ts";
 import { codexMcpRegistrationReader, resolveCorpusMcpFlags } from "./actions/launch-flags.ts";
 import { DaemonProtocolError, getDaemonProtocolLayout } from "./daemon/client-protocol.ts";
 import { readMachineCredential } from "./uplink/credential.ts";
+import { withoutMuseKeys } from "./child-environment.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
-import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, museCatalogRunner, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
+import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
 import { laneAuthMode, laneLoginContextMatches, LaneCredentialReadings } from "./lane-credentials.ts";
 import { HarnessProbe, harnessHomes, routeSourcesFrom, startHarnessReport } from "./harness-versions.ts";
 import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } from "./pane-harness.ts";
@@ -386,7 +387,7 @@ function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPo
   const providedPaths = providedWindowsHarnessPaths(environment);
   return {
     createPrivateDirectory: (directory, signal) => withWindowsScriptSignal(signal, () => securePrivateDirectory(directory)),
-    readVersion: (path, options) => readWindowsCliVersion(path, options, environment, harnessVersionIn),
+    readVersion: (path, options) => readWindowsCliVersion(path, options, withoutMuseKeys(environment), harnessVersionIn),
     providedPathCopies: (cli, signal) => withWindowsScriptSignal(signal, async () => {
       const found = await resolveCli(cli);
       return providedPaths(found);
@@ -492,8 +493,7 @@ export async function buildConnector(
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
-  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic,
-    runMuse: museCatalogRunner(() => createMuseServeClient(homedir(), onDiagnostic), { onDiagnostic }) });
+  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
     ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
   const startupProbes = Promise.allSettled([launchModelProbe.refresh(), agentCliPresence.refresh()]);

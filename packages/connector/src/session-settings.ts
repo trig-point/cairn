@@ -145,17 +145,24 @@ export async function codexRolloutSettings(path: string, codexHome: string,
 }
 
 /** Muse's session file, read back as far as this launch; an effort no launch can carry reads as `auto`. */
-async function museSettings(museHome: string, { sessionId, sinceMs, signal }: SessionSettingsTarget): Promise<SessionSettings> {
+async function museSettings(museHome: string, { sessionId, sinceMs, signal, onFound }: SessionSettingsTarget): Promise<SessionSettings> {
   const path = await sessionFilePath({ sessionId }, museHome);
   if (path === undefined) throw new Error("No muse session file for this session");
   const makeError = (code: ConstructorParameters<typeof JsonlFileReaderError>[0], message: string) => new JsonlFileReaderError(code, message);
   const fold = museLaunchFold(sinceMs);
+  const found = (): SessionSettings => {
+    const { effortUnnamed, ...named } = fold.launch();
+    return effortUnnamed === true ? { ...named, effort: "auto" } : named;
+  };
   await scanBackwards(async cursor => await readJsonlBackwards({ label: "Muse", homePath: museHome, sessionId,
     ...(cursor === undefined ? {} : { cursor }), makeError,
     openSessionFile: async fileSystem => await openRegularJsonlFile(path, fileSystem, "Muse", makeError) }),
-  signal, record => fold.take(record));
-  const { effortUnnamed, ...found } = fold.launch();
-  return effortUnnamed === true ? { ...found, effort: "auto" } : found;
+  signal, record => {
+    const done = fold.take(record);
+    onFound?.(found());
+    return done;
+  });
+  return found();
 }
 
 /** The longest a read with no action deadline of its own may take. */

@@ -41,7 +41,10 @@ export async function sessionFilePath(target: MuseSessionLaunchTarget, museHome:
   const sessions = join(museHome, "sessions");
   const key = join(sessions, target.sessionId);
   const found = foundSessionFiles.get(key);
-  if (found !== undefined && await fileExists(found)) return found;
+  if (found !== undefined) {
+    if (await fileExists(found)) return found;
+    foundSessionFiles.delete(key);
+  }
   for (const year of await dateFolders(sessions)) {
     for (const month of await dateFolders(join(sessions, year))) {
       for (const day of await dateFolders(join(sessions, year, month))) {
@@ -167,7 +170,8 @@ function recordsIn(line: Record<string, unknown>): Record<string, unknown>[] {
   for (let index = children.length - 1; index >= 0; index -= 1) {
     const child = recordOf(children[index]);
     const inner = typeof child?.record_json === "string" ? parseRecord(child.record_json) : undefined;
-    if (inner !== undefined) records.push(inner);
+    // A record with no time of its own is as old as the frame that holds it.
+    if (inner !== undefined) records.push({ recorded_at: line.recorded_at, ...inner });
   }
   return records;
 }

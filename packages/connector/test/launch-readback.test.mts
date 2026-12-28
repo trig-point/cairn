@@ -677,8 +677,9 @@ void test("a muse row shows the session log's model and effort over its launch f
   readback.apply(list);
   await settle();
   await settle();
-  assert.deepEqual(agentsOf(readback.apply(list))[0]?.observed_launch,
-    { source: "observed", model: "muse-wonder-full-1.0", effort: "xhigh" });
+  const row = agentsOf(readback.apply(list))[0];
+  assert.deepEqual(row?.observed_launch, { source: "observed", model: "muse-wonder-full-1.0", effort: "xhigh" });
+  assert.deepEqual(row?.live_launch, { model: "muse-wonder-full-1.0", effort: "xhigh" });
 });
 
 void test("a muse row as Herdr lists it today has no session, shows its flags and reads no log", async () => {
@@ -709,7 +710,9 @@ void test("a muse effort no launch can carry clears the older one instead of lea
   readback.apply(list);
   await settle();
   await settle();
-  assert.deepEqual(agentsOf(readback.apply(list))[0]?.observed_launch, { source: "observed", model: "muse-spark-1.3" });
+  const row = agentsOf(readback.apply(list))[0];
+  assert.deepEqual(row?.observed_launch, { source: "observed", model: "muse-spark-1.3" });
+  assert.deepEqual(row?.live_launch, { model: "muse-spark-1.3", effortUnnamed: true });
 });
 
 void test("a paid Codex launch reads back without the key's prefix", () => {

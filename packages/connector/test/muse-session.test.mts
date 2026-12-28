@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { createMuseServeClient } from "../src/agent-session-clients.ts";
+import { readAgentSignIn, readAgentVersion } from "../src/launch-models.ts";
 import { agentStartEnvironment, posixAgentStartEnvironment } from "../src/github-lane-environment.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { buildLaunchFlags } from "../src/actions/launch-flags.ts";
@@ -491,53 +492,7 @@ void test("findGeminiSession matches exact conversation IDs across Windows URI-s
   await assert.rejects(runFind(SESSION_ID, false), SessionListRefusal);
 });
 
-/** A shell that starts the worker as a second process, as the `muse` script starts muse-bin. */
-const LAUNCHER = process.platform === "win32"
-  ? { executablePath: "cmd.exe", commandArgs: ["/d", "/c", "node", "worker.mjs"] }
-  // The trailing no-op keeps the shell from replacing itself with the worker.
-  : { executablePath: "/bin/sh", commandArgs: ["-c", '"$0" worker.mjs; :', process.execPath] };
-/** Answers with its own pid, then ignores both the end of its input and SIGTERM. */
-const WORKER = `process.on("SIGTERM", () => undefined);
-setInterval(() => undefined, 1000);
-let buffer = "";
-process.stdin.on("data", (chunk) => {
-  buffer += chunk;
-  for (let at = buffer.indexOf("\\n"); at >= 0; at = buffer.indexOf("\\n")) {
-    const request = JSON.parse(buffer.slice(0, at));
-    buffer = buffer.slice(at + 1);
-    if (request.id !== undefined) process.stdout.write(JSON.stringify({ id: request.id, result: { pid: process.pid } }) + "\\n");
-  }
-});`;
-
-void test("stopping a serve child ends the worker behind its launcher", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
-  const folder = await mkdtemp(join(tmpdir(), "cairn-muse-tree-"));
-  const worker: { pid?: number } = {};
-  context.after(async () => {
-    if (worker.pid !== undefined && alive(worker.pid)) process.kill(worker.pid, "SIGKILL");
-    await rm(folder, { recursive: true, force: true });
-  });
-  await writeFile(join(folder, "worker.mjs"), WORKER);
-  const client = new MuseServeClient({ ...LAUNCHER,
-    cwd: folder, clientVersion: "test", onDiagnostic: () => undefined });
-  const reply = await client.call({ method: "model/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS,
-    signal: new AbortController().signal }) as { pid: number };
-  worker.pid = reply.pid;
-  assert.equal(await client.stopAndWaitForExit(), true);
-  // Windows can list a terminated process for a moment after taskkill returns.
-  while (process.platform === "win32" && alive(reply.pid)) await settle();
-  assert.equal(alive(reply.pid), false);
-});
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error: unknown) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-void test("a serve child Cairn starts inherits none of the person's Muse keys", { skip: process.platform === "win32" }, async (context) => {
+void test("no Muse process Cairn runs inherits the person's Muse keys", { skip: process.platform === "win32" }, async (context) => {
   const folder = await mkdtemp(join(tmpdir(), "cairn-muse-env-"));
   const names = ["META_API_KEY", "META_AI_KEY", "PATH"] as const;
   const previous = names.map((name) => [name, process.env[name]] as const);
@@ -547,15 +502,17 @@ void test("a serve child Cairn starts inherits none of the person's Muse keys", 
     }
     await rm(folder, { recursive: true, force: true });
   });
-  // The fake answers only with which names it was given, never with a value.
+  // The fake tells only which names it was given, never a value: as its version, in a file, or in its reply.
   await writeFile(join(folder, "muse"), `#!${process.execPath}
+const given = ["META_API_KEY", "META_AI_KEY"].filter((name) => name in process.env);
+if (process.argv[2] === "--version") { console.log("muse 1.0." + given.length); process.exit(0); }
+if (process.argv[2] === "usage") { require("node:fs").writeFileSync(__dirname + "/usage.given", JSON.stringify(given)); process.exit(0); }
 let buffer = "";
 process.stdin.on("data", (chunk) => {
   buffer += chunk;
   for (let at = buffer.indexOf("\\n"); at >= 0; at = buffer.indexOf("\\n")) {
     const request = JSON.parse(buffer.slice(0, at));
     buffer = buffer.slice(at + 1);
-    const given = ["META_API_KEY", "META_AI_KEY"].filter((name) => name in process.env);
     if (request.id !== undefined) process.stdout.write(JSON.stringify({ id: request.id, result: { given } }) + "\\n");
   }
 });
@@ -566,6 +523,9 @@ process.stdin.on("data", (chunk) => {
     signal: new AbortController().signal });
   assert.equal(await client.stopAndWaitForExit(), true);
   assert.deepEqual(reply, { given: [] });
+  assert.deepEqual(await readAgentVersion("muse"), { status: "read", value: { version: "1.0.0" } });
+  await readAgentSignIn("muse");
+  assert.deepEqual(JSON.parse(await readFile(join(folder, "usage.given"), "utf8")), []);
 });
 
 void test("a Muse pane's start unsets the person's Muse keys, and no other kind's does", () => {

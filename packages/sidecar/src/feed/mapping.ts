@@ -190,19 +190,21 @@ function launchFields(
   const record = mappingContext?.launchRecordFor?.(snapshot.pane_id, snapshot.name ?? "", snapshot.terminal_id, snapshot.cairn_agent_id);
   const kind = agentKindForSnapshot(snapshot);
   const reported = reportedLaunch(record, kind, snapshot.observed_launch);
-  // Muse has no session reader, so its start values are never marked as waiting for an answer.
-  return kind === undefined || kind === "muse" ? reported : { ...reported, ...launchObservations(reported, snapshot.live_launch) };
+  return kind === undefined ? reported : { ...reported, ...launchObservations(reported, snapshot.live_launch) };
 }
 
 // The last answer's value where there is one, else the start value, and which of the two it is.
 function launchObservations(
   start: Pick<AgentStateMessage, "model" | "effort">,
   live: RawAgentSnapshot["live_launch"],
-): Pick<AgentStateMessage, "modelObservation" | "effortObservation"> {
+): Pick<AgentStateMessage, "effort" | "modelObservation" | "effortObservation"> {
   const model = live?.model ?? start.model;
-  const effort = live?.effort ?? (start.effort === UNRECORDED_LAUNCH_VALUE ? undefined : start.effort);
+  const startEffort = live?.effortUnnamed === true || start.effort === UNRECORDED_LAUNCH_VALUE ? undefined : start.effort;
+  const effort = live?.effort ?? startEffort;
   const effortSource = live?.unconfirmed === true ? "unconfirmed" : live?.effort === undefined ? "at-start" : "live";
   return {
+    // The start's effort is no longer what the session runs on.
+    ...(live?.effortUnnamed === true ? { effort: UNRECORDED_LAUNCH_VALUE } : {}),
     // A start alias such as `opus[1m]` is not a model name the field accepts.
     ...(model === undefined || model === UNRECORDED_LAUNCH_VALUE || !modelPattern.test(model) ? {}
       : { modelObservation: { value: model, source: live?.model === undefined ? "at-start" : "live" } }),
