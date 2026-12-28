@@ -25,6 +25,9 @@ const MAX_CODE_CHARACTERS = 80;
 const MAX_MESSAGE_CHARACTERS = 200;
 const CLAUDE_ENDINGS: ReadonlySet<unknown> = new Set(["end_turn", "stop_sequence", "max_tokens", "refusal"]);
 
+// Claude Code's records of a local command or shell line; any other message starts a turn.
+const CLAUDE_LOCAL_WRAPPERS = /^<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr)>/u;
+
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
@@ -61,8 +64,7 @@ function claudeUser(record: Record<string, unknown>): LastTurn | null | undefine
   if (Array.isArray(content) && content.some((block) => object(block)?.type === "tool_result")) return undefined;
   const text = textOf(content);
   if (text.startsWith("[Request interrupted by user")) return ended(record.uuid, record.timestamp);
-  // Claude Code's own wrappers, such as a local command's, start no turn.
-  return text.startsWith("<") ? undefined : null;
+  return CLAUDE_LOCAL_WRAPPERS.test(text) ? undefined : null;
 }
 
 /** `null`: a turn has begun since the last end. `undefined`: the record says nothing about turns. */

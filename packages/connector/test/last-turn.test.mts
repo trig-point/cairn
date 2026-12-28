@@ -101,6 +101,17 @@ const failedClaude = (error: string, text: string) => ({ type: "assistant", uuid
 const failedCodex = (info: unknown, message = "failed") => ({ type: "event_msg", timestamp: "2026-12-28T08:00:00.000Z",
   payload: { type: "task_complete", turn_id: "turn-1", error: { message, codex_error_info: info } } });
 
+void test("a message in markup starts a turn after an error, and a local command's record does not", () => {
+  const openMask = transcriptMask([]);
+  const after = (content: string) => turnFromClaudeRecord({ type: "user", uuid: "record-2", timestamp: "2026-12-28T08:01:00.000Z", message: { content } }, openMask);
+  for (const content of ["<task-notification>\n<task-id>a</task-id>", "<pasted_content id=\"ab\">\ncontinue\n</pasted_content>"]) {
+    assert.equal(after(content), null, content);
+  }
+  for (const content of ["<command-name>/model</command-name>", "<local-command-stdout>ok</local-command-stdout>", "<bash-input>ls</bash-input>", "<bash-stdout></bash-stdout>"]) {
+    assert.equal(after(content), undefined, content);
+  }
+});
+
 void test("an unknown error code is kept as not curable and logged once by its name", async () => {
   await listedAgent("claude", async ({ write, lastTurn, diagnostics }) => {
     await write([failedClaude("brand_new_error", "API Error")]);
