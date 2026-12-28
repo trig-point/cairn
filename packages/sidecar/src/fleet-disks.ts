@@ -1,10 +1,10 @@
-import { DISK_NAMES, DISK_NOT_READ, diskSpaceText, judgeDisk, type FleetHealthSnapshotMessage, type LowDiskLimit } from "@cairn/contract";
-import type { LoadObservation } from "./feed/lane-counts.ts";
+import { DISK_NAMES, DISK_NOT_READ, diskSpaceText, judgeDisk, type FleetHealthSnapshotMessage, type LowDiskLimit, type MachineDisks } from "@cairn/contract";
 
+type ObservedDisks = Readonly<{ receivedAt: number; sample: Readonly<{ disks?: MachineDisks | undefined }> }>;
 export type DiskRow = NonNullable<FleetHealthSnapshotMessage["disks"]>[number];
 
 /** One row for each machine, two where lanes work on another disk. A row without `space` was not read. */
-export function fleetDisks(members: Iterable<string>, loadFor: (nodeId: string) => LoadObservation | undefined,
+export function fleetDisks(members: Iterable<string>, loadFor: (nodeId: string) => ObservedDisks | undefined,
   { limit, ttlMs, nameFor }: Readonly<{ limit: LowDiskLimit; ttlMs: number; nameFor: (nodeId: string) => string | undefined }>, now = performance.now()): DiskRow[] {
   return [...members].flatMap(nodeId => {
     const observation = loadFor(nodeId);
