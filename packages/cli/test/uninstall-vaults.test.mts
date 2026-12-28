@@ -20,7 +20,7 @@ function fakeKeychain(stuck?: string) {
       }
       return entries.has(name) ? Promise.reject(new Error("User interaction is not allowed")) : Promise.resolve("");
     },
-    userData: unused, inspectFile: unused, createPrivateDirectory: unused, replaceFile: unused,
+    keychainEntryExists: unused, userData: unused, inspectFile: unused, createPrivateDirectory: unused, replaceFile: unused,
   };
   return { entries, eraseVaultEntries: (state: string) => eraseUninstallVaults(state, operations) };
 }

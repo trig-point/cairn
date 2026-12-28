@@ -11,7 +11,7 @@ import { inspectNativeFile, nativeHandleIdentity, type NativeFileReading } from 
 import { toolRun } from "@cairn/host-service/native-file/testing";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
-  githubAccessVault, githubAppsProbeVault, githubAppsVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
+  githubAccessVault, githubAppsProbeVault, githubAppsVault, KEYCHAIN_MAX_BUFFER, linearConnectionsVault, linearWebhooksVault, readCredentialVault, readSettingsKeyPresence, replaceVaultFile, WINDOWS_VAULT_MAX_BYTES,
   type CredentialVault, type CredentialVaultOperations,
 } from "../src/credential-vault.ts";
 
@@ -37,6 +37,7 @@ function fakeOperations(platform: NodeJS.Platform, overrides: Partial<Credential
       const stored = keychain.get(request);
       return Promise.resolve(operation === "get" && stored !== undefined ? `password=${stored}\n` : "");
     },
+    keychainEntryExists: (host, account) => Promise.resolve(keychain.has(`protocol=https\nhost=${host}\nusername=${account}\n`)),
     userData: (operation, value) => Promise.resolve(operation === "protect" ? Buffer.from(value).toString("base64") : Buffer.from(value, "base64").toString("utf8")),
     inspectFile: (file) => windowsReading(file),
     createPrivateDirectory: async (path) => void await mkdir(path, { recursive: true }),
@@ -61,6 +62,29 @@ const VAULTS = [
   { label: "GitHub app", open: githubAppsVault, request: (account: string) => `protocol=https\nhost=cairn-github-apps.invalid\nusername=${account}\n`, file: "github-apps/apps.dpapi", schema: githubAppVaultSchema, rows: appRows },
   { label: "GitHub app", open: githubAppsProbeVault, request: (account: string) => `protocol=https\nhost=cairn-github-apps-probe.invalid\nusername=${account}\n`, file: "github-apps/probe.dpapi", schema: githubAppVaultSchema, rows: appRows },
 ] as const;
+
+void test("setup learns only whether a GitHub token and a Linear key are saved, on both platforms", async () => {
+  for (const platform of ["darwin", "win32"] as const) {
+    const state = freshState(), { operations } = fakeOperations(platform);
+    const github = githubAccessVault(state, operations)!, linear = linearConnectionsVault(state, operations)!;
+    for (const folder of ["github-access", "linear-connections"]) await mkdir(join(state, folder), { recursive: true });
+    assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "missing", linear: "missing" });
+    await github.write(JSON.stringify(githubRows));
+    assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "saved", linear: "missing" });
+    await linear.write(JSON.stringify(linearRows));
+    const failing = { ...operations, keychain: () => Promise.reject(new Error(token)), userData: () => Promise.reject(new Error(token)) };
+    assert.deepEqual(await readSettingsKeyPresence(state, failing), { github: "unreadable", linear: "unreadable" });
+    if (platform === "darwin") {
+      // Git's helper prints nothing for a locked Keychain, the same as for no entry.
+      const silent = { ...operations, keychain: () => Promise.resolve("") };
+      assert.deepEqual(await readSettingsKeyPresence(state, silent), { github: "unreadable", linear: "unreadable" });
+      assert.deepEqual(await readSettingsKeyPresence(freshState(), silent), { github: "missing", linear: "missing" });
+      assert.deepEqual(await readSettingsKeyPresence(freshState(), { ...silent, keychainEntryExists: () => Promise.reject(new Error("no answer")) }), { github: "unreadable", linear: "unreadable" });
+    }
+    await github.write("[]");
+    assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "missing", linear: "saved" });
+  }
+});
 
 void test("each vault keeps its own Keychain entry and DPAPI file, and an existing vault reads through the factory on both platforms", async () => {
   for (const { label, open, request: requestFor, file, schema, rows } of VAULTS) {
