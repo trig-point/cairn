@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test, { before, type TestContext } from "node:test";
-import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
 import {
   WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH, workflowChangeListSchema, workflowChangeViewResponseSchema,
 } from "@cairn/contract/workflow-change-view";
@@ -10,7 +9,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyG
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { createWorkflowChangeRoute } from "../src/workflow-change-route.ts";
 import { createWorkflowChangeLookUp } from "../src/workflow-change-view.ts";
-import type { StoredWorkflowChange } from "../src/workflow-changes.ts";
+import type { StoredWorkflowChange } from "@cairn/contract";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
 const OPERATOR = "operator@cairn.invalid";
@@ -62,7 +61,7 @@ before(async () => {
 async function host(context: TestContext) {
   const state = { reply: captured, change, reads: 0 };
   const reader = new GitHubMergeReader({
-    access: () => Promise.resolve({ kind: "ready", token: GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Fixture".repeat(5), generation: "generation-1" }),
+    access: () => Promise.resolve({ kind: "ready", token: "fixture-key", generation: "generation-1" }),
     readyOwners: () => Promise.resolve(["trig-point"]),
     refreshIntervalMs: 3_600_000,
     fetchRequest: () => { state.reads += 1; return Promise.resolve(Response.json(state.reply)); },

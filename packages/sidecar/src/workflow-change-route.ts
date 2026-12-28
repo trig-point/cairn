@@ -5,7 +5,7 @@ import {
 import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
 import { readSettingsJson, replySettings } from "./settings-http.ts";
 import type { LookUpWorkflowChange } from "./workflow-change-view.ts";
-import type { StoredWorkflowChange } from "./workflow-changes.ts";
+import type { StoredWorkflowChange } from "@cairn/contract";
 
 export type WorkflowChangeRoute = (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined) => boolean;
 

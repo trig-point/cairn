@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { WorkflowChangeView, WorkflowText } from "@cairn/contract/workflow-change-view";
 import { createRepositoryLookUp, readRepository, type Fields, type LookUpOptions, type Read, type Refused } from "./github-lookup.ts";
 import { record } from "./tracked-work-github.ts";
-import type { StoredWorkflowChange } from "./workflow-changes.ts";
+import type { StoredWorkflowChange } from "@cairn/contract";
 
 const WORKFLOWS = ".github/workflows";
 const ACTIONS = ".github/actions";
@@ -120,17 +120,17 @@ function differing(head: Folder, main: Folder, handedIn: ReadonlySet<string>, wi
 
 const byPath = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0;
 
-export const workflowCommitMessage = ({ title, reason, ticket }: Pick<StoredWorkflowChange, "title" | "reason" | "ticket">): string =>
+const workflowCommitMessage = ({ title, reason, ticket }: Pick<StoredWorkflowChange, "title" | "reason" | "ticket">): string =>
   [title, reason, ticket === undefined || ticket === "" ? undefined : `Ticket: ${ticket}`]
     .filter((part) => part !== undefined && part !== "").join("\n\n");
 
-export type DigestFacts = Readonly<{
+type DigestFacts = Readonly<{
   id: string; version: number; repositoryNumber: number; branch: string; head: string; commitMessage: string;
   files: readonly Readonly<{ path: string; change: string; text?: string | undefined }>[];
   otherFiles: readonly Compared[];
 }>;
 
-/** The default branch's commit stays out, or every merge to it would void the digest. */
+/** @public For the press too. The default branch's commit stays out, or every merge would void the digest. */
 export function workflowChangeDigest(facts: DigestFacts): string {
   const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
   return sha256(JSON.stringify({

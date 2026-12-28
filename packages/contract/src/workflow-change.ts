@@ -13,6 +13,11 @@ export type WorkflowChange = Readonly<{
   ticket?: string | undefined; reason?: string | undefined; files: readonly WorkflowChangeFile[];
 }>;
 
+/** A change as the host keeps it. */
+export type StoredWorkflowChange = WorkflowChange & Readonly<{
+  id: string; version: number; state: "open" | "withdrawn"; updatedAt: string; ownerName?: string | undefined;
+}>;
+
 /** The refusal for one path, or undefined. */
 function workflowPathProblem(path: string): string | undefined {
   if (path.includes("\\")) return `${path}: a path cannot hold a backslash`;
