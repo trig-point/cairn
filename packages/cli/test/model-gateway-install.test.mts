@@ -1,3 +1,4 @@
+import { createServer, type AddressInfo, type Server } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
@@ -4764,6 +4765,34 @@ void test("a TeamClaude its owner stops while the sign-in question waits stays s
   assert.equal(server.running, false);
 }));
 
+/** Docker's side of the network check, with a real loopback port standing in for the published one. */
+function fakeNewContainerNetwork(t: TestContext, adapter: FakeDockerAdapter) {
+  const network = { publishes: true, reaches: true, removable: true, onReach: () => undefined as void,
+    probes: new Map<string, Server>(), starts: [] as (readonly string[])[] };
+  const close = (server: Server) => new Promise<void>((resolve) => { server.close(() => resolve()); });
+  t.after(() => Promise.all([...network.probes.values()].map(close)));
+  const run = adapter.run.bind(adapter);
+  adapter.run = async (argumentsList, outputMode) => {
+    const name = argumentsList.find((argument) => argument.startsWith("cairn-network-probe-"));
+    if (name === undefined) return run(argumentsList, outputMode);
+    if (argumentsList[0] === "run") {
+      network.starts.push(argumentsList);
+      const server = createServer((socket) => socket.on("error", () => undefined).end(network.publishes ? argumentsList.at(-1) : ""));
+      await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+      network.probes.set(name, server);
+    }
+    if (argumentsList[0] === "port") return { exitCode: 0, stdout: `127.0.0.1:${(network.probes.get(name)!.address() as AddressInfo).port}\n` };
+    if (argumentsList[0] === "exec") { network.onReach(); return { exitCode: network.reaches ? 0 : 2, stdout: "" }; }
+    if (argumentsList[0] === "rm") {
+      if (!network.removable) return { exitCode: 1, stdout: "" };
+      await close(network.probes.get(name)!);
+      network.probes.delete(name);
+    }
+    return { exitCode: 0, stdout: "" };
+  };
+  return network;
+}
+
 /** A TeamClaude on an earlier pin with its record and certificate on disk, as the update command finds it. */
 async function movable(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-gateway-update-"));
@@ -4791,7 +4820,8 @@ async function movable(t: TestContext) {
   await writeFile(clientKeyPath(paths.cairnState), "fixture-key\n");
   const saved = async () => (await readInstallRecord(paths.recordPath, [])).modelGateway!;
   const update = (changes: Partial<GatewayUpdateContext> = {}, args = ["update", "--yes"]) => runModelGatewayUpdateCommand(args, { ...context, ...changes });
-  return { pin, adapter, server, record, paths, output, context, saved, update, directory };
+  const network = fakeNewContainerNetwork(t, adapter);
+  return { pin, adapter, server, record, paths, output, context, saved, update, directory, network };
 }
 
 type Movable = Awaited<ReturnType<typeof movable>>;
@@ -4943,6 +4973,44 @@ for (const [label, arrange, args, message] of untouched) {
     assert.equal((await gateway.saved()).move, undefined);
   });
 }
+
+const noNetwork: readonly [string, (network: Movable["network"]) => void, RegExp][] = [
+  ["a new container's port gives nothing", (network) => { network.publishes = false; }, /^Docker can't give a new container a network; nothing changed\.$/mu],
+  ["a new container can't reach the provider", (network) => { network.reaches = false; }, /^A new container can't reach api\.anthropic\.com; nothing changed\.$/mu],
+  ["Ctrl+C arrives during the network check", (network) => { network.onReach = () => { process.emit("SIGINT"); }; }, /^The update was interrupted\.$/mu],
+];
+
+for (const [label, arrange, message] of noNetwork) {
+  void test(`update leaves the running TeamClaude alone when ${label}`, async (t) => {
+    const gateway = await movable(t);
+    arrange(gateway.network);
+    assert.equal(await gateway.update(), 1);
+    assert.match(gateway.output.join("\n"), message);
+    assert.deepEqual(serving(gateway), oldBack(gateway));
+    assert.equal(gateway.adapter.draining.size, 0);
+    assert.equal(gateway.adapter.calls.some((call) => call.argumentsList[1] === "stop"), false);
+    assert.equal((await gateway.saved()).move, undefined);
+    assert.equal(gateway.network.probes.size, 0);
+  });
+}
+
+void test("update checks the network with one volumeless container of the new image and removes it", async (t) => {
+  const gateway = await movable(t);
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.deepEqual(serving(gateway), newServing);
+  const [start, ...more] = gateway.network.starts;
+  assert.deepEqual([more.length, start!.includes(current()), start!.includes("--volume"), start!.includes("--rm"), start![start!.indexOf("--network") + 1]],
+    [0, true, false, true, "bridge"]);
+  assert.equal(gateway.network.probes.size, 0);
+});
+
+void test("update names a network probe that Docker cannot remove", async (t) => {
+  const gateway = await movable(t);
+  gateway.network.removable = false;
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  const [name] = gateway.network.probes.keys();
+  assert.match(gateway.output.join("\n"), new RegExp(`^Could not remove container ${name}: `, "mu"));
+});
 
 const failures: readonly [string, (gateway: Movable) => Partial<GatewayUpdateContext> | void | Promise<void | Partial<GatewayUpdateContext>>, RegExp][] = [
   ["the new server never gets healthy", ({ adapter }) => { adapter.healthOf = (id) => id === newServerId ? "starting" : undefined; }, /did not become healthy/u],
