@@ -136,8 +136,10 @@ export function readBackgroundWorkQuestion(screen: string): "marked" | "open" | 
   const lines = screenLines(screen);
   if (composerOf(lines) !== undefined) return undefined;
   const bottom = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
-  if (!bottom.some((line) => line.includes("Background work is running")) || !bottom.some((line) => line.includes("Exit and stop tasks"))) return undefined;
-  return bottom.some((line) => /^\s*❯\s*1\.\s*Exit and stop tasks\s*$/u.test(line)) ? "marked" : "open";
+  // Claude may have quoted the question above the real one, so only the lowest is judged.
+  const question = bottom.slice(bottom.findLastIndex((line) => line.includes("Background work is running")));
+  if (!bottom.some((line) => line.includes("Background work is running")) || !question.some((line) => line.includes("Exit and stop tasks"))) return undefined;
+  return question.some((line) => /^\s*❯\s*1\.\s*Exit and stop tasks\s*$/u.test(line)) ? "marked" : "open";
 }
 
 const QUEUED_MESSAGES = /^Press up to edit queued messages$/u;

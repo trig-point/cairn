@@ -18,6 +18,7 @@ import { beginSwitch,
   awaitsRow,
   restartInFlight,
   restartNotice,
+  claimAfterSwitch,
   RestartStateStore,
   type RestartRecord,
   type RestartTarget, type RestartSubject } from "../state.ts";
@@ -183,18 +184,14 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
       return;
     }
     const key = store.takeLeaseToReclaim({ nodeId: machine, agentId }, { occurrenceId, sessionId });
-    if (key !== undefined && leaseTransport.store.get(key).kind === "unclaimed") {
-      leaseTransport.claimLease(key);
-    }
+    if (key !== undefined) claimAfterSwitch(leaseTransport, key);
   }, [agentId, leaseTransport, machine, occurrenceId, record?.status, sessionId, store]);
   useEffect(() => {
     if (machine === undefined || agentId === undefined || record === undefined || (record.status !== "switching" && !awaitsRow(record))) {
       return;
     }
     const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass });
-    if (key !== undefined && leaseTransport.store.get(key).kind === "unclaimed") {
-      leaseTransport.claimLease(key);
-    }
+    if (key !== undefined) claimAfterSwitch(leaseTransport, key);
   }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record, sessionId, store]);
 
   const submit = useCallback((permissionMode: AgentPermissionMode): void => {

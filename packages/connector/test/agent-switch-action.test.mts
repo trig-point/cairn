@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -748,4 +750,29 @@ void test("a second Start answers with the switch as the store holds it", async 
   const start = { step: "start", switchId: save.switchId } as const;
   await runAgentSwitch(start, deps);
   assert.equal((await runAgentSwitch(start, late)).switch.state, "starting");
+});
+
+void test("the run's own cancel leaves a stopped switch, so the row keeps its Start", async (t) => {
+  const { deps, path } = await scratch(t);
+  await runAgentSwitch(save, deps);
+  await updateAgentSwitch(path, save.switchId, (saved) => ({ ...saved, state: "stopped", reason: "start-refused" }));
+  await runAgentSwitch({ step: "cancel", switchId: save.switchId, onlyOpen: true }, deps);
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok");
+  assert.equal(read.records[0]?.switch?.state, "stopped");
+});
+
+void test("a Claude that leaves while its start is read is proved gone, and the cancel keeps its switch", async (t) => {
+  const { path } = await switchedStore(t, []);
+  const running = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
+  t.after(() => running.kill("SIGKILL"));
+  await saveAgentSwitch(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default", agentKind: "claude",
+    tuple: conversation("session-1"), switch: { ...SAVED, sessionId: "session-1", process: { pid: running.pid!, startedAtMs: 100 } } });
+  const reader = new AgentProcessReader({
+    readProcessInfo: () => Promise.resolve(undefined),
+    readStartedAtMs: async () => { running.kill("SIGKILL"); await once(running, "exit"); return undefined; },
+  });
+  const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
+    onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
+  assert.equal((await identities.port.cancelSwitch(SAVED.id, () => undefined)).kind, "in-effect");
 });

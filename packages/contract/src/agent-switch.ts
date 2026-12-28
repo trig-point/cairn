@@ -63,6 +63,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   unnamed: "Give it a name first",
   folder: "Folder unread",
   process: "Process unread",
+  paneUnread: "Pane unread",
   processChanged: "Process changed",
   folderUnavailable: "Folder unavailable",
   nameTaken: "Agent name is taken",

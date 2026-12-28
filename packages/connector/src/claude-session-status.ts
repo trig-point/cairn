@@ -349,7 +349,8 @@ function sessionsFolderAbsent(claudeHome: string): boolean {
     lstatSync(join(claudeHome, "sessions"));
     return false;
   } catch (error: unknown) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw error;
   }
 }
 

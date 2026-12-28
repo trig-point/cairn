@@ -108,15 +108,21 @@ async function withSessionChange(update: SessionRotation, { sessionSettings, tim
 
 /** A process that cannot be read is not proved gone. */
 async function processReplacedOrGone({ pid, startedAtMs }: ProcessIdentity, reader: AgentProcessReader): Promise<boolean> {
+  if (processGone(pid)) return true;
+  const birth = await reader.readBirth(pid);
+  // It may have left during the read, and the look at the process is the last thing before the answer.
+  return birth === undefined ? processGone(pid) : birth.startedAtMs !== startedAtMs;
+}
+
+/** Only "no such process" proves it gone; a refusal to signal still names a live one. */
+function processGone(pid: number): boolean {
   try { process.kill(pid, 0); }
   catch (error: unknown) {
-    // Only "no such process" proves it gone; a refusal to signal still names a live one.
     const { code } = error as NodeJS.ErrnoException;
     if (code === "ESRCH") return true;
     if (code !== "EPERM") throw error;
   }
-  const birth = await reader.readBirth(pid);
-  return birth !== undefined && birth.startedAtMs !== startedAtMs;
+  return false;
 }
 
 export function createAgentIdentities(options: Readonly<{

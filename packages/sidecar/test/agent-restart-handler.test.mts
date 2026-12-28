@@ -346,6 +346,7 @@ function world(options: Readonly<{
   bypass?: "allowed" | "not-allowed" | undefined;
   resume?: boolean;
   accountRefusalFor?: RestartHandlerOptions["accountRefusalFor"];
+  gatewayStartRefusal?: RestartHandlerOptions["gatewayStartRefusal"];
   paidKeyRefusalFor?: RestartHandlerOptions["paidKeyRefusalFor"];
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
@@ -383,6 +384,7 @@ function world(options: Readonly<{
     resumeFor: () => options.resume ?? true,
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     accountRefusalFor: options.accountRefusalFor ?? (() => undefined),
+    ...(options.gatewayStartRefusal === undefined ? {} : { gatewayStartRefusal: options.gatewayStartRefusal }),
     ...(options.paidKeyRefusalFor === undefined ? {} : { paidKeyRefusalFor: options.paidKeyRefusalFor }),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.holdManagedRestart === undefined ? {} : { holdManagedRestart: options.holdManagedRestart }),
@@ -1970,4 +1972,28 @@ void test("after a save the page is told success or one plain line", () => {
     const answer = stoppedBy(reason, detail);
     assert.equal(answer.kind === "unavailable" ? answer.words : answer.kind, told, reason);
   }
+});
+
+void test("a restart the move refuses leaves the running agent alone", async () => {
+  const target = world({ snapshot: claudeAgent({ agent_status: "working", permission_mode: "default" }), gatewayStartRefusal: () => "Gateways are moving" });
+  let answer: ServerMessage | undefined;
+  void target.handler.handle(restartMessage({ permissionMode: "bypass" }), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+  await until(() => answer !== undefined || target.port.calls.length > 0, "the refusal or a first write");
+  assert.deepEqual(target.port.calls, []);
+  assert.equal(errorOf(answer!).message, "Gateways are moving");
+});
+
+void test("a move that opens during the wrap-up refuses the switch before the stop", async () => {
+  let asked = 0;
+  const target = world({ snapshot: agent({ agent_status: "working" }), gatewayStartRefusal: () => ++asked === 1 ? undefined : "Gateways are moving" });
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  await until(() => hasWrite(target.port, "prompt"), "the wrap-up prompt");
+  target.feed.apply(agent({ agent_status: "done", state_change_seq: 12 }));
+  target.feed.roster();
+  await new Promise((resolve) => setImmediate(resolve));
+  target.feed.roster();
+  await until(() => asked > 1 || hasWrite(target.port, "keys"), "the second question or a stop");
+  const answer = await pending;
+  assert.equal(errorOf(answer).message, "Gateways are moving");
+  assert.equal(hasWrite(target.port, "keys"), false);
 });

@@ -1,5 +1,6 @@
 import { workflowCategorySchema, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { ReadCost } from "./tracked-work-drivers.ts";
+import { issueKeyOf, type IssueKey } from "./tracked-work-keys.ts";
 
 /** How long an answer about a ticket that no tracked project holds is kept before it is asked again. */
 export const OUTSIDE_TICKET_MS = 30 * 60_000;
@@ -26,13 +27,43 @@ export type OutsideEntry = Readonly<{ answer: OutsideAnswer | null; failure: Rea
 export type OutsideEntries = ReadonlyMap<string, OutsideEntry>;
 
 type TicketAnswer = Readonly<{ kind: "answered"; ticket: OutsideTicket | null }> | Readonly<{ kind: "failed"; reason: string }>;
-/** One answer per asked key, so one key's failure leaves the others' answers. */
-export type OutsideReads = Readonly<{ reads: ReadonlyMap<string, TicketAnswer>; cost: ReadCost }>;
+/** One answer per asked key, so one key's failure leaves the others' answers. `askedAt` is when each answer's own request began. */
+export type OutsideReads = Readonly<{ reads: ReadonlyMap<string, TicketAnswer>; cost: ReadCost; askedAt?: ReadonlyMap<string, string> }>;
 export type OutsideTicketReader = Readonly<{ readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> }>;
 
 export const readsOutsideTickets = <Driver extends object>(driver: Driver): driver is Driver & OutsideTicketReader => "readTickets" in driver;
 
 const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
+
+/**
+ * One answer for each issue: the latest begun, unfailed on a tie, with its own failure, under every key answered
+ * with the issue and under the key it has now. A key that says something else keeps it only while that is as new.
+ */
+export function oneAnswerPerIssue(entries: OutsideEntries): OutsideEntries {
+  const latest = new Map<string, OutsideEntry>();
+  for (const entry of entries.values()) {
+    const { ticket, readAt } = entry.answer ?? {};
+    if (!ticket) continue;
+    const held = latest.get(ticket.issueId);
+    const later = held === undefined ? 1 : Date.parse(readAt!) - Date.parse(held.answer!.readAt);
+    if (later > 0 || later === 0 && entry.failure === null) latest.set(ticket.issueId, entry);
+  }
+  const merged = new Map([...entries].map(([key, entry]) => [key, latest.get(entry.answer?.ticket?.issueId ?? "") ?? entry]));
+  for (const entry of latest.values()) {
+    const key = entry.answer!.ticket!.key.toUpperCase();
+    const there = merged.get(key);
+    if (there?.answer == null || Date.parse(entry.answer!.readAt) > Date.parse(there.answer.readAt)) merged.set(key, entry);
+  }
+  return merged;
+}
+
+/** The entries by the issue they were answered with; `oneAnswerPerIssue` leaves one for each. */
+export function entriesByIssue(entries: OutsideEntries, connectionId: string): ReadonlyMap<IssueKey, OutsideEntry> {
+  return new Map([...entries.values()].flatMap((entry) => {
+    const ticket = entry.answer?.ticket;
+    return ticket ? [[issueKeyOf({ connectionId, externalId: ticket.issueId }), entry] as const] : [];
+  }));
+}
 
 /** The issue behind a plan's uppercase key, by Linear's id, under the key it has now. */
 export function outsideMemberOf(entries: OutsideEntries, connectionId: string, key: string): Readonly<{ issueRef: ExternalRef; identifier: string }> | undefined {
@@ -58,8 +89,8 @@ export function readOncePerConnection(read: (connectionId: string) => OutsideEnt
  * Each answered key's category at `now`. A finished ticket stays finished, while an open or started one expires
  * once it is older than `OUTSIDE_TICKET_MS` plus the stale limit; with a null limit it never does.
  */
-export function outsideCategories(entries: OutsideEntries, now: number, staleAfterMs: number | null): ReadonlyMap<string, WorkflowCategory> {
-  return new Map([...entries].flatMap(([key, { answer }]): [string, WorkflowCategory][] => {
+export function outsideCategories<Key extends string>(entries: ReadonlyMap<Key, OutsideEntry>, now: number, staleAfterMs: number | null): ReadonlyMap<Key, WorkflowCategory> {
+  return new Map([...entries].flatMap(([key, { answer }]): [Key, WorkflowCategory][] => {
     if (answer === null || answer.ticket === null) return [];
     const { category } = answer.ticket;
     return tooOld(answer.readAt, now, staleAfterMs) && !isFinished(category) ? [] : [[key, category]];
@@ -84,10 +115,14 @@ export function dueOutsideKeys(outside: ReadonlySet<string>, entries: OutsideEnt
     .sort((left, right) => left.order - right.order).map(({ key }) => key);
 }
 
-/** The entries after a read that began at `at`, without the keys that no plan names any more. */
-export function withOutsideReads(entries: OutsideEntries, named: ReadonlySet<string>, reads: OutsideReads["reads"], at: string): OutsideEntries {
-  const next = new Map([...entries].filter(([key]) => named.has(key)));
+/**
+ * The entries after a read pass that began at `passAt`, without the keys that no plan names any more. A key that stays
+ * first takes its issue's newest answer and failure, so dropping the asked key loses nothing.
+ */
+export function withOutsideReads(entries: OutsideEntries, named: ReadonlySet<string>, reads: OutsideReads["reads"], passAt: string, askedAt: ReadonlyMap<string, string>): OutsideEntries {
+  const next = new Map([...oneAnswerPerIssue(entries)].filter(([key]) => named.has(key)));
   for (const [key, read] of reads) {
+    const at = askedAt.get(key) ?? passAt;
     next.set(key, read.kind === "answered" ? { answer: { readAt: at, ticket: read.ticket }, failure: null }
       : { answer: next.get(key)?.answer ?? null, failure: { at, reason: read.reason } });
   }

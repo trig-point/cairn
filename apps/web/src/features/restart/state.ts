@@ -1,5 +1,5 @@
 import type { AgentRow } from "../../shared/fleet/model.ts";
-import type { LeaseKey } from "../lease/index.ts";
+import type { LeaseKey, LeaseStateStore } from "../lease/index.ts";
 import type {
   AgentPermissionMode,
   AgentRestartOutcome,
@@ -193,6 +193,12 @@ function withoutError(record: RestartRecord): RestartRecord {
   const answered = { ...record };
   delete answered.errorCode;
   return answered;
+}
+
+/** Claims the input back where nobody else is known to hold it, which after a reconnect reads as unknown. */
+export function claimAfterSwitch(lease: Readonly<{ store: Pick<LeaseStateStore, "get">; claimLease(key: LeaseKey): unknown }>, key: LeaseKey): void {
+  const state = lease.store.get(key);
+  if (state.kind === "unclaimed" || (state.kind === "lease-unknown" && state.reason === "connection-lost")) lease.claimLease(key);
 }
 
 /** A Claude switch whose answer was lost with the connection. */

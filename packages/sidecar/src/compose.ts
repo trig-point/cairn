@@ -4,10 +4,11 @@ import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
+import { GitHubAppRoutes } from "./github-app.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
-import { githubAccessVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
+import { githubAccessVault, githubAppsProbeVault, githubAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
 import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
@@ -19,7 +20,7 @@ import { fleetMachines } from "./spawn-relay-fleet.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type AgentConfigHead, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
-import { createGatewayAccountRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
+import { createGatewayAccountRefusal, createGatewayStartRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
 import { AgentProfileRoutes, profileStoreSeparation } from "./agent-profile.ts";
 import { createJoinAdmitter } from "./connector-uplink/join-admission.ts";
 import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
@@ -37,6 +38,8 @@ import { createHostMoveRoute } from "./host-move.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { createWorkflowChangeRoute } from "./workflow-change-route.ts";
+import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
@@ -107,7 +110,7 @@ import {
 import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
 import { gatewayMoveAgentsDisposition } from "./gateway-move-agents.ts";
-import { readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -919,6 +922,12 @@ function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | 
   return routes;
 }
 
+function createGitHubAppRoutes(config: CairnConfig, stateDirectory: string, diagnostics: (message: string) => void): GitHubAppRoutes | undefined {
+  const vault = githubAppsVault(stateDirectory);
+  const probe = githubAppsProbeVault(stateDirectory);
+  return vault === undefined || probe === undefined ? undefined : new GitHubAppRoutes(config.sidecar, vault, probe, { diagnostics });
+}
+
 export async function composeSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions = {},
@@ -1036,7 +1045,9 @@ async function composeStartedSidecar(
   const accountRefusalFor = createGatewayAccountRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId), hasNoAccount });
   const gatewayPause = new GatewayPause({ paused: () => readGatewayWritesPaused(options.stateEnvironment ?? process.env,
     (error) => diagnostics(new Error("The host record can't be read, so gateway writes are paused", { cause: error }))),
-    transitMilliseconds: config.sidecar.uplink.maximumTransitAllowanceMs });
+    transitMilliseconds: config.sidecar.uplink.maximumTransitAllowanceMs, unheard: () => uplink?.machinesNotHeard() ?? [] });
+  const gatewayStartRefusal = createGatewayStartRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId),
+    moving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env, (error) => diagnostics(new Error("The host record can't be read", { cause: error }))) });
   const providerAccountsDispatch = createProviderAccountsDispatch({
     pause: gatewayPause,
     relay: config.modelRelay,
@@ -1196,6 +1207,8 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
+        gatewaysMoving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env,
+          (error) => diagnostics(new Error("The host record can't be read", { cause: error }))),
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
           gatewayRefusalAlerts.current?.hear(nodeId, reports);
@@ -1690,6 +1703,7 @@ async function composeStartedSidecar(
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     accountRefusalFor,
+    gatewayStartRefusal,
     paidKeyRefusalFor,
     holdManagedRestart: (nodeId, occurrenceId) => consumer.holdManagedRestart(nodeId, occurrenceId),
     launchRecordFor: (...agent) => launchRecords.lookupDurable?.(...agent),
@@ -1710,6 +1724,7 @@ async function composeStartedSidecar(
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     accountRefusalFor,
+    gatewayStartRefusal,
     paidKeyRefusalFor,
     readPaidModel,
     reservations,
@@ -2209,7 +2224,9 @@ async function composeStartedSidecar(
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      workflowChanges: createWorkflowChangeRoute({ origin: askOrigin, changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics }),
       githubAccess,
+      githubApps: createGitHubAppRoutes(config, cairnStateDirectory, diagnostics),
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
       providerAccounts: {
@@ -2894,6 +2911,7 @@ function composedSpawnHandler(options: Readonly<{
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  gatewayStartRefusal: ReturnType<typeof createGatewayStartRefusal>;
   paidKeyRefusalFor: (nodeId: string, name: string) => Promise<string | undefined>;
   readPaidModel: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   config: CairnConfig;
@@ -3000,6 +3018,7 @@ function composedSpawnHandler(options: Readonly<{
       return isManagedKind(kind) || kind === "gemini" ? routes?.[kind] : undefined;
     },
     accountRefusalFor: options.accountRefusalFor,
+    gatewayStartRefusal: options.gatewayStartRefusal,
     paidKeyRefusalFor: options.paidKeyRefusalFor,
     readPaidModel: options.readPaidModel,
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),

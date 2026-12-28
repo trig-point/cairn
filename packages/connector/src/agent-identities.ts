@@ -561,8 +561,8 @@ export async function cancelAgentSwitch(path: string, switchId: string,
     const saved = found?.[1].switch;
     if (found === undefined || saved === undefined) return false;
     const [id, record] = found;
-    // Its row still has to say why the machine closed it.
-    if (keepClosed && saved.state === "closed") {
+    // The host takes away only a waiting one: a closed row says why, and a stopped one's Start is the person's.
+    if (keepClosed && (saved.state === "closed" || saved.state === "stopped")) {
       outcome = { kind: "kept", switch: saved };
       return false;
     }

@@ -1,3 +1,4 @@
+import { GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -32,6 +33,7 @@ export type SwitchSweep = Readonly<{
   switches: SwitchStartOptions;
   now(): number;
   ready(): boolean;
+  gatewaysMoving?: (() => boolean) | undefined;
   /** The pane that holds the switch's terminal, and whether the restore gate has to pass for it. */
   home(record: AgentIdentityRecord, saved: SavedSwitch, lists: RestartLists): Readonly<{ pane: ListedPane; restored: boolean }> | undefined;
   restoreOff(generation: number): Promise<boolean>;
@@ -64,7 +66,7 @@ const UNREAD = "Prompt not read";
 
 type Look = Readonly<{ reason: NonNullable<SavedSwitch["reason"]>; detail?: string }>;
 /** `since` is when the row began to say "starting"; `look` is what the last judging saw. */
-type Progress = { busy?: true; until?: number; since?: number; failures?: number; look?: Look };
+type Progress = { moving?: true; busy?: true; until?: number; since?: number; failures?: number; look?: Look };
 
 /** A look that could not go on. A started switch is only ever unconfirmed. */
 function saw(saved: SavedSwitch, progress: Progress, look: Look): void {
@@ -111,6 +113,7 @@ export class SwitchStarts {
     this.progress.set(saved.id, progress);
     if (progress.busy) return;
     delete progress.look;
+    delete progress.moving;
     const home = this.sweep.home(record, saved, lists);
     const live = await this.sweep.runningElsewhere(record);
     if (!this.sweep.current(epoch)) return;
@@ -154,10 +157,24 @@ export class SwitchStarts {
     }
     // A wait for a free place behind other starts does not count.
     if (this.sweep.full()) delete progress.since;
+    if (this.waitsOutMove(saved, progress)) return false;
     if (this.sweep.now() < (progress.until ?? 0)) return false;
     if (this.sweep.ready()) return true;
     saw(saved, progress, { reason: "start-refused", detail: "Machine not ready" });
     return false;
+  }
+
+  /** Left as it is, before anything is launched: a launch that ends runs the sweep again at once. */
+  private heldByMove(saved: SavedSwitch): boolean {
+    const needsGateway = typeof saved.paidKey === "string" || saved.expectedRoute?.label === GATEWAY_ROUTE_LABEL;
+    return needsGateway && this.sweep.gatewaysMoving?.() === true;
+  }
+
+  /** A move of the gateways is a wait like the one for a free place, so its time does not count. */
+  private waitsOutMove(saved: SavedSwitch, progress: Progress): boolean {
+    const held = this.heldByMove(saved);
+    if (held) progress.moving = true;
+    return held;
   }
 
   /** True only in an empty shell at its own prompt; otherwise the switch waits or ends here. */
@@ -177,11 +194,16 @@ export class SwitchStarts {
       saw(saved, progress, { reason: "start-refused", detail: prompt === "busy" ? BUSY : UNPROVED });
       return false;
     }
-    return true;
+    // The move can begin while the prompt is read.
+    return !this.waitsOutMove(saved, progress);
   }
 
   /** All that may pass by itself has one start's time, counted together. */
   private async expire(saved: SavedSwitch, progress: Progress): Promise<void> {
+    if (progress.moving) {
+      delete progress.since;
+      return;
+    }
     progress.since ??= this.sweep.now();
     if (this.sweep.now() - progress.since < LOCAL_RESUME_BUDGET_MS) return;
     const { reason, detail } = progress.look ?? { reason: saved.state === "starting" ? "start-unconfirmed" : "start-refused" };

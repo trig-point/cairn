@@ -174,6 +174,11 @@ void test("a stopped balancer reads as failed with its reason in the log", async
   assert.ok(logged.some((line) => line.includes("(container-stopped)")));
 });
 
+void test("a gateway machine without the Gemini balancer says the gateway leaves it out", async () => {
+  const port = createGoogleAccounts({ open: () => Promise.resolve(undefined), onDiagnostic: () => undefined });
+  assert.equal(reasonOf(await port.list(signal())), "not-in-gateway");
+});
+
 void test("no sign-in starts or takes its paste while a Gemini key is in the pool", async () => {
   const held = balancer();
   held.world.keys = [["made", "up", "google", "value", "0123"].join("-")];

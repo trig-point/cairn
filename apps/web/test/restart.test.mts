@@ -3,7 +3,8 @@ import type { AgentRow } from "../src/shared/fleet/model.ts";
 import test from "node:test";
 import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
 
-import { beginSwitch, restartSubjectOf,
+import { LeaseStateStore } from "../src/features/lease/state.ts";
+import { beginSwitch, claimAfterSwitch, restartSubjectOf,
   restartDetail,
   restartNotice,
   RestartStateStore,
@@ -259,4 +260,20 @@ void test("after a reconnect the row gives the input back once, though the answe
   const over = lost();
   assert.deepEqual(over.settleSwitch(target, row()), key);
   assert.equal(over.settleSwitch(target, row()), undefined);
+});
+
+void test("after a lost connection the input is claimed back, and never from somebody who holds it", () => {
+  const lease = new LeaseStateStore();
+  const claimed: unknown[] = [];
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  const transport = { store: lease, claimLease: (of: unknown) => claimed.push(of) };
+  lease.setConnectionIdentity("page");
+  lease.beginClaim(key, "claim-1");
+  claimAfterSwitch(transport, key);
+  assert.deepEqual(claimed, [], "a claim on its way");
+  lease.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "page", epoch: 1, expiresAt: new Date(Date.now() + 60_000).toISOString(), expiresInMilliseconds: 60_000 });
+  lease.markConnectionLost();
+  assert.equal(lease.get(key).kind, "lease-unknown");
+  claimAfterSwitch(transport, key);
+  assert.deepEqual(claimed, [key]);
 });

@@ -43,6 +43,8 @@ export type SavedSwitchDependencies = Readonly<{
   feed: Pick<FeedConsumer, "lookupKillTarget" | "observeRawRecords" | "onAuthoritativeList">;
   port: SavedSwitchPort;
   paidKeyRefusalFor: (nodeId: string, name: string) => Promise<string | undefined>;
+  /** Asked before the end: why the machine would refuse the new start, as while the gateways move. */
+  startRefusal?: (nodeId: string, paid: boolean) => string | undefined;
   inAgentOrder: <Result>(nodeId: string, sessionId: string, occurrenceId: string, operation: () => Promise<Result>) => Promise<Result>;
   schedule: RestartTimer;
   wrapUpWaitMs: number;
@@ -53,7 +55,7 @@ export type SavedSwitchDependencies = Readonly<{
 
 type SavedSwitchStop =
   | "gone" | "left" | "connection-lost" | "operator-required" | "not-saved" | "unsent-text" | "screen-unread"
-  | "write-failed" | "wrap-up-timeout" | "paid-key" | "end-refused" | "end-unconfirmed" | "switch-closed" | "held" | "failed";
+  | "write-failed" | "wrap-up-timeout" | "paid-key" | "start-refused" | "end-refused" | "end-unconfirmed" | "switch-closed" | "held" | "failed";
 
 export type SavedSwitchOutcome =
   | Readonly<{ kind: "end-requested"; switch: AgentSwitch }>
@@ -285,6 +287,8 @@ async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
   if (unpaid !== undefined) return unpaid;
   const halted = interrupted(run);
   if (halted !== undefined) return halted;
+  const refused = deps.startRefusal?.(nodeId, before.paid_key !== undefined);
+  if (refused !== undefined) return stopped("start-refused", refused);
   const latest = sameAgent(deps, request, target.sessionId);
   if (latest === undefined) return stopped("gone");
   // Asked last, with nothing to wait for before the end goes out.

@@ -216,6 +216,9 @@ function backgroundWork(marked: "1" | "2"): string {
 /** What the pane shows, going by how many keys went into it. */
 function switchScreen(keys: number, { typed, lostKeys, after }: Readonly<{ typed?: string; lostKeys?: boolean; after?: string }>) {
   if (keys >= 2 && after === "background work") return Promise.resolve({ read: { text: backgroundWork("1") } });
+  if (keys >= 2 && after === "quoted above") {
+    return Promise.resolve({ read: { text: `  ❯ 1. Exit and stop tasks\n${backgroundWork("2")}` } });
+  }
   if (keys >= 2 && after === "another option") return Promise.resolve({ read: { text: backgroundWork("2") } });
   if (keys >= 2 && after === "quoted") {
     return Promise.resolve({ read: { text: `${backgroundWork("1")}\n──────────────\n❯\u00a0a draft\n──────────────` } });
@@ -240,12 +243,14 @@ async function switchEndFixture(context: test.TestContext, options: {
   offered?: string;
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   /** What the look after the keys meets, and a Claude that dies of the first key. */
-  after?: "background work" | "another option" | "quoted" | "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
+  after?: "background work" | "another option" | "quoted" | "quoted above" | "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
   /** A stopped switch of another conversation holds the pane, already at the save or only afterwards. */
   held?: "before the save" | "after the save";
   /** Claude's session files do not give the process, as with a folder that cannot be read. */
   sessionsUnread?: boolean;
+  /** Herdr does not answer this read of the pane. */
+  unread?: "pane.get" | "agent.get";
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -279,6 +284,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     client: { request: (_node, method, params) => {
       reads.push(method);
       if (method === "agent.list") return Promise.resolve({ agents: [listed] });
+      if (method === options.unread) return Promise.reject(new Error("no answer"));
       if (method === "agent.get") {
         const other = keys.length > 0 && options.after === "other conversation";
         return Promise.resolve({ agent: other ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed });
@@ -472,6 +478,7 @@ void test("a Windows end presses Enter only on Claude's active question with the
   for (const [name, options, keys, named] of [
     ["the words stand above an input box", { after: "quoted" }, 2, false],
     ["another option is marked", { after: "another option" }, 2, true],
+    ["a marked line is quoted above the question, which has another option marked", { after: "quoted above" }, 2, true],
     ["the screen is old", { after: "background work", lookTakesMs: 6_000 }, 2, true],
   ] as const) {
     const made = await switchEndFixture(context, { ...options, stepped: true, alive: () => true });
@@ -486,6 +493,15 @@ void test("an end that could not read Claude's session says so, and never calls 
   const reply = await made.end();
   assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: "Process unread" });
   assert.deepEqual([made.keys, made.calls, (await made.cancel()).outcome], [[], [], "ok"]);
+});
+
+void test("a read of the pane that failed says so, and never calls it a changed conversation", async (context) => {
+  for (const unread of ["pane.get", "agent.get"] as const) {
+    const made = await switchEndFixture(context, { unread, stepped: true });
+    const reply = await made.end();
+    assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: "Pane unread" }, unread);
+    assert.deepEqual(made.keys, [], unread);
+  }
 });
 
 void test("a Windows end presses no second key once Claude died of the first", async (context) => {

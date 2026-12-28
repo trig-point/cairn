@@ -18,6 +18,7 @@ type Refusal = Readonly<{ kind: "refused"; code: string }>;
 function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   submission?: "confirmed" | "held" | "unconfirmed"; keyRefusal?: string;
   saves?: readonly (Answer | AgentSwitch["state"])[]; end?: Answer; cancel?: "refused";
+  startRefusal?: () => string | undefined;
 }> = {}) {
   let agent = {
     terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace", agent: "claude", name: "lane", agent_status: "idle", ...initial,
@@ -109,6 +110,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
       seen.duringKey();
       return Promise.resolve(seen.keyRefusal);
     },
+    ...(options.startRefusal === undefined ? {} : { startRefusal: options.startRefusal }),
     onDiagnostic: (message) => { seen.diagnostics.push(message); },
     inAgentOrder: async (_node, _session, _occurrence, operation) => await operation(),
     schedule: (callback) => {
@@ -471,4 +473,13 @@ void test("a machine held during the wrap-up is asked to cancel, and the row ans
     // The run takes back only what is still open.
     assert.equal(rig.seen.onlyOpen, true);
   }
+});
+
+void test("a move that opens during the wrap-up ends nothing, and says why", async () => {
+  let moving: string | undefined;
+  const rig = await prompted({ agent_status: "working" }, { startRefusal: () => moving });
+  moving = "Gateways are moving";
+  await rest(rig);
+  assert.deepEqual(await rig.outcome, stoppedBy("start-refused", moving));
+  assert.deepEqual(rig.seen.writes, ["prompt", "cancel"]);
 });
