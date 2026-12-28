@@ -25,7 +25,6 @@ import { KNOWLEDGE_READ_UPGRADE_REQUIRED } from "../knowledge-record.ts";
 import { agentReportFits, agentReportFrameSchema, agentReportVersionEligible, type AgentReportFrame } from "./agent-report-wire.ts";
 import { parseSignInPairReply, parseSignInPairRequest, type SignInPairReply, type SignInPairRequest } from "./sign-in-pair.ts";
 import { parseGatewayHealth, type GatewayHealth } from "./gateway-health.ts";
-import { parsePushCheckSample, type PushCheckSample } from "./push-checks.ts";
 import {
   parseProviderUsageEcho, parseProviderUsageEnvelope, parseProviderUsageProbe, PROVIDER_USAGE_FRAME,
   type ProviderUsageEcho, type ProviderUsageInboundFrame, type ProviderUsageProbe,
@@ -1444,8 +1443,10 @@ type CorpusApprovalAccessPayload = Readonly<{ accessAssertion?: string }>;
 type CorpusApprovalAccessSavePayload = Omit<CorpusApprovalSavePayload, "accessIdentity"> & CorpusApprovalAccessPayload;
 const CORPUS_APPROVAL_OUTCOMES = ["invalid-policy", "unsupported", "wrong-root", "refused", "audit-failed", "unknown"] as const;
 export type CorpusApprovalResult =
-  | Readonly<{ outcome: "state"; approvalRequired: boolean; rootId: string }>
-  | Readonly<{ outcome: (typeof CORPUS_APPROVAL_OUTCOMES)[number] }>;
+  /** `unproved` says why the stored setting could not be trusted, so documents still wait. */
+  | Readonly<{ outcome: "state"; approvalRequired: boolean; rootId: string; unproved?: string }>
+  | Readonly<{ outcome: "refused"; reason?: string }>
+  | Readonly<{ outcome: Exclude<(typeof CORPUS_APPROVAL_OUTCOMES)[number], "refused"> }>;
 
 type UplinkActionRequest =
   | Readonly<{ action: "bulk-move.hold"; payload: Readonly<{ operationId: string }> }>
@@ -2178,7 +2179,6 @@ type ConnectorHeartbeatFrame = Readonly<{
   corpusPublication?: HeartbeatCorpusPublication;
   laneCalibration?: LaneCalibrationSample;
   machineLoad?: MachineLoadSample;
-  pushChecks?: PushCheckSample;
   signInPairRequest?: SignInPairRequest;
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityUpdate;
@@ -2404,7 +2404,6 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   corpusPublication?: CorpusPublicationSample | undefined;
   laneCalibration?: LaneCalibrationSample;
   machineLoad?: MachineLoadSample;
-  pushChecks?: PushCheckSample;
   signInPairRequest?: SignInPairRequest;
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityWireSample;
@@ -3901,9 +3900,12 @@ function parseCorpusApprovalSave(value: unknown): CorpusApprovalAccessSavePayloa
 export function parseCorpusApprovalResult(value: unknown): CorpusApprovalResult {
   const result = asRecord(value, "Corpus approval result");
   if (result.outcome === "state") {
-    return { outcome: "state", approvalRequired: requiredBoolean(result, "approvalRequired"), rootId: requiredString(result, "rootId") };
+    return { outcome: "state", approvalRequired: requiredBoolean(result, "approvalRequired"), rootId: requiredString(result, "rootId"),
+      ...(result.unproved === undefined ? {} : { unproved: requiredString(result, "unproved") }) };
   }
-  return { outcome: requiredMember(result, "outcome", CORPUS_APPROVAL_OUTCOMES, "Corpus approval result") };
+  const outcome = requiredMember(result, "outcome", CORPUS_APPROVAL_OUTCOMES, "Corpus approval result");
+  if (outcome !== "refused") return { outcome };
+  return { outcome, ...(result.reason === undefined ? {} : { reason: requiredString(result, "reason") }) };
 }
 
 function parseActionRequest(record: Record<string, unknown>): ConnectorActionRequestFrame {
@@ -6053,17 +6055,12 @@ function parseHeartbeatFrame(
   const corpusHelper = optionalCorpusHelperOf(record, options.onLaunchStatusDropped);
   const laneCalibration = parseLaneCalibrationSample(record.laneCalibration);
   if (record.laneCalibration !== undefined && laneCalibration === undefined) options.onLaunchStatusDropped?.(["laneCalibration: invalid evidence sample"]);
-  const pushChecks = parsePushCheckSample(record.pushChecks);
-  if (record.pushChecks !== undefined && (pushChecks === undefined || pushChecks.unavailable === "invalid-sample")) {
-    options.onLaunchStatusDropped?.(["pushChecks: invalid sample"]);
-  }
   const machineLoad = parseMachineLoad(record.machineLoad);
   if (record.machineLoad !== undefined && machineLoad === undefined) options.onLaunchStatusDropped?.(["machineLoad: invalid sample position"]);
   const nonce = requiredString(record, "nonce");
   const heartbeat = {
     type: "connector.heartbeat",
     ...(machineLoad === undefined ? {} : { machineLoad }),
-    ...(pushChecks === undefined ? {} : { pushChecks }),
     ...(laneCalibration === undefined ? {} : { laneCalibration }),
     ...heartbeatSignInPairRequest(record.signInPairRequest, options.onLaunchStatusDropped),
     ...heartbeatReviewFields(record, nonce, options.onLaunchStatusDropped),

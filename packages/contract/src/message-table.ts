@@ -3885,12 +3885,12 @@ export const wireMessageTable = {
       result: {
         kind: "union", discriminator: "outcome",
         variants: {
-          state: { rootId: nonEmptyStringField, approvalRequired: { kind: "boolean" } },
+          state: { rootId: nonEmptyStringField, approvalRequired: { kind: "boolean" }, unproved: { kind: "string", optional: true } },
           "invalid-policy": {},
           "operator-session-required": {},
           unsupported: {},
           "wrong-root": {},
-          refused: {},
+          refused: { reason: { kind: "string", optional: true } },
           "audit-failed": {},
           unknown: {},
         },
