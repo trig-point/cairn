@@ -12,6 +12,7 @@ import { GeminiGatewayAcpRefusal } from "./gemini-launch-env.ts";
 import { nativeLaunchTarget } from "./managed-pane-launch.ts";
 import { codexAppServerFromConfig, type CodexAppServer } from "./transcript/codex/app-server.ts";
 import { MuseServeClient, type MuseServeChild } from "./transcript/muse/serve-client.ts";
+import type { MuseLaunch } from "./muse-launch-env.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 
 /**
@@ -44,9 +45,15 @@ export function createCodexAppServer(
 export function createMuseServeClient(
   cwd: string,
   onDiagnostic: (message: string, error?: unknown) => void,
+  muse: MuseLaunch,
+  seams: Readonly<{ startChild?: (args: readonly string[], env: NodeJS.ProcessEnv) => MuseServeChild }> = {},
 ): MuseServeClient {
+  const env = childEnvironment(process.env, muse.env, []);
   return new MuseServeClient({
     cwd,
+    commandArgs: muse.serveArgs,
+    env,
+    ...(seams.startChild === undefined ? {} : { startChild: () => seams.startChild!(muse.serveArgs, env) }),
     clientVersion: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     onDiagnostic,
     env: withoutMuseKeys(process.env),

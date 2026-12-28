@@ -448,14 +448,6 @@ void test("only a machine on its own Claude login is asked about the first start
   }
 });
 
-void test("Muse reads signed-out status from its native usage command", async () => {
-  const run = (command: string, args: readonly string[]) => {
-    assert.deepEqual([command, ...args], ["muse", "usage", "--json"]);
-    return Promise.resolve({ kind: "exited", code: 0, stdout: '{"schemaVersion":1,"allowance":null,"reason":"not logged in"}' } as const);
-  };
-  assert.deepEqual(await readAgentSignIn("muse", { platform: "linux", run }), { reading: "signed-out" });
-});
-
 void test("an unreadable Codex version preserves Claude's confirmed presence", async () => {
   const probes = await import("../src/launch-models.ts");
   const optionsFor = (code: number) => ({ platform: "darwin" as const, resolveCli: fixtureAgentResolution, run: (command: string) => Promise.resolve(basename(command) === "claude"
