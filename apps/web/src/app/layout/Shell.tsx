@@ -5,6 +5,7 @@ import { DropdownMenu } from "radix-ui";
 import { useOptionalAuth } from "../auth.js";
 import { useAskSession } from "../operator-asks.tsx";
 import { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { WORKFLOW_CHANGES_PAGE_PATH } from "@cairn/contract/workflow-change-view";
 import { useOptionalBuildRevisionNotice } from "../BuildRevisionProvider.tsx";
 import { webConfig } from "../config.ts";
@@ -302,7 +303,7 @@ function useBuildRevisionBanner(): ReactNode {
 }
 
 interface ShellHeaderProps {
-  /** The desktop shows Tidewaiter as plain text; the phone and inner screen link it home. */
+  /** The desktop shows the name as plain text; the phone and inner screen link it home. */
   readonly homeLink: boolean;
   readonly backToAgents: boolean;
   readonly corpusSearch: ReturnType<typeof useRememberedCorpusSearch>;
@@ -311,7 +312,7 @@ interface ShellHeaderProps {
   readonly menuItems: readonly ShellMenuItem[];
 }
 
-/** The app bar in every range: Tidewaiter, the page's counts, and the menu. */
+/** The app bar in every range: the product's name, the page's counts, and the menu. */
 function ShellHeader({ homeLink, backToAgents, corpusSearch, hasRouter, headerContent, menuItems }: ShellHeaderProps): React.JSX.Element {
   const auth = useOptionalAuth();
   const showSignOut = canSignOut(auth);
@@ -319,10 +320,10 @@ function ShellHeader({ homeLink, backToAgents, corpusSearch, hasRouter, headerCo
     <header className="cairn-app-bar">
       {backToAgents ? <BackToAgents hasRouter={hasRouter} walk="back-to-agents" /> : null}
       {!homeLink
-        ? <span className={HOME_CLASS_NAME}>Tidewaiter</span>
+        ? <span className={HOME_CLASS_NAME}>{PRODUCT_NAME}</span>
         : hasRouter
-          ? <Link aria-label="Tidewaiter home" className={HOME_CLASS_NAME} to="/">Tidewaiter</Link>
-          : <a aria-label="Tidewaiter home" className={HOME_CLASS_NAME} href="/">Tidewaiter</a>}
+          ? <Link aria-label={`${PRODUCT_NAME} home`} className={HOME_CLASS_NAME} to="/">{PRODUCT_NAME}</Link>
+          : <a aria-label={`${PRODUCT_NAME} home`} className={HOME_CLASS_NAME} href="/">{PRODUCT_NAME}</a>}
       <div className="cairn-app-bar__content">{headerContent}</div>
       <AppBarMenu
         corpusSearch={corpusSearch}
