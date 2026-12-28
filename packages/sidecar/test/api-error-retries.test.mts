@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -25,7 +25,8 @@ async function fixture(context: TestContext, enabled = true) {
   source.open(1);
   let clock = start;
   const typed: { after: number; turnId: string | undefined }[] = [];
-  const port = { refuse: false };
+  const port = { refuse: false, turnChanged: false, claimFails: false };
+  const lines: string[] = [];
   const leases = new LeaseRegistry({ ttlMs: timeout });
   const input = new SessionInputHandler({
     leases, occurrenceLocator: feed,
@@ -34,6 +35,8 @@ async function fixture(context: TestContext, enabled = true) {
       submitPrompt: (...[, , , validator, , , options]: Port) => {
         assert.equal(validator.admit().kind, "ok");
         if (port.refuse) return Promise.reject(Object.assign(new Error("prompt-composer-unconfirmed"), { nothingTyped: true }));
+        // The words name no code: only the field may carry it.
+        if (port.turnChanged) return Promise.reject(Object.assign(new Error("refused"), { nothingTyped: true, refusal: "failed-turn-changed" }));
         validator.onWriteSent?.();
         typed.push({ after: (clock - start) / 60_000, turnId: options?.requireFailedTurn?.turnId });
         return Promise.resolve();
@@ -43,9 +46,13 @@ async function fixture(context: TestContext, enabled = true) {
     deliveryTimeoutMs: timeout, pollIntervalMs: 1, observationLines: 40,
   });
   const open = () => apiErrorRetries({
-    enabled, path: join(directory, "retries.json"), feed, input, leases,
+    enabled, path: join(directory, "retries.json"), feed, input,
+    leases: { release: (...args) => leases.release(...args), claim: (...args) => {
+      if (port.claimFails) throw new Error("claim failed");
+      return leases.claim(...args);
+    } },
     authority: { holderOf: () => undefined }, holdsOperatorView: () => false, isConnected: () => true,
-    log: () => undefined, now: () => clock,
+    log: line => { lines.push(line); }, now: () => clock,
   });
   let retries = open();
   context.after(async () => {
@@ -60,7 +67,10 @@ async function fixture(context: TestContext, enabled = true) {
     await settle();
   };
   return {
-    typed, port,
+    typed, port, lines,
+    /** A folder where the temporary file goes makes every save fail until it is removed. */
+    blockSaves: () => mkdir(join(directory, "retries.json.tmp")),
+    allowSaves: () => rm(join(directory, "retries.json.tmp"), { recursive: true }),
     /** The newest turn ends now, in an API error unless `clean`. */
     async ends(id: string, { clean = false, curable = true, workedAt }: { clean?: boolean; curable?: boolean; workedAt?: number } = {}) {
       turn = { id, at: new Date(clock).toISOString(), ...(clean ? {} : { error: { code: "overloaded", curable, message: "" } }),
@@ -150,6 +160,31 @@ void test("a refused check types nothing, spends no try and waits a minute", { t
   await agent.ends("turn-2");
   await agent.pass(2);
   assert.deepEqual(agent.typed.map(each => each.after), [2, 4]);
+});
+
+void test("a machine that says another turn is the last one is not asked again for the old one", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("turn-1");
+  agent.port.turnChanged = true;
+  await agent.pass(1);
+  agent.port.turnChanged = false;
+  await agent.pass(5);
+  assert.equal(agent.typed.length, 0);
+});
+
+void test("a try that cannot be saved or that fails waits a minute before the next", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("turn-1");
+  await agent.blockSaves();
+  await agent.pass(1);
+  await agent.pass(0.5);
+  assert.equal(agent.lines.filter(line => line.includes("not saved")).length, 1);
+  await agent.allowSaves();
+  agent.port.claimFails = true;
+  await agent.pass(0.5);
+  await agent.pass(0.5);
+  assert.equal(agent.lines.filter(line => line.includes("failed")).length, 1);
+  assert.equal(agent.typed.length, 0);
 });
 
 void test("a host restart keeps the tries already made and their times", { timeout }, async context => {

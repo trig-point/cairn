@@ -343,7 +343,7 @@ type SessionPromptContext = Readonly<{
   signal: AbortSignal | undefined;
   current?: (() => boolean) | undefined;
   onPromptWriteIssued?: (() => void) | undefined;
-  onPromptNotTyped?: ((composerBusy: boolean) => void) | undefined;
+  onPromptNotTyped?: ((composerBusy: boolean, refusal?: string) => void) | undefined;
   receiptOnly?: boolean;
   kickoff?: boolean;
   canDispatch?: () => boolean;
@@ -892,13 +892,13 @@ function sessionPromptFailure(requestId: string, admission: InputAdmission, fail
     `Failed to deliver session prompt to pane ${admission.paneId}: ${describeFailure(failure)}`);
 }
 
-function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; composerBusy?: boolean } {
+function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; composerBusy?: boolean; refusal?: string } {
   return typeof failure === "object" && failure !== null && "nothingTyped" in failure && failure.nothingTyped === true;
 }
 
 function releaseRefusedPrompt(failure: unknown, askImages: boolean, onNotTyped: SessionPromptContext["onPromptNotTyped"]): boolean {
   const refused = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
-  if (provesNothingTyped(failure)) onNotTyped?.(failure.composerBusy === true);
+  if (provesNothingTyped(failure)) onNotTyped?.(failure.composerBusy === true, failure.refusal);
   else if (refused && askImages) onNotTyped?.(false);
   return provesNothingTyped(failure) || refused || admissionVerdictFromFailure(failure) !== undefined;
 }
@@ -1121,7 +1121,7 @@ export class SessionInputHandler {
     origin: InputOrigin = "automation",
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
-    onPromptNotTyped?: (composerBusy: boolean) => void,
+    onPromptNotTyped?: (composerBusy: boolean, refusal?: string) => void,
     { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "onLineOccupied" | "senderLine" | "submissionProof" | "failedTurn"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;

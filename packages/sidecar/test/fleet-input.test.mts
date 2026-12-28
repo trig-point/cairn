@@ -329,7 +329,10 @@ void test("a retry's prompt carries only its failed turn, and the write is heard
   const remote = createRemoteInputPort({
     authority: { dispatch: (_nodeId, _caller, _action, payload) => {
       seen.push(payload);
-      return { kind: "refused" as const, reason: "failed-turn-changed" as const };
+      return { kind: "dispatched" as const, settled: Promise.resolve({
+        settlement: { requestId: "retry", action: "agent.prompt" as const, outcome: "refused" as const, reason: "failed-turn-changed" as const },
+        provenance: "unknown" as const,
+      }) };
     } },
     capabilitiesFor: () => ["agent.prompt"],
     callDeadlineMs: 2_000,
@@ -337,7 +340,8 @@ void test("a retry's prompt carries only its failed turn, and the write is heard
     onWrite: () => { seen.push("heard"); },
   });
   await assert.rejects(remote.submitPrompt(HARNESS_NODE_ID, PANE_ID, "go on", { ...inputAdmission(OWNER_ID, 1), expectedTerminalId: "terminal-1" },
-    undefined, undefined, { composerGuard: true, requireFailedTurn: failed }), /failed-turn-changed/u);
+    undefined, undefined, { composerGuard: true, requireFailedTurn: failed }),
+    (error: unknown) => (error as { refusal?: string }).refusal === "failed-turn-changed");
   assert.deepEqual(seen, ["heard", { paneId: PANE_ID, text: "go on", requireFailedTurn: failed }]);
 });
 

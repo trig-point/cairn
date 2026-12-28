@@ -164,7 +164,10 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (sending.has(key) || otherTurn.get(key) === turn.id || now() < (waitUntil.get(key) ?? 0) || !isDue(stop, turn, now()) || !reachable(row)) return;
     sending.add(key);
     void send(key, row, turn)
-      .catch((error: unknown) => { options.log(`API error: the try for ${named(nodeId, sessionId)} failed`, error); })
+      .catch((error: unknown) => {
+        waitUntil.set(key, now() + REFUSED_WAIT_MS);
+        options.log(`API error: the try for ${named(nodeId, sessionId)} failed`, error);
+      })
       .finally(() => { sending.delete(key); });
   }
 
@@ -208,18 +211,20 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     const tried: Stop = { ...stop, tries: stop.tries + 1, triedAt: now() };
     // Saved first, so a host that dies mid-send has counted it.
     if (!save(key, tried)) {
-      save(key, stop);
+      stops!.set(key, stop);
+      waitUntil.set(key, now() + REFUSED_WAIT_MS);
       return;
     }
     const stillWanted = () => stops!.get(key) === tried && standing(nodeId, sessionId, turn.id) !== undefined;
     let sent = false;
     let notTyped = false;
+    let refusal: string | undefined;
     let delivered = false;
     const onDelivered = () => { delivered = true; };
     const answer = await options.input.handleClientMessage(
       { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch, prompt: CONTINUE_TEXT },
       ownerId, onDelivered, onDelivered, closing.signal, "automation", undefined,
-      () => { sent = true; }, () => { notTyped = true; },
+      () => { sent = true; }, (_busy, code) => { notTyped = true; refusal = code; },
       { receiptOnly: true, observeWireSend: true, current: stillWanted, canDispatch: stillWanted,
         failedTurn: { sessionId, turnId: turn.id } },
     );
@@ -228,7 +233,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (sent && !notTyped) return options.log(`API error: ${attempt} may have been typed`);
     // A person's input or Stop during the send replaced the record, which then stays.
     if (stops!.get(key) === tried) save(key, stop);
-    if (answer.message.includes("failed-turn-changed")) otherTurn.set(key, turn.id);
+    if (refusal === "failed-turn-changed") otherTurn.set(key, turn.id);
     refused(key, row, `the machine answered ${answer.code}`);
   }
 

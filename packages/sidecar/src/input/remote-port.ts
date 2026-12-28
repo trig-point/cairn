@@ -91,6 +91,8 @@ class RemoteInputPortError extends Error {
   /** True when the machine proved the action never reached the pane. */
   public readonly nothingTyped: boolean;
   public readonly composerBusy: boolean;
+  /** The connector's own code for a refusal it sent back. */
+  public refusal?: string;
   /** The rows in the input line on a refusal. */
   public inputLine?: InputLineRows;
 
@@ -753,7 +755,7 @@ function unsettledPortError(
   const admissionVerdict = outcome === "refused"
     ? admissionVerdictForRefusal(admission, reasonText)
     : undefined;
-  return new RemoteInputPortError(
+  const error = new RemoteInputPortError(
     outcome === "unknown" && action === "agent.prompt"
       ? `Remote ${action} settled as unknown for machine ${nodeId}: ${reasonText}. The prompt may have landed; check the pane before sending again.`
       : `Remote ${action} settled as ${outcome} for machine ${nodeId}: ${reasonText}`,
@@ -762,6 +764,8 @@ function unsettledPortError(
     // The connector settles a write it sent as unknown, so a refused or unsupported reply typed nothing.
     outcome !== "unknown",
   );
+  if (outcome === "refused") error.refusal = reasonText;
+  return error;
 }
 
 function routerCodeForRefusal(reason: string): ErrorMessage["code"] {
