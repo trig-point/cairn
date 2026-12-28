@@ -2348,6 +2348,19 @@
       ]
     },
     {
+      "id": "cli-receipt-check",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn receipt check: whether the operator wrote these words",
+      "pointers": [
+        {
+          "path": "packages/cli/src/receipt-command.ts",
+          "symbol": "const connection = await openPlaneConnection("
+        }
+      ]
+    },
+    {
       "id": "cli-profile",
       "from": "cli",
       "to": "sidecar-uplink",
