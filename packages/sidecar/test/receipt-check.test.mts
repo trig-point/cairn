@@ -155,3 +155,12 @@ void test("a read that fails leaves the stored reason", { timeout }, async (cont
   recheckReceipts({ ...options, identities: { keptWords: () => { throw new Error("busy"); } } });
   assert.deepEqual(results(), [["unreadable", "before-version"]]);
 });
+
+void test("a message stored before its key had a pattern is withheld when it is read", { timeout }, async (context) => {
+  const { send, message, rolesPath } = await fixture(context);
+  send(MESSAGE, "harmless");
+  const db = new DatabaseSync(rolesPath);
+  db.prepare("UPDATE prompt_deliveries SET operator_text = ?").run(`use ${KEY}`);
+  db.close();
+  assert.deepEqual(message("use"), { result: "unreadable", reason: "key" });
+});

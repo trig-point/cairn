@@ -46,6 +46,8 @@ function messageCheck(identities: ReceiptCheckOptions["identities"], id: string,
   if (kept === undefined) return { refused: "The host knows no message with that ID. For an older message, say why there is no message ID" };
   if ("missing" in kept) return unread(kept);
   const { text } = kept;
+  // Stored text was scanned with the patterns of that day.
+  if (holdsKey(text)) return { result: "unreadable", reason: "key" };
   return quoteStandsIn(words, text) ? { result: "found", how: "said", ...shown(text) } : { result: "not-in-words", ...shown(text) };
 }
 

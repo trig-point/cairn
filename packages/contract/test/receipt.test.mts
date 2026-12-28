@@ -29,7 +29,7 @@ void test("a quote with a part left out is named as one, and punctuation alone i
 void test("a quote stands only as whole words, whatever is written around or between them", () => {
   const rows: [string, string, boolean][] = [
     ["blocking calls only", "Non-blocking calls only", false], ["ship it at 2", "ship it at 2:30", false], ["2 days", "give it 1-2 days", false],
-    ["5 degrees", "set -5 degrees", false], ["5", "cut 5%", false], ["5", "cut 5\u066A", false], ["5", "cut 5\uFF05", false], ["5", "cut 5\u2030", false], ["5", "cut 5\u2031", false], ["-", "one - two", false], ["don", "don't", false], ["2", "1.2", false],
+    ["5 degrees", "set -5 degrees", false], ["5", "cut 5%", false], ["use c", "use C\uFF03", false], ["5", "cut 5\u066A", false], ["5", "cut 5\uFF05", false], ["5", "cut 5\u2030", false], ["5", "cut 5\u2031", false], ["-", "one - two", false], ["don", "don't", false], ["2", "1.2", false],
     ["yes", "yes/no", false], ['"like Gemini"', "like Gemini.", true], ["the gateway", '"the gateway", like Gemini', true],
     ["use it", "use it\u3002", true], ["it now", "ship it\u2014now", true], ["Ship it (Recommended).", "Ship it (Recommended)", true],
     ["Ship (Recommended)", "Ship", false],
