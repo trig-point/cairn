@@ -15,14 +15,15 @@ import { parseWindowsReplicaInputs } from "../support/install-windows.mts";
 import { parseWindowsMemberInputs } from "../support/install-windows-member.mts";
 import { parseStageReceipt, readInstallBundle, reduceInstall, writeReceiptFile, type InstallMachine } from "../support/install-stage-receipts.mts";
 import { windowsHarnessDirectory } from "../support/install-windows-attempt.mts";
-import { windowsMaintenance } from "../support/windows-guest-maintenance.mts";
+import { WINDOWS_MAINTENANCE_ROWS, windowsMaintenance } from "../support/windows-guest-maintenance.mts";
 import { fakeWindowsMachine } from "./support/windows-machine.fixture.mts";
 
-void test("Windows maintenance waits for Defender in pause and restores Store AutoDownload policies", { skip: process.platform !== "win32" }, async () => {
+void test("Windows maintenance waits for Defender in pause, stops automatic maintenance, and restores the settings it changed", { skip: process.platform !== "win32" }, async () => {
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $storePath = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore'
+$maintenancePath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'
 $backupPath = 'HKLM:\SOFTWARE\CairnInstallHarness'
 $runId = '1-1'
 function Test-Path($LiteralPath) { $script:keys.ContainsKey($LiteralPath) }
@@ -63,11 +64,12 @@ ${windowsMaintenance}
 $results = foreach ($case in 'missing-key', 'missing-value', 'zero', 'legacy') {
   $script:keys = @{}
   $script:preferences = @{ DisableCatchupQuickScan = $false; DisableCatchupFullScan = $false }
-  if ($case -ne 'missing-key') { $script:keys[$storePath] = @{} }
-  if ($case -eq 'zero') { $script:keys[$storePath]['AutoDownload'] = 0 }
+  if ($case -ne 'missing-key') { $script:keys[$storePath] = @{}; $script:keys[$maintenancePath] = @{} }
+  if ($case -eq 'zero') { $script:keys[$storePath]['AutoDownload'] = 0; $script:keys[$maintenancePath]['MaintenanceDisabled'] = 0 }
   $pauseRows = & $maintenance pause $runId
   $saved = $script:keys[$backupPath][$runId]
   $pausedValue = $script:keys[$storePath]['AutoDownload']
+  $pausedMaintenance = $script:keys[$maintenancePath]['MaintenanceDisabled']
   if ($case -eq 'legacy') {
     $snapshot = $saved | ConvertFrom-Json
     $snapshot.store = [pscustomobject]@{}
@@ -75,6 +77,8 @@ $results = foreach ($case in 'missing-key', 'missing-value', 'zero', 'legacy') {
   }
   $restoreRows = & $maintenance restore $runId
   @{ case = $case; savedStore = ($saved | ConvertFrom-Json).store; pausedValue = $pausedValue;
+     savedMaintenance = ($saved | ConvertFrom-Json).maintenance; pausedMaintenance = $pausedMaintenance; restoredMaintenance = $script:keys[$maintenancePath]['MaintenanceDisabled'];
+     rows = @(@($pauseRows -split "\r?\n").Count, @($restoreRows -split "\r?\n").Count);
      restoredValue = $script:keys[$storePath]['AutoDownload']; backupRemoved = !$script:keys[$backupPath].ContainsKey($runId);
      failures = @(@($pauseRows -split "\r?\n") + @($restoreRows -split "\r?\n") | Where-Object { $_ -like 'FAIL:*' }) }
 }
@@ -95,7 +99,8 @@ $waits = foreach ($case in @{ name = 'late'; reads = 'off', 'throws' }, @{ name 
   assert.match(report.version, /^5\.1\./u);
   assert.deepEqual(report.cases, ["missing-key", "missing-value", "zero", "legacy"].map(name => ({
     case: name, savedStore: name === "zero" ? 0 : null, pausedValue: 2, restoredValue: name === "zero" ? 0 : null,
-    backupRemoved: true, failures: [],
+    savedMaintenance: name === "zero" ? 0 : null, pausedMaintenance: 1, restoredMaintenance: name === "zero" ? 0 : null,
+    rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS], backupRemoved: true, failures: [],
   })));
   assert.deepEqual(report.waits, [
     { case: "late", outcome: "", sleeps: 2, saved: true },

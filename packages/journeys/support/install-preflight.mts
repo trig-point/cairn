@@ -7,7 +7,7 @@ import { isEntry } from "./driver-entry.mts";
 import { HANG_CEILING_MS } from "./processes.mts";
 import { parseWindowsReplicaInputs, parseWindowsMemberInputs, parseReplicaInputs } from "./install-inputs.mts";
 import { accountHasSteps, oneComputerAccount } from "./one-computer.mts";
-import { windowsMaintenance } from "./windows-guest-maintenance.mts";
+import { WINDOWS_MAINTENANCE_ROWS, windowsMaintenance } from "./windows-guest-maintenance.mts";
 import { isGitHubLogin } from "./install-guests.mts";
 
 type Config = { vm: string; secrets: string; store: string; runnerDir: string };
@@ -231,7 +231,7 @@ async function maintenance(tool: MaintenanceTool, role: string | undefined, mode
   if (!value.trim()) throw new Error("No Windows maintenance readback");
   await summary(lines);
   if (mode === "restore" && value.trim() === "OK: no maintenance settings were saved for this run") return 0;
-  if (lines.length !== 6) throw new Error("Incomplete Windows maintenance readback");
+  if (lines.length !== WINDOWS_MAINTENANCE_ROWS) throw new Error("Incomplete Windows maintenance readback");
   return lines.every(line => line.startsWith("OK: ")) ? 0 : 1;
 }
 

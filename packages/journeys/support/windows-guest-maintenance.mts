@@ -1,10 +1,17 @@
+/** One line for each setting that a pause or a restore reads back. */
+export const WINDOWS_MAINTENANCE_ROWS = 7;
+
 // The run disk retains the original settings so release can undo a partially applied pause.
 export const windowsMaintenance = String.raw`
 param([string]$mode, [string]$run)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 $backup = 'HKLM:\SOFTWARE\CairnInstallHarness'
-$store = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore'
+# Automatic maintenance starts disk optimization and Defender's upkeep once nobody has used the machine for a while.
+$settings = @(
+  @{ key = 'store'; label = 'Store AutoDownload'; path = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore'; name = 'AutoDownload'; paused = 2 }
+  @{ key = 'maintenance'; label = 'Automatic maintenance disabled'; path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'; name = 'MaintenanceDisabled'; paused = 1 }
+)
 $services = 'UsoSvc', 'wuauserv'
 $scanTask = @{ TaskPath = '\Microsoft\Windows\Windows Defender\'; TaskName = 'Windows Defender Scheduled Scan' }
 $rows = [Collections.Generic.List[string]]::new()
@@ -12,9 +19,9 @@ function Check($name, $expected, $actual) {
   if ($null -eq $actual -or $actual -cne $expected) { $rows.Add("FAIL: $name expected [$expected], read [$actual]"); return }
   $rows.Add("OK: $name expected [$expected], read [$actual]")
 }
-function StoreValue {
-  if (!(Test-Path -LiteralPath $store)) { return $null }
-  return (Get-Item -LiteralPath $store).GetValue('AutoDownload')
+function SettingValue($setting) {
+  if (!(Test-Path -LiteralPath $setting.path)) { return $null }
+  return (Get-Item -LiteralPath $setting.path).GetValue($setting.name)
 }
 function ServiceMode($name) {
   $modeName = (Get-Service -Name $name).StartType.ToString()
@@ -23,8 +30,9 @@ function ServiceMode($name) {
 }
 function SavedSettings {
   $prefs = Get-MpPreference
-  $state = @{ store = (StoreValue); scheduled = (Get-ScheduledTask @scanTask).Settings.Enabled;
+  $state = @{ scheduled = (Get-ScheduledTask @scanTask).Settings.Enabled;
     quick = $prefs.DisableCatchupQuickScan; full = $prefs.DisableCatchupFullScan }
+  foreach ($setting in $settings) { $state[$setting.key] = SettingValue $setting }
   foreach ($name in $services) {
     $state[$name] = @{ mode = (ServiceMode $name); status = (Get-Service -Name $name).Status.ToString() }
     if ($state[$name].status -notin 'Stopped','Running') { throw "$name is changing state" }
@@ -68,17 +76,19 @@ foreach ($name in $services) {
     Check $name "$startup/$status" "$(ServiceMode $name)/$((Get-Service -Name $name).Status)"
   } catch { $rows.Add("FAIL: $($name): $($_.Exception.Message)") }
 }
-try {
-  $value = if ($pause) { 2 } else { $prior.store }
-  if ($value -is [PSCustomObject] -and @($value.PSObject.Properties).Count -eq 0) { $value = $null }
-  if ($null -eq $value) {
-    if ($null -ne (StoreValue)) { Remove-ItemProperty -LiteralPath $store -Name AutoDownload }
-  } else {
-    if (!(Test-Path -LiteralPath $store)) { New-Item -Path $store -Force | Out-Null }
-    New-ItemProperty -LiteralPath $store -Name AutoDownload -PropertyType DWord -Value $value -Force | Out-Null
-  }
-  Check 'Store AutoDownload' "[$value]" "[$(StoreValue)]"
-} catch { $rows.Add("FAIL: Store AutoDownload: $($_.Exception.Message)") }
+foreach ($setting in $settings) {
+  try {
+    $value = if ($pause) { $setting.paused } else { $prior.($setting.key) }
+    if ($value -is [PSCustomObject] -and @($value.PSObject.Properties).Count -eq 0) { $value = $null }
+    if ($null -eq $value) {
+      if ($null -ne (SettingValue $setting)) { Remove-ItemProperty -LiteralPath $setting.path -Name $setting.name }
+    } else {
+      if (!(Test-Path -LiteralPath $setting.path)) { New-Item -Path $setting.path -Force | Out-Null }
+      New-ItemProperty -LiteralPath $setting.path -Name $setting.name -PropertyType DWord -Value $value -Force | Out-Null
+    }
+    Check $setting.label "[$value]" "[$(SettingValue $setting)]"
+  } catch { $rows.Add("FAIL: $($setting.label): $($_.Exception.Message)") }
+}
 try {
   $enabled = !$pause -and $prior.scheduled
   if ((Get-ScheduledTask @scanTask).Settings.Enabled -ne $enabled) {
