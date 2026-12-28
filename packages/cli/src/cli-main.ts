@@ -54,6 +54,7 @@ import { ARCHITECTURE_USAGE, runArchitectureCommand } from "./architecture-comma
 import { HOST_STATE_USAGE, runHostStateCommand } from "./host-state-command.ts";
 import { ROLE_MOVE_USAGE, runRoleMoveCommand } from "./role-move-command.ts";
 import { TRACKED_WORK_USAGE, runTrackedWorkCommand } from "./tracked-work-command.ts";
+import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 
 const USAGE = [
   "usage:",
@@ -98,6 +99,7 @@ const USAGE = [
   TRACKED_WORK_USAGE,
   HOST_STATE_USAGE,
   ROLE_MOVE_USAGE,
+  PATHS_USAGE,
   "  cairn bot-round-sweep (--since <YYYY-MM-DD> | --rolling-days <n>) --operator <login> [--until <YYYY-MM-DD>] [--repo <owner/name>] [--dry-run]",
   "  cairn bot-round-sweep install --operator <login> [--preview]",
   "  cairn model-gateway login [gemini]",
@@ -339,6 +341,11 @@ async function runCli(): Promise<number> {
     case "host-state": return runHostStateCommand(argumentList.slice(1), {
       progress: bindInstallProgress(),
       environment: process.env, platform: process.platform, repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
+    case "paths": return runPathsCommand(argumentList.slice(1), {
+      environment: process.env, platform: process.platform,
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });

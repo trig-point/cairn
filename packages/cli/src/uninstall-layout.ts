@@ -11,7 +11,7 @@ import { GATEWAY_FAULT_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
 import { readOptionalText } from "./optional-text.ts";
-import { launcherDigests, launcherHashes, launcherKey } from "./launcher-source.ts";
+import { launcherDigests, launcherHashes, launcherKey, launcherManifestPath } from "./launcher-source.ts";
 import { customCorpusScratch, legacyProducerEntries, legacyProducerProofs, legacySyncFolders } from "./uninstall-legacy-corpus.ts";
 import { MCP_NAMESPACE, MCP_REGISTRATION_FILE } from "./uninstall-mcp.ts";
 import type { AfterExitRemoval } from "./uninstall-after-exit.ts";
@@ -100,7 +100,7 @@ export function bootstrapPaths(environment: UninstallEnvironment, platform: Node
 
 /** The launchers still byte-identical to one the bootstrap recorded in `tools`; any other is the person's. */
 export async function ownedLaunchers(tools: string, platform: NodeJS.Platform): Promise<string[]> {
-  const text = await readOptionalText(join(tools, "launcher.json"));
+  const text = await readOptionalText(launcherManifestPath(tools));
   if (text === undefined) return [];
   let owned: unknown;
   try { owned = JSON.parse(text); } catch { return []; }
