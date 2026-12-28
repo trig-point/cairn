@@ -9,11 +9,13 @@ import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { test } from "node:test";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
-import { AGENT_SOURCES, missingPrerequisites as listMissing, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
+import { AGENT_SOURCES, AGENT_VERSIONS, missingPrerequisites as listMissing, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
+import { SETUP_AGENTS, setupAgents } from "../src/setup-agent-types.ts";
+import { agentCliExecutableFor, SETUP_AGENT_KINDS } from "@cairn/contract";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
-import { fixtureAgentResolution, loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
+import { fixtureAgentResolution, loginShellAgent, UNUSABLE_AGY, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { madeUpEnvironment } from "../../../test-support/made-up-environment.mts";
 const resolveAgentCli = fixtureAgentResolution;
 const missingPrerequisites = (runtime: Omit<Parameters<typeof listMissing>[0], "claudeRefusal">) => listMissing({ claudeRefusal: claudeVersionRefusalLine, ...runtime });
@@ -44,17 +46,63 @@ void test("macOS checks pass silently, skip unselected tools, and avoid Apple's 
 });
 
 void test("each agent has its own install page", () => {
-  assert.deepEqual(AGENT_SOURCES, { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" });
+  assert.deepEqual(AGENT_SOURCES, { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/",
+    gemini: "https://antigravity.google/docs/cli" });
+});
+
+void test("setup's table of agents names every kind of the contract with the contract's program", () => {
+  assert.deepEqual(SETUP_AGENTS, { claude: { name: "Claude Code", command: "claude" }, codex: { name: "Codex", command: "codex" }, gemini: { name: "Gemini", command: "agy" } });
+  assert.deepEqual(setupAgents.map(kind => [kind, SETUP_AGENTS[kind].command]), SETUP_AGENT_KINDS.map(kind => [kind, agentCliExecutableFor(kind)]));
+});
+
+void test("a chosen Gemini is checked as agy, and a missing one is listed like a missing Codex without an install", async () => {
+  const check = async (code: number, output: string) => {
+    const commands: string[][] = [];
+    const missing = await missingPrerequisites({ resolveAgentCli, platform: "linux", selection: { agents: ["gemini"], gateway: false },
+      run: () => Promise.resolve({ code: 0, output: "git version 2" }),
+      runAgent: ({ command }, args) => { commands.push([command, ...args]); return Promise.resolve({ code, output, ...(code === 127 ? { missing: true } : {}) }); } });
+    return [missing, commands];
+  };
+  const asked = [["agy", "--version"]];
+  assert.deepEqual(await check(0, "1.6.4\n"), [[], asked]);
+  assert.deepEqual(await check(127, ""), [["Gemini: missing. https://antigravity.google/docs/cli"], asked]);
+  assert.deepEqual(await check(0, "agy help"), [["Gemini: unexpected version (agy help). https://antigravity.google/docs/cli"], asked]);
+});
+
+void test("each agent has its own version pattern", () => {
+  assert.deepEqual(AGENT_VERSIONS, { claude: /^\d+\.\d+\.\d+ \(Claude Code\)$/u, codex: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u,
+    gemini: /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u });
+});
+
+for (const { state, script, reason } of UNUSABLE_AGY) void test(`an update goes on beside Claude Code with agy ${state}`, { skip: process.platform === "win32" }, async context => {
+  const home = await mkdtemp(join(tmpdir(), "prerequisite-optional-agy-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const { executable, environment } = await loginShellAgent(home, "claude", 'console.log("2.1.330 (Claude Code)");');
+  await writeFile(join(home, "git"), "#!/bin/sh\nprintf 'git version 2\\n'\n", { mode: 0o700 });
+  if (script !== undefined) await writeFile(join(dirname(executable), "agy"), script, { mode: 0o700 });
+  const check = async (agents: readonly string[], isTerminal = false) => {
+    const printed: string[] = [];
+    const answers = { nodeId: "member", role: "member", agents, destination: { modelGatewayMachine: null } } as Parameters<typeof checkSetupPrerequisites>[0];
+    await checkSetupPrerequisites(answers, "linux", { ...madeUpEnvironment(home), ...environment }, context.signal, { isTerminal, write: text => printed.push(text) });
+    return isTerminal ? printed.join("") : printed.filter(text => text.includes("Gemini"));
+  };
+  assert.deepEqual(await check(["claude", "gemini"]), [`cairn: Continuing without Gemini: ${reason}. ${AGENT_SOURCES.gemini}\n`]);
+  // On a terminal the wait's own line is still open, so the notice needs a new one.
+  assert.ok((await check(["claude", "gemini"], true)).includes(`s)\ncairn: Continuing without Gemini: ${reason}. `));
+  await assert.rejects(check(["gemini"]), /^Error: Install these prerequisites, then rerun:\n {2}- Gemini: /u);
+  await assert.rejects(check(["claude", "codex"]), /- Codex: missing\./u);
 });
 
 void test("only a confirmed absence counts as not installed, and a cancel ends the lookup", async () => {
   const absent = (command: string) => ({ found: false, command, absent: true, detail: "not there" }) as const;
   const read = (codex: () => ReturnType<Parameters<typeof readAbsentAgents>[0]>, signal = new AbortController().signal) =>
-    readAbsentAgents(command => command === "claude" ? resolveAgentCli(command) : codex(), { signal });
-  assert.deepEqual(await read(() => Promise.resolve(absent("codex"))), ["codex"]);
-  assert.deepEqual(await read(() => resolveAgentCli("codex")), []);
-  assert.deepEqual(await read(() => Promise.resolve({ found: false, command: "codex", timedOut: true, detail: "took over 15 s" })), []);
-  assert.deepEqual(await read(() => Promise.reject(new Error("timed out"))), []);
+    readAbsentAgents(command => command === "codex" ? codex() : resolveAgentCli(command), { signal });
+  assert.deepEqual(await read(() => Promise.resolve(absent("codex"))), { codex: "not found" });
+  assert.deepEqual(await read(() => resolveAgentCli("codex")), {});
+  assert.deepEqual(await read(() => Promise.resolve({ found: false, command: "codex", timedOut: true, detail: "took over 15 s" })), {});
+  assert.deepEqual(await read(() => Promise.reject(new Error("timed out"))), {});
+  const failedAgy = readAbsentAgents(command => command === "agy" ? Promise.reject(new Error("timed out")) : resolveAgentCli(command), { signal: new AbortController().signal });
+  assert.deepEqual(await failedAgy, { gemini: "couldn't check" });
   await assert.rejects(read(() => Promise.reject(new Error("timed out")), AbortSignal.abort(new Error("Setup cancelled."))), { message: "Setup cancelled." });
 });
 

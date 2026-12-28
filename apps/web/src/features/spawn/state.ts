@@ -431,7 +431,9 @@ export function updateSpawnDraft(
       // dropped here rather than left in a picker that no longer offers it.
       const keepsEffort = currentDraft.effort === ""
         || kindAcceptsEffort(nextKind, currentDraft.effort);
-      return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, effort: keepsEffort ? currentDraft.effort : "" };
+      // A model belongs to the kind it was picked for.
+      const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
+      return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
     }
     case "model":
       return { ...currentDraft, model: fieldValue ?? "" };

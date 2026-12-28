@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
+import { SETUP_AGENT_KINDS } from "@cairn/contract";
 import type { AgentWinner, ServiceApplyOptions, ServiceDefinition, ServiceInspectionOptions, ServiceInspection, ServiceManager, ServiceResult, ServiceSpec } from "@cairn/host-service";
 import { enabledTaskDefinitions, LAUNCHD_SYSTEM_PATH, launchdPathStillServes, launchdPlistDifferences, launchdPriorAgents, launchdRecordedEnvironment, launchdStartMissing, servicePathLead, recordedLaunchCommand, serviceName, systemdCommandWords, validAntigravityPaths, windowsTaskAssetHealthy } from "@cairn/host-service";
 import { writeConfigFileAtomically, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
@@ -220,7 +221,7 @@ function validReleaseLink(value: unknown): boolean {
 function validAgentRegistration({ agentKinds, antigravityPaths }: Record<string, unknown>): boolean {
   if (antigravityPaths != null && !validAntigravityPaths(antigravityPaths)) return false;
   return agentKinds === undefined || (Array.isArray(agentKinds) && agentKinds.length > 0
-    && new Set(agentKinds).size === agentKinds.length && agentKinds.every((kind: unknown) => kind === "claude" || kind === "codex"));
+    && new Set(agentKinds).size === agentKinds.length && agentKinds.every((kind: unknown) => SETUP_AGENT_KINDS.some((allowed) => kind === allowed)));
 }
 
 function validNotificationRetry(value: unknown): boolean {

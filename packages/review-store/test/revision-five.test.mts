@@ -8,10 +8,11 @@ import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, read
 import { choiceDefinition } from "../src/judge-owner.ts";
 import { checkParity, type LegacyReader } from "../src/parity.mts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
+import { REVISION_FIVE_SCHEMA } from "../src/revision-five-schema.ts";
 import { revision5Schema } from "../src/schema.ts";
 import { loadSql } from "./support.mts";
 
-const pinnedDdl = readFileSync(new URL("./fixtures/revision-5-a22f0896.sql", import.meta.url), "utf8");
+const pinnedDdl = REVISION_FIVE_SCHEMA;
 const upgradedDdl = readFileSync(new URL("./fixtures/revision-5-upgraded-objects.sql", import.meta.url), "utf8");
 const revisionTwoDdl = readFileSync(new URL("./revision-2.sql", import.meta.url), "utf8");
 const capture = JSON.parse(readFileSync(new URL("./fixtures/old-round-writer.json", import.meta.url), "utf8")) as {

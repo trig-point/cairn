@@ -222,7 +222,8 @@ export async function prepareHostFixture(context: InstallContext) {
       await writeFile(join(tools, command), "");
       await writeFile(join(tools, `${command}.exe`), "");
     }
-    resolveCli = (command) => launchctl.control.resolveCli?.(command) ?? Promise.resolve({ found: true, command, directory: tools });
+    resolveCli = (command) => launchctl.control.resolveCli?.(command)
+      ?? (command === "agy" ? fixtureCliResolver(command) : Promise.resolve({ found: true, command, directory: tools }));
   }
   const output: string[] = [];
   const warnings: string[] = [];

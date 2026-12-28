@@ -20,6 +20,7 @@ import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait, type InstallProgress } from "./install-progress.ts";
 
+// Gemini has no Cairn tools yet (CAI-7194), so setup registers nothing for it.
 type Agent = "claude" | "codex";
 type McpContext = SetupContext<Pick<SetupAnswers, "nodeId">>;
 /** Where a registration's `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are judged: the agent's environment and its platform's path rules. */

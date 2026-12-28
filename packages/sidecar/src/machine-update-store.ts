@@ -1,8 +1,13 @@
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import type { MachineUpdateCheck } from "@cairn/contract";
 import { runEnded, type CommandRun } from "./ask-run-store.ts";
 
-/** One click on a machine's update. `reportedBuild` is what the machine's newest hello since that click named. */
-export type UpdateRun = CommandRun & Readonly<{ wantedBuild: string; reportedBuild?: string | undefined }>;
+/**
+ * One click on a machine's update. `reportedBuild` is what the machine's newest hello since that click named.
+ * `expectKinds` are the agent kinds it had at the click; a run without them is never checked.
+ */
+export type UpdateRun = CommandRun & Readonly<{ wantedBuild: string; reportedBuild?: string | undefined;
+  expectKinds?: readonly string[] | undefined; check?: MachineUpdateCheck | undefined }>;
 
 export const UPDATE_RUNS_SCHEMA = "CREATE TABLE IF NOT EXISTS update_runs (node_id TEXT NOT NULL, run_id TEXT NOT NULL,"
   + " terminal_id TEXT NOT NULL UNIQUE, record TEXT NOT NULL, PRIMARY KEY (node_id, run_id));";
