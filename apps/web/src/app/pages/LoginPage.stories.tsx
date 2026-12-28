@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 
 import { LoginPage } from "./LoginPage.tsx";
 import { createLoginStory } from "./storySupport.tsx";
@@ -18,7 +19,7 @@ const meta = {
     layout: "fullscreen",
     docs: {
       description: {
-        story: "Sign in to Tidewaiter with your passphrase.",
+        story: `Sign in to ${PRODUCT_NAME} with your passphrase.`,
       },
     },
   },

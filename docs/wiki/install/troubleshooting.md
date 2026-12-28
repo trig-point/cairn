@@ -326,8 +326,8 @@ machine's tunnel your connector address uses. This is your decision, so make the
 
 A gateway machine stops serving when your record names another machine for the gateways. Agents
 and review seats on it then refuse to start with `<machine> runs the gateways.`,
-`Gateways are moving.`, `Can't read <path>.` or `The gateway ports did not open.` The connector log has a line that starts `model gateway: closed`. There is
-no alert yet, and machines that only use the gateways aren't affected.
+`Gateways are moving.`, `Can't read <path>.` or `The gateway ports did not open.` The connector log has a line that starts `model gateway: closed`. You get an
+ask that names it, another if a gateway container still runs there, and machines that only use the gateways aren't affected.
 
 The record is `host-record.json` in Cairn's state folder. The connector also stops when the host
 names another gateway machine at a contact, and keeps that in `gateway-fault.json` beside the record,
