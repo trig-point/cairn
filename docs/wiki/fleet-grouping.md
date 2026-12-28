@@ -36,7 +36,7 @@ permissions bypassed (Muse can't). A lane stays open after its report. `--one-sh
 started for one job: Cairn closes it once its turn has ended and its DONE report has reached its
 parent, and tells the parent the command that reopens it. Later input only cancels the pending close: a later DONE closes it. A
 question or a missing report keeps it open. It needs a parent, and Muse lanes, managed lanes and orchestrators (by name) cannot be one-shot. In the web app, check **Close after its report** in the start form and choose a parent; the lane's row then shows `1×`. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`
-limits the `--parent` search to one machine while resuming. `--ticket` and `--managed` tie the lane
+limits the `--parent` search to one machine while resuming. `--resume` can leave out `--model` and `--effort`, and a Gemini model ID that ends in an effort needs no `--effort`. `--ticket` and `--managed` tie the lane
 to a ticket; see [Managed lanes](features.md#managed-lanes). Use `--standalone` to start a top-level lane, such
 as an orchestrator, with no parent. It can stand in for `--parent` with `--ticket` and cannot be
 combined with `--parent`.
@@ -50,7 +50,7 @@ The request goes through this machine's connector to the host, and the target ma
 writes the roster entry once the agent has started. When the agent reaches its prompt, the host
 sends the brief as its first prompt. The command then prints
 `started <name> on <node> in <pane> under <parent>`, `Cairn agent ID <id>`,
-`workspace trust: <outcome>`, and `brief submitted`, in that order.
+`workspace trust: <outcome>`, `model <model>, effort <effort>`, and `brief submitted`, in that order.
 An unparented lane prints `standalone` instead of `under <parent>`, and adds `No parent orchestrator`.
 In a fleet of more than one machine, the host also adds two lines to the brief. The first names the
 agent's machine and the others, marking one that isn't connected as offline, and cuts a long list to
@@ -115,7 +115,7 @@ until the next connector startup, when the connector takes over cleanup.
 Select the arrow beside an orchestrator to open or close its lanes. The card's first line is the
 orchestrator: its name and, on a wide rail, its own word and permission. A narrower rail shows a dot
 in the word's colour in place of the word, and no permission. The word is about the orchestrator
-alone: `working` while a turn or a shell of its own runs, `idle` otherwise. When a long word would cut the name, the permission leaves
+alone: `working` while a turn or a shell of its own runs, `idle` when at rest, and otherwise the word a lane would show, such as `question` or `blocked`. When a long word would cut the name, the permission leaves
 first, then the word becomes its dot.
 
 The second line is about its lanes, open or closed, each counted once by the word its own row shows:
@@ -144,7 +144,7 @@ Besides the orchestrator groups, you can make your own. **New group** in the app
 a name and adds an empty group to the rail. Open a group header's menu to **Rename** or **Delete**
 it. A collapsed named group shows `N agents`, with `N need you` when any of them is asking.
 
-To fill a group, right-click a row and choose **Move to <group>**. **Remove from group** takes it
+To fill a group, right-click a top-level row and choose **Move to <group>**. **Remove from group** takes it
 out again. **Move to group** is greyed out until a group exists. The host stores the groups, so
 every browser sees the same ones. When the host can't save groups, **New group** is greyed out and
 its tooltip says why.
@@ -167,7 +167,7 @@ followed to an orchestrator, or loops back on itself, lands there as well.
 
 A parent that has left the fleet, or that the board can't see, shows as a stand-in header instead,
 so its lanes stay together. When the lanes name that parent by its Cairn agent ID, the header reads
-`orphaned: <name>`.
+`orphaned: <name> (<machine>)`.
 
 However a lane was started, it can sit under `no orchestrator` for a moment. The agent starts
 before its roster entry is written, so a listing can arrive with no parent, and the one after the

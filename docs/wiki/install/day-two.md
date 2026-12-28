@@ -173,10 +173,12 @@ other answers stay as they are. It also needs a new [Cloudflare token](cloudflar
 as the first setup did, to add the relay's DNS record. Confirm the summary and let setup finish:
 
 - If the host runs the gateway, Docker must be running on it. Setup starts the gateways
-  and ends with the address where you [add accounts](reference.md#gateway-sign-in).
+  and ends with the address where you [add accounts](reference.md#gateway-sign-in), or for
+  Gemini alone, the command that adds its key.
 - If a member runs it, Docker must be running on that member. Setup prints the host's address
   and waits at `Finish setup on <member>.` On that member, run `cairn setup --join <address>`. It
-  asks for no account and ends with the address where you [add accounts](reference.md#gateway-sign-in).
+  asks for no account and ends with the address where you [add accounts](reference.md#gateway-sign-in),
+  or for Gemini alone, the command that adds its key.
 
 The host's tunnel restarts to add the relay, so the web app and members drop for a moment. New
 agents on the host can't start until the gateway has an account for their kind. After that, run
