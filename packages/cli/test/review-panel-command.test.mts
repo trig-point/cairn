@@ -2849,13 +2849,14 @@ void test("with another company set up the request and the profile are named as 
   const options = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture"]);
   assert.ok(options !== "help");
   const round = joinAloneSeats(options, {});
-  assert.equal(requestFingerprint(round, "prompt", undefined, {}, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
+  assert.equal(requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
     "66f4d6b15a966e3f71752c9e8caf4ef46e1e5046d0c474cb594b1e5b4c306824");
   const excluding = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "opus"]);
   assert.ok(excluding !== "help");
-  assert.notEqual(requestFingerprint(excluding, "prompt", undefined, {}, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
-    requestFingerprint(options, "prompt", undefined, {}, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
-  assert.equal(reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" }).key, "review-panel-v1:578e4f51632a067aaef38bcd184ad43510abde35d9a483f5f809b320e59c1b63");
+  assert.notEqual(requestFingerprint(excluding, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
+    requestFingerprint(options, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
+  const { key: profileName } = reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" });
+  assert.equal(profileName, "review-panel-v1:578e4f51632a067aaef38bcd184ad43510abde35d9a483f5f809b320e59c1b63");
 });
 
 void test("only a reviewer that is plainly not set up is called so", posix, context => {
