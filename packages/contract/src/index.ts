@@ -64,6 +64,9 @@ export {
 export {
   CORPUS_MCP_TOOL_NAMES, CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, INSTALLED_CORPUS_MCP_SERVER_NAMES,
   typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusReadToolName, type TypedCorpusDocument,
+  SETUP_CHECK_CORPUS_TOOL,
+  corpusToolsReportSchema,
+  type CorpusToolsReport,
 } from "./corpus-mcp-tools.ts";
 export type { CorpusHelperReading } from "./corpus-helper.ts";
 export {
@@ -249,7 +252,8 @@ export {
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
 export { isSafeLaneSkillName } from "./lane-skills.ts";
-export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS } from "./agent-switch.ts";
+export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
+
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
 export {
   codexPasteMarker,

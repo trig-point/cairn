@@ -5,7 +5,7 @@
  */
 import { join } from "node:path";
 import {
-  isMissingFileError, JsonlFileReaderError, missingJsonlFileError, openRegularJsonlFile,
+  checkSessionFolders, isMissingFileError, JsonlFileReaderError, missingJsonlFileError, openRegularJsonlFile,
   readJsonlAfter, readJsonlBackwards,
   type JsonlBackwardCursor, type JsonlFileReaderErrorCode, type JsonlFileSystem,
   type JsonlFollowCursor, type JsonlRawRecord, type OpenedJsonlSessionFile,
@@ -67,16 +67,9 @@ async function openGeminiSessionFile(
   fileSystem: GeminiFileSystem,
   missingCode: "not-found" | "cursor-stale",
 ): Promise<OpenedJsonlSessionFile> {
-  let current = geminiHome;
-  for (const segment of ["brain", sessionId, ".system_generated", "logs"]) {
-    current = join(current, segment);
-    let stats;
-    try { stats = await fileSystem.lstat(current); } catch (error: unknown) {
-      if (isMissingFileError(error)) throw missingJsonlFileError(missingCode, GEMINI_VENDOR_LABEL, makeError);
-      throw makeError("reader-unavailable", "Gemini session directory could not be inspected");
-    }
-    if (!stats.isDirectory()) throw missingJsonlFileError("not-found", GEMINI_VENDOR_LABEL, makeError);
-  }
+  const current = await checkSessionFolders(
+    geminiHome, ["brain", sessionId, ".system_generated", "logs"], fileSystem, GEMINI_VENDOR_LABEL, missingCode, makeError,
+  );
   for (const filename of TRANSCRIPT_CANDIDATES) {
     const candidatePath = join(current, filename);
     let stats;

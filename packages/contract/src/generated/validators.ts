@@ -1554,7 +1554,7 @@ export const transcriptReadSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "sessionId": zod.string().min(1),
-  "vendor": zod.enum(["claude", "codex", "gemini"]),
+  "vendor": zod.enum(["claude", "codex", "gemini", "muse"]),
   "cursor": zod.string().min(1).optional(),
   "direction": zod.enum(["before", "after"]),
   "limit": zod.number().int().min(1).max(200),
@@ -1564,7 +1564,7 @@ export const transcriptItemReadSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "sessionId": zod.string().min(1),
-  "vendor": zod.enum(["claude", "codex", "gemini"]),
+  "vendor": zod.enum(["claude", "codex", "gemini", "muse"]),
   "itemId": zod.string().min(1),
   "offset": zod.number().int().min(0),
 }).strip();
@@ -2569,6 +2569,12 @@ export const agentFeedStatusSchema = zod.object({
       }).strip(),
     }).strip(),
   }).strip().optional(),
+  "build": zod.string().min(1).optional(),
+  "corpusTools": zod.object({
+    "claude": zod.enum(["registered", "missing"]).optional(),
+    "codex": zod.enum(["registered", "missing"]).optional(),
+    "gemini": zod.enum(["registered", "missing"]).optional(),
+  }).strip().optional(),
   "updateCommand": zod.string().min(1).optional(),
   "updateBuild": zod.string().min(1).optional(),
   "updateBlocked": zod.enum(["mac-password", "no-terminal", "updating"]).optional(),
@@ -3159,6 +3165,7 @@ export const transcriptPageSchema = zod.object({
   }
 }),
     "abandoned": zod.boolean(),
+    "noFullOutput": zod.boolean().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("divider"),
     "itemId": zod.string().min(1),
@@ -3787,8 +3794,9 @@ export const agentRestartResultSchema = zod.object({
   "agentId": zod.string().min(1),
   "occurrenceId": zod.string().min(1),
   "permissionMode": zod.enum(["default", "bypass"]),
-  "outcome": zod.enum(["restarted", "unsent-text", "same-mode", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "home-folder", "exit-not-entered", "in-progress", "wrap-up-timeout", "stop-timeout", "start-failed", "start-unconfirmed"]),
+  "outcome": zod.enum(["restarted", "switching", "unsent-text", "same-mode", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "home-folder", "exit-not-entered", "in-progress", "wrap-up-timeout", "stop-timeout", "start-failed", "start-unconfirmed"]),
   "sessionId": zod.string().min(1).optional(),
+  "switchId": zod.string().min(1).optional(),
   "startCode": zod.string().min(1).optional(),
   "droppedFlags": zod.array(zod.string().regex(new RegExp("^(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|other arguments)$", "u"))).optional(),
 }).strip();
