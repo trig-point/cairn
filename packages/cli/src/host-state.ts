@@ -649,6 +649,23 @@ async function startLines(set: SavedSet, { put }: Plan["tasks"], system: HostSys
 }
 
 /** With `replaceChanged`, it goes on over what somebody changed since the save, or since it stopped, and keeps that beside. */
+type InTheWay = Readonly<{ since: ReadonlySet<string>; refusal?: Readonly<{ code: number; says: readonly string[]; wayOn?: string }> }>;
+
+/** What was changed since the save, or since the earlier run stopped. Only the option goes over it, and never over what cannot be compared. */
+async function inTheWay(set: SavedSet, folder: string, system: HostSystem | undefined, earlier: Plan | undefined, replaceChanged: boolean): Promise<InTheWay> {
+  if (earlier === undefined || earlier.step === undefined && !replaceChanged) {
+    const { files, lines, unclear } = await changesSince(set, folder);
+    if (unclear.length === 0 && (lines.length === 0 || replaceChanged)) return { since: files };
+    const says = [...lines, ...missingFiles(set).map(({ live }) => `${live} was deleted since. The saved one would come back.`), ...unclear];
+    return { since: files, refusal: unclear.length === 0 ? { code: RESTORE_CHANGED_EXIT_CODE, says }
+      : { code: 1, says, wayOn: `Stop every program that uses it and run this again. If it stays, get help, and delete neither that file nor "${folder}".` } };
+  }
+  const since = new Set<string>();
+  if (replaceChanged) return { since };
+  const changed = [...otherRelease(set, earlier, system) ? ["the current release"] : [], ...changedSinceStop(set, earlier, folder)];
+  return changed.length === 0 ? { since } : { since, refusal: { code: 1, says: [`Changed since this restore stopped: ${changed.join(", ")}`] } };
+}
+
 export async function restoreHostState(host: Host, folder: string, replaceChanged = false): Promise<number> {
   const { system, output } = host, planPath = join(folder, PLAN_FILE), again = `${host.program} host-state restore "${folder}"`;
   const earlier = existsSync(planPath) ? JSON.parse(readFileSync(planPath, "utf8")) as Plan : undefined;
@@ -667,7 +684,6 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
     rmSync(planPath);
     return 0;
   };
-  let since: ReadonlySet<string> = new Set();
   const restore = async (): Promise<number> => {
     const set = readSet(folder, host.machine);
     if (typeof set === "string") {
@@ -684,22 +700,12 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
     }
     return whileSidecarStopped(set.paths.fleetStatePath, output, async () => {
       if (earlier !== undefined && await stillRunning(host, [...earlier.tasks.off, ...earlier.tasks.gone])) return 1;
-      if (earlier === undefined || earlier.step === undefined && !replaceChanged) {
-        const { files, lines, unclear } = await changesSince(set, folder);
-        if (unclear.length > 0 || lines.length > 0 && !replaceChanged) {
-          [...lines, ...missingFiles(set).map(({ live }) => `${live} was deleted since. The saved one would come back.`), ...unclear].forEach(output.warn);
-          wayOn = unclear.length > 0 ? `Stop every program that uses it and run this again. If it stays, get help, and delete neither that file nor "${folder}".` : over;
-          hasWay = true;
-          return unclear.length > 0 ? 1 : RESTORE_CHANGED_EXIT_CODE;
-        }
-        since = files;
-      } else if (!replaceChanged) {
-        const changed = [...otherRelease(set, earlier, system) ? ["the current release"] : [], ...changedSinceStop(set, earlier, folder)];
-        if (changed.length > 0) {
-          output.warn(`Changed since this restore stopped: ${changed.join(", ")}`);
-          wayOn = over;
-          return 1;
-        }
+      const { since, refusal } = await inTheWay(set, folder, system, earlier, replaceChanged);
+      if (refusal !== undefined) {
+        refusal.says.forEach(output.warn);
+        wayOn = refusal.wayOn ?? over;
+        hasWay = true;
+        return refusal.code;
       }
       const plan = replaceChanged ? await planOver(set, folder, host, earlier, since) : earlier?.step === undefined ? await planRestore(set, folder, host, earlier) : earlier;
       if (plan !== earlier && await stillRunning(host, [...plan.tasks.off, ...plan.tasks.gone])) return 1;
