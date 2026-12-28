@@ -48,7 +48,7 @@ function errorResponse(request: AgentSessionsListMessage, code: SessionListError
 }
 
 function storeName(request: AgentSessionsListMessage): string {
-  return request.kind === "claude" ? "Claude Code" : request.kind === "gemini" ? "Gemini" : "Codex";
+  return request.kind === "claude" ? "Claude Code" : request.kind === "gemini" ? "Gemini" : request.kind === "muse" ? "Muse" : "Codex";
 }
 
 function responseForRefusal(request: AgentSessionsListMessage, reason: unknown): ErrorMessage {

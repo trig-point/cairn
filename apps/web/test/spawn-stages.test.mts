@@ -217,6 +217,11 @@ void test("gemini sends direct agent.spawn on an explicit machine", () => {
   });
 });
 
+void test("a resumed Muse conversation goes to the chosen machine as a direct agent.spawn", () => {
+  const sent = new SpawnStateStore().prepareRequest({ ...draft, kind: "muse", resumeSessionId: "session-a" }, "direct-muse") as Readonly<{ type: string; nodeId?: string; resumeSessionId?: string }>;
+  assert.deepEqual([sent.type, sent.nodeId, sent.resumeSessionId], ["agent.spawn", draft.machine, "session-a"]);
+});
+
 void test("an unconfirmed direct gemini spawn releases the form for a new spawn", () => {
   const store = new SpawnStateStore();
   assert.equal(store.prepareRequest({ ...draft, kind: "gemini" }, "direct-pending")?.type, "agent.spawn");

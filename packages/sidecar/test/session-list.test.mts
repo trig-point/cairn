@@ -92,6 +92,8 @@ void test("a Gemini list gets the longer limit and names Gemini when it cannot b
   await reader.list(REQUEST);
   assert.deepEqual(left, [22_000, 2_000]);
   assert.equal(gemini.type === "error" ? gemini.message : "", "Gemini conversations could not be read on this machine");
+  const muse = await reader.list({ ...REQUEST, kind: "muse" });
+  assert.equal(muse.type === "error" ? muse.message : "", "Muse conversations could not be read on this machine");
 });
 
 void test("the installed readiness limit is one the connector accepts for a Gemini list", async () => {
