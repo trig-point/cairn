@@ -424,15 +424,13 @@ async function finishMember(): Promise<void> {
     inspectInstalledOutput([bytes], await memberEvidenceSecrets());
     await appendFile(required("GITHUB_STEP_SUMMARY"), bytes);
   }
-  if (code !== "0") {
-    if (process.env.CAIRN_PRODUCT_PAIR === "true") {
-      const evidence = readWindowsPairEvidence(await readReceiptFile(join(controlDirectory(), errorReceipt)), isWindowsMemberError);
-      if (evidence) await appendFile(required("GITHUB_OUTPUT"), `member-error=${JSON.stringify(evidence)}\n`);
-    }
-    throw new Error("Windows member install or cleanup failed. See the member summary.");
+  if (code !== "0" && process.env.CAIRN_PRODUCT_PAIR === "true") {
+    const evidence = readWindowsPairEvidence(await readReceiptFile(join(controlDirectory(), errorReceipt)), isWindowsMemberError);
+    if (evidence) await appendFile(required("GITHUB_OUTPUT"), `member-error=${JSON.stringify(evidence)}\n`);
   }
   // The worker has no output of its own; its start check ran in the preflight step.
-  const logins = gitHubLoginProblems((await readFile(memberSummary(), "utf8")).split(/\r?\n/u), ["at the end"]);
+  const logins = gitHubLoginProblems((await readFile(memberSummary(), "utf8")).split(/\r?\n/u), code === "0" ? ["at the end"] : []);
+  if (code !== "0") throw new Error(["Windows member install or cleanup failed. See the member summary.", ...logins].join(" "));
   if (logins.length > 0) throw new Error(logins.join("; "));
   console.log("Windows member admission, host revoke and uninstall checks passed");
 }

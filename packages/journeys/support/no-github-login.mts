@@ -34,9 +34,9 @@ export async function requireNoGitHubLogin(moment: Moment, hostsFile: string, { 
   if (!line.endsWith(": no")) throw new Error(line);
 }
 
-/** Prints what a guest wrote down and returns every answer that isn't "no". A check that left no line is one of them. */
-export function gitHubLoginProblems(lines: readonly string[], checks: readonly Moment[] = LOGIN_CHECKS): string[] {
-  const answers = checks.map(moment => lines.find(line => line.startsWith(`GitHub login ${moment}: `)) ?? `GitHub login ${moment}: not reported`);
+/** Prints a guest's answers and returns each that isn't "no". A missing one counts only for a required check: a stage that failed may not have got to it. */
+export function gitHubLoginProblems(lines: readonly string[], required: readonly Moment[] = LOGIN_CHECKS): string[] {
+  const answers = LOGIN_CHECKS.flatMap(moment => lines.find(line => line.startsWith(`GitHub login ${moment}: `)) ?? (required.includes(moment) ? [`GitHub login ${moment}: not reported`] : []));
   for (const answer of answers) console.log(answer);
   return answers.filter(answer => !answer.endsWith(": no"));
 }

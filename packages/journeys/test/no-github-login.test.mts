@@ -41,6 +41,7 @@ void test("a guest that answers yes, or doesn't answer, is a problem", () => {
   assert.deepEqual(gitHubLoginProblems([start]), ["GitHub login at the end: not reported"]);
   assert.deepEqual(gitHubLoginProblems(["GitHub login at the start: yes", end]), ["GitHub login at the start: yes"]);
   assert.deepEqual(gitHubLoginProblems([], ["at the end"]), ["GitHub login at the end: not reported"]);
+  assert.deepEqual(gitHubLoginProblems(["GitHub login at the start: yes"], []), ["GitHub login at the start: yes"]);
 });
 
 void test("the Windows host's first and last stage end red when the guest holds a GitHub login", async context => {
@@ -75,4 +76,9 @@ void test("the Windows member's start and end are red, never \"not tested\", whe
     await writeFile(join(control, "summary.md"), `Windows member\r\n${line}\r\n`);
     assert.equal(run("finish", { CAIRN_PRODUCT_PAIR: "true" }).status, status, line);
   }
+  await writeFile(join(control, "exit-code"), "1");
+  await writeFile(join(control, "summary.md"), "GitHub login at the end: yes\r\n");
+  const failed = run("finish", { CAIRN_PRODUCT_PAIR: "true" });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /install or cleanup failed.*GitHub login at the end: yes/u);
 });
