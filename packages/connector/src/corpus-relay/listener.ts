@@ -6,6 +6,7 @@ import { createServer, type Socket } from "node:net";
 import {
   CORPUS_RELAY_LOCAL_VERSION,
   MAX_CORPUS_RELAY_REQUEST_BYTES,
+  MAX_CORPUS_REQUESTS_PER_MACHINE,
   parseCorpusRelayLocalRequest,
   parseCorpusReadLocalRequest,
   serializeCorpusReadLocalReply,
@@ -18,7 +19,6 @@ import {
 import { closeServer, listenOwnerOnly, prepareOwnerOnlySocket } from "../local-socket.ts";
 import type { UplinkTimer } from "../uplink/socket.ts";
 
-const DEFAULT_MAX_CONNECTIONS = 32;
 const DEFAULT_REQUEST_DEADLINE_MS = 10_000;
 const DEFAULT_REPLY_FLUSH_DEADLINE_MS = 5_000;
 // A refusal can quote caller text (an unknown field name), so the quoted reason is cut to this length.
@@ -56,7 +56,7 @@ export async function startCorpusRelayListener(
   options: CorpusRelayListenerOptions,
 ): Promise<Readonly<{ close(): Promise<void> }>> {
   const maxRequestBytes = options.maxRequestBytes ?? MAX_CORPUS_RELAY_REQUEST_BYTES;
-  const maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
+  const maxConnections = options.maxConnections ?? MAX_CORPUS_REQUESTS_PER_MACHINE;
   const requestDeadlineMs = options.requestDeadlineMs ?? DEFAULT_REQUEST_DEADLINE_MS;
   const replyFlushDeadlineMs = options.replyFlushDeadlineMs ?? DEFAULT_REPLY_FLUSH_DEADLINE_MS;
   const timer = options.timer ?? systemTimer;

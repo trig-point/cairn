@@ -311,6 +311,7 @@ export {
   type FleetSettings,
   isFleetRelayUrl,
   isRefusalLastFolder,
+  MAX_CORPUS_REQUESTS_PER_MACHINE,
 } from "./fleet/uplink-wire.ts";
 export { ROLE_FAULT_PATH, parseRoleFaultReply, readRoleFaultTarget, roleFaultTarget, type RoleFaultReply, type RoleFaultReport } from "./fleet/role-fault.ts";
 export {
