@@ -849,13 +849,26 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }
 }
 
+async function runPullRequestPanel(options: StartOptions & { promptFile: string }, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
+  let returned = false;
+  const exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution, () => { returned = true; });
+  // Only after the result is out, this command's or its caller's.
+  if (execution.artifactRoot === undefined) {
+    execution.beforeDelivery?.(exitCode);
+    const kept = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+    await nameRecordCommand(options.requestId, kept, returned, execution.isRunStored);
+  }
+  return exitCode;
+}
+
 export async function runReviewPanelCommand(args: string[], output: (text: string) => void = text => process.stdout.write(`${text}\n`),
   execution: ReviewExecution = {}): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 2;
   try {
     const approach = args[0] === "--mode" || args[0]?.startsWith("--mode=");
-    const options = args[0] === "store" ? "store" : args[0] === "record" ? "record" : args[0] === "activate" ? "activate" : approach ? parseApproachOptions(args, execution.artifactRoot === undefined) : parseReviewPanelOptions(args);
+    const verb = (["store", "record", "activate"] as const).find(name => name === args[0]);
+    const options = verb ?? (approach ? parseApproachOptions(args, execution.artifactRoot === undefined) : parseReviewPanelOptions(args));
     if (options === "store") exitCode = await storeSavedRun(args.slice(1), output, execution.sendPanelRun);
     else if (options === "record") exitCode = await recordFindings(args.slice(1), output, execution.sendPanelRun, execution.askHistory);
     else if (options === "activate") exitCode = await activateReviewAdmission(args.slice(1), output);
@@ -866,14 +879,7 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       const brief = readApproachBrief(options.promptFile);
       exitCode = await runPanel({ ...options, briefHash: brief.digest }, brief.prompt, output, execution);
     } else {
-      let returned = false;
-      exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution, () => { returned = true; });
-      // Only after the result is out, this command's or its caller's.
-      if (execution.artifactRoot === undefined) {
-        execution.beforeDelivery?.(exitCode);
-        const kept = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
-        await nameRecordCommand(options.requestId, kept, returned, execution.isRunStored);
-      }
+      exitCode = await runPullRequestPanel(options, output, execution);
     }
   } catch (error: unknown) {
     process.stderr.write(`cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}\n`);
