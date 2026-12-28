@@ -569,7 +569,7 @@ Their numbers are not used again.
 | 7.42 | It tied every machine's client key to an empty source in codex-lb (CAI-6941). The paid OpenAI key went into the Gemini balancer, so nothing has to be tied. |
 | 4.26 | The Claude port passes on listed targets only (CAI-6609). Claude reads any website through that port, so a list breaks lanes. CAI-6610 covers it. |
 | 3.3, 3.4 | One eligibility check and saved policy across upgrades. They need CAI-4763, which stands in Known issues. |
-| 5.3, 5.4 | Managed Muse. It waits for CAI-2684 in the project "Muse Code harness". One active Muse account stays a requirement in the spec. |
+| 5.3, 5.4 | Managed Muse. CAI-7316 places its starts; the rest of these tasks is open. One active Muse account stays a requirement in the spec. |
 | 4.60 | It repaired the WSL of one machine (CAI-7147, canceled). |
 | 5.5, 5.7 to 5.9, 5.11 | A Muse sign-in on each machine. Muse goes through CLIProxyAPI like Gemini (operator, Dec 27, 2026): 5.12 and 5.13. |
 | 6.3 | Antigravity's path in the Windows setup (CAI-4673, canceled). |

@@ -401,18 +401,9 @@ function machineSelectionError(selectedMachineOption: SpawnMachineOption | undef
 
 function AgentKindPresenceNotice({
   selectedMachineOption,
-  automatic,
-  machineOptions,
 }: {
   selectedMachineOption: SpawnMachineOption | undefined;
-  automatic: boolean;
-  machineOptions: readonly SpawnMachineOption[];
 }): React.JSX.Element | null {
-  if (automatic) {
-    return machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes("gemini"))
-      ? <span className="text-step--1 text-ink-3" role="status">Choose a machine for gemini.</span>
-      : null;
-  }
   if (selectedMachineOption?.feed?.feed !== "live" || availableAgentKinds(selectedMachineOption.feed).length > 0) return null;
   return <span role="status">{selectedMachineOption.feed.agentCliPresence === undefined
     ? "Agent CLI availability is not reported." : "No agent CLI is installed."}</span>;
@@ -639,7 +630,7 @@ function prepareTemplateStart(
 ): SpawnDraft | string {
   const machineOption = machineOptions.find((option) => option.machine === templateDraft.machine);
   const kinds = templateDraft.machine === ""
-    ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false))
+    ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed))
     : availableAgentKinds(machineOption?.feed);
   const kindAvailable = kinds.some((kind) => kind === templateDraft.kind);
   const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed));
@@ -871,7 +862,7 @@ export function SpawnForm({
   const bypass = bypassAvailability(selectedMachineOption?.feed);
   const openSessions = useMemo(() => openSessionsOn(snapshot, draft.machine), [snapshot, draft.machine]);
   const agentKinds = automatic
-    ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false)))]
+    ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed)))]
     : availableAgentKinds(selectedMachineOption?.feed);
   const selectedAgentKind = agentKinds.find((kind) => kind === draft.kind) ?? "";
   const kindAvailable = selectedAgentKind.length > 0;
@@ -1044,7 +1035,7 @@ export function SpawnForm({
               <option key={agentKind} value={agentKind}>{agentKind}</option>
             ))}
           </select>
-          <AgentKindPresenceNotice selectedMachineOption={selectedMachineOption} automatic={automatic} machineOptions={machineOptions} />
+          <AgentKindPresenceNotice selectedMachineOption={selectedMachineOption} />
           {fieldError(pendingRecord, "kind") === null ? null : (
             <span className="text-step--1 text-caution" role="alert">{fieldError(pendingRecord, "kind")}</span>
           )}

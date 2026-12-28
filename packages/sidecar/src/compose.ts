@@ -93,7 +93,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { DEFAULT_LOW_DISK_LIMIT, LOCAL_SIGN_IN_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
+import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -188,7 +188,7 @@ import { createRemoteInputPort, inputCallDeadlineMs } from "./input/remote-port.
 import { SessionKillHandler } from "./kill/index.ts";
 import { RemoteKillPort } from "./kill/remote-port.ts";
 import { RemoteKillObservationPort } from "./kill/observation-port.ts";
-import { SpawnHandler, type SpawnDirectoryResolver } from "./spawn/index.ts";
+import { agentCliRefusalLine, SpawnHandler, unqualifiedRouteReason, type SpawnDirectoryResolver } from "./spawn/index.ts";
 import { RemoteSpawnPort, remoteSpawnOwnershipLifetimeMs } from "./spawn/remote-port.ts";
 import {
   createRemoteDirectoryListing,
@@ -3090,9 +3090,9 @@ function composedSpawnHandler(options: Readonly<{
   options.reservations?.useLiveFleet(nodeId => options.consumer.liveFleetInventory(nodeId));
   const uplink = options.uplink;
   const machineAuthority = options.machineAuthority;
-  const isManagedKind = (kind: string) => kind === "claude" || kind === "codex" || kind === "muse";
-  const managedRoute = (nodeId: string, kind: string) => {
-    if (!isManagedKind(kind)) return undefined;
+  const managedRoute = (nodeId: string, name: string) => {
+    const kind = supportedAgentKindFor(name);
+    if (kind === undefined) return undefined;
     const status = uplink?.launchRoutesFor(nodeId)?.[kind]?.route;
     if (status === "unusable") return undefined;
     return uplink?.managedRoutesFor(nodeId)?.[kind];
@@ -3128,22 +3128,25 @@ function composedSpawnHandler(options: Readonly<{
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {
       nodes: () => uplink?.controlNodeIds() ?? [],
-      read(nodeId, kind) {
-        if (!isManagedKind(kind)) return "Connector route confirmation unavailable";
+      read(nodeId, name) {
+        const kind = supportedAgentKindFor(name);
+        if (kind === undefined) return "Connector route confirmation unavailable";
         const launchStatus = uplink?.launchRoutesFor(nodeId)?.[kind];
         if (launchStatus?.route === "unusable") return `Launch route unavailable (${launchStatus.reason})`;
+        const harness = uplink?.harnessFor(nodeId);
+        const program = harness?.freshness === "current"
+          ? harness.report?.[kind === "claude" ? "claudeCode" : kind === "gemini" ? "agy" : kind] : undefined;
+        if (uplink?.agentCliPresenceFor(nodeId)?.[kind] === "missing"
+          || program?.status === "unknown" && program.reason === "not-installed") {
+          return agentCliRefusalLine(`${kind}-cli-missing`, nodeId);
+        }
         const route = managedRoute(nodeId, kind);
-        if (route === undefined) return "Connector route confirmation unavailable";
+        if (route === undefined) return unqualifiedRouteReason(kind, route) ?? "Connector route confirmation unavailable";
         const hold = options.bulkMoves?.holdForPlacement(nodeId);
         if (hold === "held") return "Source held for move";
         if (hold !== "clear") return "Source admission unavailable";
         const { leg, daemonGeneration } = machineAuthority.controlReadiness(nodeId);
         if (leg === undefined || daemonGeneration === undefined) return "Connector not ready";
-        if (kind === "muse") {
-          const harness = uplink?.harnessFor(nodeId);
-          const muse = harness?.freshness === "current" ? harness.report?.muse : undefined;
-          if (muse?.status === "unknown" && muse.reason === "not-installed") return "Muse is not installed on this machine";
-        }
         const runtime = uplink?.controlHarnessVersion(nodeId, kind);
         if (runtime === undefined) return "Runtime unavailable";
         if (remotePort.missingSpawnCapability(nodeId) !== undefined) return "Connector cannot launch";
@@ -3173,9 +3176,9 @@ function composedSpawnHandler(options: Readonly<{
     },
     parentRoster: () => parentCandidates(options.consumer, options.readParentRoles),
     supportsQualifiedGrouping: (nodeId) => uplink?.supportsQualifiedGrouping(nodeId) === true,
-    launchRouteFor: (nodeId, kind) => {
-      const routes = uplink?.launchRoutesFor(nodeId);
-      return isManagedKind(kind) || kind === "gemini" ? routes?.[kind] : undefined;
+    launchRouteFor: (nodeId, name) => {
+      const kind = supportedAgentKindFor(name);
+      return kind === undefined ? undefined : uplink?.launchRoutesFor(nodeId)?.[kind];
     },
     accountRefusalFor: options.accountRefusalFor,
     gatewayStartRefusal: options.gatewayStartRefusal,

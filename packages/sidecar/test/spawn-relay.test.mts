@@ -439,16 +439,20 @@ void test("the relay prefers the source parent, falls back to the target and nam
     startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
     directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
     placement: { nodes: () => [nodeId], read: (_nodeId, kind) => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0",
-      route: kind === "muse" ? { ...route, label: "Muse gateway" } : route }) } });
+      route: kind === "muse" ? { ...route, label: "Muse gateway" } : kind === "gemini" ? { ...route, label: "Gemini gateway" } : route }) } });
   const managed = new SpawnRelay({ ...options, spawn });
   const placement = { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } as const;
   assert.partialDeepStrictEqual(await managed.relay("source", { ...launch, placement, parentName: "parent" }, new AbortController().signal),
     { outcome: "placement", status: "confirm", offer: { nodeId } });
-  await context.test("unqualified Muse placement refuses by name", async () => {
-    const muse = { ...launch, kind: "muse", profile: null, placement, parentName: "parent" } as const;
-    assert.deepEqual(await managed.relay("source", muse, new AbortController().signal),
-      { relay: 1, outcome: "placement", status: "reusable", message: "muse-unqualified" });
-  });
+  for (const [kind, label, startId] of [["gemini", "Gemini gateway", "1d64dda8-17ab-4b62-85d7-726fb7ad7261"],
+    ["muse", "Muse gateway", "3d64dda8-17ab-4b62-85d7-726fb7ad7261"]] as const) {
+    await context.test(`a managed ${kind} start is offered its gateway`, async () => {
+      const request = { ...launch, kind, profile: null, name: `${kind}-worker`, parentName: "parent" };
+      const preview = await managed.relay("source", { ...request, placement: { ...placement, startId } }, new AbortController().signal);
+      assert.ok(preview.outcome === "placement" && preview.status === "confirm" && preview.offer !== undefined, JSON.stringify(preview));
+      assert.equal(preview.offer.route.label, label);
+    });
+  }
   assert.deepEqual(await managed.relay("source", { ...launch, placement, parentName: "gone" }, new AbortController().signal),
     { relay: 1, outcome: "refused", code: "parent-not-found", message: "Searched machines source and target (not dispatched)" });
   options.feed.getRoster = () => [{ nodeId: "source", message: { ...state("unnamed", "waiting"), name: "unnamed agent (pane)" } }];
@@ -911,7 +915,7 @@ void test("a new managed start for a team no workspace has is refused by name be
 void test("a Muse relay start carrying a route other than its gateway's refuses before creating a workspace", async () => {
   const muse = { ...frame, kind: "muse", profile: null } as const;
   const { reply, actions } = await refusedStart(false, { code: "muse-cli-missing" }, muse, { kind: "muse", route: { label: "Own login", revision: "a".repeat(64), native: "muse" } });
-  assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "spawn-failed", message: "muse-unqualified (not dispatched)" });
+  assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "spawn-failed", message: "This machine has no Muse gateway (not dispatched)" });
   assert.deepEqual(actions, []);
 });
 

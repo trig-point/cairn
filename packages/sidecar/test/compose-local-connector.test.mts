@@ -29,6 +29,7 @@ import {
   type UplinkSocketFactory,
   createCodexLbAccounts,
 } from "@cairn/connector";
+import { ManualTimer } from "../../connector/test/support/manual-timer.mts";
 import {
   Deadline,
   DirectoryListing,
@@ -678,7 +679,8 @@ function localActionConnector(
   sessionLister?: FleetConnectorOptions["sessionLister"],
   holdStart?: HoldStart,
   profile?: { verify: NonNullable<FleetConnectorOptions["verifySpawnProfile"]>; holdGrant: (deliver: () => void) => void },
-  routing: Pick<FleetConnectorOptions, "managedRoutes" | "launchRoute" | "workspaceEnvironment" | "agentIdentities" | "startAttemptStateRoot"> = {},
+  routing: Pick<FleetConnectorOptions, "managedRoutes" | "launchRoute" | "workspaceEnvironment" | "agentIdentities" | "startAttemptStateRoot"
+    | "harness" | "agentCliPresence" | "keepaliveIntervalMs" | "keepaliveTimeoutMs" | "keepaliveTimer"> = {},
   sendFrame?: (text: string, send: (replacement?: string) => void) => void,
   target = { nodeId: LOCAL_NODE_ID, secret: LOCAL_SECRET },
 ): FleetConnector {
@@ -707,11 +709,11 @@ function localActionConnector(
     },
   });
   const connector = new FleetConnector({
-    ...routing,
     ...steppedReadinessTime(),
     harness: { current: () => ({ ...calibrationHarness, codex: { status: "read", value: { version: "3.0.0" } } }), refresh() {}, stop() {} },
     ...(holdStart === undefined && profile === undefined ? {} : { startAttemptStateRoot: world.root }),
     agentCliPresence: () => ({ claude: "present", codex: "present" }),
+    ...routing,
     uplinkUrl: uplinkUrlFor(world.lastUplinkPort),
     credential: target,
     daemon: {
@@ -1745,6 +1747,73 @@ void test("bulk move holds both launch boundaries across replay and restart", as
   });
 });
 
+void test("a managed Gemini or Muse start qualifies a machine by its gateway and its program", async context => {
+  await withLocalWorld(async world => {
+    const daemon = new CompositionFeedServer(world.daemonSocketPath);
+    await daemon.ready();
+    const rosterPath = join(world.root, "dispatch-roster.json");
+    await writeFile(rosterPath, JSON.stringify({ version: 2, agents: {} }));
+    const base = world.configWith([world.localRow]);
+    const token = new SecretValue(LOCAL_SECRET);
+    const sidecar = await composeSidecar(world, { ...base, paths: { ...base.paths, spawnRoot: world.root },
+      sidecar: { ...base.sidecar, authToken: token, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 2 } } },
+    }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
+    const browser = await openBrowser(sidecar.address.port, "gateway-kinds", [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+    await mkdir(join(world.root, "workspace"));
+    const revision = "a".repeat(64);
+    const version = { status: "read" as const, value: { version: "3.0.0" } };
+    const rows = [
+      { kind: "gemini", label: "Gemini gateway", present: "present" },
+      { kind: "muse", label: "Muse gateway", present: "present" },
+      { kind: "gemini", label: "Own login", present: "present", message: "This machine has no Gemini gateway" },
+      { kind: "muse", present: "present", message: "This machine has no Muse gateway" },
+      { kind: "muse", label: "Muse gateway", present: "missing", message: "Muse is not installed on this machine" },
+      { kind: "gemini", label: "Gemini gateway", present: "missing", message: "Antigravity CLI (agy) is not installed on this machine" },
+    ] as const;
+    try {
+      for (const [index, row] of rows.entries()) {
+        const route = "label" in row ? { label: row.label, revision, ...(row.label === "Own login" ? { native: "gemini" as const } : {}) } : undefined;
+        const heartbeats = new ManualTimer();
+        const connector = localActionConnector(world, rosterPath, undefined, undefined, undefined, undefined, undefined, undefined, {
+          managedRoutes: () => (route === undefined ? {} : { [row.kind]: route }),
+          launchRoute: () => ({ accepted: true, flags: [] }),
+          // Gemini and Muse routes travel on a heartbeat, once the host has said that it takes them.
+          startAttemptStateRoot: world.root,
+          keepaliveIntervalMs: 20, keepaliveTimeoutMs: 10, keepaliveTimer: heartbeats,
+          agentCliPresence: () => ({ [row.kind]: row.present }),
+          harness: { current: () => ({ ...calibrationHarness, agy: version,
+            muse: row.present === "missing" ? { status: "unknown" as const, reason: "not-installed" as const } : version }), refresh() {}, stop() {} },
+        });
+        connector.start();
+        try {
+          await waitForCondition(() => {
+            if (heartbeats.countDelay(20) > 0) heartbeats.runDelay(20);
+            return sidecar.connectorUplink?.harnessFor(LOCAL_NODE_ID)?.freshness === "current"
+              && sidecar.connectorUplink.actionCapabilitiesFor(LOCAL_NODE_ID).includes("bulk-move.hold")
+              && sidecar.connectorUplink.managedRoutesFor(LOCAL_NODE_ID)?.[row.kind]?.label === route?.label;
+          }, `row ${index} report`);
+          await context.test(`${row.kind}: ${"message" in row ? row.message : "offered its gateway"}`, async () => {
+            const requestId = `gateway-kind-${index}`;
+            browser.socket.send(JSON.stringify({ type: "agent.spawn.managed", requestId, name: "lane-placed", kind: row.kind,
+              workingDirectory: "./workspace", parentAgentId: null,
+              placement: { mode: "explicit", version: "1", nodeId: LOCAL_NODE_ID, startId: `0d64dda8-17ab-4b62-85d7-726fb7ad72${70 + index}` } }));
+            await waitForCondition(() => browser.messages.some(message => settlesSpawn(message, requestId)), requestId);
+            assert.partialDeepStrictEqual(browser.messages.find(message => settlesSpawn(message, requestId)), "message" in row
+              ? { status: "reusable", message: row.message } : { status: "confirm", offer: { kind: row.kind, route } });
+          });
+        } finally {
+          await connector.stop();
+          await waitForCondition(() => sidecar.connectorUplink?.hasControlLeg(LOCAL_NODE_ID) === false, "connector detached");
+        }
+      }
+    } finally {
+      browser.socket.terminate();
+      await sidecar.close();
+      await daemon.close();
+    }
+  });
+});
+
 void test("managed placement through the composed sidecar", async context => {
   await withLocalWorld(async world => {
     const daemon = new CompositionFeedServer(world.daemonSocketPath, { agentStartBusyCount: 1 });
@@ -1900,10 +1969,11 @@ void test("managed placement through the composed sidecar", async context => {
         assert.deepEqual(ids, [ids[0], ids[1], ids[1], ids[0]]);
         assert.equal(mutations().length, 5);
         const next = { ...automatic, startId: "4f95bb07-9663-4d8c-aa5a-37d095531a99" };
-        assert.partialDeepStrictEqual(await send("held-automatic", next), { status: "reusable", message: "No eligible machine" });
+        assert.partialDeepStrictEqual(await send("held-automatic", next), { status: "reusable", message: `No eligible machine. ${LOCAL_NODE_ID}: Source held for move` });
         assert.partialDeepStrictEqual(await send("held-explicit", { ...explicit, startId: next.startId }), { status: "reusable", message: "Source held for move" });
         assert.partialDeepStrictEqual(await capable.relaySpawn({ relay: 1, name: "held-relay", kind: "codex", workingDirectory: ".", oneShot: false, firstPrompt: "Check placement", placement: next }),
-          { outcome: "placement", status: "reusable", message: "No eligible machine" });
+          // Test contract corrected because: CAI-7316 reads each machine's own reason when no machine can take a start.
+          { outcome: "placement", status: "reusable", message: `No eligible machine. ${LOCAL_NODE_ID}: Source held for move` });
       });
       await context.test("a retry under a fresh correlation sends no new mutation", async () => {
         assert.partialDeepStrictEqual(await send("retry", { ...automatic, startId: fresh.startId }),

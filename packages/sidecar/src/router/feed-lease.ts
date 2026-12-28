@@ -2270,7 +2270,8 @@ function oneShotRefusalField({ kind, name }: Readonly<{ kind: string | undefined
 
 function spawnProfileException(message: AgentSpawnMessage | AgentSpawnManagedMessage, setup: boolean): SpawnRequester["profileException"] {
   if (setup) return "setup";
-  if (message.type === "agent.spawn" && message.kind === "gemini") return "gemini";
+  // These kinds take no profile: Gemini on any start, Muse on a managed one.
+  if (message.kind === "gemini" || message.kind === "muse" && message.type === "agent.spawn.managed") return message.kind;
   if (message.resumeSessionId !== undefined) return "resume";
   // Fresh direct Codex uses the target's own configuration after a profile is published.
   if (message.type === "agent.spawn" && message.kind === "codex") return "unmanaged";

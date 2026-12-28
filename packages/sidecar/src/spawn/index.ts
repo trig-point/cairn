@@ -248,10 +248,6 @@ function replayFacts({ nodeId, reply, refusal, dispatch, reason }: {
 
 type PlacementOffer = NonNullable<AgentSpawnPlacementMessage["offer"]>;
 
-function placementOff(kind: AgentSpawnManagedMessage["kind"]): string {
-  return kind === "gemini" ? "gemini-unqualified" : "Lane placement disabled";
-}
-
 function placementOffer(nodeId: string, startId: string, { kind, paidKey }: AgentSpawnManagedMessage,
   route: ManagedRoute): PlacementOffer {
   return { nodeId, startId, kind, route, ...(paidKey === undefined ? {} : { paidKey }) };
@@ -764,8 +760,19 @@ function unusableRoute(message: AgentSpawnMessage, route: LaunchRoute | undefine
     ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${routeReasonText(message.kind, route.reason)}` : undefined;
 }
 
-function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expectedRoute"]): boolean {
-  return expected !== undefined && (kind === "muse" || kind === "gemini") && !isKindGatewayRoute(kind, expected.route);
+/** Why a kind with a gateway of its own cannot be placed on this route. */
+export function unqualifiedRouteReason(kind: string, route: ManagedRoute | undefined): string | undefined {
+  const label = GATEWAY_LABELS.get(kind);
+  return label === undefined || isKindGatewayRoute(kind, route) ? undefined : `This machine has no ${label}`;
+}
+
+/** Machines that give one reason stand together. */
+function noEligibleMachine(refusals: ReadonlyArray<Readonly<{ nodeId: string; reason: string }>>): string {
+  const machines = new Map<string, string[]>();
+  for (const { nodeId, reason } of refusals) machines.set(reason, [...(machines.get(reason) ?? []), nodeId]);
+  const reasons = [...machines].map(([reason, nodeIds]) => `${nodeIds.join(", ")}: ${reason}`).join("; ");
+  // A spawn relay reply refuses a message over 4096 characters.
+  return reasons === "" ? "No eligible machine" : `No eligible machine. ${reasons}`.slice(0, 4000);
 }
 
 /** A refusal, or what a paid Codex start takes with it. */
@@ -979,11 +986,10 @@ export class SpawnHandler {
     const { confirmation, ...intent } = placement;
     const response: PlacementResponse = (status, facts = {}) =>
       ({ type: "agent.spawn.placement", requestId, status, ...facts });
-    if (request.kind === "muse") return response("reusable", { message: "muse-unqualified" });
     const pool = this.#reservations;
     const placementPort = this.#placement;
     if (pool === undefined || placementPort === undefined) {
-      return response("reusable", { message: placementOff(request.kind) });
+      return response("reusable", { message: "Lane placement disabled" });
     }
     let hold: { finish: LaneReservation["finish"] } | undefined;
     let reservation: LaneReservation | undefined;
@@ -1016,9 +1022,6 @@ export class SpawnHandler {
       const workspace = placementWorkspace(selected);
       if (workspace === undefined) return response("reusable", { message: "Choose an explicit machine" });
       const eligible = await this.preparePlacement({ ...selected, workingDirectory: workspace }, requester, placementPort);
-      if (selected.kind === "gemini" && eligible.every(candidate => candidate === "gemini-unqualified")) {
-        return response("reusable", { message: "gemini-unqualified" });
-      }
       if (claim === undefined) {
         const current = checkAdmission();
         if (current !== undefined && "replay" in current) return await replay(current);
@@ -1103,13 +1106,13 @@ export class SpawnHandler {
   private async preparePlacement(selected: AgentSpawnManagedMessage, requester: SpawnRequester, placementPort: PlacementPort) {
     const { placement, requestId, ...fields } = selected;
     const targets = placement.mode === "explicit" ? [placement.nodeId] : [...placementPort.nodes()];
-    const candidates: (PlacementCandidate | ErrorMessage | string)[] = [];
+    const candidates: Array<Readonly<{ nodeId: string; candidate: PlacementCandidate | ErrorMessage | string }>> = [];
     for (let offset = 0; offset < targets.length; offset += MAX_PARALLEL_PLACEMENT_PROBES) {
       if (requester.isCurrent?.() === false) break;
       const batch = targets.slice(offset, offset + MAX_PARALLEL_PLACEMENT_PROBES);
-      candidates.push(...await Promise.all(batch.map(nodeId => this.preparePlacementCandidate(
+      candidates.push(...await Promise.all(batch.map(async nodeId => ({ nodeId, candidate: await this.preparePlacementCandidate(
         { ...fields, requestId, type: "agent.spawn", nodeId }, requester, placementPort,
-      ))));
+      ) }))));
     }
     return candidates;
   }
@@ -1121,15 +1124,15 @@ export class SpawnHandler {
   ): Promise<PlacementCandidate | ErrorMessage | string> {
     try {
       const reading = placementPort.read(message.nodeId, message.kind);
-      if (message.kind === "gemini" && (typeof reading === "string" || !isKindGatewayRoute("gemini", reading.route))) return "gemini-unqualified";
       if (typeof reading === "string") {
         // An unusable route ends a paid start before any preflight, and no other machine's key answers for it.
         const unusable = message.paidKey !== undefined && this.#launchRouteFor?.(message.nodeId, message.kind)?.route === "unusable";
         return unusable ? this.startRefusal(message, reading, true) : reading;
       }
-      const expectedRoute = message.kind === "gemini" ? { kind: message.kind, route: reading.route } : undefined;
-      const preflight = await this.preflightSpawn(message, { ...requester, requestId: message.requestId,
-        ...(expectedRoute === undefined ? {} : { expectedRoute }) }, true);
+      const unqualified = unqualifiedRouteReason(message.kind, reading.route);
+      if (unqualified !== undefined) return unqualified;
+      const preflight = await this.preflightSpawn(message,
+        { ...requester, requestId: message.requestId, expectedRoute: { kind: message.kind, route: reading.route } }, true);
       if (preflight.kind === "error") return preflight.response;
       if (!posix.isAbsolute(preflight.resolvedWorkingDirectory) && !win32.isAbsolute(preflight.resolvedWorkingDirectory)) {
         return "Workspace unavailable";
@@ -1146,7 +1149,8 @@ export class SpawnHandler {
     try {
       const current = placementPort.read(message.nodeId, message.kind);
       if (typeof current === "string") return current;
-      if (message.kind === "gemini" && !isKindGatewayRoute("gemini", current.route)) return "gemini-unqualified";
+      const unqualified = unqualifiedRouteReason(message.kind, current.route);
+      if (unqualified !== undefined) return unqualified;
       if (current.leg !== reading.leg || current.daemonGeneration !== reading.daemonGeneration) return "Connector changed";
       if (current.runtime !== reading.runtime) return "Runtime changed";
       if (message.permissionMode === "bypass" && this.#bypassFor?.(message.nodeId) !== "allowed") return "Bypass unavailable";
@@ -1162,9 +1166,9 @@ export class SpawnHandler {
     }
   }
 
-  private selectPlacement(placement: AgentSpawnManagedMessage["placement"], candidates: readonly (PlacementCandidate | ErrorMessage | string)[],
+  private selectPlacement(placement: AgentSpawnManagedMessage["placement"], candidates: Awaited<ReturnType<SpawnHandler["preparePlacement"]>>,
     pool: LaneReservations, placementPort: PlacementPort) {
-    const checked = candidates.map(candidate => {
+    const checked = candidates.map(({ candidate }) => {
       if (typeof candidate === "string" || "code" in candidate) return candidate;
       const current = this.currentPlacement(candidate, placementPort);
       return typeof current === "string" || "code" in current ? current : { candidate, route: current.route };
@@ -1177,7 +1181,9 @@ export class SpawnHandler {
     const selection = ready.find(entry => entry.candidate.message.nodeId === nodeId);
     if (selection !== undefined && placement.mode === "explicit" && pool.hasCapacityPolicy) pool.checkCapacity(placement.nodeId, 1);
     return selection ?? {
-      message: ready.length > 0 ? "Lane capacity unavailable" : "No eligible machine",
+      message: ready.length > 0 ? "Lane capacity unavailable"
+        : noEligibleMachine(checked.every(reason => typeof reason === "string")
+          ? checked.map((reason, index) => ({ nodeId: candidates[index]!.nodeId, reason })) : []),
       code: ready.length === 0
         ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate)?.code : undefined,
     };
@@ -1199,9 +1205,9 @@ export class SpawnHandler {
     reserve: (() => LaneReservation) | undefined,
     prepared?: Awaited<ReturnType<SpawnHandler["preflightSpawn"]>>,
   ): Promise<ServerMessage> {
-    if (hasUnqualifiedManagedRoute(message.kind, requester.expectedRoute)) {
-      return this.preSendError(message, "spawn-failed", `${message.kind}-unqualified`);
-    }
+    const unqualified = requester.expectedRoute === undefined ? undefined
+      : unqualifiedRouteReason(message.kind, requester.expectedRoute.route);
+    if (unqualified !== undefined) return this.preSendError(message, "spawn-failed", unqualified);
     let spawnRequester = requester;
     if (requester.readApprovedProfile !== undefined) {
       const approved = await requester.readApprovedProfile();
@@ -2871,7 +2877,7 @@ function describePaneOccupancy(occupancy: PaneOccupancy): string {
     : `${occupancy.status}: ${detail}`;
 }
 
-function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
+export function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
   switch (code) {
     case "claude-signed-out": return `Claude Code is not signed in on ${nodeId}; run claude auth login`;
     case "claude-never-opened": return `Claude Code was never opened on ${nodeId}; run claude once`;

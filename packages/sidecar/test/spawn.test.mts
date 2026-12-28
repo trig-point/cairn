@@ -70,8 +70,8 @@ void test("managed candidates match the launch prerequisites on each node", asyn
       const eligible = (variant === "valid" || variant === "root") ? nodes.filter(node => Object.values(states[node]).every(Boolean)) : [];
       assert.equal(response.type, "agent.spawn.placement");
       assert.equal(response.offer?.nodeId, eligible.at(-1));
-      // Test contract corrected because: CAI-5662 enables unmanaged gemini relay starts, so managed placement refuses gemini with gemini-unqualified like muse.
-      if (variant === "gemini") assert.equal(response.message, "gemini-unqualified");
+      // Test contract corrected because: CAI-7316 places a managed gemini start on a gateway and reads each other machine's reason.
+      if (variant === "gemini") assert.match(response.message ?? "", /^No eligible machine\. /u);
       assert.deepEqual(probes, variant === "valid" || variant === "root"
         ? nodes.filter(node => states[node].runtime && states[node].route && states[node].clear)
           .map(node => [node, variant === "root" ? "." : "project"]) : []);
@@ -1366,6 +1366,53 @@ void test("a paid start Cairn places says why no machine took it", async () => {
     } finally { pool.close(); }
   }
 });
+
+void test("an automatic start no machine can take names each reason once with its machines", async () => {
+  const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "muse" };
+  void nodeId;
+  const reasons: Readonly<Record<string, string>> = { m1: "Muse is not installed on this machine",
+    um870: "Muse is not installed on this machine", m5: "Launch route unavailable (route-missing)" };
+  const pool = LaneReservations.open(":memory:", { ceilings: {}, loadAllowsStart: () => true },
+    () => ({ nodes: {} }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => Object.keys(reasons), read: node => reasons[node]! } });
+  try {
+    const response = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".",
+      placement: { mode: "automatic", version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcc" } },
+    { ownerId: "operator", admissionOwner: "operator" });
+    assert.partialDeepStrictEqual(response, { status: "reusable",
+      message: "No eligible machine. m1, um870: Muse is not installed on this machine; m5: Launch route unavailable (route-missing)" });
+  } finally { pool.close(); }
+});
+
+for (const [kind, label] of [["gemini", "Gemini gateway"], ["muse", "Muse gateway"]] as const) {
+  void test(`a confirmed managed ${kind} start reaches the machine with its gateway route`, async () => {
+    const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind };
+    const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    const port = new FakeSpawnPort();
+    const route = { label, revision: "a".repeat(64) };
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port,
+      reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
+      placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    });
+    // The profile exception is what the relay and the page's socket give these kinds.
+    const requester = { ownerId: "operator", admissionOwner: "operator", profileException: kind, profile: null } as const;
+    const placement = { mode: "explicit", nodeId, version: "1", startId: "64a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+    const message: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", placement };
+    try {
+      const preview = await handler.handleManagedMessage(message, requester);
+      assert.equal(preview.type, "agent.spawn.placement");
+      assert.deepEqual(preview.offer?.route, route);
+      await handler.handleManagedMessage({ ...message, placement: { ...placement, confirmation: preview.offer! } }, requester);
+      assert.equal(port.startOptions.length, 1);
+      assert.partialDeepStrictEqual(port.startOptions[0], { kind });
+    } finally { pool.close(); }
+  });
+}
 
 void test("a managed paid start is checked on the chosen machine and keeps its key through the confirmation", async () => {
   const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "claude" };
