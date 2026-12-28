@@ -128,3 +128,4 @@
 - 2026-12-27 | 5.11 | removed | operator | Muse goes through the balancer like Gemini.
 - 2026-12-27 | 5.12 | added | operator | Muse goes through the balancer like Gemini.
 - 2026-12-27 | 5.13 | added | operator | Muse goes through the balancer like Gemini.
+- 2026-12-27 | 5.5 | removed | operator | Muse goes through the balancer like Gemini.

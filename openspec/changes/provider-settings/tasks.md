@@ -372,10 +372,6 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   `cairn lane start --kind muse` supports unmanaged starts using native sign-in and existing pane readiness.
 
-- [ ] 5.5 Later: agents sign the Muse CLI in through agent-browser (CAI-4382)
-
-  Needed only when a machine's Muse sign-in runs out. Muse lanes start on every machine with the CLI (CAI-5667).
-
 - [x] 5.6 SPIKE (no PR): Muse Code runs through an isolated CLIProxyAPI, first without an account, then with a Meta plan sign-in (CAI-7311)
 
 - [ ] 5.12 Muse's requests pass the gateway: Gemini's local port and both ends of the relay let Muse's three paths through, for Muse models only (CAI-7320)
@@ -705,6 +701,7 @@ Their numbers are not used again.
 | 4.26 | The Claude port passes on listed targets only (CAI-6609). Claude reads any website through that port, so a list breaks lanes. 4.27 covers it. |
 | 3.3, 3.4 | One eligibility check and saved policy across upgrades. They need 3.2, which is not scheduled. |
 | 5.3, 5.4 | Managed Muse. It waits for CAI-2684 in the project "Muse Code harness". One active Muse account stays a requirement in the spec. |
+| 5.5, 5.9, 5.11 | A Muse sign-in outside the gateway. Muse goes through CLIProxyAPI like Gemini (operator, Dec 27, 2026). |
 | 4.60 | It repaired the WSL of one machine (CAI-7147, canceled). |
 | 8.1 to 8.4 | A checklist per provider. Claude, Codex, Muse and Antigravity lanes already start on the fleet's machines (CAI-5662, CAI-5667), and the paid routes that these lists would check are not scheduled. |
 
@@ -816,7 +813,6 @@ Their numbers are not used again.
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
-    { "task": "5.5", "ticket": "CAI-4382", "noPr": null, "dependsOn": [], "waitsFor": "A machine's Muse sign-in runs out.", "complexity": "judgment", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-7311", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The operator signs in to Meta.", "complexity": "standard", "gate": "none" },
     { "task": "5.12", "ticket": "CAI-7320", "noPr": null, "dependsOn": ["5.6"], "complexity": "standard", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-7321", "noPr": null, "dependsOn": ["5.12"], "complexity": "standard", "gate": "none" },
