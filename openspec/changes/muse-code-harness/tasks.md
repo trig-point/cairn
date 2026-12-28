@@ -13,8 +13,6 @@ Rows are in the order of the work. Every ticket names the merged Gemini, Codex o
 
 - [ ] 2.1 CAI-2684 On a Mac, a Muse row carries the conversation its pane holds (depends on: 1.3, 1.2)
 - [ ] 2.2 CAI-7419 On Windows, Cairn knows which conversation a Muse pane holds (depends on: 2.1)
-- [ ] 2.3 CAI-7421 On a Mac host, its own Muse agents show their conversation (depends on: 2.1)
-  - Waits for: Muse is about to be offered to people whose Cairn host is a Mac.
 
 ## 3. A Muse agent starts, returns and switches like the others
 
@@ -31,8 +29,6 @@ Rows are in the order of the work. Every ticket names the merged Gemini, Codex o
 - [ ] 4.1 CAI-2676 The chat shows a Muse agent's conversation (depends on: 1.1)
 - [ ] 4.2 CAI-2677 The spawn form, past conversations and command list offer Muse (depends on: 4.1, 1.2, 2.1)
 - [ ] 4.3 CAI-2678 Muse chat shows full tool output on request (depends on: 4.1)
-- [ ] 4.4 CAI-2679 Muse questions and approvals can be answered from the web
-  - Waits for: The page answers Gemini's questions, or a Muse lane stands still on a question.
 
 ## Keel
 
@@ -47,7 +43,6 @@ Rows are in the order of the work. Every ticket names the merged Gemini, Codex o
     { "task": "1.4", "ticket": "CAI-7634", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-2684", "noPr": null, "dependsOn": ["1.3", "1.2"], "complexity": "judgment", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-7419", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.3", "ticket": "CAI-7421", "noPr": null, "dependsOn": ["2.1"], "waitsFor": "Muse is about to be offered to people whose Cairn host is a Mac.", "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-7418", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-7318", "noPr": null, "dependsOn": ["1.4", "2.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-7316", "noPr": null, "dependsOn": ["2.1"], "waitsFor": "Muse lanes start through the gateway (CAI-7321).", "complexity": "standard", "gate": "none" },
@@ -55,8 +50,7 @@ Rows are in the order of the work. Every ticket names the merged Gemini, Codex o
     { "task": "3.5", "ticket": "CAI-7319", "noPr": null, "dependsOn": ["2.1"], "waitsFor": "CAI-7062 (the rewritten permission switch) is merged.", "complexity": "judgment", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-2676", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-2677", "noPr": null, "dependsOn": ["4.1", "1.2", "2.1"], "complexity": "standard", "gate": "none" },
-    { "task": "4.3", "ticket": "CAI-2678", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
-    { "task": "4.4", "ticket": "CAI-2679", "noPr": null, "dependsOn": [], "waitsFor": "The page answers Gemini's questions, or a Muse lane stands still on a question.", "complexity": "standard", "gate": "none" }
+    { "task": "4.3", "ticket": "CAI-2678", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

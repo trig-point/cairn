@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  cardLaunch,
   cardStatus,
   dashboardLines,
   fleetScopeText,
@@ -199,4 +200,10 @@ void test("a card in review leaves out its age, and keeps it once the lane works
   const time = (overrides: Partial<AgentRow>) =>
     cardStatus({ row: agent("lane", { reviewPullRequest: 798, quietSeconds: 240, ...overrides }), needsYou: null }).time;
   assert.deepEqual([time({ assignment: "waiting" }), time({ assignment: "working" })], ["", "4m"]);
+});
+
+void test("a card's hover text names the last answer when its values come from it", () => {
+  const row = agent("lane", { model: "claude-opus-5-5", effort: "low", harness: "claude", launchSource: "requested",
+    modelSource: "live", effortSource: "live" });
+  assert.equal(cardLaunch(cardFor(row))?.title, "claude \u00b7 claude-opus-5-5 \u00b7 low (from the last answer)");
 });

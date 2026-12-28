@@ -18,7 +18,7 @@ Estimates include hand-written tests. Each checkbox maps to one implementation P
 
 ## 3. The nightly check of the map
 
-- [ ] 3.1 Run the architecture model check in the nightly workflow
+- [x] 3.1 Run the architecture model check in the nightly workflow
   Add one step to the nightly `checks` job that runs the runner from task 1.1 directly, so a broken pointer fails that step with the runner's output. (Running it under `scripts/nightly-triage.mts --execute` adds nothing: triage classifies test files, and a plain script's failure lands as "no classifiable evidence".) Agents cannot push workflow changes: the lane prepares the commit and the operator pushes it. Done when the first nightly run on main after that push shows the step passing (the nightly skips a main it already passed, and the push moves main). Tests: none, one workflow step; the nightly run is the evidence. Estimate: under 15 lines. The step landed in PR #42, merge 5935e9386; left open until the first scheduled nightly shows it passing.
 
 ## 4. How a map is drawn
@@ -63,19 +63,12 @@ The operator's review of task 2.1 asked for a page that reads like a C4 diagram,
 - [x] 5.7 List every repository the fleet uses or has used, with its stored map
   Landed in #235, merged as `ffbaa3377`.
   A repository list shows each repository plugged in now or before, marked onboarded, onboarding (step and pull request) or not onboarded, with the time its map was last read. A repository's map lives in that repository at a fixed path, and the host keeps the last copy it read so a repository no longer in use still shows its map. Choosing a repository shows its map, and the repository is kept in the URL. The approach gate (Dec 21) fixed the path at `.cairn/architecture.json` and split the host and contract work into 5.1 to 5.5; this task is the page, and it says in one line that history from before the record and starts without a verified repository are not counted. Tests: a repository from before still lists with its stored map and age; an onboarding repository shows its step and pull request; a stored map that fails the model check is not drawn and says why; a refresh restores the chosen repository.
-- [ ] 5.8 Count resumed and adopted lanes, and starts without the GitHub lane setup, in the repository history
-  With the recorder running on the host, every live agent's repository there was already listed. When it is built, it is the origin read at a lane's start alone; local resumes stay uncounted.
-  A read-only checkout origin read on resume and unverified starts, and a connector-to-host publish of local-resume sightings, so the host record sees them; the page's line about uncounted starts goes away. Tests: a resume-only repository lists; a start on a machine without the GitHub lane setup lists when its checkout has a GitHub origin; a non-GitHub origin records nothing and the lane still starts.
 - [x] 5.9 List a repository that moved once, under its new name
   Landed in #292, merged as `04b84d634`.
   Found on the live page on Dec 22: a repository was listed under its address from before a move to another owner and under its new one, and the old row could not be checked. The host asks GitHub for the old name, which answers with the new one for a key that may see the repository, and remembers the move with the old entry. A failed lookup changes nothing. Tests: a moved repository is one row under its new name, with the later time; a new start with the old address adds no row; the move holds after a host restart; two repositories of one name under different owners stay two rows.
 - [x] 5.10 Draw a map that has an outdated code link, and say why a map is missing
   Found on the live page on Dec 22: one pointer whose text had moved made the host refuse the whole map, and the page gave no reason. A pointer whose file or text is gone no longer makes the host refuse the map: its box or connection says "Link out of date", and the list counts them. A fault in the map itself still refuses it, and `cairn architecture check` and the nightly check stay strict. The page says "GitHub could not be read." or "This map has a fault.", each with its reason. Tests: a map with one missing text is drawn and names that link; a pointed-at file that is gone counts the same; the list shows the number; a missing box still refuses the map; the command still fails on an outdated link; the outdated links are still named after a host restart.
-- [ ] 5.11 Keep the dates right when a repository takes a name that another one left
-  Found by the second review of 5.9; no repository disappears, only a date in the list is wrong. When a move is saved, names that lead to the moved repository lead to its new name directly; when a move is dropped, the new name keeps the later time. Tests: an unrelated repository on a freed name keeps its own time; a repository made again at an old address leaves the moved one's date as it was; a chain of moves and a move back still give one row.
-- [ ] 5.12 The repository list asks nothing while it is hidden, and keeps the keyboard focus after a late release
-  Follow-up of 6.8. Start it with the next change to `RepositoryList.tsx`, or when the timing case of "Allow a new start" turns red without a cause. Tests: a narrowed window sends no list request while the clock moves on; the focus lands on the list's heading when the button goes away late.
-- [ ] 5.13 The list shows only the person's own repositories (CAI-7504)
+- [x] 5.13 The list shows only the person's own repositories (CAI-7504) (merged: #1257)
   Cairn's own map stands in everybody's list today. It shows only for a person whose record holds that repository. Tests: a host without it doesn't list it; a host with it does; an empty list says in one line how a repository gets there. The test of a map that is still being read, which failed once without a cause, waits for the page before it moves the clock (CAI-7588).
 
 ## 6. A repository gets its map
@@ -132,11 +125,8 @@ The operator's review of task 2.1 asked for a page that reads like a C4 diagram,
     { "task": "5.5", "ticket": "CAI-6430", "noPr": null, "dependsOn": ["5.4", "5.2"], "complexity": "judgment", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-6522", "noPr": null, "dependsOn": ["5.5"], "complexity": "judgment", "gate": "none" },
     { "task": "5.7", "ticket": "CAI-6418", "noPr": null, "dependsOn": ["4.6", "5.5", "5.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.8", "ticket": "CAI-6431", "noPr": null, "dependsOn": ["5.3", "5.7"], "waitsFor": "A repository someone works in is missing from the list, or its \"Last used\" does not update after a new lane start.", "complexity": "judgment", "gate": "none" },
     { "task": "5.9", "ticket": "CAI-6599", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.10", "ticket": "CAI-6601", "noPr": null, "dependsOn": ["5.9"], "complexity": "standard", "gate": "none" },
-    { "task": "5.11", "ticket": "CAI-6608", "noPr": null, "dependsOn": ["5.9"], "waitsFor": "A listed repository shows a \"Last used\" time or answers an old address that belongs to another one.", "complexity": "standard", "gate": "none" },
-    { "task": "5.12", "ticket": "CAI-6679", "noPr": null, "dependsOn": ["6.8"], "waitsFor": "The next change to RepositoryList.tsx, or a red timing case of \"Allow a new start\" without a cause.", "complexity": "standard", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-7504", "noPr": null, "dependsOn": ["6.8"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-6543", "noPr": null, "dependsOn": ["5.7"], "complexity": "standard", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-6544", "noPr": null, "dependsOn": ["6.1"], "complexity": "standard", "gate": "none" },

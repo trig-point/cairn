@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { askSetupSelection } from "../packages/cli/src/setup-selection.ts";
+import { claudeVersionRefusalLine } from "../packages/contract/src/managed-cli.ts";
 import { missingPrerequisites, requirePrerequisites } from "../packages/cli/src/setup-prerequisites.ts";
 
 const platform = process.platform;
@@ -39,7 +40,7 @@ if (process.argv.includes("--check")) {
       const result = invoke(command, args, environment, timeout);
       return Promise.resolve({ code: result.status ?? 1, output: result.stdout ?? "", missing: result.status === 127 || (result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" });
     };
-    requirePrerequisites(await missingPrerequisites({ selectDockerBackend: createDockerBackendSelector, platform, selection: { agents: selection.agents, gateway: false },
+    requirePrerequisites(await missingPrerequisites({ claudeRefusal: claudeVersionRefusalLine, selectDockerBackend: createDockerBackendSelector, platform, selection: { agents: selection.agents, gateway: false },
       resolveAgentCli, run,
       runAgent: (lookup, args, timeout) => runResolvedAgentCli(lookup, args, platform, (command, argv, environment) => run(command, argv, environment, timeout)),
       visualCppPresent: () => existsSync(join(windowsRoot, "System32", "vcruntime140.dll")),

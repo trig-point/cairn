@@ -539,7 +539,7 @@ void test("a store closed during the startup sweep is not read again and the swe
   assert.deepEqual(readsAfterClose, []);
 });
 
-type PrState = "open" | "merged" | "closed" | "missing";
+type PrState = "open" | "merged" | "closed" | "missing" | "archived";
 const MINUTE = 60_000;
 const READY: OwnerAccess = { kind: "ready", token: "fixture-credential", generation: "g1" };
 
@@ -547,7 +547,7 @@ const READY: OwnerAccess = { kind: "ready", token: "fixture-credential", generat
 const MERGED_AT = "2026-12-04T00:00:00Z";
 function pullRequestOf(number: number, state: PrState) {
   const merged = state === "merged";
-  return state === "missing" ? null : { number, title: `PR ${number}`, state: merged ? "MERGED" : state === "open" ? "OPEN" : "CLOSED", merged,
+  return state === "missing" ? null : { number, title: `PR ${number}`, state: merged ? "MERGED" : state === "open" || state === "archived" ? "OPEN" : "CLOSED", merged,
     mergedAt: merged ? MERGED_AT : null, closedAt: state === "closed" ? "2026-12-04T00:00:00Z" : null, mergeCommit: merged ? { oid: "a".repeat(40) } : null };
 }
 
@@ -558,7 +558,7 @@ function githubReply(variables: Record<string, unknown>, aliases: readonly strin
   for (const alias of aliases) {
     const [number, repository, owner] = [Number(variables[`number${alias}`]), String(variables[`name${alias}`]), String(variables.owner)];
     const pullRequest = pullRequestOf(number, states.get(`${owner}/${repository}#${number}`) ?? "open");
-    entries.push([`pr${alias}`, { nameWithOwner: `${owner}/${repository}`, pullRequest }]);
+    entries.push([`pr${alias}`, { nameWithOwner: `${owner}/${repository}`, isArchived: states.get(`${owner}/${repository}#${number}`) === "archived", pullRequest }]);
     if (pullRequest === null) errors.push({ type: "NOT_FOUND", path: [`pr${alias}`, "pullRequest"], message: "Could not resolve to a PullRequest" });
   }
   return Response.json({ data: Object.fromEntries(entries), ...errors.length === 0 ? {} : { errors } });
@@ -914,6 +914,25 @@ void test("an open pull request stays in the review read while its ticket is rea
   }
   assert.deepEqual(reviews.asked, [[1], [1], [1]]);
   await run.refresher.stop();
+});
+
+void test("an open pull request of an archived repository leaves the review read", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  await run.refresher.start();
+  // A status read from while it was open, and before the archiving.
+  const stored = run.store.beginRefresh({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" }, NOW.toISOString());
+  assert.ok(stored.kind === "begun");
+  run.store.commitRefresh(stored.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null,
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "open", draft: false, checks: "passed", headOid: "a".repeat(40) } });
+  run.states.set(cairnPr(1), "archived");
+  run.link("done", [cairnPr(1), cairnPr(2)]);
+  await run.poll(6);
+  run.fireDue(10);
+  await nextTick();
+  assert.deepEqual(reviews.asked, [[2]]);
+  await run.refresher.stop();
+  await reviews.answer(reviews.rounds(2));
 });
 
 void test("the review read also asks for the tickets of recorded steps and their closed pull requests, only with a board setting, and the limit of 1,000 cuts those first", async () => {
