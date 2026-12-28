@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -18,8 +18,9 @@ const minutes = (count: number) => count * 60_000;
 type Port = Parameters<DaemonInputPort["submitPrompt"]>;
 const settle = async () => { for (let turn = 0; turn < 10; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-async function fixture(context: TestContext, enabled = true) {
+async function fixture(context: TestContext, { enabled = true, saved }: { enabled?: boolean; saved?: string } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "api-error-retries-"));
+  if (saved !== undefined) await writeFile(join(directory, "retries.json"), saved);
   const source = new ScriptedFeedSource(node);
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: timeout });
   source.open(1);
@@ -67,7 +68,14 @@ async function fixture(context: TestContext, enabled = true) {
     await settle();
   };
   return {
-    typed, port, lines,
+    typed, port, lines, directory,
+    savedText: () => readFile(join(directory, "retries.json"), "utf8"),
+    async works() {
+      source.emit(agentList([rawAgent("a", { agent_status: "working" })]));
+      await settle();
+    },
+    write: (keys?: readonly string[]) => retries.onWrite(
+      { inputAdmission: { nodeId: node, sessionId: session, paneId: "pane-a", ownerId: "web", epoch: 1, origin: "operator" } }, keys),
     /** A folder where the temporary file goes makes every save fail until it is removed. */
     blockSaves: () => mkdir(join(directory, "retries.json.tmp")),
     allowSaves: () => rm(join(directory, "retries.json.tmp"), { recursive: true }),
@@ -124,6 +132,7 @@ void test("more than ten minutes of work after a try starts the count again", { 
   const agent = await fixture(context);
   await agent.ends("turn-1");
   await agent.pass(1);
+  await agent.works();
   agent.wait(12);
   await agent.ends("turn-2", { workedAt: agent.now() });
   await agent.pass(1);
@@ -181,10 +190,75 @@ void test("a try that cannot be saved or that fails waits a minute before the ne
   assert.equal(agent.lines.filter(line => line.includes("not saved")).length, 1);
   await agent.allowSaves();
   agent.port.claimFails = true;
-  await agent.pass(0.5);
+  await agent.pass(0.25);
+  assert.equal(agent.lines.filter(line => line.includes("failed")).length, 0);
+  await agent.pass(0.25);
   await agent.pass(0.5);
   assert.equal(agent.lines.filter(line => line.includes("failed")).length, 1);
   assert.equal(agent.typed.length, 0);
+});
+
+void test("a Stop holds through the interrupted turn and later errors until a person writes", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.works();
+  agent.stop();
+  await agent.ends("turn-1", { clean: true });
+  await agent.pass(2);
+  await agent.ends("turn-2");
+  await agent.pass(5);
+  assert.equal(agent.typed.length, 0);
+  agent.write();
+  await agent.ends("turn-3");
+  await agent.pass(1);
+  assert.deepEqual(agent.typed.map(each => each.turnId), ["turn-3"]);
+});
+
+void test("an hour idle before short work does not start the count again", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("turn-1");
+  await agent.pass(1);
+  agent.wait(60);
+  await agent.works();
+  agent.wait(0.05);
+  await agent.ends("turn-2", { workedAt: agent.now() });
+  await agent.pass(1);
+  await agent.pass(1);
+  assert.deepEqual(agent.typed.map(each => each.after), [1, 63.05]);
+});
+
+void test("a Stop that could not be saved is written at the next list, without a path in the log", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("turn-1");
+  await agent.blockSaves();
+  agent.stop();
+  await agent.allowSaves();
+  await agent.works();
+  agent.restart();
+  await agent.ends("turn-2");
+  await agent.pass(5);
+  assert.equal(agent.typed.length, 0);
+  assert.equal(agent.lines.filter(line => line.includes("not saved (EISDIR)")).length, 1);
+  assert.equal(agent.lines.filter(line => line.includes(agent.directory)).length, 0);
+});
+
+void test("arrow keys alone leave the tries running, and typing ends them", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("turn-1");
+  agent.write(["up", "up", "down"]);
+  await agent.pass(1);
+  assert.equal(agent.typed.length, 1);
+  await agent.ends("turn-2");
+  agent.write(["up", "enter"]);
+  await agent.pass(5);
+  assert.equal(agent.typed.length, 1);
+});
+
+void test("a saved file that is not in its form turns retries off and is left alone", { timeout }, async context => {
+  const agent = await fixture(context, { saved: '{"old":{}}' });
+  await agent.ends("turn-1");
+  await agent.pass(5);
+  assert.equal(agent.typed.length, 0);
+  assert.equal(await agent.savedText(), '{"old":{}}');
 });
 
 void test("a host restart keeps the tries already made and their times", { timeout }, async context => {
@@ -200,7 +274,7 @@ void test("a host restart keeps the tries already made and their times", { timeo
 });
 
 void test("with the setting off nothing is sent", { timeout }, async context => {
-  const agent = await fixture(context, false);
+  const agent = await fixture(context, { enabled: false });
   await agent.ends("turn-1");
   await agent.pass(300);
   assert.deepEqual(agent.typed, []);

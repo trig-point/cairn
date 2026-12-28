@@ -1661,7 +1661,7 @@ async function composeStartedSidecar(
       config,
       uplink,
       machineAuthority,
-      onWrite: write => retries.current?.onWrite(write),
+      onWrite: (write, keys) => retries.current?.onWrite(write, keys),
     })),
     observer: composedInputObserver({
       config,
@@ -2426,7 +2426,7 @@ async function composeStartedSidecar(
     feed: consumer, authority: machineAuthority, leases, input: inputHandler,
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
-    log: (line, cause) => diagnostics(cause === undefined ? line : `${line}: ${cause instanceof Error ? cause.message : "unknown error"}`),
+    log: line => diagnostics(line),
   });
   let closePromise: Promise<void> | undefined;
   return {
@@ -2666,7 +2666,7 @@ function composedInputPort(options: Readonly<{
   config: CairnConfig;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
-  onWrite: (write: InputAdmissionValidator) => void;
+  onWrite: (write: InputAdmissionValidator, keys?: readonly string[]) => void;
 }>): DaemonInputPort {
   return createRemoteInputPort({
     onWrite: options.onWrite,

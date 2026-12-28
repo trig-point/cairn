@@ -80,8 +80,8 @@ export type RemoteInputPortOptions = Readonly<{
   /** The connector leg's current transit allowance, which the dispatcher takes out of every budget. */
   transitAllowanceFor?: (nodeId: string) => number | undefined;
   callDeadlineMs: number;
-  /** Hears every write before it can leave; must not throw. */
-  onWrite?: (admission: InputAdmissionValidator) => void;
+  /** Hears every write before it can leave, with the keys of a key write. */
+  onWrite?: (admission: InputAdmissionValidator, keys?: readonly string[]) => void;
   clock?: MonotonicClock;
   timer?: InputTimer;
 }>;
@@ -142,7 +142,7 @@ export class RemoteInputPort implements DaemonInputPort {
   readonly #callDeadlineMs: number;
   readonly #clock: MonotonicClock;
   readonly #timer: InputTimer;
-  readonly #onWrite: (admission: InputAdmissionValidator) => void;
+  readonly #onWrite: (admission: InputAdmissionValidator, keys?: readonly string[]) => void;
 
   public constructor(options: RemoteInputPortOptions) {
     if (!Number.isInteger(options.callDeadlineMs) || options.callDeadlineMs <= 0) {
@@ -346,8 +346,8 @@ export class RemoteInputPort implements DaemonInputPort {
     const deadline = Deadline.after(deadlineMs, this.#clock);
     const startedAt = this.#clock();
     let outcome: AuthorityOutcome<TAction>;
-    this.#onWrite(admission);
     try {
+      this.#onWrite(admission, "keys" in payload ? payload.keys : undefined);
       outcome = await this.#waitAndDispatchReadyInput(
         nodeId,
         paneId,

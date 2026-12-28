@@ -24,7 +24,7 @@ type Stop = Readonly<{
   tries: number;
   /** When the last try, or the person's Stop, happened: real work counts from here. */
   triedAt?: number | undefined;
-  /** A person ended it: `stopped` holds through later errors, `replied` only for this turn. */
+  /** A person ended it: `stopped` holds until a person writes, `replied` only for this turn. */
   ended?: "stopped" | "replied" | undefined;
 }>;
 
@@ -38,13 +38,14 @@ export type ApiErrorRetriesOptions = Readonly<{
   authority: Readonly<{ holderOf: (nodeId: string, sessionId: string) => Readonly<{ ownerId: string }> | undefined }>;
   leases: Pick<LeaseRegistry, "claim" | "release">;
   input: Pick<SessionInputHandler, "handleClientMessage" | "occupiedLine">;
-  log: (line: string, cause?: unknown) => void;
+  /** Takes no error: its message can carry the saved file's path. */
+  log: (line: string) => void;
   now?: () => number;
 }>;
 
 export type ApiErrorRetries = Readonly<{
   /** Call before any write leaves the host: a person's input and Stop are heard here. */
-  onWrite: (write: Pick<InputAdmissionValidator, "guardedStop" | "inputAdmission">) => void;
+  onWrite: (write: Pick<InputAdmissionValidator, "guardedStop" | "inputAdmission">, keys?: readonly string[]) => void;
   close: () => void;
 }>;
 
@@ -58,6 +59,8 @@ function isStop(value: unknown): value is Stop {
   return typeof stop.turnId === "string" && typeof stop.code === "string" && Number.isFinite(stop.firstAt) && Number.isInteger(stop.tries);
 }
 
+const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException).code ?? (error as Error).name;
+
 /** Undefined for a file that cannot be trusted: starting from nothing would repeat tries already made. */
 function loadStops(path: string, log: ApiErrorRetriesOptions["log"]): Map<string, Stop> | undefined {
   try {
@@ -66,17 +69,19 @@ function loadStops(path: string, log: ApiErrorRetriesOptions["log"]): Map<string
     log("API error retries are off: the saved state is not in its form");
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map();
-    log("API error retries are off: the saved state could not be read", error);
+    log(`API error retries are off: the saved state could not be read (${codeOf(error)})`);
   }
   return undefined;
 }
 
-/** What the newest turn says about the stop: a clean end ends it, real work starts the count again. */
-function after(stop: Stop | undefined, turn: LastTurn): Stop | undefined {
+/** What the newest turn says about the stop: a clean end clears it, real work starts the count again. */
+function after(stop: Stop | undefined, turn: LastTurn, workStarted: number | undefined): Stop | undefined {
+  // Cairn's Stop leaves a turn that reads as a clean end.
+  if (stop?.ended === "stopped") return stop;
   if (turn.error === undefined) return undefined;
   const fresh: Stop = { turnId: turn.id, code: turn.error.code, firstAt: Date.parse(turn.at), tries: 0 };
   if (stop === undefined || (stop.ended === "replied" && stop.turnId !== turn.id)) return fresh;
-  const worked = turn.workedAt === undefined || stop.triedAt === undefined ? 0 : Date.parse(turn.workedAt) - stop.triedAt;
+  const worked = turn.workedAt === undefined || workStarted === undefined ? 0 : Date.parse(turn.workedAt) - workStarted;
   if (worked > REAL_WORK_MS) return fresh;
   return stop.turnId === turn.id ? stop : { ...stop, turnId: turn.id, code: turn.error.code };
 }
@@ -103,26 +108,37 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   const sending = new Set<string>();
   // Memory only: a restart can repeat one refused send early, or one log line.
   const waitUntil = new Map<string, number>();
+  // When a list first showed the agent at work in its newest turn, after a try.
+  const workStarted = new Map<string, number>();
+  const toldRefused = new Map<string, string>();
+  let behind = false;
   const otherTurn = new Map<string, string>();
   const told = new Map<string, string>();
   const closing = new AbortController();
 
-  function save(key: string, stop: Stop | undefined): boolean {
-    const before = stops!.get(key);
-    if (stop === before) return true;
-    if (stop === undefined) stops!.delete(key);
-    else stops!.set(key, stop);
-    for (const [other, { firstAt, triedAt }] of stops!) {
-      if (other !== key && now() - Math.max(firstAt, triedAt ?? 0) > KEEP_MS) stops!.delete(other);
-    }
+  function write(): boolean {
     try {
       writeFileSync(`${options.path}.tmp`, JSON.stringify(Object.fromEntries(stops!)), { mode: 0o600 });
       renameSync(`${options.path}.tmp`, options.path);
-      return true;
+      behind = false;
     } catch (error: unknown) {
-      options.log("API error retries: the state was not saved", error);
-      return false;
+      if (!behind) options.log(`API error retries: the state was not saved (${codeOf(error)})`);
+      behind = true;
     }
+    return !behind;
+  }
+
+  /** False while the file is behind the memory. */
+  function save(key: string, stop: Stop | undefined): boolean {
+    const before = stops!.get(key);
+    if (stop === before) return !behind;
+    if (stop === undefined) stops!.delete(key);
+    else stops!.set(key, stop);
+    for (const [other, { firstAt, triedAt, ended }] of stops!) {
+      // A person's Stop does not age out.
+      if (other !== key && ended !== "stopped" && now() - Math.max(firstAt, triedAt ?? 0) > KEEP_MS) stops!.delete(other);
+    }
+    return write();
   }
 
   /** The one place that learns an agent stays stopped; the notice to its orchestrator hooks in here. */
@@ -145,19 +161,35 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       && row.away !== true && row.agentSwitch === undefined && !options.feed.closePending(row.nodeId, row.occurrenceId);
   }
 
-  function look(row: Row): void {
-    const { nodeId, sessionId, lastTurn } = row;
-    // Absent while it is read again, which says nothing.
-    if (sessionId === null || lastTurn === undefined) return;
-    const key = keyOf(nodeId, sessionId);
+  /** Lists are all that says when a turn's work began; a restart forgets it, and the count then goes on. */
+  function noteWork(key: string, row: Row): void {
+    const status = options.feed.locateOccurrence(row.nodeId, row.occurrenceId)?.agentStatus;
+    if (status === "working" && !workStarted.has(key) && stops!.get(key)?.triedAt !== undefined) workStarted.set(key, now());
+  }
+
+  /** The record as the newest turn leaves it, saved; undefined when there is nothing to try. */
+  function settle(key: string, row: Row, turn: LastTurn): Stop | undefined {
     const before = stops!.get(key);
     // Too old to ever be tried, so there is nothing to keep about it.
-    if (before === undefined && now() - Date.parse(lastTurn.at) > MAX_ERROR_AGE_MS) return;
-    const stop = after(before, lastTurn);
+    if (before === undefined && now() - Date.parse(turn.at) > MAX_ERROR_AGE_MS) return undefined;
+    const stop = after(before, turn, workStarted.get(key));
+    if (before !== undefined && before.turnId !== turn.id) workStarted.delete(key);
+    if (!save(key, stop)) return undefined;
     if (before !== undefined && before.tries > 0 && (stop === undefined || stop.tries === 0)) {
-      options.log(`API error: ${named(nodeId, sessionId)} went on, the count starts again`);
+      options.log(`API error: ${named(row.nodeId, row.sessionId!)} went on, the count starts again`);
     }
-    if (!save(key, stop) || stop === undefined) return;
+    return stop;
+  }
+
+  function look(row: Row): void {
+    const { nodeId, sessionId, lastTurn } = row;
+    if (sessionId === null) return;
+    const key = keyOf(nodeId, sessionId);
+    noteWork(key, row);
+    // Absent while it is read again, which says nothing.
+    if (lastTurn === undefined) return;
+    const stop = settle(key, row, lastTurn);
+    if (stop === undefined || lastTurn.error === undefined) return;
     const turn = lastTurn as Failed;
     const reason = leftBecause(stop, turn, now());
     if (reason !== undefined) return leftStopped(nodeId, sessionId, stop, reason);
@@ -166,7 +198,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     void send(key, row, turn)
       .catch((error: unknown) => {
         waitUntil.set(key, now() + REFUSED_WAIT_MS);
-        options.log(`API error: the try for ${named(nodeId, sessionId)} failed`, error);
+        options.log(`API error: the try for ${named(nodeId, sessionId)} failed (${codeOf(error)})`);
       })
       .finally(() => { sending.delete(key); });
   }
@@ -179,6 +211,9 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
 
   function refused(key: string, row: Row, why: string): void {
     waitUntil.set(key, now() + REFUSED_WAIT_MS);
+    const seen = `${row.lastTurn!.id} ${why}`;
+    if (toldRefused.get(key) === seen) return;
+    toldRefused.set(key, seen);
     options.log(`API error: nothing typed for ${named(row.nodeId, row.sessionId!)}, ${why}`);
   }
 
@@ -215,6 +250,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       waitUntil.set(key, now() + REFUSED_WAIT_MS);
       return;
     }
+    workStarted.delete(key);
     const stillWanted = () => stops!.get(key) === tried && standing(nodeId, sessionId, turn.id) !== undefined;
     let sent = false;
     let notTyped = false;
@@ -238,25 +274,32 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   }
 
   const unsubscribe = options.feed.onRosterComplete(nodeId => {
+    // A Stop that could not be written is written at the next chance.
+    if (behind) write();
     for (const frame of options.feed.getRoster({ completedOnly: true })) {
       if (frame.nodeId !== nodeId) continue;
       try { look({ ...frame.message, nodeId }); }
-      catch (error: unknown) { options.log("API error retries: a list was not read", error); }
+      catch (error: unknown) { options.log(`API error retries: a list was not read (${codeOf(error)})`); }
     }
   });
 
   return {
-    onWrite: ({ guardedStop: stopped, inputAdmission: { nodeId, sessionId, origin, sender } }) => {
+    onWrite: ({ guardedStop: stopped, inputAdmission: { nodeId, sessionId, origin, sender } }, keys) => {
       if (!stopped && origin !== "operator" && sender?.kind !== "operator") return;
+      // A scroll wheel reaches the agent as these keys.
+      if (keys?.every(each => each === "up" || each === "down") === true) return;
       const key = keyOf(nodeId, sessionId);
       const stop = stops.get(key);
       if (stopped) {
         const ended: Stop = { turnId: "", code: "", firstAt: now(), tries: 0, ...stop, triedAt: now(), ended: "stopped" };
         save(key, ended);
         options.log(`API error: ${named(nodeId, sessionId)} was stopped by a person`);
+      } else if (stop?.ended === "stopped") {
+        save(key, undefined);
+        options.log(`API error: a person wrote to ${named(nodeId, sessionId)}, the stop is over`);
       } else if (stop !== undefined && stop.ended !== "replied") {
         // Once per stop: a person's typing arrives key by key.
-        save(key, stop.turnId === "" ? undefined : { turnId: stop.turnId, code: stop.code, firstAt: stop.firstAt, tries: 0, ended: "replied" });
+        save(key, { turnId: stop.turnId, code: stop.code, firstAt: stop.firstAt, tries: 0, ended: "replied" });
         options.log(`API error: a person wrote to ${named(nodeId, sessionId)}, the count starts again`);
       }
     },
