@@ -17,6 +17,7 @@ import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cai
 import { parseAgentSignIn, type AgentSignIn } from "./agent-sign-in.ts";
 import { AGY_PATH_KEY, createAgentCliResolver, runResolvedAgentCli, withWindowsAgentPath, type AgentCliResolution } from "@cairn/host-service";
 import type { UplinkTimer } from "./uplink/socket.ts";
+import { withoutMuseKeys } from "./child-environment.ts";
 
 /**
  * Result of running `codex debug models`. `missing` means no codex is installed, the only case
@@ -191,7 +192,7 @@ function runBounded(
     let settled = false;
     const child = context.spawnProbe?.(command, args) ?? spawn(command, args, {
       shell,
-      env: context.env,
+      env: withoutMuseKeys(context.env, context.platform),
       cwd: context.cwd,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,

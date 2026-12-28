@@ -234,11 +234,12 @@ const liveModelPattern = new RegExp(AGENT_REPORT_MODEL_PATTERN, "u");
 // A bad value only costs the reading, so it is dropped rather than refusing the whole list.
 function parseLiveLaunch(value: unknown): Pick<RawAgentSnapshot, "live_launch"> {
   if (typeof value !== "object" || value === null) return {};
-  const { model, effort, unconfirmed } = value as Record<string, unknown>;
+  const { model, effort, effortUnnamed, unconfirmed } = value as Record<string, unknown>;
   const level = AGENT_EFFORT_LEVELS.find((known) => known === effort);
   return { live_launch: {
     ...(typeof model === "string" && liveModelPattern.test(model) ? { model } : {}),
     ...(level === undefined ? {} : { effort: level }),
+    ...(effortUnnamed === true ? { effortUnnamed: true as const } : {}),
     ...(unconfirmed === true ? { unconfirmed: true as const } : {}),
   } };
 }

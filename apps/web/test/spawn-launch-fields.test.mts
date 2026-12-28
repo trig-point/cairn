@@ -45,6 +45,14 @@ void test("changing the harness clears an effort that harness does not accept", 
   assert.equal(keptHigh.effort, "high");
 });
 
+void test("changing the harness drops the model picked for the old one, and picking the same one keeps it", () => {
+  for (const [from, to] of [["codex", "muse"], ["gemini", "muse"]] as const) {
+    const draft = updateSpawnDraft({ ...emptySpawnDraft, kind: from }, "model", "a-model");
+    assert.equal(updateSpawnDraft(draft, "kind", to).model, "");
+    assert.equal(updateSpawnDraft(draft, "kind", from).model, "a-model");
+  }
+});
+
 // Written out by hand, never derived from LAUNCH_SOURCE_TEXT: an as-const table gets no mutants,
 // so a wrong or extra row survives unless a separate list says what the table holds (CAI-1611).
 const expectedLaunchSourceText = [
