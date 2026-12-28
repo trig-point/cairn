@@ -262,7 +262,7 @@ For each covered repository the page SHALL say whether GitHub requires the ledge
 
 ### Requirement: The ledger shows before it stops
 
-The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. The one exception is work against a design decision, which SHALL stop from the first day. Before that, the last 200 merges SHALL run through the part about required checks, with "no stored review" as an answer of its own, and the page SHALL count, without drafts, what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught. The host SHALL store each merge once with its answer, and SHALL count from those records. The operator's condition for his own installation SHALL be shown beside the count: 200 merges in a row while the ledger watched, at most two wrong stops among them, every planted mistake caught, and then his yes. Meeting it SHALL switch nothing on by itself.
+The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. Two things SHALL stop from the first day: work against a design decision, and a review for a pull request that no agent works on. Before that, the last 200 merges SHALL run through the part about required checks, with "no stored review" as an answer of its own, and the page SHALL count, without drafts, what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught. The host SHALL store each merge once with its answer, and SHALL count from those records. The operator's condition for his own installation SHALL be shown beside the count: 200 merges in a row while the ledger watched, at most two wrong stops among them, every planted mistake caught, and then his yes. Meeting it SHALL switch nothing on by itself.
 
 #### Scenario: Cairn is installed for the first time
 
@@ -391,3 +391,32 @@ Whatever rests on the operator's words (a design decision, a ruling, and any lat
 
 - **WHEN** an agent adds a ruling, or ends one, and the operator's message can't be found
 - **THEN** the host refuses and names what is missing
+
+### Requirement: A review starts only for a pull request that an agent works on
+
+For an open pull request, named by repository and number, the host SHALL answer who works on it: a worker lane, an orchestrator, nobody, or not known with its reason. Only an agent that runs SHALL count, and one that waits runs. A lane SHALL count when its ticket is linked with the pull request, and any lane or orchestrator SHALL count once it was named for it. One agent MAY work on several pull requests. Before any reviewer of a pull request starts, the review command SHALL ask the host. When the answer is nobody, it SHALL start no reviewer and SHALL name the command that puts an agent on the pull request. When the answer is not known, the review SHALL start. The answer or its reason SHALL be stored with the round, and the director's daily report SHALL count the rounds that started without knowing. "Nobody" SHALL need a fresh read of GitHub and of the agents: a host, a machine or a GitHub read that is missing SHALL give "not known".
+
+#### Scenario: Nobody works on the pull request
+
+- **WHEN** a review is asked for an open pull request without a running agent
+- **THEN** no reviewer starts, nothing is paid, and the answer names the command that puts an agent on it
+
+#### Scenario: A lane opens a pull request and asks for its review at once
+
+- **WHEN** a lane that Cairn started pushes, opens the pull request and asks for a review
+- **THEN** the review starts, and its round says that a worker lane works on it, without anybody having typed that
+
+#### Scenario: One lane builds two tickets
+
+- **WHEN** a lane works on the pull requests of two tickets
+- **THEN** it counts for both, and the board asks for no second lane
+
+#### Scenario: The lane's machine is off
+
+- **WHEN** the machine of the agent that was named for the pull request isn't connected
+- **THEN** the answer is "not known", the review starts, and the round keeps the reason
+
+#### Scenario: Only an orchestrator is there
+
+- **WHEN** an orchestrator was named for the pull request and no lane works on it
+- **THEN** the review starts, and the round says that it was an orchestrator

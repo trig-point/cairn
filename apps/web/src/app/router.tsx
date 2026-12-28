@@ -26,6 +26,8 @@ import { OperatorAskDetailPage, OperatorAsksPage } from "./pages/OperatorAsksPag
 import { OperatorAnswerDetailPage, OperatorAnswersPage } from "./pages/OperatorAnswersPage.tsx";
 import { CORPUS_PATH, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
 import { MOVE_PATH } from "@cairn/contract/host-move-view";
+import { WORKFLOW_CHANGES_PAGE_PATH } from "@cairn/contract/workflow-change-view";
+import { WorkflowChangePage, WorkflowChangesPage } from "./pages/WorkflowChangesPage.tsx";
 import type { FleetHealthReader, PublishApprovalControl, TrackedWorkReader, UsageReader } from "../features/transport/index.ts";
 import { CorpusPage } from "../features/corpus/CorpusPage.tsx";
 import { InboxPage } from "../features/corpus/InboxPage.tsx";
@@ -214,10 +216,23 @@ const operatorAnswerDetailRoute = createRoute({
   component: OperatorAnswerDetailPage,
 });
 
+const workflowChangesRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: WORKFLOW_CHANGES_PAGE_PATH,
+  component: WorkflowChangesPage,
+});
+
+const workflowChangeRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: `${WORKFLOW_CHANGES_PAGE_PATH}/$changeId`,
+  component: WorkflowChangePage,
+});
+
 export const routeTree = rootRoute.addChildren([
   loginRoute,
   authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, terminalRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, architectureRoute, fleetHealthRoute, settingsRoute, moveRoute,
-    operatorAsksRoute, operatorAskDetailRoute, operatorAnswersRoute, operatorAnswerDetailRoute]),
+    operatorAsksRoute, operatorAskDetailRoute, operatorAnswersRoute, operatorAnswerDetailRoute,
+    workflowChangesRoute, workflowChangeRoute]),
 ]);
 
 export function createAppRouter(history: RouterHistory) {

@@ -29,7 +29,7 @@ group rows, and [Pane stream](pane-stream.md) covers the terminal on the agent p
 | `input unknown, screen not read` | Cairn didn't read this agent's screen, because its machine's feed has no screen reader for it. | Open it to see. |
 | `input unknown` | The screen read failed, Cairn couldn't identify what a blocked agent wants, or neither the prompt layout nor Herdr's ready signal settled the reading. The Needs you strip shows an unfamiliar layout as `input unknown: prompt layout not recognized`. | Open it. Hover the word for the reason. |
 | `activity unknown` | A Claude Code agent looks idle, but Cairn couldn't read its session file to check for background work. | Open it to see. |
-| `unknown` | The agent's machine isn't reporting, so Cairn has nothing current. You mostly see this on a spawn that was still pending when its machine went unreachable. | See [The feed and the transport](#the-feed-and-the-transport). |
+| `unknown` | The agent's machine isn't reporting, so Cairn has nothing current. The rail says `stale` for this. | See [The feed and the transport](#the-feed-and-the-transport). |
 
 `question`, `blocked`, `input unknown` and `activity unknown` also put the agent in the Needs you
 strip, as long as it has a session. You can dismiss an `input unknown` or `activity unknown` there.
