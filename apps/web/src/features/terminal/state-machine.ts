@@ -1111,7 +1111,10 @@ function reduceConfigChange(
   config: PaneConnectionConfig,
 ): PaneMachineTransition {
   if (configMatches(state, config)) {
-    return reduceSwitch(state, config.enabled !== false);
+    // The switch can arrive with a changed size setting, which no later event would bring.
+    // The setting goes first, so the attach that switching on sends names the right grid.
+    const sized = reduceFixedSize(state, config.fixedSize ?? false, config.fixedGrid);
+    return reduceSwitch(sized.state, config.enabled !== false);
   }
 
   const detachRequest = nextDetachRequest(state, state);

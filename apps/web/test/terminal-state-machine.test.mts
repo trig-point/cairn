@@ -980,4 +980,10 @@ void test("a view switched off detaches the pane it leaves and attaches to nothi
   assert.deepEqual(off.commands.map((command) => command.type), ["detach"]);
   const on = reducePaneMachine(off.state, { type: "config-changed", config: { ...config, enabled: true } });
   assert.deepEqual(on.commands.map((command) => command.type), ["attach"]);
+  const grid = { width: 90, height: 55 };
+  const kept = reducePaneMachine(off.state, { type: "config-changed", config: { ...config, enabled: true, fixedSize: true, fixedGrid: grid } });
+  assert.deepEqual([kept.state.fixedSize, kept.state.fixedGrid], [true, grid]);
+  assert.deepEqual(kept.commands.map((command) => command.type === "attach" && command.message.geometry), [grid]);
+  const offAgain = reducePaneMachine(kept.state, { type: "config-changed", config: { ...config, enabled: false, fixedSize: false } });
+  assert.deepEqual([offAgain.state.fixedSize, offAgain.state.fixedGrid, offAgain.state.viewPending], [false, undefined, true]);
 });
