@@ -258,7 +258,7 @@ function routerFixture(): RouterFixture {
   const rename = handlerOf<AgentRenameMessage>(table["agent.rename"], "agent rename");
   return {
     rename: (context) => rename({ type: "agent.rename", requestId: "rename", nodeId: "node-a", agentId: "terminal-a",
-      occurrenceId: target.occurrenceId!, epoch: 1, name: "web-lane" }, context),
+      occurrenceId: target.occurrenceId, epoch: 1, name: "web-lane" }, context),
     connect: (ownerId, frames, version = 31, operatorAccess, options) => {
       const context: RouterHandlerContext = {
         ownerId,
