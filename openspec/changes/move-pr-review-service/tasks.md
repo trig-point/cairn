@@ -102,6 +102,7 @@ Tasks 5.3 to 5.5 wait on the switch (2.2). Task 5.1 also blocks the switch in Li
 - [x] 6.24 Create each review round's PR checkout and run its archive read-back in Cairn's review launcher, instead of the panel runner's private template
 - [x] 6.25 Have the panel runner get each round's checkout and archive read-back from Cairn's review launcher, instead of its own template (CAI-5824, agent-config #594 merged, 9d08f9faa)
 - [x] 6.26 agent-config: the review launcher passes `--leave-out` on to Cairn, instead of ignoring it (CAI-7774, trig-point/agent-config#923 merged, 1a86d8d5)
+- [ ] 6.27 agent-config: the review launcher says when it couldn't read a checkout's remotes, instead of calling the checkout wrong (CAI-7844)
 
 Tasks 6.2 and 6.4 follow the first runner task (6.1), and 6.4 also needs the subscription judge qualified (6.3). Blockers outside this keel: CAI-5441 and CAI-5395 block 6.3, and CAI-5531 (the launcher's admission fix) is named in the text of 6.4.
 
@@ -390,6 +391,7 @@ Each section is named by what is there when it is finished, and each row stands 
     {"task": "6.24", "ticket": "CAI-5822", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
     {"task": "6.25", "ticket": "CAI-5824", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null},
     {"task": "6.26", "ticket": "CAI-7774", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "6.27", "ticket": "CAI-7844", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "7.1", "ticket": "CAI-5498", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none"},
     {"task": "7.9", "ticket": "CAI-5713", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "7.10", "ticket": "CAI-5770", "noPr": null, "dependsOn": ["7.1"], "complexity": "standard", "gate": "none"},

@@ -83,3 +83,4 @@
 - 2026-12-28 | 19.19 | added | bug | On a loaded machine the judge ran out of time before it started.
 - 2026-12-28 | 5.20 | added | missed | The trial of cheaper reviews needs the effort beside each stored answer.
 - 2026-12-28 | 6.26 | added | bug | The review launcher ignored `--leave-out` and sent the whole patch.
+- 2026-12-28 | 6.27 | added | bug | On a busy machine a read of the remotes that ran out of time was reported as a wrong checkout.
