@@ -269,14 +269,17 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
-  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[] };
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[];
+    /** A model switch to this model: agy's own list, and a task strip or a working agent once it is saved. */
+    model?: string; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
   const clock = new StepClock();
   clock.advance(20_000);
   const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
-  const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId, permissionMode: "default",
+  const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId,
+    ...(options.agy?.model === undefined ? { permissionMode: "default" } : { launch: { to: { model: options.agy.model, effort: null } } }),
     ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
@@ -292,6 +295,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   } };
   let claudePid = 11;
   let wallAheadMs = 0;
+  let saveAnswered = false;
   const calls: number[][] = [];
   const reads: string[] = [];
   const keys: string[] = [];
@@ -309,6 +313,9 @@ async function switchEndFixture(context: test.TestContext, options: {
       reads.push(method);
       if (method === "agent.list") return Promise.resolve({ agents: [listed] });
       if (method === options.unread) return Promise.reject(new Error("no answer"));
+      if (method === "agent.get" && saveAnswered && options.agy?.busyAfterSave === "working") {
+        return Promise.resolve({ agent: { ...listed, agent_status: "working" } });
+      }
       if (method === "agent.get") {
         const other = keys.length > 0 && options.after === "other conversation";
         return Promise.resolve({ agent: other ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed });
@@ -320,7 +327,10 @@ async function switchEndFixture(context: test.TestContext, options: {
       }
       // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
       if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
-      if (method === "pane.read" && options.agy !== undefined) return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys) } });
+      if (method === "pane.read" && options.agy !== undefined) {
+        const strip = saveAnswered && options.agy.busyAfterSave === "task" ? "\n  ● [06:30:07] sleep 7171 running\n" + "─".repeat(40) : "";
+        return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys).replace(/\n(\? for shortcuts)/u, `${strip}\n$1`) } });
+      }
       if (method === "pane.read") {
         clock.advance(2_000);
         if (keys.length >= 2) clock.advance(options.lookTakesMs ?? 0);
@@ -347,6 +357,9 @@ async function switchEndFixture(context: test.TestContext, options: {
       switchGeminiRoute: () => new LaunchRouteTable(undefined).managedSelection("gemini")?.route } : {}),
     sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
       : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
+    geminiModels: () => Promise.resolve(options.agy?.listedModels),
+    ...(options.agy?.model === undefined || options.agy.gateway !== true ? {}
+      : { launchRoute: () => ({ accepted: true as const, flags: [], childEnv: {} }) }),
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present" }),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
@@ -383,6 +396,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   };
   if (options.held === "before the save") await hold();
   const first = await ask(wish);
+  saveAnswered = true;
   if (options.held !== "before the save") assert.equal(first.outcome, "ok");
   if (options.held === "after the save") await hold();
   if (options.replaced === true) claudePid = 14;
@@ -2371,6 +2385,25 @@ void test("a Windows end types /exit to agy and presses Enter only when the box 
   const other = await switchEndFixture(context, { agy: { box: "half a thought /exit", stays: true } });
   assert.equal((await other.end()).outcome, "unknown");
   assert.deepEqual([other.sent, other.keys, other.calls], [["/exit"], [], []]);
+});
+
+void test("a Gemini model switch ends agy only for a model its route serves and only while it is quiet", async (context) => {
+  const signal = context.mock.method(process, "kill", () => true);
+  for (const [name, agy, words] of [
+    ["gateway, served", { model: "gemini-4-neon", gateway: true }, undefined],
+    ["gateway, unserved", { model: "gemini-9-nowhere", gateway: true }, AGENT_SWITCH_REFUSALS.modelNotServed],
+    ["own login, listed", { model: "gemini-9-own", listedModels: ["gemini-9-own"] }, undefined],
+    ["own login, unlisted", { model: "gemini-9-own", listedModels: ["gemini-4-neon-low"] }, AGENT_SWITCH_REFUSALS.modelNotServed],
+    ["own login, list unread", { model: "gemini-9-own" }, AGENT_SWITCH_REFUSALS.modelsUnread],
+    ["a background task since the save", { model: "gemini-4-neon", gateway: true, busyAfterSave: "task" }, AGENT_SWITCH_REFUSALS.backgroundTask],
+    ["working since the save", { model: "gemini-4-neon", gateway: true, busyAfterSave: "working" }, AGENT_SWITCH_REFUSALS.busy],
+  ] as const) {
+    signal.mock.resetCalls();
+    const fixture = await switchEndFixture(context, { platform: "darwin", agy });
+    const reply = await fixture.end();
+    assert.equal(reply.outcome === "refused" ? "cause" in reply.reason && reply.reason.cause : undefined, words, name);
+    assert.deepEqual([signal.mock.callCount(), fixture.sent], [words === undefined ? 1 : 0, []], name);
+  }
 });
 
 void test("nothing ends where the folder of a Gemini start is not trusted", async (context) => {

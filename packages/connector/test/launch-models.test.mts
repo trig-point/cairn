@@ -64,6 +64,32 @@ void test("agy refresh runs at most once per interval and stops with the probe",
   assert.equal(timer.countDelay(agyIntervalMs), 0);
 });
 
+void test("a switch reads agy's list again once it is ten minutes old, and gets none where that read fails", async () => {
+  let now = 0;
+  let calls = 0;
+  const probe = new LaunchModelProbe({
+    nowMs: () => now,
+    agy: { platform: "linux", run: () => {
+      calls++;
+      return Promise.resolve(calls === 1 ? { kind: "exited", code: 0, stdout: "gemini-4-neon-low\tNeon (Low)" }
+        : { kind: "exited", code: 1, stdout: "" });
+    } },
+    agyRefreshTimer: new ManualTimer(),
+    runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
+    onDiagnostic: () => undefined,
+  });
+  try {
+    assert.deepEqual(await probe.freshGeminiModels(), ["gemini-4-neon-low"]);
+    now = agyIntervalMs;
+    assert.deepEqual([await probe.freshGeminiModels(), calls], [["gemini-4-neon-low"], 1]);
+    now = agyIntervalMs + 1;
+    assert.deepEqual([await probe.freshGeminiModels(), calls], [undefined, 2]);
+    assert.deepEqual(probe.reading().gemini, ["gemini-4-neon-low"]);
+  } finally {
+    probe.stop();
+  }
+});
+
 void test("unchanged agy unavailability emits one diagnostic across refreshes", async () => {
   const timer = new ManualTimer();
   const diagnostics: string[] = [];
@@ -189,11 +215,13 @@ void test("agy catalog refresh publishes valid model IDs and clears them on unre
     "gemini-3.6-flash-high", "gemini-3.6-flash-medium", "gemini-3.6-flash-low",
     "gemini-3.1-pro-high", "gemini-3.1-pro-low",
   ]);
+  const listed = probe.reading().gemini?.length;
   for (const reason of ["exited with code 1", "no answer within", "not installed", "unrecognised catalog"]) {
     timer.runDelay(agyIntervalMs);
     await probe.refresh();
     assert.ok(diagnostics.some((message) => message.includes("agy models") && message.includes(reason)), reason);
-    assert.equal(probe.reading().gemini, undefined, reason);
+    // Test contract corrected because: CAI-7663 keeps the last agy list over a failed read; its age refuses a switch.
+    assert.equal(probe.reading().gemini?.length, listed, reason);
   }
   probe.stop();
   assert.deepEqual(calls.slice(0, results.length), results.map(() => [executable, ["models"], false]));

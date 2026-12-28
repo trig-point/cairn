@@ -1873,6 +1873,27 @@ void test("a process on the conversation ends the switch: done in the wanted mod
   }
 });
 
+void test("a model switch is done only for a process on the chosen model and effort", async (context) => {
+  const tuple = { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) };
+  const launch = { to: { model: "gemini-4-neon", effort: "high" } } as const;
+  for (const [argv, expected] of [
+    [["--model", "gemini-4-neon-high"], undefined],
+    [["--model", "gemini-4-neon-low"], ["closed", "other-model"]],
+    [["--model", "gemini-3.8-flash", "--effort", "high"], ["closed", "other-model"]],
+    [[], ["closed", "other-model"]],
+  ] as const) {
+    const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini", tuple });
+    const made = await switchRig(context, goneSwitch({ state: "starting", permissionMode: "default", launch }),
+      { geminiBack: () => Promise.resolve(true), geminiHeld: () => Promise.resolve(true) }, [gemini]);
+    made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20,
+      foreground_processes: [{ pid: 20, name: "agy", argv: ["agy", "--conversation", sessionOf(1), ...argv] }] });
+    await made.list([shellPane()], [{ ...agent(1, "new-1"), agent: "agy", agent_session: tuple }]);
+    const { switch: now, launchSettings } = await made.stored();
+    assert.deepEqual(now === undefined ? undefined : [now.state, now.reason], expected, argv.join(" "));
+    if (expected === undefined) assert.deepEqual([launchSettings?.model, launchSettings?.effort], ["gemini-4-neon", "high"]);
+  }
+});
+
 void test("another conversation or agent in the home terminal stops the switch, and nothing is typed", async (context) => {
   for (const [panes, agents, reason] of [
     [[shellPane({ session: tupleOf(9) })], [], "conversation-changed"],
