@@ -196,7 +196,7 @@ export function designDecisionLines(entry: DesignDecisionView): string[] {
     ...(entry.chose === undefined ? [] : [`  The operator chose ${quoted(entry.chose)}`]),
     ...(entry.proposal === undefined ? [] : [`  The agent's proposal: ${quoted(entry.proposal)}`]),
     ...(entry.replaces === undefined ? [] : [`  Replaces: ${entry.replaces}`]),
-    ...(entry.question === undefined ? [] : [`  Question: ${entry.question}`]),
+    ...(entry.question === undefined ? [] : [`  Question ID: ${entry.question}`]),
     `  Said: ${entry.saidAt}`,
     `  Receipt: ${receiptWords(entry.receipt)}: ${CHECK_WORDS[entry.check.result]}${checkedAt}`,
     `  Covers: ${entry.covers}`,

@@ -444,7 +444,7 @@ for (const typed of ["Call Muse directly, from now on", ""]) {
     assert.equal(again.decision.id, entry!.id);
     assert.deepEqual([entry!.replaces, entry!.question], [id, askId]);
     const lines = designDecisionResultLines({ kind: "saved", decision: entry! });
-    assert.ok(lines.includes(`  Replaces: ${id}`) && lines.includes(`  Question: ${askId}`), lines.join("\n"));
+    assert.ok(lines.includes(`  Replaces: ${id}`) && lines.includes(`  Question ID: ${askId}`), lines.join("\n"));
     const old = await ask({ ...MUSE }, "error");
     assert.ok(old.detail.includes(entry!.id) && old.detail.includes("cairn decision pivot"), old.detail);
   });

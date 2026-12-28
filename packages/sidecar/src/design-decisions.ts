@@ -65,8 +65,8 @@ function proposalLines({ basis, change }: DesignDecisionPivot): string[] {
 }
 
 const IN_FORCE_MAX_CHARS = 6_000;
-/** The page reads the question as Markdown. A link and a ticket key stay as they are, so that they still link. */
-const shown = (line: string) => /^(?:Evidence: https:|Ticket: )/u.test(line) ? line : line.replace(/[\\`*_[\]<>()#+\-.!|~=&]/gu, "\\$&");
+/** The page reads the question as Markdown and agents read it raw, so only what works inside a line is escaped. A link stays whole. */
+const shown = (line: string) => /^(?:Evidence: https:|Ticket: )/u.test(line) ? line : line.replace(/[\\`*_[\]<>~|&]/gu, "\\$&");
 const paragraphs = (lines: readonly string[]) => lines.map(shown).join("\n\n");
 
 function inForceText({ words, chose, proposal }: StoredDesignDecision): string {

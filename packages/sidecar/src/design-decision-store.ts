@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, type DesignDecisionCheck, type DesignDecisionDraft, type DesignDecisionLinks,
-  type StoredDesignDecision,
+  type DesignDecisionReceipt, type StoredDesignDecision,
 } from "@cairn/contract";
 import { askTransaction } from "./ask-transaction.ts";
 
@@ -75,13 +75,16 @@ type Added = Readonly<
   | { kind: "ended"; at: string }
 >;
 
+/** `machine` is only what the agent typed, and receipts without an ID are never the same. */
+const sameReceipt = (one: DesignDecisionReceipt, other: DesignDecisionReceipt) =>
+  one.kind !== "none" && other.kind === one.kind && other.id === one.id;
+
 /** Why an ended entry that says the same keeps these words out. Only new words, said later, start a decision again. */
 function endedRepeat(db: DatabaseSync, matches: readonly CheckedDesignDecision[], draft: DesignDecisionDraft): Added | undefined {
-  const receipt = JSON.stringify(draft.receipt);
   for (const { entry } of matches) {
     const ending = endingOf(db, entry.id)!;
     if (ending.replacedBy !== undefined) return { kind: "replaced", id: entry.id, by: ending.replacedBy };
-    if (Date.parse(draft.saidAt) <= Date.parse(ending.at) || JSON.stringify(entry.receipt) === receipt) return { kind: "ended", at: ending.at };
+    if (Date.parse(draft.saidAt) <= Date.parse(ending.at) || sameReceipt(entry.receipt, draft.receipt)) return { kind: "ended", at: ending.at };
   }
   return undefined;
 }
@@ -90,7 +93,8 @@ export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, 
   return askTransaction(db, () => {
     const words = sameWords(draft.words);
     const said = different ? [] : allOf(db).filter(({ entry }) =>
-      sameWords(entry.words) === words && Math.abs(Date.parse(entry.saidAt) - Date.parse(draft.saidAt)) <= DAY_MS);
+      sameWords(entry.words) === words
+      && (Math.abs(Date.parse(entry.saidAt) - Date.parse(draft.saidAt)) <= DAY_MS || sameReceipt(entry.receipt, draft.receipt)));
     // Another decision can have the same words, but one answer saves one entry.
     const answered = draft.receipt.kind !== "ask" ? undefined : savedByAnswer(db, draft.receipt.id);
     const matches = answered === undefined ? said : [answered];

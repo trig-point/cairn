@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { OPERATOR_ASKS_PATH, type DesignDecisionSummary } from "@cairn/contract";
@@ -12,7 +12,10 @@ function QuestionLink({ askId, label }: { askId: string; label: string }): React
 
 function DecisionRow({ decision, wanted, show }: { decision: DesignDecisionSummary; wanted: boolean; show: (id: string) => void }): React.JSX.Element {
   const { id, words, chose, proposal, saidAt, tickets, writtenBy, node, openAsk, ended, replaces, question } = decision;
-  return <li className="min-w-0 rounded border border-border p-4" ref={wanted ? element => element?.scrollIntoView() : undefined}>
+  const row = useRef<HTMLLIElement>(null);
+  // Once for each pick, so a later render does not move the page under the reader.
+  useEffect(() => { if (wanted) row.current?.scrollIntoView(); }, [wanted]);
+  return <li className="min-w-0 rounded border border-border p-4" ref={row}>
     <p className="m-0 whitespace-pre-wrap break-words">{words === "" ? `Chose ${chose}` : words}</p>
     {proposal !== undefined && <p className="m-0 whitespace-pre-wrap break-words text-ink-2">Agent: {proposal}</p>}
     <p className="m-0 break-words text-ink-2">
