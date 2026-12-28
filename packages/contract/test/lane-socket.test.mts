@@ -18,6 +18,7 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
     "corpus.inbox",
     "corpus.promote",
     "design-decision.request",
+    "receipt-check.request",
     "director.crew.request",
     "director.gateway.request",
     "director.inbox.request",
