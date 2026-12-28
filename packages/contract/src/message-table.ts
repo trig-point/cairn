@@ -1368,6 +1368,33 @@ export const wireMessageTable = {
       reason: { ...nonEmptyStringField, optional: true },
     },
   },
+  // The host checks the two names with GitHub before it records them, so the sender needs no proof of its own.
+  "repository.rename.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "repository.rename.request" },
+      requestId: requestIdField,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          renamed: { from: nonEmptyStringField, to: nonEmptyStringField },
+          forget: { name: nonEmptyStringField },
+        },
+      },
+    },
+  },
+  "repository.rename.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "repository.rename.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: nonEmptyStringField,
+    },
+  },
   "director.inbox.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -3121,6 +3148,8 @@ export const wireMessageTable = {
       parentLinksUnavailable: { kind: "boolean", optional: true },
       parentLabel: parentLabelField,
       role: agentRoleField,
+      // The role the running session was started with; its hooks and MCP tools keep it until a restart.
+      startedRole: agentRoleField,
       agentKind: agentKindField,
       harness: reportedHarnessField,
       model: reportedModelField,

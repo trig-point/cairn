@@ -6224,12 +6224,18 @@ export class ActionExecutor {
     }
   }
 
-  /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
+  /** A resume takes the role set for its conversation's agent; then the wire role, the saved role and the name rule. */
   private async placeRole(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
     resume: ResumeTarget | undefined): Promise<void> {
     entry.startRole = payload.agentRole;
-    if (payload.agentRole !== undefined || resume === undefined) return;
+    if (resume === undefined || (payload.agentRole !== undefined && payload.resumeRoles === undefined)) return;
     const saved = await this.savedRole(resume);
+    if (payload.resumeRoles !== undefined && saved.cairnAgentId !== undefined) {
+      // The roles were read, so none for this agent means it was never set or was taken back.
+      entry.startRole = payload.resumeRoles[saved.cairnAgentId] ?? payload.agentRole ?? null;
+      return;
+    }
+    if (payload.agentRole !== undefined) return;
     if (saved.kind === "role") entry.startRole = saved.agentRole;
     const missing = saved.kind === "unknown" ? `Saved role unavailable for ${payload.name} (${saved.reason})`
       : saved.agentRole === null ? `No role was recorded for ${payload.name} at launch` : undefined;
@@ -6271,20 +6277,27 @@ export class ActionExecutor {
     this.onDiagnostic(`laneHiddenSkills: Claude Code skillOverrides does not hide plugin skills (${colonSkills.join(", ")}).`);
   }
 
-  private async savedRole(resume: ResumeTarget): Promise<Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>> {
+  private async savedRole(resume: ResumeTarget): Promise<Readonly<{ cairnAgentId?: string }>
+    & (Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>)> {
     if (this.identities === undefined) return { kind: "unknown", reason: "no identity store" };
     const stored = await this.identities.read();
     if (stored.kind !== "ok") return { kind: "unknown", reason: "store unreadable" };
     const [record, ...others] = sessionRecords(stored.records, resume);
     if (record === undefined) return { kind: "unknown", reason: "unrecorded" };
     if (others.length > 0) return { kind: "unknown", reason: "ambiguous record" };
+    const { cairnAgentId } = record;
     const agentRole = record.launchSettings?.agentRole;
-    if (agentRole === undefined) return { kind: "unknown", reason: record.launchSettings === undefined ? "no settings" : "not saved" };
-    return { kind: "role", agentRole };
+    if (agentRole === undefined) return { cairnAgentId, kind: "unknown", reason: record.launchSettings === undefined ? "no settings" : "not saved" };
+    return { cairnAgentId, kind: "role", agentRole };
   }
 
   private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string }>): AgentStartEnvironment {
     return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
+  }
+
+  private startedRole(entry: PendingAction, payload: Readonly<{ name: string }>): Pick<SavedLaunchSettings, "startedRole"> {
+    const role = this.startEnvironment(entry, payload).CAIRN_AGENT_KIND;
+    return role === undefined ? {} : { startedRole: role };
   }
 
   /** The folder a resume runs in when its command names none: the one the pane's shell is in. */
@@ -7801,6 +7814,7 @@ export class ActionExecutor {
         : entry.paidKey === undefined ? {} : { attemptTerminalId: await this.readPaneTerminalId(entry, request.payload.paneId) }),
       ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
         permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
+        ...this.startedRole(entry, request.payload),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }),
       } }),
       identities,
@@ -8030,7 +8044,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
