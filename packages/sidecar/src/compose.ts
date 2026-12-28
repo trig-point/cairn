@@ -51,7 +51,7 @@ import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
-import { createAgentRolesDisposition, SenderIdentityStore, resumeRolesLookup, storedRoleLookup } from "./sender-identity.ts";
+import { createAgentRolesDisposition, SenderIdentityStore, resumeRolesLookup, storedRoleLookup, type AgentRoleRef } from "./sender-identity.ts";
 import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
@@ -1865,6 +1865,7 @@ async function composeStartedSidecar(
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => agentMessageMachines(),
+    savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
   const agentMessageMachines = () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)];

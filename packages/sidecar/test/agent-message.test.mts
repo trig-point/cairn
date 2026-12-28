@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import type { AgentMessageRequestMessage, AgentMessageResultMessage } from "@cairn/contract";
+import { roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
 
 import { agentMessageDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
@@ -13,7 +13,7 @@ import { TerminalRecord } from "../src/terminal-record.ts";
 
 type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator"; unreadable?: boolean;
   /** The parent link names the parent's conversation, not its Cairn ID. */
-  sessionLink?: boolean; unsettled?: boolean };
+  sessionLink?: boolean; unsettled?: boolean; lost?: boolean };
 
 const MACHINES = ["m5", "jetragon", "m1", "um870"];
 
@@ -36,9 +36,9 @@ function host(context: TestContext) {
   const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
-    agentId: agent.name, name: agent.name, agentName: agent.name, paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
+    agentId: agent.name, name: agent.name, ...(agent.lost ? {} : { agentName: agent.name }), paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
     agentKind: "claude", sessionId: agent.session === undefined ? `s-${agent.name}` : agent.session, state: "idle",
-    cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound", ...(agent.role === undefined ? {} : { role: agent.role }),
+    cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound", ...(agent.lost ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
     ...(agent.unreadable ? { parentLinksUnavailable: true } : {}),
     ...(agent.parent === undefined ? {} : { parentRef: agent.sessionLink
       ? { kind: "session", node: "jetragon", value: JSON.stringify(["claude", `s-${agent.parent}`]) }
@@ -48,6 +48,7 @@ function host(context: TestContext) {
     parentRosterUnread: (_node: string, agent: string) => world.rosterUnread.has(agent) },
     director: () => (world.director ? { ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" } : null),
     machines: () => MACHINES,
+    savedRole: (ref: { value: string }) => world.agents.find((agent) => `c-${agent.name}` === ref.value)?.role,
     hidden: (_node: string, pane: string) => (world.recordUnreadable ? undefined : world.hidden.has(pane)) };
   const handler = agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (world.fail === undefined && !world.inboxUnreadable) throw error; },
     messages: { store, delivery: { submit: (message) => {
@@ -364,4 +365,40 @@ void test("an inbox that can't be read holds back no message between agents", as
   world.inboxUnreadable = true;
   assert.equal((await send("a-orch", { agent: "lane-a" })).outcome, "pending");
   assert.equal(world.sent.length, 1);
+});
+
+void test("the name's role the connector sends is not a saved one, so agents under it count", async (context) => {
+  const { send } = host(context);
+  assert.equal((await send("lead", { agent: "b-orch" })).outcome, "pending");
+});
+
+void test("a row that may be the unsettled director is never typed to or from", async (context) => {
+  const { listed, send, world } = host(context);
+  listed("boss").unsettled = true;
+  assert.equal((await send("b-orch", { agent: "boss" })).reason, UNTOLD);
+  assert.equal((await send("boss", { agent: "b-orch" })).reason, UNTOLD);
+  listed("a-orch").parent = "boss";
+  assert.equal((await send("a-orch", { parent: true })).reason, UNTOLD);
+  assert.equal(world.sent.length, 0);
+});
+
+void test("an agent that lost its name is not told it has no parent", async (context) => {
+  const { listed, send } = host(context);
+  listed("lane-a").parent = undefined;
+  listed("lane-a").lost = true;
+  assert.equal((await send("lane-a", { parent: true })).reason, UNTOLD);
+});
+
+void test("a parent link that still leads to the saved parent stops nothing", async (context) => {
+  const { listed, send, recheck } = host(context);
+  await send("lane-a", { parent: true });
+  listed("a-orch").node = "um870";
+  assert.equal(recheck(), "yes");
+});
+
+void test("an unreadable agent elsewhere leaves a lane's no a no", async (context) => {
+  const { listed, send } = host(context);
+  listed("lane-a").lost = true;
+  listed("helper").unreadable = true;
+  assert.equal((await send("lane-a", { agent: "lane-b" })).reason, LANE);
 });
