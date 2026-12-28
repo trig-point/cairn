@@ -124,11 +124,7 @@ export class SwitchStarts {
     const { pane, restored } = home;
     const checked = await this.sweep.refusal(record, records, pane, lists, saved);
     if (!this.sweep.current(epoch)) return;
-    if ("reason" in checked) {
-      if (checked.reason !== "waiting") await this.stop(saved, "start-refused", checked.reason);
-      else await this.outlast(saved, progress, "start-refused", "Pane unread");
-      return;
-    }
+    if ("reason" in checked) return await this.refused(saved, progress, checked.reason);
     if (!await this.mayStart(saved, restored, lists, progress)) return;
     if (!await this.atPrompt(saved, pane.paneId, progress, epoch)) return;
     progress.busy = true;
@@ -138,6 +134,12 @@ export class SwitchStarts {
   }
 
   /** True only in an empty shell at its own prompt; otherwise the switch waits or ends here. */
+  /** An unread pane folder may still be read; any other refusal stands. */
+  private async refused(saved: SavedSwitch, progress: Progress, reason: string): Promise<void> {
+    if (reason === "waiting") return await this.outlast(saved, progress, "start-refused", "Pane unread");
+    await this.stop(saved, "start-refused", reason);
+  }
+
   private async mayStart(saved: SavedSwitch, restored: boolean, lists: RestartLists, progress: Progress): Promise<boolean> {
     if (restored && !await this.sweep.restoreOff(lists.generation)) {
       await this.outlast(saved, progress, "start-refused", "Herdr restores agents itself");
