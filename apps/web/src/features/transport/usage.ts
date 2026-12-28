@@ -136,9 +136,9 @@ export function createUsageReader(send: (text: string) => boolean, now = () => D
     const deadline = nextFreshnessInMs === null ? undefined : startedAt + nextFreshnessInMs;
     if (deadline !== undefined && now() >= deadline) {
       expire();
-      // What is installed does not go old with the readings.
-      publish(ready(reading.kind === "ready" ? reading.providers
-        : { claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) }, balancers));
+      if (reading.kind !== "ready") {
+        publish(ready({ claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) }, balancers));
+      }
       return;
     }
     clearFreshness();

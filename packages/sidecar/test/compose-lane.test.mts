@@ -464,6 +464,9 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
     const world = await startWorld(context, { usage: true, gatewayOnLane: true, movedFromGateway: "old-gateway" });
     const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
     const reply = () => browser.messages.find((message) => message.type === "usage.snapshot");
+    // The hello's name is saved after the hello is answered, and pages hear of it once it is.
+    browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+    await waitFor(() => browser.messages.some((message) => "machineName" in message && message.machineName === "gateway-box"), "the lane machine's saved name");
     browser.socket.send(JSON.stringify({ type: "usage.get", requestId: "read-moved", version: PROVIDER_USAGE_VERSION }));
     await waitFor(() => reply() !== undefined, "usage reply");
     assert.partialDeepStrictEqual(reply(), { balancers: { claude: { machine: "gateway-box" } } });
