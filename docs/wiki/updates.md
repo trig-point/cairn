@@ -3,6 +3,8 @@
 You update Cairn one computer at a time: the host first (the main computer, which the others
 connect to), then each member (the others).
 
+If the web app says `Update <member> first`, update that member before the host.
+
 Run `cairn --version` on each computer first and write down what it shows. You need it if you want
 to go back.
 

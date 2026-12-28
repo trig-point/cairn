@@ -11,14 +11,15 @@ The list below says what else to have for each thing you add.
 | Pull requests | A GitHub account. See [GitHub tokens](install/lane-github-tokens.md). |
 | One shared gateway for your agents' accounts | Docker on the computer that runs the gateway |
 
-Setup asks for Cloudflare on every install, so have the account and the domain ready even if you
-start with one computer. [Install Cairn](onboarding.md) has the whole list for setup.
+Setup asks for Cloudflare when it installs the host (the main computer, which the others connect
+to), so have the account and the domain ready even if you start with one computer. [Install Cairn](onboarding.md) has the whole list for setup.
 
 ## Which computers can run agents
 
 - Macs with Apple Silicon.
-- Intel Macs. If the Intel Mac is your host (the main computer, which the others connect to), choose
+- Intel Macs. If the Intel Mac is your host, choose
   Codex during setup. Claude Code can't be set up fully on an Intel host.
 - Windows PCs with a 64-bit Intel or AMD processor.
 
-Windows on ARM and Linux don't work.
+Windows on ARM doesn't work. Linux can't be the host and the installer doesn't support it, but a
+Linux computer can be a member (one of the other computers).

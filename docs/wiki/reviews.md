@@ -64,11 +64,13 @@ A review stops after 20 minutes.
 
 ## Where the result is
 
-The result prints in the terminal as one block of JSON. Each reviewer has an entry under `seats`,
-with its `verdict` and the text it wrote.
+Read the saved files, one for each reviewer: `codex-gpt-6.2-sol.json`, `sonnet.json` and
+`conventions.json`. In each, `outcome.verdict` is the verdict and `outcome.text` is what the
+reviewer wrote.
 
-`panelStatus` says whether enough reviewers answered. `passed` means more than half gave a
-verdict. It does not mean they said `SHIP`, so read each verdict.
+They are in `.local/state/cairn/review-runs/<request ID>/` under your home folder, or in
+`cairn/review-runs/<request ID>/` under `XDG_STATE_HOME` if you set that.
 
-Each reviewer's answer is also saved as a file in `.local/state/cairn/review-runs/<request ID>/`
-under your home folder.
+The terminal also prints the whole result as one very long line of JSON. There, `sidecarRunDir`
+names the folder, and `panelStatus` says whether enough reviewers answered. `passed` means more
+than half gave a verdict. It does not mean they said `SHIP`, so read each verdict.
