@@ -476,6 +476,7 @@ type ReadEntry = Extract<CacheEntry, { kind: "read" }>;
 
 type ReadTarget = Readonly<{
   paneId: string;
+  terminalId: string;
   agentKind: SupportedAgentKind;
   sessionId: string | undefined;
   cwd: string | undefined;
@@ -500,15 +501,17 @@ function occupantKey(snapshot: RawAgentSnapshot, agentKind: SupportedAgentKind):
 export class LaunchReadback {
   readonly #options: LaunchReadbackOptions;
   readonly #cache = new Map<string, CacheEntry>();
-  /** When Cairn sent each pane an effort key that no answer has followed yet. */
+  /** When Cairn sent an effort key no answer has followed, by terminal, or by pane until a list shows it. */
   readonly #effortKeys = new Map<string, number>();
+  // A moved pane gets a new ID and keeps its terminal.
+  #terminals: ReadonlyMap<string, string> = new Map();
 
   public constructor(options: LaunchReadbackOptions) {
     this.#options = options;
   }
 
   public effortKeySent(paneId: string): void {
-    this.#effortKeys.set(paneId, (this.#options.now ?? Date.now)());
+    this.#effortKeys.set(this.#terminals.get(paneId) ?? paneId, (this.#options.now ?? Date.now)());
   }
 
   public apply(event: RawFeedEvent): RawFeedEvent {
@@ -516,6 +519,13 @@ export class LaunchReadback {
       return event;
     }
     const liveKeys = new Set<string>();
+    this.#terminals = new Map(event.agents.map(snapshot => [snapshot.pane_id, snapshot.terminal_id]));
+    for (const [paneId, terminalId] of this.#terminals) {
+      const sent = this.#effortKeys.get(paneId);
+      if (sent === undefined) continue;
+      this.#effortKeys.delete(paneId);
+      this.#effortKeys.set(terminalId, sent);
+    }
     const agents = event.agents.map((snapshot) => {
       const agentKind = supportedKind(snapshot.agent);
       if (agentKind === undefined) {
@@ -526,11 +536,12 @@ export class LaunchReadback {
       const entry = this.#cache.get(key);
       const target: ReadTarget = {
         paneId: snapshot.pane_id,
+        terminalId: snapshot.terminal_id,
         agentKind,
         sessionId: sessionIdOf(snapshot),
         cwd: snapshot.cwd ?? undefined,
       };
-      const unconfirmed = agentKind === "claude" && this.#effortKeys.has(snapshot.pane_id);
+      const unconfirmed = agentKind === "claude" && this.#effortKeys.has(snapshot.terminal_id);
       if (entry === undefined) {
         this.#read(key, target, undefined);
         return withLiveLaunch(snapshot, undefined, unconfirmed);
@@ -544,8 +555,8 @@ export class LaunchReadback {
       }
       return withLiveLaunch(withObservedLaunch(snapshot, entry.launch), entry.live, unconfirmed);
     });
-    const livePanes = new Set(event.agents.map(snapshot => snapshot.pane_id));
-    for (const paneId of this.#effortKeys.keys()) if (!livePanes.has(paneId)) this.#effortKeys.delete(paneId);
+    const liveTerminals = new Set(this.#terminals.values());
+    for (const terminalId of this.#effortKeys.keys()) if (!liveTerminals.has(terminalId)) this.#effortKeys.delete(terminalId);
     for (const key of [...this.#cache.keys()]) {
       if (!liveKeys.has(key)) {
         this.#cache.delete(key);
@@ -585,6 +596,8 @@ export class LaunchReadback {
       // A settled Claude start record stays as first read, since a restart passes it again.
       if (previous.settled && previous.recheck.kind === "claude") {
         const recorded = await this.#readAnswer(target, previous.recheck.session);
+        // The old version stays after a failed read, so the next list reads again.
+        if (recorded === undefined) return previous;
         return {
           ...previous,
           ...(recorded.model === undefined ? {} : { live: answerValues(recorded) }),
@@ -596,16 +609,16 @@ export class LaunchReadback {
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
   }
 
-  async #readAnswer(target: ReadTarget, session: ClaudeSessionLaunchTarget): Promise<SessionLaunch> {
-    const since = this.#effortKeys.get(target.paneId);
+  async #readAnswer(target: ReadTarget, session: ClaudeSessionLaunchTarget): Promise<SessionLaunch | undefined> {
+    const since = this.#effortKeys.get(target.terminalId);
     try {
       const recorded = await this.#options.readSessionLaunch?.(session, since) ?? {};
       // A key sent during this read keeps its own mark.
-      if (recorded.answeredSince === true && this.#effortKeys.get(target.paneId) === since) this.#effortKeys.delete(target.paneId);
+      if (recorded.answeredSince === true && this.#effortKeys.get(target.terminalId) === since) this.#effortKeys.delete(target.terminalId);
       return recorded;
     } catch (error: unknown) {
       this.#options.onDiagnostic?.(`session ${session.sessionId} transcript unreadable; model stays unknown`, error);
-      return {};
+      return undefined;
     }
   }
 
@@ -687,7 +700,9 @@ export class LaunchReadback {
       // Taken before the read, so a write that lands during it changes the version and is read next time.
       const version = await this.#options.readSessionVersion?.(session);
       recheck = version === undefined ? undefined : { kind: "claude", session, version };
-      recorded = await this.#readAnswer(target, session);
+      const answer = await this.#readAnswer(target, session);
+      if (answer === undefined) recheck = undefined;
+      else recorded = answer;
     }
     let model = recorded.model ?? claudeArgvModel(argv);
     let effort = claudeFlagEffort(argv) ?? recorded.effort ?? settingsEffort(inlineSettings(argv), model);

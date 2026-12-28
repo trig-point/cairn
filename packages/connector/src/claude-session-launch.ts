@@ -16,21 +16,38 @@ export function claudeProjectDirectoryName(cwd: string): string {
 }
 
 /** `since` asks whether the newest answer's request started after that time. */
-type ReadOptions = Readonly<{ claudeHome: string; tailBytes?: number; since?: number }>;
+type FindOptions = Readonly<{ claudeHome: string; search?: typeof findClaudeSessionPath }>;
+type ReadOptions = FindOptions & Readonly<{ tailBytes?: number; since?: number }>;
+
+/** The last search for each session that was not in its named folder. */
+const searched = new Map<string, Readonly<{ cwd: string; path: string | undefined }>>();
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return false;
+  }
+}
 
 // An agent that moved folders keeps writing under the first one, so the session ID finds the file then.
-async function sessionFilePath(target: ClaudeSessionLaunchTarget, claudeHome: string): Promise<string | undefined> {
+async function sessionFilePath(target: ClaudeSessionLaunchTarget, options: FindOptions): Promise<string | undefined> {
+  const { claudeHome, search = findClaudeSessionPath } = options;
   if (!SESSION_ID_PATTERN.test(target.sessionId) || target.cwd.length === 0) {
     return undefined;
   }
   const named = join(claudeHome, "projects", claudeProjectDirectoryName(target.cwd), `${target.sessionId}.jsonl`);
-  try {
-    await stat(named);
-    return named;
-  } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return await findClaudeSessionPath(claudeHome, target.sessionId) ?? named;
-  }
+  if (await exists(named)) return named;
+  const key = `${claudeHome}\u0000${target.sessionId}`;
+  const last = searched.get(key);
+  // Lists run every few seconds, so a search repeats only for a lost file, or a new folder after an empty one.
+  if (last?.path !== undefined && await exists(last.path)) return last.path;
+  if (last !== undefined && last.path === undefined && last.cwd === target.cwd) return named;
+  const path = await search(claudeHome, target.sessionId);
+  searched.set(key, { cwd: target.cwd, path });
+  return path ?? named;
 }
 
 /**
@@ -40,10 +57,10 @@ async function sessionFilePath(target: ClaudeSessionLaunchTarget, claudeHome: st
  */
 export async function readClaudeSessionVersion(
   target: ClaudeSessionLaunchTarget,
-  options: Readonly<{ claudeHome: string }>,
+  options: FindOptions,
 ): Promise<string | undefined> {
   try {
-    const filePath = await sessionFilePath(target, options.claudeHome);
+    const filePath = await sessionFilePath(target, options);
     if (filePath === undefined) {
       return "no-session-file";
     }
@@ -62,7 +79,7 @@ export async function readClaudeSessionLaunch(
   target: ClaudeSessionLaunchTarget,
   options: ReadOptions,
 ): Promise<SessionLaunch> {
-  const filePath = await sessionFilePath(target, options.claudeHome);
+  const filePath = await sessionFilePath(target, options);
   if (filePath === undefined) {
     return {};
   }
@@ -119,7 +136,9 @@ function answeredSince(lines: readonly string[], since: number): boolean {
   for (const line of lines) {
     const record = parseRecord(line);
     if (record === undefined || record.isSidechain === true) continue;
-    if (record.type === "user") {
+    // A prompt queued while Claude works is written as an attachment, not as a user record.
+    const queued = record.type === "attachment" && (record.attachment as Record<string, unknown> | undefined)?.type === "queued_command";
+    if (record.type === "user" || queued) {
       asked ||= typeof record.timestamp === "string" && Date.parse(record.timestamp) > since;
     } else if (record.type === "assistant") {
       const message = record.message as Record<string, unknown> | undefined;

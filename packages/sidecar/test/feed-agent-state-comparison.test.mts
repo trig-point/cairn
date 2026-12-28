@@ -191,3 +191,9 @@ void test("a change to a field left out of the comparison alone is not republish
     assert.equal(sameAgentState(baseMessage, withField(field, comparison.changed)), true, field);
   }
 });
+
+void test("a change to where a model or effort came from alone is republished", () => {
+  for (const [field, value] of [["modelObservation", "opus"], ["effortObservation", "low"]] as const) {
+    assert.equal(sameAgentState(baseMessage, withField(field, { value, source: "live" })), false, field);
+  }
+});

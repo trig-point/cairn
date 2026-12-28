@@ -2,7 +2,7 @@ import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
 
 import { formatQuietAge, formatQuietAgeOrBlank } from "../../../shared/chromeFormat.ts";
 import { needsYouItems } from "../../../shared/fleet/derive.ts";
-import { launchPartsForRow } from "../../../shared/fleet/launchText.ts";
+import { launchPartsForRow, launchSourceText } from "../../../shared/fleet/launchText.ts";
 import type { AgentRow, MachineFeed, NeedsYouItem } from "../../../shared/fleet/model.ts";
 import { isInReview, statusWord, type StatusTone } from "../../../shared/fleet/statusWord.ts";
 import type { RailGroupsDocument } from "../railGroups.ts";
@@ -116,13 +116,6 @@ function isRecorded(value: string | undefined): boolean {
   return value !== undefined && value.length > 0 && value !== UNRECORDED_LAUNCH_VALUE;
 }
 
-function launchSourceSuffix(source: AgentRow["launchSource"]): string {
-  if (source === "requested") {
-    return " (as launched)";
-  }
-  return source === "observed" ? " (read from the process)" : "";
-}
-
 /** Null for a stand-in parent, whose machine is already its name and which was never launched. */
 export function cardLaunch(card: DashboardCard): CardLaunch | null {
   const { row } = card;
@@ -137,9 +130,10 @@ export function cardLaunch(card: DashboardCard): CardLaunch | null {
   ];
   const present = recorded.filter(([value]) => isRecorded(value));
   const full = present.map(([value]) => value as string).join(" \u00b7 ");
+  const source = launchSourceText(row);
   return {
     parts: present.map(([, text]) => text),
-    title: full.length === 0 ? "" : `${full}${launchSourceSuffix(row.launchSource)}`,
+    title: full.length === 0 || source === undefined ? full : `${full} (${source})`,
     machine: row.machine,
     machineStale: row.feed !== "live",
   };

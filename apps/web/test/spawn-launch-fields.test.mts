@@ -81,3 +81,12 @@ void test("the header says low, low changing, or low at start", () => {
   assert.equal(text("unconfirmed"), "CC · opus-5-5 · low, changing");
   assert.equal(text("at-start"), "CC · opus-5-5 · low at start");
 });
+
+void test("the hover text says from the last answer only when every value it shows is live", () => {
+  const row = { harness: "claude", model: "claude-opus-5-5", effort: "low", modelSource: "live" };
+  const line = "claude · claude-opus-5-5 · low";
+  assert.equal(launchTitleForRow({ ...row, effortSource: "live" }), `${line} (from the last answer)`);
+  assert.equal(launchTitleForRow({ ...row, effortSource: "unconfirmed", launchSource: "requested" }), line);
+  assert.equal(launchTitleForRow({ harness: "claude", model: "claude-opus-5-5", modelSource: "live" }),
+    "claude · claude-opus-5-5 · - (from the last answer)");
+});

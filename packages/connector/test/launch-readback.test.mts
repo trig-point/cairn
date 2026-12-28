@@ -11,6 +11,7 @@ import { parseRawFeedEvent, type RawAgentSnapshot, type RawFeedEvent } from "@ca
 import { createPaneReaders } from "../src/agent-readings.ts";
 import { gatewayRouteDirectories } from "../src/model-gateway/launch-route.ts";
 import { claudeProjectDirectoryName, readClaudeSessionLaunch, readClaudeSessionVersion } from "../src/claude-session-launch.ts";
+import { findClaudeSessionPath } from "../src/transcript/claude/file-reader.ts";
 import { LaunchReadback, harnessArgv, parseLaunchArgv, readLegacyLaunchSettings, relaunchOtherFlags } from "../src/launch-readback.ts";
 
 // Replies captured from `herdr pane process-info` on 2026-09-24: the Mac lanes and the Windows
@@ -620,7 +621,8 @@ const answered = (id: string, effort: string): string => JSON.stringify({
   type: "assistant", isSidechain: false, requestId: id, effort, message: { id, model: "claude-opus-5-5" },
 });
 
-async function answeringSession(context: import("node:test").TestContext, launchArguments: readonly string[]) {
+async function answeringSession(context: import("node:test").TestContext, launchArguments: readonly string[],
+  search?: (claudeHome: string, sessionId: string) => Promise<string | undefined>) {
   const claudeHome = await mkdtemp(join(tmpdir(), "live-launch-"));
   context.after(() => rm(claudeHome, { recursive: true, force: true }));
   // Under a folder the agent is no longer in, as after it moves into a worktree.
@@ -629,11 +631,17 @@ async function answeringSession(context: import("node:test").TestContext, launch
   const path = join(directory, `${RESUMED_SESSION}.jsonl`);
   let text = "";
   let reads = 0;
+  let versions = 0;
   const readback = new LaunchReadback({
     readProcessInfo: () => Promise.resolve(handStartedProcessInfo(launchArguments)),
-    readSessionVersion: (target) => readClaudeSessionVersion(target, { claudeHome }),
+    readSessionVersion: async (target) => {
+      const version = await readClaudeSessionVersion(target, { claudeHome, ...(search === undefined ? {} : { search }) });
+      versions += 1;
+      return version;
+    },
     readSessionLaunch: async (target, since) => {
-      const launch = await readClaudeSessionLaunch(target, { claudeHome, tailBytes: 1024, ...(since === undefined ? {} : { since }) });
+      const launch = await readClaudeSessionLaunch(target, { claudeHome, tailBytes: 1024, ...(since === undefined ? {} : { since }),
+        ...(search === undefined ? {} : { search }) });
       reads += 1;
       return launch;
     },
@@ -663,6 +671,12 @@ async function answeringSession(context: import("node:test").TestContext, launch
       return shown();
     },
     reads: () => reads,
+    versionsReach: async (count: number): Promise<void> => {
+      while (versions < count) {
+        shown();
+        await settle();
+      }
+    },
   };
 }
 
@@ -708,4 +722,63 @@ void test("an effort key leaves the value unconfirmed until a request started af
   await session.write(prompted(3_000), answered("next", "high"));
   const row = await session.until((shown) => shown.live_launch?.unconfirmed === undefined);
   assert.equal(row.live_launch?.effort, "high");
+});
+
+void test("a prompt queued while Claude works counts as a request start", async (context) => {
+  const session = await answeringSession(context, []);
+  await session.write(prompted(1_000), answered("running", "xhigh"));
+  await session.until((row) => row.live_launch !== undefined);
+  session.readback.effortKeySent("wM4:pC4");
+  const queued = JSON.stringify({ type: "attachment", isSidechain: false, timestamp: new Date(3_000).toISOString(),
+    attachment: { type: "queued_command" } });
+  await session.write(queued, answered("next", "high"));
+  const row = await session.until((shown) => shown.live_launch?.effort === "high");
+  assert.equal(row.live_launch?.unconfirmed, undefined);
+});
+
+void test("a moved pane keeps its effort key until an answer", () => {
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])) });
+  const rowIn = (paneId: string): RawAgentSnapshot =>
+    agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator({ pane_id: paneId })] }))[0]!;
+  rowIn("wM4:pC4");
+  readback.effortKeySent("wM4:pC4");
+  assert.equal(rowIn("w2:p1").live_launch?.unconfirmed, true);
+  // A key for a pane no list has shown yet is found once one does, and follows its terminal from there.
+  const fresh = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])) });
+  const freshRowIn = (paneId: string): RawAgentSnapshot =>
+    agentsOf(fresh.apply({ event: "agent.list", agents: [resumedOrchestrator({ pane_id: paneId })] }))[0]!;
+  fresh.effortKeySent("w3:p1");
+  freshRowIn("w3:p1");
+  assert.equal(freshRowIn("w4:p1").live_launch?.unconfirmed, true);
+});
+
+for (const [name, answers] of [["a moved agent", true], ["an agent without a prompt", false]] as const) {
+  void test(`the project folders are searched once for ${name} over several lists`, async (context) => {
+    let searches = 0;
+    const session = await answeringSession(context, [], async (claudeHome, sessionId) => {
+      searches += 1;
+      return await findClaudeSessionPath(claudeHome, sessionId);
+    });
+    if (answers) await session.write(prompted(1_000), answered("one", "high"));
+    await session.versionsReach(4);
+    assert.equal(searches, 1);
+  });
+}
+
+void test("a failed transcript read is tried again without a change of the file", async () => {
+  let reads = 0;
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readSessionVersion: () => Promise.resolve("1:1"),
+    readSessionLaunch: () => {
+      reads += 1;
+      return reads === 1 ? Promise.reject(new Error("unreadable")) : Promise.resolve({ model: "claude-opus-5-5", effort: "high" });
+    },
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [resumedOrchestrator()] };
+  for (let count = 0; count < 4; count += 1) {
+    readback.apply(list);
+    await settle();
+  }
+  assert.equal(agentsOf(readback.apply(list))[0]?.live_launch?.effort, "high");
 });
