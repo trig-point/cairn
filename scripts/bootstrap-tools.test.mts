@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { loginShellAgent } from "../test-support/agent-cli.mts";
+import { madeUpEnvironment } from "../test-support/made-up-environment.mts";
 import { shellFixture } from "./test-fixtures/bootstrap/shell-fixture.mts";
 import { confirmedInstallCommit } from "../packages/journeys/support/install-run-files.mts";
 import { readReceipt } from "../packages/contract/src/install-receipt.ts";
@@ -272,9 +273,10 @@ void test("bootstrap runs the Codex shim from the login shell PATH", { skip: pro
   assert.equal(version, "codex-cli 0.171.0");
 });
 
-void test("the bootstrap refuses an older Claude Code on a new machine and only names it on an update", { skip: process.platform === "win32" }, async context => {
+void test("the bootstrap refuses an older Claude Code until Cairn is registered with it, and then only names it", { skip: process.platform === "win32" }, async context => {
   const { root, runtime } = fixture(context);
-  const { environment } = await loginShellAgent(root, "claude", 'console.log("2.1.329 (Claude Code)");');
+  const agent = await loginShellAgent(root, "claude", 'console.log("2.1.329 (Claude Code)");');
+  const environment = { ...madeUpEnvironment(root), ...agent.environment };
   const runFixture = nativeRun(context.signal);
   const said: string[] = [];
   const provision = () => provisionTools({ ...runtime, selection: { ...runtime.selection, agents: ["claude"] }, environment, say: line => said.push(line),
@@ -282,8 +284,11 @@ void test("the bootstrap refuses an older Claude Code on a new machine and only 
       ? runtime.run(command, args, interactive, timeout) : runFixture(command, args, interactive, timeout, cwd, env, outputMode) });
   const old = "Update Claude Code to 2.1.330 or newer";
   await assert.rejects(provision(), error => error instanceof Error && error.message.split(" https://")[0] === `Install these prerequisites, then rerun:\n  - ${old}.`);
-  mkdirSync(join(root, ".config", "cairn"), { recursive: true });
-  writeFileSync(join(root, ".config", "cairn", "config.json"), "{}");
+  for (const [folder, name, content] of [["config", "config.json", "{}"], ["state", "mcp-registration.json", '{"version":1,"owned":{}}']] as const) {
+    await assert.rejects(provision(), { message: new RegExp(old, "u") });
+    mkdirSync(join(root, folder, "cairn"), { recursive: true });
+    writeFileSync(join(root, folder, "cairn", name), content);
+  }
   await provision();
   assert.ok(said.includes(`${old}, or it can't review.`), said.join("\n"));
   assert.equal(said.at(-1), "Tools ready.");

@@ -21,7 +21,7 @@ type Runtime = Readonly<{
   say?: (text: string) => void;
   /** Says why a Claude Code version is too old, or which one setup needs. The bootstrap runs without packages, so each caller passes the contract's rule. */
   claudeRefusal: (version: string | undefined) => string | undefined;
-  /** Set on a machine that already runs Cairn, where an old Claude Code is only named. */
+  /** Set where Claude Code already has Cairn's tools, so an old one is only named. */
   updating?: Readonly<{ warn: (line: string) => void }> | undefined;
   clock?: typeof installProgressClock;
 }>;

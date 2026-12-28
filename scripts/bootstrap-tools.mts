@@ -9,7 +9,7 @@ import { systemPowerShell } from "../packages/host-service/src/windows-powershel
 import { readWindowsFileDescriptor } from "../packages/host-service/src/windows-key-acl.ts";
 import { planPrivateDirectory } from "../packages/host-service/src/private-directory.ts";
 
-import { askSetupSelection, hasCairnConfig, keepInstalledGateways, readConfirmedSelection, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
+import { askSetupSelection, hasClaudeRegistration, keepInstalledGateways, readConfirmedSelection, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
 import { claudeVersionRefusalLine } from "../packages/contract/src/managed-cli.ts";
 import { readJoinDestination } from "../packages/contract/src/fleet/join-details.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../packages/cli/src/outside-command-limits.ts";
@@ -98,7 +98,7 @@ export async function provisionTools(runtime: Runtime): Promise<void> {
   if (runtime.platform === "win32") await refreshWindowsPath(runtime, process.env.PATH ?? "");
   const platform = runtime.platform as NodeJS.Platform;
   const environment = runtime.platform === "win32" ? { ...runtime.environment, PATH: process.env.PATH } : runtime.environment;
-  requirePrerequisites(await missingPrerequisites({ ...runtime, claudeRefusal: claudeVersionRefusalLine, updating: hasCairnConfig(environment) ? { warn: runtime.say } : undefined, selectDockerBackend: createDockerBackendSelector, selection: { agents: runtime.selection.agents,
+  requirePrerequisites(await missingPrerequisites({ ...runtime, claudeRefusal: claudeVersionRefusalLine, updating: await hasClaudeRegistration(runtime.selection.role, platform, environment) ? { warn: runtime.say } : undefined, selectDockerBackend: createDockerBackendSelector, selection: { agents: runtime.selection.agents,
     gateway: runtime.selection.nodeId === runtime.selection.modelGatewayMachine },
     resolveAgentCli: agentCliResolver(runtime, environment),
     runAgent: (lookup, args, timeout) => runResolvedAgentCli(lookup, args, platform,
