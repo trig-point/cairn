@@ -10,17 +10,14 @@ export async function setWindowsCodexPath(
   problems: string[],
 ): Promise<readonly string[]> {
   if (platform !== "win32" || config.connector === undefined) return [];
-  const lookUp = resolveCli ?? createWindowsAgentCliResolver();
   const configured = config.connector.transcript?.codexExecutablePath;
+  if (configured !== undefined && win32.basename(configured).toLowerCase() === "codex.exe" && await nativeCodexFile(configured)) return [];
+  const lookup = await (resolveCli ?? createWindowsAgentCliResolver())("codex");
   if (configured !== undefined) {
-    if (win32.basename(configured).toLowerCase() !== "codex.exe" || !(await nativeCodexFile(configured))) {
-      // On a machine that no longer has Codex, its saved path stops nothing.
-      const codex = await lookUp("codex");
-      if (codex.found || codex.absent !== true && codex.deselected !== true) problems.push("connector.transcript.codexExecutablePath must name an existing codex.exe");
-    }
+    // On a machine that no longer has Codex, its saved path stops nothing.
+    if (lookup.found || lookup.absent !== true && lookup.deselected !== true) problems.push("connector.transcript.codexExecutablePath must name an existing codex.exe");
     return [];
   }
-  const lookup = await lookUp("codex");
   if (!lookup.found) return [];
   const packageRoot = join(lookup.directory, "node_modules", "@openai", "codex");
   const triple = process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
