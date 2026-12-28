@@ -1940,7 +1940,22 @@ void test("the ask for a relayed start stopped at folder trust says its brief wa
   await assertRelayedParent("untrusted");
 });
 
-async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted", savedEffort?: "low"): Promise<void> {
+let linearTeamReads = 0;
+
+void test("the composed sidecar refuses a managed start for a team its Linear workspace lacks", async context => {
+  const original = globalThis.fetch;
+  context.after(() => { globalThis.fetch = original; });
+  const teams = { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "OLD" }], pageInfo: { hasNextPage: false, endCursor: null } } } };
+  globalThis.fetch = (_url, init) => {
+    const asksTeams = typeof init?.body === "string" && init.body.includes("query WorkspaceTeams");
+    if (asksTeams) linearTeamReads += 1;
+    return Promise.resolve(new Response(JSON.stringify(asksTeams ? teams : { data: null, errors: [{ message: "not served here" }] }),
+      { headers: { "content-type": "application/json" } }));
+  };
+  await assertRelayedParent("no-team");
+});
+
+async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted" | "no-team", savedEffort?: "low"): Promise<void> {
   await withLocalWorld(async world => {
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
@@ -1991,9 +2006,12 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
       const rows = mode === "remote" ? [world.localRow, world.remoteRow, { nodeId: sourceNode, credentialPath: sourceCredential },
         { nodeId: "relay-away", credentialPath: awayCredential }] : [world.localRow];
       const base = world.configWith(rows);
+      const tokenPath = join(world.root, "linear.key");
+      await writeFile(tokenPath, "lin_api_fixture", { mode: 0o600 });
+      const linear = { connections: { work: { tokenPath, workspace: "work", reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 } } };
       const sidecar = await composeSidecar(world, { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath },
         daemon: { ...base.daemon, session: "compose" }, paths: { ...base.paths, spawnRoot: world.root },
-        sidecar: { ...base.sidecar, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
+        sidecar: { ...base.sidecar, ...(mode === "no-team" ? { linear } : {}), fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
       }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message),
         ...(clock === undefined ? {} : { fenceReadinessTimer: clock.timer }) });
       register(() => sidecar.close());
@@ -2041,6 +2059,17 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
             await waitForCondition(() => bodies().length > 0, "the start-up ask");
             assert.deepEqual(bodies(), ["Asking to trust its folder. Brief not delivered"]);
           } finally { asks.close(); }
+          return;
+        }
+        if (mode === "no-team") {
+          const { resumeSessionId, model, ...fresh } = launch;
+          void resumeSessionId; void model;
+          // A list never read rules nothing out, so the first read has to land before the one start.
+          await waitForCondition(() => linearTeamReads > 0, "the first team read");
+          assert.partialDeepStrictEqual(await send({ ...fresh, ticket: "ABC-1",
+            placement: { mode: "explicit", version: "1", startId: "4d64dda8-17ab-4b62-85d7-726fb7ad7261", nodeId: LOCAL_NODE_ID } }),
+          { outcome: "refused", code: "lane-team-not-connected", message: "No connected Linear workspace has the team ABC (not dispatched)" });
+          assert.equal(daemon.requestsFor("workspace.create").length, 0);
           return;
         }
         if (mode === "unmanaged") {

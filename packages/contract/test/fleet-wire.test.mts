@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS } from "../src/fleet.ts";
+import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -2699,4 +2699,23 @@ void test("the refusals of a start without a repository are exactly these five",
     cliMissing: "GitHub CLI not found on this machine",
     gitMissing: "Git not found on this machine",
   });
+});
+
+void test("the unchecked Muse refusals are one sentence for Forget and one for Resume", () => {
+  assert.deepEqual(MUSE_UNCHECKED_REFUSALS, {
+    forget: "Could not check whether Muse is still running",
+    resume: "Could not check whether that Muse conversation is running",
+  });
+});
+
+void test("a missing GitHub token reply keeps only a bare HTTPS origin", () => {
+  const type = "connector.github-token.reply";
+  const read = (browserOrigin: string) => {
+    const frame = parseSidecarFrame(JSON.stringify({ type, requestId: randomUUID(), result: { kind: "missing", browserOrigin } }));
+    assert.ok(frame.type === type && frame.result.kind === "missing");
+    return frame.result.browserOrigin;
+  };
+  assert.equal(read("https://cairn-host"), "https://cairn-host");
+  for (const bad of ["https://user:pw@cairn-host", "https://cairn-host/?key=1", "https://cairn-host/#t",
+    "https://cairn-host/", "http://cairn-host", "cairn"]) assert.equal(read(bad), undefined, bad);
 });

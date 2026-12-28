@@ -7,6 +7,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { inspect } from "node:util";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { AgentProfileStore } from "../src/agent-profile-store.ts";
 import { profileDigest } from "../src/agent-profile.ts";
@@ -163,6 +164,114 @@ void test("Codex launch refuses a project folder that contains the user home", c
   const options = { stateRoot: join(home, "state"), nodeId: "test-member", codexHome, executable: process.execPath, cwd, environment: { HOME: home }, signal: AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS) };
   assertCodexLaunchConfig(options);
   assert.throws(() => { renameSync(join(cwd, ".git"), join(home, ".git")); assertCodexLaunchConfig(options); }, /contains the user home/u);
+});
+
+// The pin path needs no native Codex: the snapshot is hand-made and Node stands in for the executable.
+function pinnedConversation(context: TestContext, base = 'model = "fixture-model"\n') {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-codex-folders-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const [codexHome, cwd] = [join(root, "codex"), join(root, "work")];
+  mkdirSync(cwd);
+  const key = `${"a".repeat(64)}.${"b".repeat(64)}`;
+  mkdirSync(join(codexHome, ".cairn-profile", key), { recursive: true });
+  writeFileSync(join(codexHome, ".cairn-profile", key, "AGENTS.md"), "rules\n");
+  const configPath = join(codexHome, "config.toml");
+  const config = `${base}\n[projects.${JSON.stringify(cwd)}]\ntrust_level = "trusted"\n`;
+  writeFileSync(configPath, config);
+  const options = { stateRoot: join(root, "state"), nodeId: "test-member", codexHome, executable: process.execPath, cwd,
+    environment: { HOME: root }, signal: context.signal };
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const digest = prepareCodexProfileLaunch(options, {
+    identity: { hostId: "host", epoch: sessionId, revision: "c".repeat(64) },
+    snapshot: { key, hookless: true, executableDigest: createHash("sha256").update(readFileSync(process.execPath)).digest("hex"),
+      files: [{ path: "AGENTS.md", sha256: profileDigest("rules\n") }] },
+  }).journal(sessionId, "attempt", []);
+  const resume = (saved = digest) => prepareCodexProfileResume(options, sessionId, saved).verify();
+  /** Rewrites the pin as the release before this one saved it, over the whole file. */
+  function saveAsEarlierRelease(): string {
+    const journal = join(options.stateRoot, "codex-profile-sessions", profileDigest(options.nodeId), sessionId);
+    const record = JSON.parse(readFileSync(journal, "utf8")) as { descriptor: { configuration: { digest: string } } };
+    record.descriptor.configuration.digest = createHash("sha256").update(readFileSync(configPath)).digest("hex");
+    const text = JSON.stringify(record);
+    rmSync(journal);
+    writeFileSync(journal, text);
+    return profileDigest(text);
+  }
+  return { options, cwd, configPath, config, resume, saveAsEarlierRelease };
+}
+
+const otherFolder = (name: string) => `\n[projects.${JSON.stringify(`/elsewhere/${name}`)}]\ntrust_level = "trusted"\n`;
+const skipOnWindows = process.platform === "win32" ? "Codex pins need POSIX ownership." : false;
+
+void test("Codex launch reads a config file with many trusted folders", { skip: skipOnWindows }, context => {
+  const { options, config, configPath, resume } = pinnedConversation(context);
+  writeFileSync(configPath, config + Array.from({ length: 2000 }, (_, index) => otherFolder(`folder-${index}`)).join(""));
+  assert.ok(statSync(configPath).size > 100 * 1024);
+  assertCodexLaunchConfig(options);
+  resume();
+});
+
+void test("Codex launch names an oversized config file and its size", { skip: skipOnWindows }, context => {
+  const { options, config, configPath } = pinnedConversation(context);
+  writeFileSync(configPath, `${config}# PRIVATE-LINE ${"x".repeat(1024 * 1024)}\n`);
+  assert.throws(() => assertCodexLaunchConfig(options), { message:
+    `Codex profile file ${JSON.stringify(configPath)} is ${statSync(configPath).size} bytes, over the limit of 1048576.` });
+});
+
+void test("Codex resume ignores trust added for another folder", { skip: skipOnWindows }, context => {
+  const { config, configPath, resume } = pinnedConversation(context);
+  writeFileSync(configPath, config + otherFolder("added"));
+  assert.doesNotThrow(() => resume());
+  writeFileSync(configPath, `${config}\n[tui]\nscreen_reader_detection_done = true\n${otherFolder("added")}`);
+  assert.doesNotThrow(() => resume());
+});
+
+void test("Codex resume refuses a change to its own folder's trust table", { skip: skipOnWindows }, context => {
+  const { config, configPath, resume } = pinnedConversation(context);
+  writeFileSync(configPath, `${config}note = "changed"\n`);
+  assert.throws(() => resume(), /resume configuration changed/u);
+  writeFileSync(configPath, config.replace('"trusted"', '"untrusted"'));
+  assert.throws(() => resume(), /unqualified/u);
+});
+
+void test("Codex resume refuses another model provider or MCP server", { skip: skipOnWindows }, context => {
+  const { config, configPath, resume } = pinnedConversation(context);
+  for (const change of ['model_provider = "other"\n', 'mcp_servers.added.command = "/bin/sh"\n']) {
+    writeFileSync(configPath, change + config);
+    assert.throws(() => resume(), /resume configuration changed/u);
+  }
+});
+
+void test("Codex resume accepts a pin an earlier release saved", { skip: skipOnWindows }, context => {
+  const { resume, saveAsEarlierRelease } = pinnedConversation(context);
+  const saved = saveAsEarlierRelease();
+  assert.doesNotThrow(() => resume(saved));
+});
+
+void test("Codex resume refuses an earlier release's pin after a real change", { skip: skipOnWindows }, context => {
+  const { config, configPath, resume, saveAsEarlierRelease } = pinnedConversation(context);
+  const saved = saveAsEarlierRelease();
+  writeFileSync(configPath, `model_provider = "other"\n${config}`);
+  assert.throws(() => resume(saved), /resume configuration changed/u);
+});
+
+void test("Codex launch names the broken line of a config file without quoting it", { skip: skipOnWindows }, context => {
+  const { options, config, configPath } = pinnedConversation(context);
+  writeFileSync(configPath, `${config}api_key = "PRIVATE-LINE" broken\n`);
+  const message = `Codex config file ${JSON.stringify(configPath)} is not valid TOML at line ${config.split("\n").length}.`;
+  assert.throws(() => assertCodexLaunchConfig(options), (error: Error) => {
+    assert.equal(error.message, message);
+    assert.equal(error.cause, undefined);
+    assert.doesNotMatch(inspect(error), /PRIVATE-LINE/u);
+    return true;
+  });
+});
+
+void test("Codex resume accepts an earlier release's pin after Codex appended its counters", { skip: skipOnWindows }, context => {
+  const { config, configPath, resume, saveAsEarlierRelease } = pinnedConversation(context);
+  const saved = saveAsEarlierRelease();
+  writeFileSync(configPath, `${config}\n[tui]\nscreen_reader_detection_done = true\n`);
+  assert.doesNotThrow(() => resume(saved));
 });
 
 void test("Codex pin parsing refuses missing malformed and out-of-root records", context => {
