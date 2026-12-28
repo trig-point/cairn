@@ -6,14 +6,15 @@ import { fileURLToPath } from "node:url";
 import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp } from "@cairn/contract";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
 import { chromium, type Route, type WebSocketRoute } from "playwright";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 const ORIGIN = `https://${["cairn", "test"].join(".")}`;
 const ELSEWHERE = `https://${["elsewhere", "test"].join(".")}/new`;
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const TYPES = new Map([[".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"], [".png", "image/png"]]);
-const app: GitHubApp = { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" };
-const pushApp: GitHubApp = { kind: "workflow-push", appId: 88, name: "Tidewaiter push trig-point cd34", owner: "trig-point" };
+const app: GitHubApp = { kind: "checks", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point" };
+const pushApp: GitHubApp = { kind: "workflow-push", appId: 88, name: `${PRODUCT_NAME} push trig-point cd34`, owner: "trig-point" };
 const page = `${GITHUB_WEB_ORIGIN}/apps/renamed-on-github`;
 const pushPage = `${GITHUB_WEB_ORIGIN}/apps/push-renamed-on-github`;
 const CHECKS = "Sends checks that a GitHub rule can require";

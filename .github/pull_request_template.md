@@ -1,5 +1,13 @@
 Describe what changes and why. Link the ticket.
 
+<!--
+Replace the line below. It goes into the release notes as written: what a user notices, in plain words, no ticket key.
+Kinds: new, changed, fixed, action (a step the user has to take after the update). Nothing to notice: Release note: none
+Good: Release note: new: The chat shows a waiting message with a Cancel button.
+Bad: Release note: fixed: the install watcher runs with Cairn's gh
+-->
+Release note: <kind>: <text>
+
 Verification:
 - Command and observed result. Name anything not run and why.
 

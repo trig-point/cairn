@@ -4,6 +4,7 @@ import { lstat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { MEMBER_TUNNEL_NAME_PLACEHOLDER, resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
+import { PRODUCT_NAMES } from "@cairn/contract/config-values";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { markSnapshotKey } from "../src/snapshot-key-marker.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
@@ -29,7 +30,7 @@ void test("CAI-3156: uninstall names the snapshot deploy key and the Cloudflare 
     `Delete this yourself: Cloudflare DNS record browser.${domain}, in the zone's DNS > Records.`,
     `Delete this yourself: Cloudflare DNS record relay.${domain}, in the zone's DNS > Records.`,
     `Delete this yourself: Cloudflare DNS record webhooks.${domain}, in the zone's DNS > Records.`,
-    `Delete this yourself: Cloudflare Access application Cairn (browser.${domain}) or Tidewaiter (browser.${domain}), in Zero Trust > Access > Applications.`,
+    `Delete this yourself: Cloudflare Access application ${PRODUCT_NAMES.map((product) => `${product} (browser.${domain})`).join(" or ")}, in Zero Trust > Access > Applications.`,
   ];
   const manualCloudflareLines = (lines: string[]) => lines.filter(line => line.startsWith("Delete this yourself: Cloudflare "));
   const preview: string[] = [];
@@ -81,7 +82,7 @@ void test("a recordless uninstall with nothing to remove prints each Cloudflare 
   assert.deepEqual(fixture.output.filter(line => line.startsWith("Delete this yourself: Cloudflare ")), [
     `Delete this yourself: Cloudflare tunnel ${name} (${id}), in Zero Trust > Networks > Tunnels.`,
     "Delete this yourself: Cloudflare DNS records pointing to the tunnel, in the zone's DNS > Records.",
-    "Delete this yourself: Cloudflare Access application named Cairn (<browser hostname>) or Tidewaiter (<browser hostname>), in Zero Trust > Access > Applications.",
+    `Delete this yourself: Cloudflare Access application named ${PRODUCT_NAMES.map((product) => `${product} (<browser hostname>)`).join(" or ")}, in Zero Trust > Access > Applications.`,
   ]);
 }));
 

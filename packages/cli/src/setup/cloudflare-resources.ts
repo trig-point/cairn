@@ -1,4 +1,5 @@
 import { isOperatorEmail, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
+import { PRODUCT_NAMES } from "@cairn/contract/config-values";
 import { CloudflareError, record } from "./cloudflare-client.ts";
 import { checkCloudflareZone, checkCloudflareZoneLayout, checkCloudflareOrganization, type CloudflareCheck } from "./cloudflare-account.ts";
 import type { CloudflareReadiness } from "./cloudflare-steps.ts";
@@ -19,9 +20,9 @@ const conflict = (reason: string): CloudflareCheck<never> => ({ state: "conflict
 const identifier = (value: unknown): value is string => typeof value === "string" && /^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(value);
 const dnsPath = (input: CloudflareResources): string => `/zones/${input.zoneId}/dns_records`;
 const appsPath = (input: Pick<CloudflareResources, "accountId">): string => `/accounts/${input.accountId}/access/apps`;
-const appName = (input: Pick<CloudflareResources, "browserHostname">): string => `Cairn (${input.browserHostname})`;
-// Setup creates only under appName; the second name is recognised so a renamed application is still found.
-export const appNames = (input: Pick<CloudflareResources, "browserHostname">): string[] => [appName(input), `Tidewaiter (${input.browserHostname})`];
+const appName = (input: Pick<CloudflareResources, "browserHostname">): string => `${PRODUCT_NAMES[0]} (${input.browserHostname})`;
+// Setup creates only under appName; every name is recognised so a renamed application is still found.
+export const appNames = (input: Pick<CloudflareResources, "browserHostname">): string[] => PRODUCT_NAMES.map((name) => `${name} (${input.browserHostname})`);
 function valid(input: CloudflareResources): boolean {
   const names = setupHostnames(input);
   return identifier(input.accountId) && identifier(input.zoneId) && identifier(input.identityProviderId)
@@ -142,8 +143,9 @@ export async function checkCloudflareAccess(input: CloudflareResources, signal?:
     const matching = apps.filter((app) => applicationMatches(app, input));
     if (matching.length === 0) return { state: "absent", reason: "Create the Access application." };
     const names = appNames(input);
-    if (names.every((name) => matching.some((app) => record(app) && app.name === name))) {
-      return conflict(`Choose another hostname for Access: both "${names.join('" and "')}" exist.`);
+    const present = names.filter((name) => matching.some((app) => record(app) && app.name === name));
+    if (present.length > 1) {
+      return conflict(`Choose another hostname for Access: both "${present.join('" and "')}" exist.`);
     }
     if (matching.length !== 1) return conflict("Choose another hostname for Access.");
     const listed = matching[0]!;

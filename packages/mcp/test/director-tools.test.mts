@@ -289,12 +289,14 @@ void test("behind the shared process of a Mac host the pane is not checked, and 
 	assert.deepEqual(checked, [PANE]);
 });
 
-void test("the usage read sends no pane ID and returns a snapshot with an unread provider whole", async context => {
+void test("the usage read sends no pane ID and returns the summary, then the snapshot whole", async context => {
 	const sidecar = await host(context, () => usageReply(JSON.stringify(SNAPSHOT)));
-	const {call} = await machine(context, sidecar.port, {});
+	const {call} = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "orchestrator"});
 	const answer = await call(USAGE);
 	assert.equal(answer.isError, false);
-	assert.deepEqual(JSON.parse(answer.text), SNAPSHOT);
+	const lines = answer.text.split("\n");
+	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
+	assert.deepEqual(JSON.parse(lines.at(-1)!), SNAPSHOT);
 	const request = sidecar.connections[0]?.frames.at(-1);
 	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
@@ -681,6 +683,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool/u);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
