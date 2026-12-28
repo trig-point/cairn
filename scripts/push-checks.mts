@@ -81,20 +81,28 @@ async function pushChecks(root: string, updates: string, signal: AbortSignal, re
     return 0;
   }
   if (change === undefined || change.changed.length + change.deleted.length === 0) return 0;
-  const code = change.changed.filter((path) => /\.[cm]?[jt]sx?$/u.test(path) && existsSync(resolve(root, path)));
+  // Both checks read the working folder, so a pushed file that is not there was never read.
+  const missing = change.changed.filter((path) => !existsSync(resolve(root, path)));
+  const present = change.changed.filter((path) => !missing.includes(path));
+  const isCode = (path: string) => /\.[cm]?[jt]sx?$/u.test(path);
+  const code = present.filter(isCode);
+  const unread = [{ name: "ESLint", files: missing.filter(isCode) }, { name: "config guard", files: missing }].filter((entry) => entry.files.length > 0);
   const checks: Check[] = [
     ...(code.length > 0 ? [{ name: "ESLint", script: "scripts/push-lint.mts", files: code }] : []),
-    { name: "config guard", script: "scripts/check-config-guard.mts", args: ["--files"], files: [...change.changed, ...change.deleted] },
+    { name: "config guard", script: "scripts/check-config-guard.mts", args: ["--files"], files: [...present, ...change.deleted] },
   ];
   const results = await Promise.all(checks.map((check) => runCheck(root, check, change.base, signal)));
   const findings = results.flatMap((result) => result.findings);
   for (const finding of findings) report(finding);
   for (const result of results) if (result.notChecked !== undefined) report(`NOT CHECKED: ${result.notChecked}`);
+  for (const entry of unread) report(`NOT CHECKED: ${entry.name}: not in the working folder: ${entry.files.join(", ")}`);
   if (findings.length > 0) return FINDINGS_EXIT;
-  const passed = results.filter((result) => result.notChecked === undefined).map((result) => result.name);
+  const passed = results.filter((result) => result.notChecked === undefined && unread.every((entry) => entry.name !== result.name))
+    .map((result) => result.name);
   if (passed.length === 0) return 0;
   let edited: string[] = [];
-  try { edited = change.changed.length > 0 ? paths(git(root, "diff", "--name-only", "-z", change.head, "--", ...change.changed)) : []; }
+  // No paths on the command line: Windows ends one at 32,767 characters.
+  try { edited = paths(git(root, "diff", "--name-only", "-z", "--no-renames", change.head)).filter((path) => present.includes(path)); }
   catch (error) {
     report(`NOT CHECKED: uncommitted changes: ${firstLine(error as Error)}`);
   }

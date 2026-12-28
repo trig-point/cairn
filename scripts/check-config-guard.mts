@@ -972,7 +972,10 @@ export function countFindings(hits: readonly ConfigGuardFinding[]): ConfigGuardB
   return [...counts.values()].sort((first, second) => findingKey(first).localeCompare(findingKey(second)));
 }
 export function parseBaseline(rawContent: string): ConfigGuardBaselineEntry[] {
-  const parsed: unknown = JSON.parse(rawContent);
+  let parsed: unknown;
+  // The parser's own message quotes the file, which holds matched text.
+  try { parsed = JSON.parse(rawContent); }
+  catch (error) { throw new Error("config guard baseline is not JSON", { cause: error }); }
   if (typeof parsed !== "object" || parsed === null || !("entries" in parsed) || !Array.isArray(parsed.entries)) {
     throw new Error("config guard baseline must contain an entries array");
   }
@@ -990,7 +993,7 @@ export function parseBaseline(rawContent: string): ConfigGuardBaselineEntry[] {
     }
     const key = findingKey(entry as ConfigGuardBaselineEntry);
     if (keys.has(key))
-      throw new Error(`duplicate config guard baseline entry: ${key}`);
+      throw new Error(`duplicate config guard baseline entry: ${entry.path}: ${entry.className}`);
     keys.add(key);
     entries.push({ path: entry.path, className: entry.className as ConfigGuardClass,
       detectedValue: entry.detectedValue, lineHash: entry.lineHash, count: entry.count });
@@ -1071,6 +1074,11 @@ function runRepositoryScan(regenerate = false): void {
   }
   process.stdout.write(`config guard passed: files=${scanResult.filesScanned} allowlist-entries=${scanResult.allowlistEntriesApplied} baseline-offenders=${scanResult.hits.length}\n`);
 }
+/** Only a path this push changes or deletes may stop it for having left the scan. */
+export function unscannedAllowlist(allowlisted: Iterable<string>, listed: ReadonlySet<string>, pushed: ReadonlySet<string>): string[] {
+  return [...allowlisted].filter((path) => pushed.has(path) && !listed.has(path))
+    .map((path) => `${path}: config guard: allowlist path is not scanned`);
+}
 /** The pre-push form: one "file:line: rule" per problem in the listed files, never the matched text. */
 export function fileScanFindings(scanResult: ConfigGuardScanResult, baseline: readonly ConfigGuardBaselineEntry[], base?: readonly ConfigGuardBaselineEntry[]): string[] {
   const problems = configBaselineProblems(countFindings(scanResult.hits), baseline, base);
@@ -1085,11 +1093,12 @@ function runFileScan(changedPaths: readonly string[]): void {
   const listed = listSourcePaths();
   if (listed.length === 0) throw new Error("config guard listed zero files");
   const listedSet = new Set(listed);
-  const unlisted = [...configPathAllowlist.keys()].filter((path) => !listedSet.has(path))
-    .map((path) => `${path}: config guard: allowlist path is not scanned`);
+  const pushed = new Set(changedPaths);
+  const unlisted = unscannedAllowlist(configPathAllowlist.keys(), listedSet, pushed);
   const scanResult = scanSourcePaths(changedPaths.filter((path) => listedSet.has(path)), true);
   const baseline = parseBaseline(readFileSync(resolve(repositoryRoot, baselinePath), "utf8"));
-  const findings = [...unlisted, ...fileScanFindings(scanResult, baseline, readBaseBaseline())];
+  const base = pushed.has(baselinePath) ? readBaseBaseline() : undefined;
+  const findings = [...unlisted, ...fileScanFindings(scanResult, baseline, base)];
   for (const finding of findings) process.stdout.write(`${finding}\n`);
   if (findings.length > 0) process.exitCode = FINDINGS_EXIT;
 }

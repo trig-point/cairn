@@ -10,7 +10,7 @@
     "pnpm": "11.2.2"
   },
   "scripts": {
-    "prepare": "node -e \"import('./scripts/enable-push-hook.mts').catch(() => console.error('Push checks are off: the enable script did not load.'))\"",
+    "prepare": "node -e \"import('./scripts/enable-push-hook.mts').then((hook) => hook.enablePushHook(process.cwd(), console.error)).catch(() => console.error('Push checks are off: the enable script did not load.'))\"",
     "dev": "pnpm --filter @cairn/web dev",
     "storybook": "pnpm --filter @cairn/web storybook",
     "build": "node scripts/heavy.mts build",

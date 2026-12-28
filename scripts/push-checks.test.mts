@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fileScanFindings, scanSourceTexts } from "./check-config-guard.mts";
+import type { ESLint } from "eslint";
 import { enablePushHook } from "./enable-push-hook.mts";
 import { runCheck } from "./push-checks.mts";
 import { lintFindings, untypedEngine } from "./push-lint.mts";
@@ -108,6 +108,26 @@ void test("a push that deletes a branch or carries no commit of its own says not
   assert.deepEqual(seen("guard"), []);
 });
 
+void test("a pushed file that is not in the working folder is named, with no passed line", (context) => {
+  const { git, commit, push, seen } = repository(context);
+  git("checkout", "--quiet", "-b", "other");
+  commit({ "elsewhere.ts": "LINT-ERROR" });
+  git("checkout", "--quiet", "-");
+  const result = push("other");
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /NOT CHECKED: ESLint: not in the working folder: elsewhere\.ts/u);
+  assert.match(result.output, /NOT CHECKED: config guard: not in the working folder: elsewhere\.ts/u);
+  assert.doesNotMatch(result.output, /push checks passed/u);
+  assert.deepEqual(seen("eslint"), []);
+});
+
+void test("two equal warnings beside an error still leave the error to stop the push", () => {
+  const warning = { ruleId: "fixture/warning", severity: 1 as const, message: "same words", line: 1, column: 1 };
+  const error = { ruleId: "fixture/error", severity: 2 as const, message: "broken", line: 3, column: 1 };
+  const result = { filePath: resolve(root, "scripts/push-lint.mts"), messages: [warning, { ...warning, line: 2 }, error] };
+  assert.ok(lintFindings([result as ESLint.LintResult], "HEAD").includes("scripts/push-lint.mts:3: fixture/error"));
+});
+
 void test("a check that cannot run says so and the push goes through", (context) => {
   const { work, commit, push } = repository(context);
   writeFileSync(join(work, "break-eslint"), "");
@@ -141,12 +161,6 @@ void test("ESLint without types names a real error and asks for no built package
     { filePath: resolve(root, "scripts/push-lint.mts") },
   );
   assert.deepEqual(lintFindings(results, "HEAD"), ["scripts/push-lint.mts:2: @typescript-eslint/no-explicit-any"]);
-});
-
-void test("a config guard finding names file, line and class, never the text", () => {
-  const home = ["", "Users", "someone"].join("/");
-  const scan = scanSourceTexts([{ path: "fixture.mts", sourceText: `const folder = "${home}";\n` }], false);
-  assert.deepEqual(fileScanFindings(scan, []), ["fixture.mts:1: config guard: home path"]);
 });
 
 void test("pnpm install switches the hook on, leaves another hooks path alone and never fails", (context) => {

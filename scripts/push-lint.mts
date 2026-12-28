@@ -37,8 +37,10 @@ export function lintFindings(results: ESLint.LintResult[], baseReference: string
     }
     linted.add(repositoryPath(repositoryRoot, result.filePath));
   }
-  const problems = baselineProblems(warnings.map((warning) => warning.signature).sort(), readCommittedSignatures(repositoryRoot, ESLINT_BASELINE_PATH),
-    readBaseSignatures(repositoryRoot, ESLINT_BASELINE_PATH, baseReference), linted);
+  // baselineProblems throws on a repeated signature, which would lose this run's errors.
+  const problems = baselineProblems([...new Set(warnings.map((warning) => warning.signature))].sort(), readCommittedSignatures(repositoryRoot, ESLINT_BASELINE_PATH),
+    readBaseSignatures(repositoryRoot, ESLINT_BASELINE_PATH, baseReference), linted)
+    .filter((problem) => [...linted].some((path) => problem.includes(`${path} :: `)));
   const refused = warnings.filter((warning) => problems.some((problem) => problem.includes(warning.signature))).map((warning) => `${warning.finding} (new warning)`);
   // A baseline problem that names no warning here, such as a cleared row, is still CI's failure.
   if (problems.length > 0 && refused.length === 0) return [...findings, ...problems.map((problem) => `${ESLINT_BASELINE_PATH}: ${problem}`)];

@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
 /** Points git at .githooks. It runs inside `pnpm install`, so it reports and never fails. */
 export function enablePushHook(root: string, report: (line: string) => void): void {
@@ -22,6 +21,3 @@ export function enablePushHook(root: string, report: (line: string) => void): vo
     report(`Push checks are off: ${(error as Error).message.split("\n")[0]}`);
   }
 }
-
-// `prepare` imports this file rather than running it, so there is no main-module test to make.
-if (process.env.NODE_TEST_CONTEXT === undefined) enablePushHook(dirname(dirname(fileURLToPath(import.meta.url))), (line) => process.stderr.write(`${line}\n`));
