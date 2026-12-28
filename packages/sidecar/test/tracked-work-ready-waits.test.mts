@@ -862,9 +862,9 @@ void test("a ready ticket that no tracked project holds can be the next step, an
   const rows: readonly (readonly [string, (run: ReturnType<typeof planned>) => void, unknown, (readonly Task[])?])[] = [
     ["nobody on it", (run) => { answered(run); outsideLinks(run); }, "PER-1"],
     ["a lane holds it", (run) => { answered(run); outsideLinks(run); run.state.fleet = lane("PER-1"); }, "CAI-2"],
-    ["the lanes are not read", (run) => { answered(run); outsideLinks(run); run.state.fleet = new Error("feed closed"); }, notRead],
+    ["the lanes are not read", (run) => { answered(run); outsideLinks(run); run.state.fleet = new Error("feed closed"); }, { ...notRead, ticket: "PER-1", why: "lanes not read" }],
     ["the ticket was not read again", (run) => { answered(run, "PER-1", { at: at(NOW), reason: "unreachable" }); outsideLinks(run); }, notRead],
-    ["its links are not read", (run) => answered(run), notRead],
+    ["its links are not read", (run) => answered(run), "CAI-2"],
     ["moved, nobody on it", (run) => { answered(run, "WEB-7"); outsideLinks(run); }, "WEB-7"],
     ["moved, a lane under its older key", (run) => { answered(run, "WEB-7"); outsideLinks(run); run.state.fleet = lane("PER-1"); }, "CAI-2"],
     ["moved, a lane under its new key", (run) => { answered(run, "WEB-7"); outsideLinks(run); run.state.fleet = lane("WEB-7"); }, "CAI-2"],

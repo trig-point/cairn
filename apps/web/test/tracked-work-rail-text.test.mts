@@ -5,12 +5,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
 import type { BoardList, RailEntry, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
+import { failedReadText } from "@cairn/contract/tracked-work-page";
 
 import type { TrackedWorkPageView as TrackedWorkPageViewComponent } from "../src/app/pages/TrackedWorkPage.tsx";
 import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
 import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives, readyNote } from "../src/features/tracked-work/initiativeModel.ts";
 import type { InitiativeSummary as InitiativeSummaryComponent } from "../src/features/tracked-work/InitiativeSummary.tsx";
-import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
+import { noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -29,6 +30,7 @@ void test("CAI-5415: every read and note code has its own line, written out", ()
   const name = () => "CAI-1";
   assert.deepEqual((["project", "membership", "keel"] as const).map((read) => failedReadText({ read, subject: read === "keel" ? "tracked-work-items" : null, failure: "timeout" })),
     ["Project not read: timeout", "Issue list not read: timeout", "Keel tracked-work-items not read: timeout"]);
+  assert.equal(failedReadText({ read: "project", subject: "Other work", failure: null }), "Project Other work not read yet");
   assert.deepEqual([
     noteText({ code: "review-state-not-set", subject: issue }, name),
     noteText({ code: "keel-check-unavailable", read: "membership", reason: "stale", failure: null }, name),

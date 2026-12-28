@@ -920,13 +920,13 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
 function unreadPlansElsewhere(own: TrackedItem, items: readonly KeelItem[]): NonNullable<ProjectDetail["failedReads"]> {
   return items.flatMap(({ item, evidence }) => {
     if (item.itemId === own.itemId || item.abandonment !== null || item.projectRef.connectionId !== own.projectRef.connectionId) return [];
-    const { unread } = planNames(item, evidence);
-    // Only a failed read of a known plan has something to name.
-    if (unread === null || unread === "unread") return [];
+    const { unread, ofProject } = planNames(item, evidence);
+    if (unread === null) return [];
     const project = newestConfirmed(evidence.project);
     const name = project?.outcome === "read" ? project.snapshot.name : item.words;
     const plan = keelSourceOf(item, project)?.changeId;
-    return [{ read: "keel" as const, subject: oneLine(plan === undefined ? name : `${name}: ${plan}`), failure: oneLine(unread) }];
+    // One that was not tried yet is only not read yet, never broken.
+    return [{ read: ofProject ? "project" as const : "keel" as const, subject: oneLine(plan === undefined ? name : `${name}: ${plan}`), failure: unread === "unread" ? null : oneLine(unread) }];
   });
 }
 

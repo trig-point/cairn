@@ -20,7 +20,7 @@ export const NOT_STARTED: ReadonlySet<string> = new Set(["backlog", "unstarted"]
  * What a project's plan names. A failed read keeps the last accepted names, also behind a broken link; a file confirmed
  * missing names none. `unread` is why a plan that may name tickets was never read, or "unread" before its first try.
  */
-export function planNames(item: TrackedItem, evidence: PlanEntry["evidence"]): Readonly<{ snapshot: StoredSnapshot<"keel"> | null; unread: string | null }> {
+export function planNames(item: TrackedItem, evidence: PlanEntry["evidence"]): Readonly<{ snapshot: StoredSnapshot<"keel"> | null; unread: string | null; ofProject?: true }> {
   const project = newestConfirmed(evidence.project);
   const keel = keelObservation(item, evidence);
   const none = { snapshot: null, unread: null };
@@ -28,7 +28,10 @@ export function planNames(item: TrackedItem, evidence: PlanEntry["evidence"]): R
     const broken = project === null || keelLinkUnreadable(item, project);
     // A deleted project names no plan any more, so its last one is looked up.
     const accepted = broken || project.outcome !== "read" ? newestConfirmed(evidence.keel ?? [])?.snapshot ?? null : null;
-    return accepted === null && broken ? { snapshot: null, unread: "unread" } : { snapshot: accepted, unread: null };
+    if (accepted !== null || !broken) return { snapshot: accepted, unread: null };
+    if (project !== null) return { snapshot: null, unread: "keel-link-unreadable" };
+    const latest = evidence.project[0]?.latest;
+    return { snapshot: null, unread: latest?.outcome === "failed" ? latest.failure ?? "read-error" : "unread", ofProject: true };
   }
   if (!("latest" in keel)) return { snapshot: null, unread: "unread" };
   if (isPlanMissing(keel)) return none;

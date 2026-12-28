@@ -855,7 +855,7 @@ void test("CAI-6641: a refused plan read names its owner and adds no failed read
   assert.deepEqual([both.noAccess, both.failedReads], [["trig-point"], undefined]);
 });
 
-void test("CAI-5415: failed reads hold only the selected project's failed reads, never its unread or stale reads or another project's, so the footer's count can differ", () => {
+void test("CAI-5415: failed reads hold only the selected project's failed reads, never its unread or stale reads or, apart from a plan that cannot be read, another project's, so the footer's count can differ", () => {
   const [linksFailed, linksUnread] = [member("CAI-1", "done"), member("CAI-2", "done")];
   const selected = { ...evidence([linksFailed, linksUnread]),
     links: [{ subject: linksFailed.issueRef, rows: [failed(row({ role: "links", completion: linksFailed.completion! }, { links: [] }), "linear: 502")] }] };
@@ -863,7 +863,7 @@ void test("CAI-5415: failed reads hold only the selected project's failed reads,
   const stale = { ...policy, staleAfterMs: 60_000 };
   const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0 + 3_600_000, items: [{ item: item("a"), evidence: selected }, { item: item("b", "now", 1), evidence: other }],
     policyFor: () => stale, neglectWindowMs: new Map(), claims: [] });
-  assert.deepEqual([detail(built).itemId, detail(built).failedReads], ["a", [{ read: "links", subject: "CAI-1", failure: "linear: 502" }]]);
+  assert.deepEqual([detail(built).itemId, detail(built).failedReads], ["a", [{ read: "project", subject: "Ship b", failure: "linear: 401" }, { read: "links", subject: "CAI-1", failure: "linear: 502" }]]);
   assert.deepEqual([built.sources.linear.state, built.sources.linear.failedOrUnread], ["stale", 4], "the footer counts both projects' failed and unread reads");
 });
 
@@ -1577,4 +1577,21 @@ void test("a plan's names are still asked of Linear after its link broke", () =>
   const broken = { ...rows, keel: planOf(["1.1", "PER-9"]), project: [{ ...read, confirmed: { ...read.confirmed!, snapshot: { ...read.confirmed!.snapshot!, keelLinkUnreadable: true as const } } }] };
   // The project's link named the plan, so no source is stored on the item.
   assert.deepEqual([...plannedTickets([{ item: item("a"), evidence: broken }]).outside], ["PER-9"]);
+});
+
+void test("another project that cannot be read is named with why, and one just added as not read yet", () => {
+  const other = { ...item("b", "now", 1), words: "Other work" };
+  const unread = evidence([]);
+  const [read] = unread.project;
+  const never = { ...read!, latest: { ...read!.latest, outcome: "failed" as const, failure: "not-found" }, confirmed: null, lastGood: null };
+  const linkBroken = { ...read!, confirmed: { ...read!.confirmed!, snapshot: { ...read!.confirmed!.snapshot!, keelLinkUnreadable: true as const } } };
+  const rows = [
+    ["its project read failed for good", [never], [{ read: "project", subject: "Other work", failure: "not-found" }]],
+    ["its Keel link cannot be read", [linkBroken], [{ read: "keel", subject: "Tracker", failure: "keel-link-unreadable" }]],
+    ["just added", [], [{ read: "project", subject: "Other work", failure: null }]],
+  ] as const;
+  for (const [name, project, expected] of rows) {
+    const shown = detail(page([{ item: item("a"), evidence: evidence([]) }, { item: other, evidence: { ...unread, project: project as typeof unread.project } }]));
+    assert.deepEqual(shown.failedReads, expected, name);
+  }
 });
