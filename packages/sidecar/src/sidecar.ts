@@ -1,6 +1,7 @@
 import type { GitHubAccessRoutes } from "./github-access.ts";
 import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
+import { logPageConnectionEnd } from "./page-connection-log.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
 import { createProviderAccountsHandler, type ProviderAccountsDispatch } from "./provider-accounts.ts";
 import { createProviderEndpointsHandler, type ProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -227,6 +228,11 @@ export async function startSidecar(
     const { [SETUP_HOST_PROPERTY]: setupHostCurrent, [OPERATOR_ACCESS_PROPERTY]: operatorAccess,
       [AUTOMATION_EXPIRY_PROPERTY]: automationExpiresAt } = request as AccessTaggedRequest;
     // Pinged here, not in serveBrowserSocket, because lane sockets reuse that function and are not pinged.
+    // Before the keepalive and the hello, so every close they make is seen.
+    if (setupHostCurrent === undefined) {
+      logPageConnectionEnd(webSocket, request.headers["user-agent"], automationExpiresAt !== undefined ? "automation"
+        : accessEmail !== undefined ? "access" : configuredToken !== undefined ? "token" : "local");
+    }
     keepBrowserSocketAlive(webSocket);
     serveBrowserSocket(webSocket, {
       helloTimeoutMilliseconds: validatedConfig.helloTimeoutMilliseconds,
@@ -512,6 +518,7 @@ async function handleUpgrade(
   }
   if (!authDecision.accepted && "refusedAssertion" in authDecision) {
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      logPageConnectionEnd(webSocket, request.headers["user-agent"], "refused sign-in");
       refuseAssertion(webSocket);
     });
     return;
