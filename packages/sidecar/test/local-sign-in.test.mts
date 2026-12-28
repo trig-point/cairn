@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,13 @@ import { closeWhenEnded, type SidecarConnection, type SidecarHandle } from "../s
 import { ALLOWED_ORIGIN, closeTestSidecar, openWebSocket, rawUpgrade, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 
 const CHANGE = "/test/change";
+
+// These cases delete and overwrite files, so no folder here may be a real one, with a rule taken out too.
+const madeUpHome = mkdtempSync(join(tmpdir(), "cairn-sign-in-home-"));
+for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "GH_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]) {
+  process.env[name] = join(madeUpHome, name);
+}
+test.after(() => { rmSync(madeUpHome, { recursive: true, force: true }); });
 
 async function host(context: TestContext, extra: { access?: boolean; port?: number; bindHost?: string; passphrase?: false; storage?: true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-sign-in-"));
