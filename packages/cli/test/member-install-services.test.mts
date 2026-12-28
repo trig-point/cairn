@@ -262,6 +262,33 @@ void test("a no-change upgrade skips the connector, and a claude only the prior 
   }
 });
 
+void test("a login shell that finds only agy leaves Herdr with the recorded agents", { skip: process.platform === "win32" }, async () => {
+  const upgrade = await memberUpgrade();
+  try {
+    await upgrade.install();
+    const folder = join(upgrade.member.root, "agy-bin");
+    await mkdir(folder);
+    await writeFile(join(folder, "agy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    const planned = await upgrade.plan([folder]);
+    // Refusing keeps the running Herdr; planning it from agy alone would restart it without claude and codex.
+    assert.match(planned.problems[0]!, /cairn\.herdr: could not resolve codex \(not found\), claude \(not found\)/u);
+    assert.deepEqual([planned.plans, upgrade.record.agentKinds], [[], ["claude", "codex"]]);
+  } finally {
+    await upgrade.member.close();
+  }
+});
+
+void test("a failed Claude Code lookup beside a found agy plans nothing and names the lookup", { skip: process.platform === "win32" }, async () => {
+  const upgrade = await memberUpgrade();
+  try {
+    const planned = await upgrade.plan(command => Promise.resolve(command === "agy" ? { found: true, command, directory: upgrade.tools, executable: join(upgrade.tools, command) }
+      : command === "claude" ? { found: false, command, detail: "shell failed" } : { found: false, command, absent: true, detail: "not found" }));
+    assert.deepEqual([planned.plans, planned.problems, upgrade.record.agentKinds], [[], ["Could not check claude: shell failed"], undefined]);
+  } finally {
+    await upgrade.member.close();
+  }
+});
+
 void test("off darwin a member plan reads each service and agent as before and drops a kind whose lookup failed", { skip: process.platform === "win32" }, async () => {
   const upgrade = await memberUpgrade("linux");
   try {
@@ -278,7 +305,7 @@ void test("off darwin a member plan reads each service and agent as before and d
     }, false, manager);
     assert.deepEqual({ problems: planned.problems, operations: planned.plans.map(plan => [serviceName(plan.spec.target), plan.operation]), kinds: upgrade.record.agentKinds, inspected, looked },
       { problems: [], operations: [["cairn.herdr", "register"], ["cairn.connector", "register"]], kinds: ["codex"],
-        inspected: ["cairn.herdr", "cairn.connector", "cairn.herdr"], looked: ["claude", "codex", "agy"] });
+        inspected: ["cairn.herdr", "cairn.connector", "cairn.herdr"], looked: ["claude", "codex", "agy", "agy"] });
   } finally {
     await upgrade.member.close();
   }

@@ -3,6 +3,8 @@ import type { ServerMessage, TrackedWorkMayStartResultMessage } from "./generate
 /** Whether a lane may start on a ticket. A script decides on `kind`. */
 export type MayStartAnswer = TrackedWorkMayStartResultMessage["answer"];
 
+/** One page of a ticket's Linear blockers; past it the host has not read them all. */
+export const MAY_START_MAX_BLOCKERS = 50;
 /** The host gives up after this long. */
 export const MAY_START_LIMIT_MS = 10_000;
 /** Total time a caller waits: past the host's limit, so the host's reason arrives first. */

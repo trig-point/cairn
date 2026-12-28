@@ -27,7 +27,7 @@ export function setupHostRequest(answers: SetupAnswers, argumentsList: readonly 
   } });
   if (argumentsList !== undefined && (argumentsList.length !== 8 || Object.values(values).length !== 4 || Object.values(values).some((value) => typeof value !== "string" || value.length === 0))) throw new Error("Verify the Cloudflare install values.");
   return {
-    role: "host", nodeId: answers.nodeId, overwrite: false,
+    role: "host", nodeId: answers.nodeId, overwrite: false, keepReviewHistory: true,
     browserOrigin: `https://${answers.cloudflare.browserHostname}`, uplinkHostname: answers.cloudflare.uplinkHostname,
     reviewResearchHost: answers.destination.reviewResearchHost,
     ...(answers.corpus === undefined ? {} : { corpus: answers.corpus }),

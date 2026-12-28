@@ -6,6 +6,9 @@
  * 0.9.x never reports itself, so a missing record counts as a mismatch and the columns stay
  * unconfirmed. At most one resize per occurrence is in flight, and nothing waits on a clock.
  *
+ * The stored size is always the viewer's own. Which size goes to the pane is decided when it is
+ * sent, because a pane that keeps one size takes that instead.
+ *
  * An outcome never writes the observed size. It only clears the in-flight mark, and it acts for the
  * desired value it was sent for and never for a newer one.
  */
@@ -39,7 +42,7 @@ export type PaneSizeSetter = Readonly<{
   reply: (message: ServerMessage) => void;
 }>;
 
-type TrackedResizeOutcome = Readonly<{ kind: string; confirmedRows?: number }>;
+export type TrackedResizeOutcome = Readonly<{ kind: string; confirmedRows?: number }>;
 
 export type PaneSizeReconcilerOptions = Readonly<{
   authority: Pick<MachineAuthorityRegistry, "dispatch" | "controlReadiness">;
@@ -47,6 +50,8 @@ export type PaneSizeReconcilerOptions = Readonly<{
   feed: PaneSizeFeed;
   offeredCapabilitiesFor: (nodeId: string) => readonly string[];
   callDeadlineMs: number;
+  /** The size to send in place of the viewer's: `asked` itself unless the pane keeps one. */
+  sizeFor?: (nodeId: string, paneId: string, asked: PaneResizeMessage["geometry"]) => PaneResizeMessage["geometry"];
   onResizeStarted?: (
     request: PaneResizeMessage,
     outcome: Promise<TrackedResizeOutcome>,
@@ -60,11 +65,15 @@ type ObservedPair = Readonly<{ rows: number | undefined; columns: number | undef
 
 type Desired = Readonly<{ desiredId: number; setter: PaneSizeSetter }>;
 
-/** What a send was made under; the value counts as attempted only while all three still hold. */
-type Attempt = Readonly<{ desiredId: number; readiness: ControlReadiness; observed: ObservedPair }>;
+/** One stored size and what was sent for it, which differ while the pane keeps a size of its own. */
+type Sent = Readonly<{ desiredId: number; geometry: PaneResizeMessage["geometry"] }>;
+
+/** What a send was made under. */
+type Attempt = Sent & Readonly<{ readiness: ControlReadiness; observed: ObservedPair }>;
 
 type InFlight = Readonly<{
   desiredId: number;
+  geometry: PaneResizeMessage["geometry"];
   leg: AuthorityLeg;
   setter: PaneSizeSetter;
   caller: AuthorityCaller;
@@ -78,19 +87,23 @@ type OccurrenceState = {
   readonly paneId: string;
   readonly occurrenceId: string;
   lastDesiredId: number;
-  acknowledgedDesiredId: number | undefined;
+  acknowledged: Sent | undefined;
   desired: Desired | undefined;
   attempt: Attempt | undefined;
   inFlight: InFlight | undefined;
   gone: boolean;
   capabilityStop: AuthorityLeg | undefined;
-  revertStop: number | undefined;
+  revertStop: Sent | undefined;
 };
 
 const MISSING: ObservedPair = { rows: undefined, columns: undefined };
 
 function occurrenceKey(nodeId: string, paneId: string, occurrenceId: string): string {
   return `${nodeId}\u0000${paneId}\u0000${occurrenceId}`;
+}
+
+function sameSent(sent: Sent | undefined, desiredId: number, { width, height }: PaneResizeMessage["geometry"]): boolean {
+  return sent?.desiredId === desiredId && sent.geometry.width === width && sent.geometry.height === height;
 }
 
 function sameReadiness(left: ControlReadiness, right: ControlReadiness): boolean {
@@ -115,7 +128,7 @@ const UNWRITTEN_REPLY_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 /** What the local width record learns: `not-admitted` for a resize known never to have been written. */
-function trackedResizeOutcome(
+export function trackedResizeOutcome(
   settlement: DispatchedSettlement<"pane.resize">,
 ): TrackedResizeOutcome {
   if (settlement.outcome === "ok") {
@@ -158,6 +171,7 @@ export class PaneSizeReconciler {
   readonly #offeredCapabilitiesFor: PaneSizeReconcilerOptions["offeredCapabilitiesFor"];
   readonly #callDeadlineMs: number;
   readonly #onResizeStarted: PaneSizeReconcilerOptions["onResizeStarted"];
+  readonly #sizeFor: NonNullable<PaneSizeReconcilerOptions["sizeFor"]>;
   readonly #onDiagnostic: (message: string) => void;
   readonly #clock: MonotonicClock;
   readonly #occurrences = new Map<string, OccurrenceState>();
@@ -173,6 +187,7 @@ export class PaneSizeReconciler {
     this.#offeredCapabilitiesFor = options.offeredCapabilitiesFor;
     this.#callDeadlineMs = options.callDeadlineMs;
     this.#onResizeStarted = options.onResizeStarted;
+    this.#sizeFor = options.sizeFor ?? ((_nodeId, _paneId, asked) => asked);
     this.#onDiagnostic = options.onDiagnostic ?? ((): undefined => undefined);
     this.#clock = options.clock ?? monotonicNowMs;
   }
@@ -200,7 +215,7 @@ export class PaneSizeReconciler {
         paneId: target.paneId,
         occurrenceId: target.occurrenceId,
         lastDesiredId: 0,
-        acknowledgedDesiredId: undefined,
+        acknowledged: undefined,
         desired: undefined,
         attempt: undefined,
         inFlight: undefined,
@@ -219,6 +234,13 @@ export class PaneSizeReconciler {
   public forgetPane(nodeId: string, paneId: string): void {
     for (const occurrence of this.#occurrences.values()) {
       if (occurrence.nodeId === nodeId && occurrence.paneId === paneId) occurrence.desired = undefined;
+    }
+  }
+
+  /** The size the pane takes changed with no new wish, as when it stops keeping one. */
+  public sizeChanged(nodeId: string, paneId: string): void {
+    for (const occurrence of [...this.#occurrences.values()]) {
+      if (occurrence.nodeId === nodeId && occurrence.paneId === paneId) this.#evaluate(occurrence);
     }
   }
 
@@ -279,7 +301,9 @@ export class PaneSizeReconciler {
     if (occurrence.gone || occurrence.inFlight !== undefined || desired === undefined) {
       return;
     }
-    if (occurrence.revertStop === desired.desiredId) {
+    const wish = desired.setter.message.geometry;
+    const geometry = this.#sizeFor(occurrence.nodeId, occurrence.paneId, wish);
+    if (sameSent(occurrence.revertStop, desired.desiredId, geometry)) {
       return;
     }
     const readiness = this.#authority.controlReadiness(occurrence.nodeId);
@@ -291,27 +315,27 @@ export class PaneSizeReconciler {
       return;
     }
     const observed = this.#observed.get(occurrence.key) ?? MISSING;
-    const geometry = desired.setter.message.geometry;
     const satisfied = observed.rows === geometry.height && observed.columns === geometry.width;
-    if (satisfied && occurrence.acknowledgedDesiredId === desired.desiredId) {
+    if (satisfied && sameSent(occurrence.acknowledged, desired.desiredId, geometry)) {
       return;
     }
     const attempt = occurrence.attempt;
     if (
       !satisfied
       && attempt !== undefined
-      && attempt.desiredId === desired.desiredId
-      && sameReadiness(attempt.readiness, readiness)
-      && sameObserved(attempt.observed, observed)
+      && sameSent(attempt, desired.desiredId, geometry)
+      // A kept size is sent once for each wish: only the setting's own tries answer one that keeps coming back.
+      && (geometry !== wish || (sameReadiness(attempt.readiness, readiness) && sameObserved(attempt.observed, observed)))
     ) {
       return;
     }
-    this.#reconcileSize(occurrence, desired, readiness, leg, observed, satisfied);
+    this.#reconcileSize(occurrence, desired, geometry, readiness, leg, observed, satisfied);
   }
 
   #reconcileSize(
     occurrence: OccurrenceState,
     desired: Desired,
+    geometry: PaneResizeMessage["geometry"],
     readiness: ControlReadiness,
     leg: AuthorityLeg,
     observed: ObservedPair,
@@ -336,12 +360,12 @@ export class PaneSizeReconciler {
       return;
     }
     if (satisfied) {
-      occurrence.acknowledgedDesiredId = desired.desiredId;
+      occurrence.acknowledged = { desiredId: desired.desiredId, geometry };
       this.#logOutcome(message, "already-satisfied");
-      reply(resizedMessage(message, { rows: message.geometry.height, columns: message.geometry.width }));
+      reply(resizedMessage(message, { rows: geometry.height, columns: geometry.width }));
       return;
     }
-    occurrence.attempt = { desiredId: desired.desiredId, readiness, observed };
+    occurrence.attempt = { desiredId: desired.desiredId, geometry, readiness, observed };
     const caller: AuthorityCaller = {
       sessionKey: "sessionId" in message
         ? { nodeId: message.nodeId, sessionId: message.sessionId }
@@ -356,8 +380,8 @@ export class PaneSizeReconciler {
       "pane.resize",
       {
         paneId: message.paneId,
-        columns: message.geometry.width,
-        rows: message.geometry.height,
+        columns: geometry.width,
+        rows: geometry.height,
         occupant: target.occupant,
       },
       {
@@ -376,6 +400,7 @@ export class PaneSizeReconciler {
     }
     const inFlight: InFlight = {
       desiredId: desired.desiredId,
+      geometry,
       leg,
       setter: desired.setter,
       caller,
@@ -383,7 +408,8 @@ export class PaneSizeReconciler {
     };
     occurrence.inFlight = inFlight;
     const settled = outcome.settled.then(({ settlement }) => settlement);
-    void this.#onResizeStarted?.(message, settled.then(trackedResizeOutcome));
+    // The width record learns what was sent, not what the viewer wished.
+    void this.#onResizeStarted?.({ ...message, geometry }, settled.then(trackedResizeOutcome));
     settled.then(
       (settlement) => this.#settle(occurrence, inFlight, settlement),
       (error: unknown) => {
@@ -459,9 +485,10 @@ export class PaneSizeReconciler {
     settlement: DispatchedSettlement<"pane.resize">,
   ): void {
     if (settlement.outcome === "ok") {
-      occurrence.acknowledgedDesiredId = inFlight.desiredId;
+      const sent = { desiredId: inFlight.desiredId, geometry: inFlight.geometry };
+      occurrence.acknowledged = sent;
       if (settlement.result.outcome === "reverted") {
-        occurrence.revertStop = inFlight.desiredId;
+        occurrence.revertStop = sent;
       }
       inFlight.setter.reply(resizedMessage(inFlight.setter.message, settlement.result));
       return;

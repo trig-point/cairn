@@ -61,7 +61,7 @@ import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { readFleetModelGatewayMode } from "@cairn/sidecar/registry-install";
 import { cancelGeminiRemoval } from "./model-gateway-record.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
-import { NO_AGENT_CLI } from "./installed-agent-commands.ts";
+import { AGENT_COMMANDS, NO_AGENT_CLI } from "./installed-agent-commands.ts";
 import { addGeminiPage, earlierGatewayPinLines, installModelGateway } from "./model-gateway-install.ts";
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
@@ -453,7 +453,7 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   const saved = await lookUpHostPrograms(request, context, programs, problems);
   const herdr = programs.get("herdr");
   const cloudflared = programs.get("cloudflared");
-  if (!programs.has("codex") && !programs.has("claude")) problems.push(NO_AGENT_CLI);
+  if (!AGENT_COMMANDS.some((command) => programs.has(command))) problems.push(NO_AGENT_CLI);
   if (problems.length > 0 || herdr === undefined || cloudflared === undefined) return { reason: `${problems.join("; ")}; nothing was written` };
   return { herdr, cloudflared, ...(saved === undefined ? {} : { herdrFromRecord: true as const }) };
 }
@@ -462,9 +462,11 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
 async function lookUpHostPrograms(request: HostInstallRequest, context: HostInstallContext, programs: Map<string, string>, problems: string[]): Promise<string | undefined> {
   const saved = request.herdr === undefined && request.restartHerdr !== true ? await savedHerdrProgram(context) : undefined;
   if (saved !== undefined) programs.set("herdr", saved);
-  for (const command of ["herdr", "cloudflared", "codex", "claude"]) {
+  for (const command of ["herdr", "cloudflared", ...AGENT_COMMANDS]) {
     if (command === "herdr" && saved !== undefined) continue;
-    const path = await resolveHostProgram(command, request, context, command === "codex" || command === "claude" ? [] : problems);
+    const agent = AGENT_COMMANDS.includes(command);
+    if (agent && AGENT_COMMANDS.some((other) => programs.has(other))) break;
+    const path = await resolveHostProgram(command, request, context, agent ? [] : problems);
     if (path !== undefined) programs.set(command, path);
   }
   return saved;

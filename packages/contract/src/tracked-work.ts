@@ -264,8 +264,9 @@ export const completionObservationSchema = zod.object({
 }).strict();
 export type CompletionObservation = zod.output<typeof completionObservationSchema>;
 
-const linkInputSchema = zod.object({ prRef: externalRefSchema }).strict();
-const storedLinkSchema = zod.object({ prRef: externalRefSchema, linkGeneration: sequence }).strict();
+/** `addresses` are the ones a renamed repository's pull request was joined or refused under, as the tracker gave them. */
+const linkInputSchema = zod.object({ prRef: externalRefSchema, addresses: zod.array(zod.string().min(1)).optional() }).strict();
+const storedLinkSchema = zod.object({ prRef: externalRefSchema, linkGeneration: sequence, addresses: zod.array(zod.string().min(1)).optional() }).strict();
 
 const unmergedSnapshot = zod.object({ repositoryRef: externalRefSchema, state: zod.enum(["open", "closed-unmerged", "superseded-unmerged"]) }).strict();
 const mergedSnapshot = zod.object({ repositoryRef: externalRefSchema, state: zod.literal("merged"), deliveredRevision: label(200) }).strict();
@@ -379,10 +380,15 @@ const approachCheckSchema = zod.object({
 export type ApproachCheck = zod.output<typeof approachCheckSchema>;
 const reviewedPullRequest = <Round extends zod.ZodType>(round: Round) =>
   zod.object({ repository: zod.string().min(1), number: sequence, round: round.nullable() }).strict();
+/** A repository under the names it has had: GitHub's number and name now, and the first linked name, under which the host files. */
+const repositoryLinkSchema = zod.object({ githubId: sequence, present: zod.string().min(1), first: zod.string().min(1), names: zod.array(zod.string().min(1)) }).strict();
+export type RepositoryLink = zod.output<typeof repositoryLinkSchema>;
 /** The review store's answer: every pull request and ticket it was asked for, with its last round or check, or null for none. */
 const reviewsSnapshotSchema = zod.object({
   pullRequests: zod.array(reviewedPullRequest(reviewRoundSchema)),
   tickets: zod.array(zod.object({ ticket: zod.string().min(1), check: approachCheckSchema.nullable() }).strict()),
+  /** Sent also when there are none; absent on answers stored before links were sent. */
+  links: zod.array(repositoryLinkSchema).optional(),
 }).strict();
 /**
  * What the seats of one pull request's review rounds took. `rounds` is null when the store does not know the repository.
