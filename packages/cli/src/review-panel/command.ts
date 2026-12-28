@@ -234,7 +234,7 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   beforeDelivery?: (exitCode: number) => void;
   /** Stores an approach check and returns why it could not. */
   storeApproach?: typeof storeApproachCheck };
-type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void };
+type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void; stored?: StoredRunEnd };
 
 function failure(error: unknown): ReviewRequestResult {
   return { exitCode: 2, stdout: "", stderr: `cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}` };
