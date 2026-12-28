@@ -998,7 +998,7 @@ function earlierKey(fixture: Removable, nodeId: string, key = `fixture-earlier-k
 }
 
 void test("a take-over removes every machine's key, this one's too, and leaves and names hand-made keys", options, async context => {
-  const fixture = await setup(context);
+  const fixture = await setup(context, scratchReplace);
   const own = earlierKey(fixture, "gateway");
   const other = earlierKey(fixture, "laptop");
   const rowOnly = gatewayKeyName("gone", fingerprintOf("fixture-codex-only-key"));
@@ -1016,7 +1016,7 @@ void test("a take-over removes every machine's key, this one's too, and leaves a
 });
 
 void test("one take-over call goes on past a single pass's time until every key is proven", options, async context => {
-  const fixture = await setup(context);
+  const fixture = await setup(context, scratchReplace);
   for (let machine = 0; machine < 12; machine++) earlierKey(fixture, `machine${machine}`);
   const slow = () => {
     fixture.configuration.clock.advance(4_000);
@@ -1029,7 +1029,7 @@ void test("one take-over call goes on past a single pass's time until every key 
 });
 
 void test("a take-over broken off by an unreadable gateway is no success, and the next run finishes it", options, async context => {
-  const fixture = await setup(context);
+  const fixture = await setup(context, scratchReplace);
   const name = earlierKey(fixture, "laptop");
   fixture.balancers.teamClaudeDown = true;
   const broken = await takeOver(fixture);
@@ -1043,7 +1043,7 @@ void test("a take-over broken off by an unreadable gateway is no success, and th
 });
 
 void test("a TeamClaude key still accepted stays unconfirmed, and its copy outlives the deletion for the next run", options, async context => {
-  const fixture = await setup(context);
+  const fixture = await setup(context, scratchReplace);
   const name = earlierKey(fixture, "laptop");
   const stale = () => Promise.resolve("accepted" as const);
   const broken = await takeOver(fixture, { rejectionProbes: { claude: stale, codex: () => Promise.resolve("rejected" as const) } });
@@ -1054,7 +1054,7 @@ void test("a TeamClaude key still accepted stays unconfirmed, and its copy outli
 });
 
 void test("codex-lb letting requests in without a key is unconfirmed under its own reason", options, async context => {
-  const fixture = await setup(context);
+  const fixture = await setup(context, scratchReplace);
   const name = earlierKey(fixture, "laptop");
   fixture.balancers.codexAuth = false;
   const result = await takeOver(fixture);
