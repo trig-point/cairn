@@ -63,7 +63,7 @@ void test("the built page and manifest and the dev server's manifest carry the p
   const server = await createServer({ ...shared, plugins: [productNamePlugin], server: { port: 0, hmr: false, watch: null } });
   context.after(() => server.close());
   await server.listen();
-  const served = await (await fetch(new URL("manifest.webmanifest", server.resolvedUrls!.local[0]))).text();
+  const served = await (await fetch(new URL("/manifest.webmanifest", server.resolvedUrls!.local[0]))).text();
   assert.ok(readFileSync(join(root, "dist", "index.html"), "utf8").includes(`<title>${PRODUCT_NAME}</title>`));
   for (const text of [readFileSync(join(root, "dist", "manifest.webmanifest"), "utf8"), served]) {
     const { name, short_name: shortName } = JSON.parse(text) as { name: string; short_name: string };

@@ -3,7 +3,7 @@ import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import type { Plugin } from "vite";
 
 const MANIFEST_URL_PATH = "/manifest.webmanifest";
-const manifestSource = new URL("manifest.webmanifest", import.meta.url);
+const manifestSource = new URL("./manifest.webmanifest", import.meta.url);
 
 const named = (text: string): string => text.replaceAll("%PRODUCT_NAME%", PRODUCT_NAME);
 const manifest = (): string => named(readFileSync(manifestSource, "utf8"));
