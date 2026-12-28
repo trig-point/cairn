@@ -52,8 +52,10 @@ export async function readRepairDifference(openGit: () => Git, repo: string, pr:
   const fetch = (...refs: string[]) => runFile(openGit().command ?? "git", ["-C", repo, "fetch", "--quiet", "--no-tags", "origin", ...refs],
     { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: FETCH_LIMIT_MILLISECONDS, windowsHide: true });
   await fetch(`+refs/heads/${targetBranch}:${target}`, `+refs/pull/${pr}/head:${pull}`);
-  await openGit()("cat-file", "-e", `${reviewed}^{commit}`).catch(async (missing: unknown) => {
-    try { await fetch(reviewed); } catch (error) { throw new AggregateError([missing, error], `the reviewed commit ${reviewed} could not be fetched`, { cause: error }); }
+  await openGit()("cat-file", "-e", reviewed).catch(async (error: unknown) => {
+    // 1 says the commit isn't here; any other failure is git's own.
+    if (!answeredOne(error)) throw error;
+    await fetch(reviewed);
   });
   const git = openGit();
   const fetched = await git("rev-parse", "--verify", `${pull}^{commit}`);

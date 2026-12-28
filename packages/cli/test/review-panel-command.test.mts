@@ -3204,7 +3204,7 @@ void test("a repair's difference holds the author's work only, and what git cann
   push(pictureOnMain, pictureSolved);
   await assert.rejects(read(pictureSolved, { reviewed: picture }), /cannot show this conflict as text: CONFLICT \(binary\) in logo\.png/u);
 
-  await assert.rejects(read(pictureSolved, { reviewed: "f".repeat(40) }), /the reviewed commit f{40} could not be fetched/u);
+  await assert.rejects(read(pictureSolved, { reviewed: "f".repeat(40) }), /git.* fetch .*f{40}/u);
   const older = commit({ "app.ts": appLines("reviewed", "repaired") }, base);
   push(main, older);
   await assert.rejects(read(older, { mergeBase: main }), /older place/u);
