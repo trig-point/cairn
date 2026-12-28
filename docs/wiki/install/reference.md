@@ -778,6 +778,9 @@ The output names each item it leaves and tells you how to remove it:
   any `herdr.pre-sign` copy whose ownership Cairn can't establish stay.
 - Supplied tunnel credentials and custom folders stay after Cairn removes its own files.
 - Windows folders whose access was restricted by install stay; uninstall can't restore their prior rules.
+- On a Windows host with the update tool, its tasks `Cairn-deploy-runner` and `Cairn-deploy-resume` and its folder
+  `%USERPROFILE%\.local\cairn-deploy-runner` stay. Uninstall doesn't name them. The folder holds the copies saved before
+  updates, keys included. Remove each task with `Unregister-ScheduledTask -TaskName <name>`, then delete the folder.
 - On older GitHub-backed corpus installs, a member's snapshot key stays if it belongs to another machine.
 - Delete the Cloudflare tunnel, DNS records, and Access application in the Cloudflare dashboard.
   Uninstall names them in the preview and again after it finishes. The Zero Trust organization

@@ -33,7 +33,7 @@ const successfulWindows = {
 
 const facts = (candidate = target): GateFacts => ({
   target: candidate, track: "herdr", checkConclusions: ["success"], compareStatus: "ahead", processes: ["/bin/zsh -l"], agents: [idle], skewMs: 1200,
-  runnerSha256: "d".repeat(64), repoRunnerSha256: "d".repeat(64), runnerState: "Ready", served: live, watchdog, launcher: direct,
+  runnerSha256: "d".repeat(64), repoRunnerSha256: "d".repeat(64), runnerState: "Ready", resumeState: "Ready", served: live, watchdog, launcher: direct,
   runnerAction: { execute: "C:\\Windows\\System32\\conhost.exe", arguments: '--headless "D:\\op\\.local\\node-v22\\node.exe" "D:\\op\\.local\\cairn-deploy-runner\\host-deploy-runner.mts"' },
   windows: successfulWindows, archiveSha256: digest,
   spawnEvidence: { kind: "receipt", path: join("spawn-evidence", candidate + ".json"), receipt: { ...spawnReceipt, sha: candidate, installedBuildSha: candidate } },
@@ -323,6 +323,8 @@ void test("a clean fleet passes the gates, and each condition the operator used 
     ["clock skew", { skewMs: -31_000 }, /clock is -31 s off/u],
     ["a changed runner", { runnerSha256: "e".repeat(64) }, /installed runner differs/u],
     ["a hand-edited task action", { runnerAction: { ...facts().runnerAction, arguments: '--headless "E:\\x\\node.exe" "D:\\op\\other.mts"' } }, /task action/u],
+    ["no task that ends a cut-off restore", { resumeState: "" }, /Cairn-deploy-resume is missing; run the runner's register/u],
+    ["that task switched off", { resumeState: "Disabled" }, /Cairn-deploy-resume is Disabled/u],
     ["a runner already running", { runnerState: "Running" }, /runner task is Running/u],
     ["an installing watchdog", { watchdog: { ...watchdog, deploy: { ...watchdog.deploy!, mode: "installing" } } }, /not a live deploy/u],
     ["a served build that is not the live release", { served: "f".repeat(40) }, /served build/u],

@@ -21,7 +21,7 @@ import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, REPOSITORY, archiveName } from "./archi
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
-import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
+import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, RESUME_TASK_NAME, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -72,7 +72,7 @@ export type WatchdogState = { expected: string; deploy: WatchdogDeploy | null };
 export type GateFacts = {
   target: string; track: Track; checkConclusions: string[]; compareStatus: string; processes: string[]; agents: Agent[];
   skewMs: number; runnerSha256: string; repoRunnerSha256: string; runnerAction: { execute: string; arguments: string };
-  runnerState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
+  runnerState: string; resumeState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
   windows: WindowsReading; spawnEvidence: SpawnEvidenceReading; archiveSha256: string;
 };
 
@@ -168,6 +168,8 @@ export function gateProblems(facts: GateFacts): string[] {
   if (facts.runnerSha256 !== facts.repoRunnerSha256) problems.push("installed runner differs from the repo's");
   if (facts.runnerAction.execute !== CONHOST || !RUNNER_ACTION.test(facts.runnerAction.arguments)) problems.push("runner task action is not the registered one");
   if (facts.runnerState !== "Ready") problems.push(`runner task is ${facts.runnerState}`);
+  // A runner file copied by hand has the right hash, but only `register` makes the task that ends a cut-off restore.
+  if (!["Ready", "Running"].includes(facts.resumeState)) problems.push(`${RESUME_TASK_NAME} is ${facts.resumeState || "missing"}; run the runner's register on the host`);
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
@@ -449,7 +451,7 @@ ${SERVED_BUILD}
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
-Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
+Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();resumeState=[string](Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue).State;tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
 }
 
 /** One file for the host: `remote` is its sftp path and `final` the PowerShell expression for the same path. */
@@ -863,7 +865,7 @@ async function main(): Promise<number> {
   const runnerSource = readFileSync(fileURLToPath(new URL("./host-deploy-runner.mts", import.meta.url)));
   const agents = track === "herdr" ? parseAgents(String(facts.agents)) : [];
   const gateFacts: GateFacts = {
-    target, track, skewMs, agents, launcher: String(facts.launcher), served: typeof facts.served === "string" ? facts.served : undefined, watchdog, runnerState: String(facts.runnerState),
+    target, track, skewMs, agents, launcher: String(facts.launcher), served: typeof facts.served === "string" ? facts.served : undefined, watchdog, runnerState: String(facts.runnerState), resumeState: String(facts.resumeState),
     checkConclusions: latestConclusion(JSON.parse(gh(`repos/${REPOSITORY}/commits/${target}/check-runs?check_name=${REQUIRED_CHECK}`)) as { check_runs: CheckRun[] }),
     compareStatus: String((JSON.parse(gh(`repos/${REPOSITORY}/compare/${target}...main`)) as { status: unknown }).status),
     processes: run("/bin/ps", ["-axo", "command="]).split("\n"),
