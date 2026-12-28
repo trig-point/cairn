@@ -6,7 +6,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
-import { askSetupSelection, readConfirmedSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath, readInstalledGateways } from "../src/setup-selection.ts";
+import { askSetupSelection, readConfirmedSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath, readInstalledGateways, type SetupSelection } from "../src/setup-selection.ts";
 import { setupAnswersStep } from "../src/setup-answers.ts";
 import { parseSetupAnswers, type SetupAnswers } from "../src/setup-answer-schema.ts";
 import { encodeSetupJoin } from "../src/setup-join.ts";
@@ -94,6 +94,32 @@ void test("selection asks fleet gateway choices and the machine once when needed
   }
 });
 
+void test("an agent that was not found defaults to no and can still be chosen", async () => {
+  const ask = async (absent: ("claude" | "codex")[], reply: string, previous?: SetupSelection) => {
+    const asked: string[] = [];
+    const selection = await askSetupSelection((question, fallback) => {
+      if (!question.startsWith("Use ")) return Promise.resolve("");
+      asked.push(`${question} ${fallback}`);
+      return Promise.resolve(reply);
+    }, "host", new AbortController().signal, undefined, previous, undefined, undefined, undefined, undefined, previous === undefined ? () => Promise.resolve(absent) : () => assert.fail("saved answers need no lookup"));
+    return [selection.agents, asked];
+  };
+  const [claude, codex] = ["Use Claude Code here?", "Use Codex here?"];
+  assert.deepEqual(await ask(["codex"], ""), [["claude"], [`${claude} Y/n`, `${codex} (not found) y/N`]]);
+  assert.deepEqual(await ask(["claude"], ""), [["codex"], [`${claude} (not found) y/N`, `${codex} Y/n`]]);
+  assert.deepEqual(await ask([], ""), [["claude", "codex"], [`${claude} Y/n`, `${codex} Y/n`]]);
+  assert.deepEqual(await ask(["claude", "codex"], "y"), [["claude", "codex"], [`${claude} (not found) y/N`, `${codex} (not found) y/N`]]);
+  const saved: SetupSelection = { role: "host", nodeId: "host", agents: ["codex"], gatewayKinds: [], modelGatewayMachine: null };
+  assert.deepEqual(await ask([], "", saved), [["codex"], [`${claude} y/N`, `${codex} Y/n`]]);
+});
+
+void test("with neither agent found and both declined, setup names both with their links", async () => {
+  const decline = (absent: ("claude" | "codex")[]) => askSetupSelection(question => Promise.resolve(question.startsWith("Use ") ? "n" : ""), "host",
+    new AbortController().signal, undefined, undefined, undefined, undefined, undefined, undefined, () => Promise.resolve(absent));
+  await assert.rejects(decline(["claude", "codex"]), { message: /^Install one of these, then rerun:\n {2}- Claude Code: missing\. https:\/\/\S+\/setup\n {2}- Codex: missing\. https:\/\/\S+\/codex\/cli\/$/u });
+  await assert.rejects(decline(["codex"]), { message: "Choose at least one agent." });
+});
+
 void test("CAI-6888 one question offers the saved gateways, and Enter keeps them", async () => {
   for (const gatewayKinds of [["claude", "codex", "gemini"], ["claude", "codex"], ["gemini"]] as const) {
     const previous = { role: "host" as const, nodeId: "m1", agents: ["claude" as const], gatewayKinds: [...gatewayKinds], modelGatewayMachine: "gateway" };
@@ -115,8 +141,8 @@ void test("CAI-6888 the gateway question takes names in any case and order, and 
     }, "host", new AbortController().signal, undefined, undefined, undefined, undefined, undefined, installed);
     return { kinds: selection.gatewayKinds, machine: selection.modelGatewayMachine, asked };
   };
-  const first = "Which model gateways (claude, codex, gemini or none)? claude, codex, gemini";
-  assert.deepEqual(await ask([""]), { kinds: ["claude", "codex", "gemini"], machine: "host", asked: [first] });
+  const first = "Which model gateways (claude, codex, gemini or none)? none";
+  assert.deepEqual(await ask([""]), { kinds: [], machine: null, asked: [first] });
   assert.deepEqual(await ask(["Gemini  claude,CODEX"]), { kinds: ["claude", "codex", "gemini"], machine: "host", asked: [first] });
   assert.deepEqual(await ask(["muse", "claude none", "None"]), { kinds: [], machine: null, asked: [first, first, first] });
   const installed = { kinds: ["claude", "gemini"] as ("claude" | "gemini")[], machine: "gateway", relayHostname: undefined };
