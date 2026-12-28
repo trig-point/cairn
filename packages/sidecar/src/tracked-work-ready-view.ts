@@ -1,8 +1,11 @@
 import { orderReadyTasks } from "@cairn/contract/keel";
 import type { ExternalRef, StoredSnapshot } from "@cairn/contract/tracked-work";
-import type { NextWhy, ProjectDetail, RailEntry, ReadyDoubt, ReadyTicket } from "@cairn/contract/tracked-work-page";
+import { KEEL_NOT_READ_WORDS, READY_DOUBT_TEXT, type NextWhy, type ProjectDetail, type RailEntry, type ReadyDoubt, type ReadyTicket } from "@cairn/contract/tracked-work-page";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { refKey } from "./tracked-work-state.ts";
+
+/** A read of the board that the judge took as a reason for doubt; `failure` is null while nothing was tried. */
+export type DoubtCause = Readonly<{ itemId: string; read: "project" | "membership" | "keel"; failure: string | null }>;
 
 /** What `ReadyWaits.answer` gives, written here because importing that module would close an import cycle; the compiler compares the two where they meet. */
 export type ReadyWaitsAnswer = Readonly<{
@@ -10,6 +13,7 @@ export type ReadyWaitsAnswer = Readonly<{
   cannotTell: readonly Readonly<{ issueRef: ExternalRef; planKey: string; reason: ReadyDoubt }>[];
   switchedOff: readonly string[];
   judged: "yes" | "no-plan" | ReadyDoubt;
+  causes?: readonly DoubtCause[];
 }>;
 
 type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
@@ -87,19 +91,31 @@ function unplannedOrder(readyTickets: OrderInput["readyTickets"], memberOf: Orde
     .map((row) => ({ task: null, ticket: row.identifier, step: "since" in row ? { issueRef: row.issueRef, identifier: row.identifier } : null }));
 }
 
-/** The next step of a project with a plan. It never names a ticket it could not check. */
+/** The next step of a project with a plan: the first ticket in order that could be checked, so one that could not hides no later one. */
 export function planNextStep(input: NextInput): Pick<ProjectDetail, "nextStep" | "noNextStep"> {
   const { keel, memberOf, held } = input;
   const order = planReadyOrder(input);
-  if (order === null) return NOT_READ;
-  const [first] = order;
-  if (first !== undefined) return first.step === null ? NOT_READ : { nextStep: { ...first.step, ...first.why !== undefined && { why: first.why } } };
+  // One ticket without a stored row puts the whole answer in doubt; what the answer does list as waiting is still certain.
+  const listed = order ?? (input.answer === undefined ? null : planReadyOrder({ ...input, answer: { ...input.answer, judged: "yes" } }));
+  const certain = listed?.find(({ step }) => step !== null);
+  if (certain !== undefined) return { nextStep: { ...certain.step!, ...certain.why !== undefined && { why: certain.why } } };
+  if (order === null) return listed?.length ? unreadStep(listed[0]!, input) : NOT_READ;
+  if (order.length > 0) return unreadStep(order[0]!, input);
   if (keel === null) return { nextStep: null };
   const waiting = keel.tasks.find(({ state, ticket }) => {
     const member = ticket ? memberOf(ticket.identifier) : undefined;
     return state === "waiting" && !(ticket && held.has((member?.identifier ?? ticket.identifier).toUpperCase()));
   });
   return waiting === undefined ? { nextStep: null } : { nextStep: null, noNextStep: { state: "nothing-ready", ...waitOf(waiting, keel.tasks) } };
+}
+
+/** Names the ticket that stops the step, with the reason the row or the plan's task already gives. */
+function unreadStep({ task, ticket }: Readonly<{ task: string | null; ticket?: string }>, { keel, readyTickets }: NextInput): Pick<ProjectDetail, "nextStep" | "noNextStep"> {
+  const row = readyTickets?.find((entry) => task === null ? entry.identifier === ticket : entry.task === task);
+  const planned = keel?.tasks.find((entry) => entry.task === task);
+  const name = row?.identifier ?? planned?.ticket?.identifier ?? ticket;
+  const why = row !== undefined && "reason" in row ? READY_DOUBT_TEXT[row.reason] : planned?.notRead === undefined ? undefined : KEEL_NOT_READ_WORDS[planned.notRead];
+  return { nextStep: null, noNextStep: { state: "not-read", ...name === undefined ? {} : { ticket: name }, ...why === undefined ? {} : { why } } };
 }
 
 /** The ready tickets by task, and the tasks whose ticket could not be judged. */

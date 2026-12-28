@@ -98,13 +98,16 @@ function interpret(entry: unknown, errors: readonly Fields[], repository: string
   } };
 }
 
+export const gitBlobId = (text: string, algorithm: "sha1" | "sha256"): string => {
+  const bytes = Buffer.from(text, "utf8");
+  return createHash(algorithm).update(`blob ${String(bytes.length)}\0`).update(bytes).digest("hex");
+};
+
 /** The text only when git's blob id over its bytes is the one GitHub names. */
 function provenText(entry: Entry): WorkflowText {
   const { blob, oid } = entry;
   if (typeof blob?.text !== "string" || blob.isTruncated !== false || blob.isBinary !== false) return { kind: "unreadable" };
-  const bytes = Buffer.from(blob.text, "utf8");
-  const computed = createHash("sha1").update(`blob ${String(bytes.length)}\0`).update(bytes).digest("hex");
-  return computed === oid ? { kind: "text", text: blob.text } : { kind: "unreadable" };
+  return gitBlobId(blob.text, "sha1") === oid ? { kind: "text", text: blob.text } : { kind: "unreadable" };
 }
 
 function textAt(folder: Folder, path: string): WorkflowText {

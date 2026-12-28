@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test, { before, type TestContext } from "node:test";
 import {
-  WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH, workflowChangeListSchema, workflowChangeViewResponseSchema,
+  WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH, workflowChangeListSchema, workflowChangeViewResponseSchema,
 } from "@cairn/contract/workflow-change-view";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
@@ -60,7 +60,7 @@ before(async () => {
 });
 
 async function host(context: TestContext) {
-  const state = { reply: captured, change, reads: 0, sent: {} as Record<string, string>, duringRead: () => {} };
+  const state = { reply: captured, change, discarded: [] as string[], reads: 0, sent: {} as Record<string, string>, duringRead: () => {} };
   const reader = new GitHubMergeReader({
     access: () => Promise.resolve({ kind: "ready", token: "fixture-key", generation: "generation-1" }),
     readyOwners: () => Promise.resolve(["trig-point"]),
@@ -78,6 +78,11 @@ async function host(context: TestContext) {
     changes: {
       listOpen: () => [state.change],
       read: (id, version) => id === state.change.id && version === state.change.version ? state.change : undefined,
+      discard: (id, version) => {
+        const found = id === state.change.id && version === state.change.version;
+        if (found) state.discarded.push(`${id}@${String(version)}`);
+        return found;
+      },
     },
     lookUp,
     diagnostics: () => {},
@@ -123,6 +128,28 @@ void test("a change GitHub can prove is shown whole, with its commit message and
       head: { kind: "text", text: OLD_TEXT }, default: { kind: "text", text: OLD_TEXT } }],
     otherFiles: [], complete: true, missing: [], digest: "",
   });
+});
+
+void test("the view says this host can't send yet and has no last press", async (context) => {
+  const answer = await (await host(context)).ask();
+  assert.equal(answer.outcome, "view");
+  assert.deepEqual([answer.sending, answer.lastPress], [{ state: "not-set-up" }, null]);
+});
+
+void test("discard takes the operator's sign-in on the public page", async (context) => {
+  const machine = await host(context);
+  const operator = await signIn();
+  const asked = { id: change.id, version: change.version };
+  const discard = async (headers: Record<string, string>, body = asked) => (await machine.send(WORKFLOW_CHANGE_DISCARD_API_PATH, headers, body)).status;
+  assert.deepEqual([
+    await discard({ authorization: `Bearer ${VALID_TOKEN}` }),
+    await discard({ ...operator, origin: UNTRUSTED_ORIGIN }),
+    await discard(await signIn("someone@cairn.invalid")),
+    await discard(operator, { ...asked, version: 2 }),
+  ], [403, 403, 403, 404]);
+  assert.deepEqual(machine.state.discarded, []);
+  assert.equal(await discard(operator), 200);
+  assert.deepEqual(machine.state.discarded, ["change-1@1"]);
 });
 
 void test("workflow text on the branch that was not handed in is listed with both texts", async (context) => {

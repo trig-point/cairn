@@ -928,10 +928,10 @@ export class TrackedWorkStore {
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
   }
 
-  /** Changes with every stored confirmed membership read, and tells that without parsing the snapshot. */
-  public confirmedMembershipSequence(project: ExternalRef): number | undefined {
-    const sequence = this.#database.prepare("SELECT confirmed_sequence FROM observations WHERE role = 'membership' AND connection_id = ? AND external_id = ?")
-      .get(project.connectionId, project.externalId)?.["confirmed_sequence"];
+  /** Changes with every stored attempt to read the membership, failed ones too, and tells that without parsing the snapshot. */
+  public membershipSequence(project: ExternalRef): number | undefined {
+    const sequence = this.#database.prepare("SELECT sequence FROM observations WHERE role = 'membership' AND connection_id = ? AND external_id = ?")
+      .get(project.connectionId, project.externalId)?.["sequence"];
     return typeof sequence === "number" ? sequence : undefined;
   }
 

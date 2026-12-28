@@ -17,7 +17,7 @@
     "smoke:herdr-signing": "node smoke/run-herdr-signing-tester.mts",
     "bundle:herdr-signing-kit": "esbuild smoke/run-herdr-signing-tester.mts --bundle --platform=node --target=node22 --format=esm --outfile=dist/herdr-signing-tester.mjs",
     "typecheck": "node ../../scripts/heavy.mts typecheck",
-    "typecheck:direct": "tsc --project tsconfig.json --noEmit"
+    "typecheck:direct": "node --max-old-space-size=4096 ../../node_modules/typescript/bin/tsc --project tsconfig.json --noEmit"
   },
   "dependencies": {
     "@cairn/agent-environment": "workspace:*",
