@@ -1,0 +1,165 @@
+import type { ConfigEnvironment } from "@cairn/contract/config";
+import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
+import type { MovePlan } from "@cairn/contract/host-move-view";
+import { isSameMove, readMoveRefusal, readRecordEntries } from "@cairn/contract/host-record";
+import type { MoveEntry } from "./move-record.ts";
+import type { ProgramStep } from "./program-run.ts";
+import { readReportedMachines } from "./reported-machines.ts";
+
+/** A new plan is made this long before the shown one is over, so there is always one on the screen that counts. */
+const RENEW_BEFORE_MILLISECONDS = 60_000;
+const LOOK_EVERY_MILLISECONDS = 1_000;
+
+export type ShownPlan<Plan> = Readonly<{
+  plan: Plan;
+  /** When the plan was last checked and still held. A yes counts only while this is recent. */
+  seenAt: string;
+  lastRefusal?: string | undefined;
+  /** Why the last check failed. The plan then takes no yes, and the screen shows the reason. */
+  checkFailed?: Readonly<{ reason: string; at: string }> | undefined;
+}>;
+
+/** Where the plan and the yes are kept, and how a plan is made. The kind of move decides what stands in a plan. */
+export type YesPort<Plan extends Readonly<{ madeAt: string }>, Yes extends Readonly<{ digest: string; at: string }>> = Readonly<{
+  /** The plan as things are now, made at the given time. A throw says why the role may not move, or why there is no plan. */
+  draft(madeAt: string): Promise<Plan>;
+  /** The shown plan with only what a yes isn't bound to brought up to date, or undefined when anything else changed. */
+  keep(shown: Plan, current: Plan): Plan | undefined;
+  digest(plan: Plan): string;
+  readShown(): Promise<ShownPlan<Plan> | undefined>;
+  saveShown(shown: ShownPlan<Plan>): Promise<void>;
+  readYes(): Promise<Yes | undefined>;
+  removeYes(): Promise<unknown>;
+  removeShown(): Promise<unknown>;
+}>;
+
+export type YesClock = Readonly<{ now(): number; wait(milliseconds: number): Promise<void> }>;
+
+const systemClock: YesClock = { now: () => Date.now(), wait: (milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds); }) };
+const PLAN_CHANGED = "The plan changed.";
+const YES_TOO_OLD = "The yes is more than 10 minutes old.";
+/** A time ahead of this clock counts as over too: the clock was set back, so its age is unknown. */
+const isOlder = (time: string, limit: number, now: number) => { const age = now - Date.parse(time); return !(age >= 0 && age <= limit); };
+const text = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+/** The step that shows the plan and waits for the operator's yes. It writes no record: that is the next step's work. */
+export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes extends Readonly<{ digest: string; at: string }>>(
+  port: YesPort<Plan, Yes>, report: (line: string) => void, clock: YesClock = systemClock): ProgramStep {
+  let isGiven = false;
+  const at = () => new Date(clock.now()).toISOString();
+  const isOver = (time: string, limit = MOVE_PLAN_VALID_MILLISECONDS) => isOlder(time, limit, clock.now());
+
+  /** The one place that asks whether the role may move: for a plan, while waiting, and once more after the yes. */
+  const check = (): Promise<Plan> => port.draft(at());
+
+  /** The plan to show after a check: the shown one while it holds, else the new one. */
+  function afterCheck(shown: ShownPlan<Plan>, current: Plan): ShownPlan<Plan> {
+    const kept = isOver(shown.plan.madeAt, MOVE_PLAN_VALID_MILLISECONDS - RENEW_BEFORE_MILLISECONDS) ? undefined : port.keep(shown.plan, current);
+    if (kept === undefined) return { plan: current, seenAt: at() };
+    // The page looks every few seconds, so a refusal stays until a new plan is made or the next yes is judged.
+    return { plan: kept, seenAt: at(), ...shown.lastRefusal === undefined ? {} : { lastRefusal: shown.lastRefusal } };
+  }
+
+  /** Undefined when the yes holds, else the plan to show next with the reason. */
+  async function judge(shown: ShownPlan<Plan>, yes: Yes): Promise<ShownPlan<Plan> | undefined> {
+    let current: Plan;
+    try { current = await check(); } catch (error) {
+      report(`yes refused: ${text(error)}`);
+      // Not seen again: without a check that worked, this plan must not take a yes.
+      return { plan: { ...shown.plan, madeAt: at() }, seenAt: shown.seenAt, lastRefusal: text(error), checkFailed: { reason: text(error), at: at() } };
+    }
+    const isBound = yes.digest === port.digest(shown.plan) && port.keep(shown.plan, current) !== undefined;
+    if (isBound && !isOver(yes.at)) return undefined;
+    const lastRefusal = isBound ? YES_TOO_OLD : PLAN_CHANGED;
+    report(`yes refused: ${lastRefusal}`);
+    return { plan: current, seenAt: at(), lastRefusal };
+  }
+
+  return {
+    name: "wait-for-yes",
+    isDone: () => Promise.resolve(isGiven),
+    async run() {
+      let shown = await port.readShown() ?? { plan: await check(), seenAt: at() };
+      await port.saveShown(shown);
+      for (let checkedAt: number | undefined; ;) {
+        const yes = await port.readYes();
+        if (yes !== undefined) {
+          const refused = await judge(shown, yes);
+          if (refused === undefined) { isGiven = true; return; }
+          shown = refused;
+          await port.saveShown(shown);
+          await port.removeYes();
+        } else if (checkedAt === undefined || clock.now() - checkedAt >= MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS) {
+          checkedAt = clock.now();
+          try { shown = afterCheck(shown, await check()); } catch (error) {
+            report(`plan not checked: ${text(error)}`);
+            shown = { ...shown, checkFailed: { reason: text(error), at: at() } };
+          }
+          await port.saveShown(shown);
+        }
+        await clock.wait(LOOK_EVERY_MILLISECONDS);
+      }
+    },
+    async undo() {
+      await port.removeYes();
+      await port.removeShown();
+    },
+  };
+}
+
+/** The machines that haven't reported since the host's start, in the order of their names. Throws why the role may not move to `to` now. */
+async function askMachines({ role, to }: Pick<MovePlan, "role" | "to">, statePath: string, environment: ConfigEnvironment): Promise<MovePlan["notReported"]> {
+  const reading = await readReportedMachines(statePath);
+  if (reading.kind === "unreadable") throw new Error(reading.reason);
+  const target = reading.machines.find(({ nodeId }) => nodeId === to.nodeId);
+  if (target === undefined) throw new Error(`${to.name} isn't one of this host's machines. Add it first.`);
+  if (!target.hasReported) throw new Error(`${to.name} hasn't reported since Cairn started on the host. Check its connection.`);
+  // Asked last: a number that a machine reports in between must still count.
+  const refusal = await readMoveRefusal(role, statePath, environment);
+  if (refusal !== undefined) throw new Error(refusal);
+  return reading.machines.filter(({ hasReported }) => !hasReported).map(({ nodeId, name = nodeId }) => ({ nodeId, name }))
+    .sort((one, other) => one.name === other.name ? one.nodeId.localeCompare(other.nodeId) : one.name < other.name ? -1 : 1);
+}
+
+/**
+ * The plan and the yes in the host's files, where the web app shows the one and saves the other. `statePath` is the fleet
+ * state file, whose place the Cairn config can set.
+ */
+export function hostYesPort({ statePath, draft, environment }: Readonly<{ statePath: string; environment: ConfigEnvironment;
+  draft(madeAt: string): Promise<Omit<MovePlan, "notReported">> }>): YesPort<MovePlan, MoveYes> {
+  return {
+    async draft(madeAt) {
+      const plan = await draft(madeAt);
+      return { ...plan, notReported: await askMachines(plan, statePath, environment) };
+    },
+    keep(shown, current) {
+      const { madeAt, copyCheckedAt, away: { measuredAt } } = shown;
+      const kept = { ...current, madeAt, copyCheckedAt, away: { ...current.away, measuredAt } };
+      return movePlanDigest(kept) === movePlanDigest(shown) ? kept : undefined;
+    },
+    digest: movePlanDigest,
+    readShown: () => readHostMove(environment),
+    saveShown: (shown) => writeHostMove(shown, environment),
+    readYes: () => readMoveYes(environment),
+    removeYes: () => removeMoveYes(environment),
+    removeShown: () => removeHostMove(environment),
+  };
+}
+
+/**
+ * The entry of the move that was agreed to. Both files stay until the move is over, so it is the same after a break. Until
+ * the host's record has it, a break may have lasted for hours, so the yes has to hold once more.
+ */
+export async function agreedEntry(number: number, { statePath, environment, now = Date.now }: Readonly<{ statePath: string; environment: ConfigEnvironment; now?: () => number }>): Promise<MoveEntry> {
+  const [shown, yes] = await Promise.all([readHostMove(environment), readMoveYes(environment)]);
+  if (shown === undefined || yes?.digest !== movePlanDigest(shown.plan)) throw new Error("There is no yes for this plan.");
+  const { role, from, to } = shown.plan;
+  const entry: MoveEntry = { role, number, machine: to.nodeId, previousMachine: from.nodeId, at: yes.at, by: yes.by, how: yes.how };
+  if ((await readRecordEntries(environment)).some((recorded) => isSameMove(recorded, entry))) return entry;
+  if (isOlder(yes.at, MOVE_PLAN_VALID_MILLISECONDS, now())) throw new Error(YES_TOO_OLD);
+  // By node id: two machines can carry the same name.
+  const listed = new Set(shown.plan.notReported.map(({ nodeId }) => nodeId));
+  const unseen = (await askMachines(shown.plan, statePath, environment)).filter(({ nodeId }) => !listed.has(nodeId));
+  if (unseen.length > 0) throw new Error(`Not heard from since the yes: ${unseen.map(({ name }) => name).join(", ")}.`);
+  return entry;
+}

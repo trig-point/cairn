@@ -13,6 +13,8 @@ export type PullTarget = Readonly<{
   pr: number | undefined;
   /** A base branch explicitly named, never a parser's default. */
   base: string | undefined;
+  /** The base commit the review was made against; the comparison starts there. */
+  baseCommit?: string | undefined;
 }>;
 export type PullMissing = "target" | "no-base" | "pull-request" | "comparison" | "answer-commit" | "in-base" | "empty" |
   "file-limit" | "files-page" | "page-limit" | "head" | "changed";
@@ -58,10 +60,14 @@ async function readPull(request: GitHubRequest, route: string) {
   return { head: head.toLowerCase(), base, baseRef, count };
 }
 
-/** The one open pull request whose head is exactly the commit, if there is one. */
-async function openPullAt(request: GitHubRequest, repository: string, headSha: string): Promise<number | undefined> {
+/**
+ * The given number if GitHub names that pull request for the commit, else the one open pull request whose head is exactly
+ * the commit. An unchecked number would take another change's rounds out of the history.
+ */
+async function pullFor(request: GitHubRequest, repository: string, headSha: string, given: number | undefined): Promise<number | undefined> {
   const rows = await ask(request, `${repository}/commits/${headSha}/pulls?per_page=100`, "pull-request");
   need(Array.isArray(rows) && rows.length < 100, "pull-request");
+  if (given !== undefined && rows.some((row) => fields(row).number === given)) return given;
   const open = rows.map(fields).filter((pull) => pull.state === "open" && fields(pull.head).sha === headSha);
   const number = open.length === 1 ? open[0]?.number : undefined;
   return isCount(number) ? number : undefined;
@@ -136,22 +142,24 @@ async function compare(request: GitHubRequest, repository: string, base: string,
 
 async function readChange(target: PullTarget, request: GitHubRequest, headSha: string) {
   const repository = `repos/${target.repository}`;
-  const pr = target.pr ?? await openPullAt(request, repository, headSha);
+  const pr = await pullFor(request, repository, headSha, target.pr);
   const route = pr === undefined ? undefined : `${repository}/pulls/${pr}`;
-  let base = target.base;
-  if (base === undefined) {
+  // The pull request's list is checked against a branch name, so that is read only when needed.
+  const branch = async (from: string) => target.base ?? (await readPull(request, from)).baseRef;
+  let from = target.baseCommit ?? target.base;
+  if (from === undefined) {
     need(route !== undefined, "no-base");
-    base = (await readPull(request, route)).baseRef;
+    from = await branch(route);
   }
-  const comparison = await compare(request, repository, base, headSha);
+  const comparison = await compare(request, repository, from, headSha);
   if (comparison.inBase) {
     need(route !== undefined && (await readPull(request, route)).head === headSha, "in-base");
-    return { pr, mergeBaseSha: undefined, inBase: true as const, files: await readList(request, route, headSha, base) };
+    return { pr, mergeBaseSha: undefined, inBase: true as const, files: await readList(request, route, headSha, await branch(route)) };
   }
   const { mergeBaseSha } = comparison;
   if (comparison.files.length < COMPARE_FILES_CAP) return { pr, mergeBaseSha, files: comparison.files };
   need(route !== undefined, "file-limit");
-  return { pr, mergeBaseSha, files: await readList(request, route, headSha, base) };
+  return { pr, mergeBaseSha, files: await readList(request, route, headSha, await branch(route)) };
 }
 
 /** The change's files at exactly `headSha`, or what could not be read. Never a partial list. */

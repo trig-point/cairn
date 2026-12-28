@@ -77,6 +77,14 @@ export function readClientKey(path: string, platform: NodeJS.Platform = process.
   }
 }
 
+/** Names a key file without reading its text; undefined when there is no file to judge. */
+export function clientKeyIdentity(path: string): string | undefined {
+  const opened = openClientKey(path);
+  if ("kind" in opened) return undefined;
+  closeSync(opened.descriptor);
+  return opened.identity;
+}
+
 export async function readPrivateClientKey(
   path: string,
   signal: AbortSignal,

@@ -6,11 +6,11 @@ import {randomUUID} from "node:crypto";
 import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, githubRepositoryNameSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
-import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
-import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
+import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
+import {reportReadInput, reportReplyText, reportStoreError, riskReadInput, storedReport, type RiskReadInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
@@ -32,6 +32,7 @@ const ROLES = ["director"] as const;
 const LANE_STARTERS = ["director", "orchestrator"] as const;
 const EVERY_AGENT = ["director", "orchestrator", "lane"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
+const LINK_FOR_WHOM = "Only the director is given this tool; the command does the same for anybody on a connected computer.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
 const MAX_REPLY_BYTES = 256 * 1024;
@@ -185,6 +186,17 @@ function startupAsksAnswer(reply: ServerMessage) {
 // A read, so there is nothing to undo and a shared server on a Mac host may send it.
 const readStartupAsks = (options: SessionToolOptions) => askAsSession(
 	paneId => ({type: "director.startup-asks.request", requestId: randomUUID(), paneId}), startupAsksAnswer, "no-answer", {undoable: true}, options);
+
+type LinkOperation = Extract<ClientMessage, {type: "repository.rename.request"}>["operation"];
+
+function changeLink(options: DirectorToolOptions, operation: LinkOperation) {
+	return readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS,
+		{type: "repository.rename.request", requestId: randomUUID(), operation}, reply => {
+		if (reply.type === "error") return failure(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "host-too-old" : "refused");
+		if (reply.type !== "repository.rename.result") return failure("invalid-reply");
+		return reply.outcome === "done" ? line(reply.reason) : {...line(reply.reason), isError: true as const};
+	}, "unconfirmed");
+}
 
 type AgentCommandInput = ReturnType<typeof agentCommandToolInputSchema.parse>;
 
@@ -562,7 +574,7 @@ function reportAnswer(reply: LocalReviewHistoryResult, data: boolean) {
 }
 
 /** The route `cairn review-request` takes: this machine's connector, which reaches the machine that holds the store. */
-async function readReviewReport({environment}: DirectorToolOptions, date: string, data: boolean) {
+async function askReviewHistory({environment}: DirectorToolOptions, operation: ReviewHistoryOperation) {
 	let config: Awaited<ReturnType<typeof loadConfig>>;
 	try { config = await loadConfig({environment, onWarning: warnOncePerProcess}); }
 	catch (error) {
@@ -573,7 +585,25 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 	const {connector, reviewHistory} = config;
 	if (connector === undefined || reviewHistory === undefined) return reportFailure("not-configured");
 	const paths = {stateRoot: connector.paths.stateRoot, credentialPath: connector.uplink.credentialPath};
-	return reportAnswer(await requestLocalReviewHistory(paths, {name: "review_report", arguments: {date}}), data);
+	return {reply: await requestLocalReviewHistory(paths, operation)};
+}
+
+async function readReviewReport(options: DirectorToolOptions, date: string, data: boolean) {
+	const asked = await askReviewHistory(options, {name: "review_report", arguments: {date}});
+	return "reply" in asked ? reportAnswer(asked.reply, data) : asked;
+}
+
+async function readRiskAnswer(options: DirectorToolOptions, question: RiskReadInput) {
+	const asked = await askReviewHistory(options, {name: "review_risk_read", arguments: question});
+	if (!("reply" in asked)) return asked;
+	const {reply} = asked;
+	if (reply.kind === "local-unavailable") return reportFailure(reply.reason);
+	if (reply.kind === "delivery-unconfirmed") return reportFailure(reply.kind);
+	const {result} = reply;
+	if (result.outcome === "denied" || result.outcome === "unavailable") return reportFailure(result.reason);
+	const parsed = result.outcome === "tool-result" ? reportReplyText.safeParse(result.result) : undefined;
+	if (!parsed?.success) return reportFailure("invalid-reply");
+	return {...line(parsed.data.content[0].text), ...(parsed.data.isError === true ? {isError: true as const} : {})};
 }
 
 function workflowChangeAnswer(reply: ServerMessage, read: readonly string[], lost: "no-answer" | "unconfirmed") {
@@ -751,6 +781,22 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap(), switchId: agentRestartsRequestSchema.shape.switchId}),
 		annotations: {destructiveHint: true},
 	}, ({machine, agentId, switchId}) => askNotBack(options, machine, switchId === undefined ? agentId : undefined, switchId));
+	registrar.registerTool("repository_renamed", {
+		roles: ROLES,
+		title: "Record that a repository was renamed on GitHub",
+		description: `Keeps one review history under both names, the same as cairn repository renamed. ${LINK_FOR_WHOM} ` +
+			"from and to are owner/name. Run it right after the rename, before a configured name changes and before the old name is used again. " +
+			"Whoever takes the old name later shares the history of reviews that are written by name.",
+		inputSchema: noArguments.extend({from: githubRepositoryNameSchema, to: githubRepositoryNameSchema}),
+	}, ({from, to}) => changeLink(options, {action: "renamed", from, to}));
+	registrar.registerTool("repository_forget", {
+		roles: ROLES,
+		title: "Take a former name out of a repository's history",
+		description: `Removes one recorded former name, the same as cairn repository forget. ${LINK_FOR_WHOM} ` +
+			"name is owner/name. The repository's other names stay one history. Reviews keep the name they were written under, and a saved correction stays.",
+		inputSchema: noArguments.extend({name: githubRepositoryNameSchema}),
+		annotations: {destructiveHint: true},
+	}, ({name}) => changeLink(options, {action: "forget", name}));
 	registrar.registerTool("review_report_read", {
 		roles: ROLES,
 		title: "Read the daily review report",
@@ -759,6 +805,15 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: reportReadInput,
 		annotations: {readOnlyHint: true},
 	}, ({date, data}) => readReviewReport(options, date, data === true));
+	registrar.registerTool("review_risk_read", {
+		roles: LANE_STARTERS,
+		title: "Read how much review a commit needs",
+		description: "Returns as JSON the recorded risk answer for one commit: none, quick or full with its reasons and score, " +
+			"could-not-decide with the input that was not read, or calculating, after which ask again. " +
+			"It records only and is no permission to skip a panel. repo is owner/name and commit the full 40 characters.",
+		inputSchema: riskReadInput,
+		annotations: {readOnlyHint: true},
+	}, question => readRiskAnswer(options, question));
 	registrar.registerTool("agent_command", {
 		roles: LANE_STARTERS,
 		title: "Run an approved command in another agent's session",
@@ -771,7 +826,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Give an agent the role Orchestrator, or take it back",
 		description: `Sets or clears an agent's role, the same as cairn director role. ${FOR_WHOM} It gives Orchestrator only, ` +
-			"never to yourself, and a role the operator set stays. A running agent's rights change at once and its MCP tools only after a new start. " +
+			`never to yourself, and a role the operator set stays. ${ROLE_TOOLS_NOTE} ` +
 			"agent is the agent's exact name; machine defaults to this one.",
 		inputSchema: directorRoleToolInputSchema,
 	}, input => setRole(options, input));

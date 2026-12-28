@@ -28,7 +28,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "review_risk_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
 /** Listed for every agent, ahead of the director tools. */
 const EVERY_AGENT_TOOL = "workflow_change";
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
@@ -670,6 +670,16 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	const reached = asked.length;
 	await refused("2026-02-30", /date/u);
 	assert.equal(asked.length, reached);
+
+	// The risk answer takes the same route.
+	answer = stored({state: "calculating"});
+	const request = {name: "review_risk_read", arguments: {repo: "owner/repo", commit: "a".repeat(40)}};
+	assert.deepEqual(await call(request), {text: JSON.stringify({state: "calculating"}), isError: false});
+	assert.deepEqual(asked.slice(reached), [{name: "review_risk_read", arguments: request.arguments}]);
+	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
+	const unanswered = await call(request);
+	assert.equal(unanswered.isError, true);
+	assert.match(unanswered.text, /^\[data-host-unavailable\] /u);
 	await listener.close();
 	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
 	await writeFile(configPath, "{");
@@ -760,7 +770,7 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	const sidecar = await host(context, commandPlane({type: ["director", "role", "result"].join("."), outcome: "done"}, []));
 	const request = {name: "director_role_set", arguments: {agent: "lane-one", action: "set"}};
 	const {call} = await machine(context, sidecar.port);
-	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its MCP tools only after a new start.", isError: false});
+	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its hooks and MCP tools wait for a restart.", isError: false});
 	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1),
 		{type: "director.role.request", paneId: PANE, operation: {action: "set", nodeId: "member", occurrenceId: "occurrence-one"}});
 	const connected = sidecar.connections.length;
@@ -814,4 +824,16 @@ void test("director_crew_set reports a refusal as an error with its reason, and 
 		const {call} = await machine(context, sidecar.port);
 		assert.deepEqual(await call({name: "director_crew_set", arguments: {crew: "crew-orch", action: "add"}}), {text, isError: outcome === "refused"});
 	}
+});
+
+void test("repository_renamed and repository_forget send the names to the host without a pane and give its words back", async context => {
+	const sent: unknown[] = [];
+	const sidecar = await host(context, frame => {
+		sent.push(frame.operation);
+		return {type: ["repository", "rename", "result"].join("."), outcome: sent.length === 1 ? "done" : "refused", reason: "host words"};
+	});
+	const {call} = await machine(context, sidecar.port, {});
+	assert.deepEqual(await call({name: "repository_renamed", arguments: {from: "owner/old", to: "owner/new"}}), {text: "host words", isError: false});
+	assert.deepEqual(await call({name: "repository_forget", arguments: {name: "owner/old"}}), {text: "host words", isError: true});
+	assert.deepEqual(sent, [{action: "renamed", from: "owner/old", to: "owner/new"}, {action: "forget", name: "owner/old"}]);
 });

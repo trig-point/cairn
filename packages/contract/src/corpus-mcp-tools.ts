@@ -54,6 +54,14 @@ export const CORPUS_READ_TOOL_NAMES = [
 
 export type CorpusReadToolName = (typeof CORPUS_READ_TOOL_NAMES)[number];
 
+/** The reading tool the machine check has its agent call; the connector allows a check's agent this one. */
+export const SETUP_CHECK_CORPUS_TOOL = "index_status" satisfies CorpusReadToolName;
+
+const toolRegistration = z.enum(["registered", "missing"]).optional();
+/** Per kind, whether a start there gets Cairn's tool server; an absent kind is not reported. */
+export const corpusToolsReportSchema = z.object({ claude: toolRegistration, codex: toolRegistration, gemini: toolRegistration });
+export type CorpusToolsReport = z.infer<typeof corpusToolsReportSchema>;
+
 const provenanceText = z.string().min(1).max(4_096);
 const attributedValue = z.strictObject({ value: provenanceText, basis: provenanceText });
 const missingAuthor = z.strictObject({
