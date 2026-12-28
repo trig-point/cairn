@@ -778,8 +778,8 @@ void test("pull_request_agent reads without a pane, names with one, and a Mac ho
 	await call({...request, arguments: {...request.arguments, self: true}});
 	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {paneId: PANE, operation: {action: "name"}});
 	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
-	assert.deepEqual(await shared.call({...request, arguments: {...request.arguments, self: true}}),
-		{text: "[pane-proof-needed] Run `cairn lane pull-request 7 --self` instead.", isError: true});
+	assert.deepEqual(await shared.call({...request, arguments: {...request.arguments, agent: "builder", machine: "m1"}}),
+		{text: "[pane-proof-needed] Run `cairn lane pull-request 7 builder --machine m1 --repository acme/widgets` instead.", isError: true});
 });
 
 void test("workflow_change lists the caller's changes for its pane, and a Mac host's shared process names the CLI command", async context => {

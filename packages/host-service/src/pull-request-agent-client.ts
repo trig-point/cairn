@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { normalizeRepositoryKey, type PullRequestAgentRequestMessage, type PullRequestAgentResultMessage } from "@cairn/contract";
-import { CALLER_PANE_REFUSALS, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, sendAndWait, type PaneCheck } from "./plane-client.ts";
+import { CALLER_PANE_REFUSALS, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, PANE_CHECK_MILLISECONDS, sendAndWait, type PaneCheck } from "./plane-client.ts";
 
 const run = promisify(execFile);
 const MAX_REPLY_BYTES = 1024 * 1024;
@@ -24,7 +24,9 @@ Promise<PullRequestAgentResultMessage["result"]> {
   const connection = await openPlaneConnection(endpoint, signal);
   try {
     // Last before the send, because the pane can change hands while the connection opens.
-    const refused = paneId === undefined ? undefined : await (checkPane ?? createPaneCheck(environment))(paneId);
+    const refused = paneId === undefined ? undefined : await (checkPane
+      // The caller's limit covers the pane check too.
+      ?? createPaneCheck(environment, { limit: () => AbortSignal.any([signal, AbortSignal.timeout(PANE_CHECK_MILLISECONDS)]) }))(paneId);
     if (refused !== undefined) throw new PullRequestAgentError(CALLER_PANE_REFUSALS[refused.refusal]);
     const reply = await sendAndWait(connection, { type: "pull-request-agent.request", requestId: randomUUID(),
       repository, number, operation, ...paneId === undefined ? {} : { paneId } }, signal);

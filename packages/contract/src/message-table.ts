@@ -1511,7 +1511,7 @@ export const wireMessageTable = {
             reason: { kind: "string", optional: true },
           },
           named: { repository: requiredIdentifier, name: requiredIdentifier, node: requiredIdentifier },
-          error: { code: { kind: "enum", values: ["unauthenticated", "invalid", "refused", "unavailable"] }, detail: nonEmptyStringField },
+          error: { code: { kind: "enum", values: ["unauthenticated", "invalid", "refused", "already-named", "unavailable"] }, detail: nonEmptyStringField },
         },
       },
     },

@@ -2007,7 +2007,7 @@ async function composeStartedSidecar(
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
   const lookUpCommit = createCommitLookUp(githubLookups);
   const pullRequestAgents = new PullRequestAgents({
-    path: `${statePath}.pull-request-agents.sqlite`, hosted: configuredUplink !== undefined, feed: consumer, identities: senderIdentity,
+    path: `${statePath}.pull-request-agents.sqlite`, hosted: configuredUplink !== undefined, feed: consumer,
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
   });

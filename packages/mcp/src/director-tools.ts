@@ -619,19 +619,20 @@ async function pullRequestAgent(options: SessionToolOptions, {number, repository
 	if (agent !== undefined && self === true) return refusedInput("give agent or self, not both");
 	const naming = agent !== undefined || self === true;
 	let paneId: string | undefined;
-	if (naming) {
-		// The shared server of a Mac host cannot prove who asks.
-		if (environment.MCPMUX_ENGINE === "1") {
-			return {...line(`[pane-proof-needed] Run \`cairn lane pull-request ${number} ${agent ?? "--self"}\` instead.`), isError: true as const};
-		}
-		const caller = callerPane(environment);
-		if ("refusal" in caller) return failure(caller.refusal);
-		paneId = caller.paneId;
-	}
 	try {
 		if (repository === undefined && (checkout === undefined || !isAbsolute(checkout))) return refusedInput("give repository, or checkout as an absolute path");
 		const asked = githubPullRequestRequestSchema.safeParse({repository: repository ?? await originRepository(checkout!, environment), number});
 		if (!asked.success) return refusedInput("repository must be owner/name");
+		if (naming) {
+			// The shared server of a Mac host cannot prove who asks.
+			if (environment.MCPMUX_ENGINE === "1") {
+				const named = `${agent ?? "--self"}${machine === undefined ? "" : ` --machine ${machine}`} --repository ${asked.data.repository}`;
+				return {...line(`[pane-proof-needed] Run \`cairn lane pull-request ${number} ${named}\` instead.`), isError: true as const};
+			}
+			const caller = callerPane(environment);
+			if ("refusal" in caller) return failure(caller.refusal);
+			paneId = caller.paneId;
+		}
 		const result = await askPullRequestAgent({environment, ...asked.data, paneId, checkPane: options.checkPane,
 			operation: naming ? {action: "name", ...agent === undefined ? {} : {agent}, ...machine === undefined ? {} : {machine}} : {action: "read"},
 			signal: AbortSignal.timeout(PANE_CHECK_MILLISECONDS + REPLY_MILLISECONDS)});

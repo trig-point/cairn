@@ -465,7 +465,7 @@ export type PullRequestAgentResultMessage = {
     node: string;
   } | {
     kind: "error";
-    code: "unauthenticated" | "invalid" | "refused" | "unavailable";
+    code: "unauthenticated" | "invalid" | "refused" | "already-named" | "unavailable";
     detail: string;
   });
 };

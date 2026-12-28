@@ -1,7 +1,8 @@
+import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
-  fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, roleForAgentName,
+  fleetParentRefFromWire, resolveFleetParentRef, roleForAgentName, stableAgentRef,
   type AgentRole, type GitHubPullRequestResponse, type PullRequestAgentAnswer, type PullRequestAgentRequestMessage, type PullRequestAgentResultMessage,
 } from "@cairn/contract";
 import type { ExternalRef } from "@cairn/contract/tracked-work";
@@ -10,13 +11,12 @@ import type { AttributedAgentStateMessage, FeedConsumer } from "./feed/index.ts"
 import type { LookUpPullRequest } from "./github-pull-request-lookup.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import type { RouterHandlerContext, RouterDispositionTable } from "./router/router.ts";
-import { displayNameOf, type AgentRoleRef, type SenderIdentityStore } from "./sender-identity.ts";
+import { displayNameOf } from "./sender-identity.ts";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
-import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
-import { ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
-import { presentMembers, ticketPrReads, withReadPullRequests } from "./tracked-work-pr-status.ts";
-import { lanesOn, laneDoubt, type LaneDoubt } from "./tracked-work-ready-waits.ts";
+import { ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
+import { ticketPrReads } from "./tracked-work-pr-status.ts";
+import { laneDoubt, type LaneDoubt } from "./tracked-work-ready-waits.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 type Operation = PullRequestAgentRequestMessage["operation"];
@@ -26,20 +26,16 @@ type Agent = AttributedAgentStateMessage;
 type Roster = FleetReading["roster"];
 type Found = PullRequestAgentAnswer["agents"][number];
 type Pull = Readonly<{ repository: string; number: number }>;
-type Linked = Readonly<{
-  lanes: readonly Readonly<{ agent: Agent; ticket: string }>[];
-  tickets: ReadonlyMap<string, Readonly<{ issueRef: ExternalRef; key: string }>>;
-  shown: string | undefined; unread: boolean; issueOf: TicketIndex;
-}>;
 /** Who was named for a pull request. Node and name are kept so that a machine that is off still reads as somebody. */
-type Entry = Readonly<{ shown: string; keys: readonly string[]; node: string; name: string; since: string; saidBy: string }>;
+type Entry = Readonly<{ shown: string; node: string; name: string; since: string; saidBy: string }> & Keys;
+/** Neither names a machine, so an agent that was moved is still found. */
+type Keys = Readonly<{ cairnId: string | null; session: string | null }>;
 
 export type PullRequestAgentsOptions = Readonly<{
   path: string;
   /** A host without an uplink has no lanes to answer about. */
   hosted: boolean;
   feed: Pick<FeedConsumer, "getRoster" | "onRosterComplete">;
-  identities: Pick<SenderIdentityStore, "resolvePaneIdentity" | "alternateRef">;
   fleet: () => FleetReading;
   tracked: () => Readonly<{ store(): TrackedWorkStore | undefined; readyTickets?(): ReadonlySet<string> }> | undefined;
   sessions: Pick<SessionTicketStore, "sessionsOf">;
@@ -50,7 +46,7 @@ export type PullRequestAgentsOptions = Readonly<{
 
 const schema = `CREATE TABLE IF NOT EXISTS pull_request_agents (
   repository TEXT NOT NULL, number INTEGER NOT NULL, shown TEXT NOT NULL,
-  key TEXT NOT NULL, other_key TEXT, node TEXT NOT NULL, name TEXT NOT NULL,
+  cairn_id TEXT, session TEXT, node TEXT NOT NULL, name TEXT NOT NULL,
   since TEXT NOT NULL, said_by TEXT NOT NULL,
   PRIMARY KEY (repository, number)
 ) STRICT;`;
@@ -66,7 +62,9 @@ const DOUBTS: Readonly<Record<LaneDoubt, string>> = {
   "host-just-started": "the host just started",
 };
 const NO_TICKET: ExternalRef = { connectionId: "none", externalId: "none" };
-const LINKS_NOT_READ = "the ticket's pull request links were not read";
+const TICKET_KEYS = /(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*-[1-9]\d*(?![A-Za-z0-9])/gu;
+const SWEEP_PER_LIST = 3;
+const SWEEP_AGAIN_MS = 3_600_000;
 
 const nameOf = ({ message }: Agent): string => displayNameOf(message);
 /** The rule of `findLane` in the CLI: a director's name wins over a missing stored role. */
@@ -76,12 +74,33 @@ function roleOf(agent: Agent): AgentRole {
 }
 const found = (agent: Agent, ticket?: string): Found => ({ name: nameOf(agent), node: agent.nodeId, ...ticket === undefined ? {} : { ticket } });
 const sameAgent = (left: Agent, right: Agent): boolean => left.nodeId === right.nodeId && left.message.agentId === right.message.agentId;
+function keysOf({ nodeId, message: { agentKind, sessionId, cairnAgentId, cairnAgentIdStatus } }: Agent): Keys {
+  const lasting = stableAgentRef({ nodeId, agentKind, sessionId, cairnAgentId, cairnAgentIdStatus });
+  return { cairnId: lasting?.kind === "cairn" ? lasting.value : null, session: stableAgentRef({ nodeId, agentKind, sessionId })?.value ?? null };
+}
+const hasKey = ({ cairnId, session }: Keys): boolean => cairnId !== null || session !== null;
+/** The stored machine first, then wherever the agent moved. */
+function listed(entry: Entry, roster: Roster): Agent | undefined {
+  const matches = roster.filter((agent) => {
+    const { cairnId, session } = keysOf(agent);
+    return cairnId !== null && cairnId === entry.cairnId || session !== null && session === entry.session;
+  });
+  return matches.find(({ nodeId }) => nodeId === entry.node) ?? matches[0];
+}
+/** A key that is unbound for a moment is kept. */
+const seenAs = (entry: Entry, agent: Agent): Entry => {
+  const { cairnId, session } = keysOf(agent);
+  return { ...entry, cairnId: cairnId ?? entry.cairnId, session: session ?? entry.session, node: agent.nodeId, name: nameOf(agent) };
+};
+const notStarted = (agent: Agent): Refusal => refuse("refused", `${nameOf(agent)} has just started and has no ID yet; try again`);
 
 export class PullRequestAgents {
   readonly #options: PullRequestAgentsOptions;
   readonly #now: () => number;
   readonly #startedAt: number;
   readonly #stopRefresh: () => void;
+  /** When GitHub was last asked about an entry whose agent is gone. */
+  readonly #swept = new Map<string, number>();
   #database: DatabaseSync | undefined;
   #closed: boolean;
 
@@ -90,7 +109,9 @@ export class PullRequestAgents {
     this.#now = options.now ?? Date.now;
     this.#startedAt = this.#now();
     this.#closed = !options.hosted;
-    this.#stopRefresh = options.feed.onRosterComplete(() => { this.#refreshListed(); });
+    this.#stopRefresh = options.feed.onRosterComplete((nodeId) => { this.#refreshListed(nodeId); });
+    // After a restart the entries are refreshed before anybody asks.
+    try { if (!this.#closed && existsSync(options.path)) this.#store(); } catch (error) { options.onError(error); }
   }
 
   readonly disposition: RouterDispositionTable["pull-request-agent.request"] = {
@@ -125,91 +146,76 @@ export class PullRequestAgents {
     const github = (await this.#options.lookUp(pull))();
     const fleet = this.#options.fleet();
     const entry = this.#entry(pull);
-    const linked = this.#linked(pull, fleet);
+    const { keys, shown } = this.#tickets(pull, github);
     const answer = (state: PullRequestAgentAnswer["state"], agents: Found[] = [], reason?: string): PullRequestAgentAnswer =>
-      ({ kind: "answer", repository: linked.shown ?? entry?.shown ?? pull.repository, state, agents, ...reason === undefined ? {} : { reason } });
+      ({ kind: "answer", repository: shown ?? entry?.shown ?? pull.repository, state, agents, ...reason === undefined ? {} : { reason } });
 
     if (isOver(github)) {
       // Nothing is removed because a read failed, so only GitHub's own word removes an entry.
-      if (github.outcome === "read") this.#forget(pull);
+      if (entry !== undefined) this.#forgetIfNewer(pull, entry, github);
       return answer("not-open");
     }
-    const named = entry === undefined ? undefined : this.#listed(entry, fleet.roster);
-    if (named !== undefined) this.#remember(pull, this.#entryFor(named, entry!.shown, entry!.saidBy, entry!.since));
+    const named = entry === undefined ? undefined : listed(entry, fleet.roster);
+    if (named !== undefined) this.#remember(pull, seenAs(entry!, named));
     const lanes = [
       ...named !== undefined && roleOf(named) === "lane" ? [found(named)] : [],
-      ...linked.lanes.filter(({ agent }) => named === undefined || !sameAgent(agent, named)).map(({ agent, ticket }) => found(agent, ticket)),
+      ...fleet.roster.flatMap((agent) => {
+        const { ticket } = agent.message;
+        const works = roleOf(agent) === "lane" && fleet.stamping.has(agent.nodeId) && ticket?.status === "known" && keys.has(ticket.key.toUpperCase());
+        return works && (named === undefined || !sameAgent(agent, named)) ? [found(agent, ticket.key)] : [];
+      }),
     ];
     if (lanes.length > 0) return answer("worker", lanes);
     if (named !== undefined) return answer("orchestrator", [found(named)]);
     if (github.outcome === "refused") return answer("not-known", [], `GitHub was not read (${github.reason})`);
-    const doubt = this.#doubt(entry, linked, fleet);
+    const doubt = this.#doubt(entry, keys, fleet);
     return doubt === null ? answer("nobody") : answer("not-known", [], doubt);
   }
 
-  /** The running lanes whose ticket GitHub links with the pull request, and every started or ready ticket it links. */
-  #linked(pull: Pull, fleet: FleetReading): Linked {
-    const tracked = this.#options.tracked();
-    const lanes: { agent: Agent; ticket: string }[] = [];
-    const tickets = new Map<string, Readonly<{ issueRef: ExternalRef; key: string }>>();
+  /** The ticket keys in the branch and title, and of every ticket whose stored links hold the pull request. */
+  #tickets(pull: Pull, github: GitHubPullRequestResponse): Readonly<{ keys: ReadonlySet<string>; shown: string | undefined }> {
+    const text = github.outcome === "read" ? `${github.pullRequest.headBranch ?? ""} ${github.pullRequest.title}` : "";
+    const keys = new Set((text.match(TICKET_KEYS) ?? []).map((key) => key.toUpperCase()));
     let shown: string | undefined;
-    let unread = false;
-    const store = tracked?.store();
-    if (tracked === undefined || store === undefined) return { lanes, tickets, shown, unread: true, issueOf: (() => undefined) as TicketIndex };
-    const items = store.listItems().map((item) => ({ item, evidence: { project: store.listObservations("project", item.projectRef),
-      membership: store.listObservations("membership", item.projectRef), keel: [], links: [], merges: [] } }));
-    const issueOf = ticketIndex(items);
+    const store = this.#options.tracked()?.store();
+    if (store === undefined) return { keys, shown };
     const wanted = `${oneCase(pull.repository)}#${pull.number}`;
-    const links = (issueRef: ExternalRef) => {
-      const reads = ticketPrReads(store, issueRef);
-      const match = reads.confirmed?.pullRequests.find(({ prRef }) => oneCase(prRef.externalId) === wanted);
-      if (match !== undefined) shown = match.prRef.externalId.slice(0, match.prRef.externalId.lastIndexOf("#"));
-      return { reads, linked: match !== undefined };
-    };
-    for (const agent of fleet.roster) {
-      const { ticket } = agent.message;
-      if (roleOf(agent) !== "lane" || ticket?.status !== "known") continue;
-      const issueRef = issueOf(ticket.key);
-      if (issueRef === undefined) continue;
-      const { reads, linked } = links(issueRef);
-      if (linked && lanesOn(issueRef, { fleet, issueOf }).includes(agent)) {
-        lanes.push({ agent, ticket: ticket.key });
-      } else if (!linked && (reads.latest === "failed" || reads.latest === "refused" || reads.confirmed === null
-        || this.#now() - Date.parse(reads.confirmed.readAt) > READY_LINKS_INTERVAL_MS + PR_STATUS_MAX_AGE_MS)) unread = true;
-    }
-    for (const { evidence } of items) {
-      const members = confirmedMembers(evidence) === undefined ? [] : presentMembers(evidence.membership[0]!);
-      for (const { issueRef, identifier } of withReadPullRequests(members, tracked.readyTickets?.() ?? new Set())) {
-        if (links(issueRef).linked) tickets.set(identifier, { issueRef, key: identifier });
+    for (const { projectRef } of store.listItems()) {
+      const members = confirmedMembers({ project: store.listObservations("project", projectRef), membership: store.listObservations("membership", projectRef) });
+      for (const { issueRef, identifier } of members ?? []) {
+        const match = ticketPrReads(store, issueRef).confirmed?.pullRequests.find(({ prRef }) => oneCase(prRef.externalId) === wanted);
+        if (match === undefined) continue;
+        keys.add(identifier.toUpperCase());
+        shown = match.prRef.externalId.slice(0, match.prRef.externalId.lastIndexOf("#"));
       }
     }
-    return { lanes, tickets, shown, unread, issueOf };
+    return { keys, shown };
   }
 
   /** Why an empty answer can't be trusted as "nobody". */
-  #doubt(entry: Entry | undefined, linked: Linked, fleet: FleetReading): string | null {
+  #doubt(entry: Entry | undefined, keys: ReadonlySet<string>, fleet: FleetReading): string | null {
     if (entry !== undefined && fleet.notReporting.has(entry.node)) {
       return `${entry.name}'s machine ${fleet.notReporting.get(entry.node)!.machine} is not connected`;
     }
-    const input = { fleet, issueOf: linked.issueOf, isNameOf: () => false, now: this.#now(), startedAt: this.#startedAt };
+    const input = { fleet, issueOf: () => undefined, isNameOf: () => false, now: this.#now(), startedAt: this.#startedAt };
     const general = laneDoubt(NO_TICKET, undefined, input);
     if (general !== null) return DOUBTS[general];
-    for (const { issueRef, key } of linked.tickets.values()) {
-      const sessions = this.#options.sessions.sessionsOf([key]);
-      if (sessions.kind !== "read") return "the ticket's last lane was not read";
-      const [last] = [...sessions.sessions].sort((left, right) => right.lastSeenMs - left.lastSeenMs);
-      if (last === undefined) continue;
-      const doubt = laneDoubt(issueRef, { issueRef, planKey: key, since: null, cover: { kind: "lane", node: last.nodeId, name: "" } }, input);
+    const sessions = this.#options.sessions.sessionsOf([...keys]);
+    if (sessions.kind !== "read") return "the ticket's last lane was not read";
+    for (const [key, rows] of Map.groupBy(sessions.sessions, (session) => session.key)) {
+      const last = rows.reduce((newest, row) => row.lastSeenMs > newest.lastSeenMs ? row : newest);
+      const running = last.sessionId === null ? undefined : fleet.roster.find(({ message }) => message.sessionId === last.sessionId);
+      const cover = { kind: "lane" as const, node: running?.nodeId ?? last.nodeId, name: running?.message.name ?? "" };
+      const doubt = laneDoubt(NO_TICKET, { issueRef: NO_TICKET, planKey: key, since: null, cover }, input);
       if (doubt !== null) return DOUBTS[doubt];
     }
-    return linked.unread ? LINKS_NOT_READ : null;
+    return null;
   }
 
   #name(pull: Pull, operation: Exclude<Operation, { action: "read" }>, node: string, paneId: string | undefined): Result {
     const fleet = this.#options.fleet();
     const { roster } = fleet;
-    const caller = paneId === undefined ? undefined : roster.find((agent) => agent.nodeId === node && agent.message.paneId === paneId
-      && this.#keysOf(agent).length > 0);
+    const caller = paneId === undefined ? undefined : roster.find((agent) => agent.nodeId === node && agent.message.paneId === paneId);
     // A pane that matches no agent is never taken for the operator.
     if (paneId !== undefined && caller === undefined) return refuse("refused", "Agent pane unavailable");
     const asked = operation.action === "name" ? operation : undefined;
@@ -223,17 +229,20 @@ export class PullRequestAgents {
       target = matches[0];
     }
     if (target === undefined) return refuse("invalid", "Name an agent");
+    const keys = keysOf(target);
+    if (!hasKey(keys)) return notStarted(target);
     const entry = this.#entry(pull);
-    const current = entry === undefined ? undefined : this.#listed(entry, roster);
+    const current = entry === undefined ? undefined : listed(entry, roster);
     const same = current !== undefined && sameAgent(current, target);
     // A late report from gh never undoes a handover.
-    if (operation.action === "opened" && entry !== undefined && !same) return refuse("refused", `${entry.name} is already named for this pull request`);
+    if (operation.action === "opened" && entry !== undefined && !same) return refuse("already-named", `${entry.name} is already named for this pull request`);
     const problem = caller === undefined ? null : this.#mayName(caller, target, operation.action, { entry, current, same, fleet });
     if (problem !== null) return refuse("refused", problem);
     const saidBy = caller === undefined ? "operator" : nameOf(caller);
     // gh read the name from GitHub's own address.
     const shown = operation.action === "opened" ? pull.repository : entry?.shown ?? pull.repository;
-    this.#remember(pull, this.#entryFor(target, shown, saidBy, same ? entry!.since : new Date(this.#now()).toISOString()));
+    const since = same ? entry!.since : new Date(this.#now()).toISOString();
+    this.#remember(pull, { shown, saidBy, since, node: target.nodeId, name: nameOf(target), ...keys });
     return { kind: "named", repository: shown, name: nameOf(target), node: target.nodeId };
   }
 
@@ -264,34 +273,43 @@ export class PullRequestAgents {
     return resolved?.nodeId === parent.nodeId && resolved.agentId === parent.message.agentId;
   }
 
-  /** The agent's Cairn ID and session, so it is found under either one. */
-  #keysOf(agent: Agent): string[] {
-    const roster = this.#options.feed.getRoster({ completedOnly: true });
-    const identity = this.#options.identities.resolvePaneIdentity(agent.nodeId, agent.message.paneId, roster);
-    if (identity === undefined) return [];
-    const alternate = this.#options.identities.alternateRef(identity.ref, roster);
-    return [identity.ref, ...alternate === undefined ? [] : [alternate]].map((ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref)));
-  }
-
-  #listed(entry: Entry, roster: Roster, keysOf = (agent: Agent) => this.#keysOf(agent)): Agent | undefined {
-    return roster.find((agent) => agent.nodeId === entry.node && keysOf(agent).some((key) => entry.keys.includes(key)));
-  }
-
-  #entryFor(agent: Agent, shown: string, saidBy: string, since: string): Entry {
-    return { shown, keys: this.#keysOf(agent), node: agent.nodeId, name: nameOf(agent), since, saidBy };
-  }
-
-  #refreshListed(): void {
+  /** Looks only at the agents of the machine whose list came in. */
+  #refreshListed(nodeId: string): void {
     if (this.#closed || this.#database === undefined) return;
     try {
       const { roster } = this.#options.fleet();
-      const known = new Map<Agent, string[]>();
-      const keysOf = (agent: Agent) => known.get(agent) ?? known.set(agent, this.#keysOf(agent)).get(agent)!;
-      for (const row of this.#database.prepare("SELECT repository, number FROM pull_request_agents").all()) {
+      const here = roster.filter((agent) => agent.nodeId === nodeId);
+      const changed: [Pull, Entry][] = [];
+      const gone: [Pull, Entry][] = [];
+      for (const row of this.#database.prepare("SELECT * FROM pull_request_agents").all()) {
         const pull = { repository: String(row.repository), number: Number(row.number) };
-        const entry = this.#entry(pull)!;
-        const agent = this.#listed(entry, roster, keysOf);
-        if (agent !== undefined) this.#remember(pull, { ...entry, keys: keysOf(agent), name: nameOf(agent) });
+        const entry = entryOf(row);
+        const agent = listed(entry, here);
+        if (agent === undefined) {
+          if (entry.node === nodeId && listed(entry, roster) === undefined) gone.push([pull, entry]);
+          continue;
+        }
+        // A copy on another machine doesn't take over from the one that still runs where it was.
+        if (entry.node !== nodeId && listed(entry, roster)?.nodeId === entry.node) continue;
+        const next = seenAs(entry, agent);
+        if (!isDeepStrictEqual(next, entry)) changed.push([pull, next]);
+      }
+      if (changed.length > 0) inTransaction(this.#database, () => { for (const [pull, entry] of changed) this.#write(pull, entry); });
+      void this.#sweep(gone);
+    } catch (error) { this.#options.onError(error); }
+  }
+
+  /** Removes the entries of closed pull requests that nobody asks about, a few for each list. */
+  async #sweep(gone: readonly [Pull, Entry][]): Promise<void> {
+    const due = gone.filter(([pull]) => this.#now() - (this.#swept.get(`${pull.repository}#${pull.number}`) ?? -SWEEP_AGAIN_MS) >= SWEEP_AGAIN_MS)
+      .slice(0, SWEEP_PER_LIST);
+    for (const [pull] of due) this.#swept.set(`${pull.repository}#${pull.number}`, this.#now());
+    try {
+      for (const [pull, entry] of due) {
+        const github = (await this.#options.lookUp(pull))();
+        if (this.#closed) return;
+        // Somebody may have been named while GitHub answered.
+        if (isDeepStrictEqual(this.#entry(pull), entry)) this.#forgetIfNewer(pull, entry, github);
       }
     } catch (error) { this.#options.onError(error); }
   }
@@ -302,25 +320,31 @@ export class PullRequestAgents {
 
   #entry({ repository, number }: Pull): Entry | undefined {
     const row = this.#store().prepare("SELECT * FROM pull_request_agents WHERE repository = ? AND number = ?").get(oneCase(repository), number);
-    return row === undefined ? undefined : { shown: String(row.shown), keys: [row.key, row.other_key].flatMap((key) => key === null ? [] : [String(key)]),
-      node: String(row.node), name: String(row.name), since: String(row.since), saidBy: String(row.said_by) };
+    return row === undefined ? undefined : entryOf(row);
   }
 
   #remember(pull: Pull, entry: Entry): void {
-    // Each write is a full disk sync, and this runs at every agent list.
+    // Each write is a full disk sync.
     if (isDeepStrictEqual(this.#entry(pull), entry)) return;
-    const { repository, number } = pull;
-    const { shown, keys, node, name, since, saidBy } = entry;
-    const db = this.#store();
-    const [key, other] = keys;
-    if (key === undefined) throw new Error("The agent has no Cairn ID or session");
-    inTransaction(db, () => db.prepare("INSERT OR REPLACE INTO pull_request_agents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(oneCase(repository), number, shown, key, other ?? null, node, name, since, saidBy));
+    inTransaction(this.#store(), () => this.#write(pull, entry));
   }
 
-  #forget({ repository, number }: Pull): void {
+  #write({ repository, number }: Pull, { shown, cairnId, session, node, name, since, saidBy }: Entry): void {
+    this.#store().prepare("INSERT OR REPLACE INTO pull_request_agents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(oneCase(repository), number, shown, cairnId, session, node, name, since, saidBy);
+  }
+
+  /** A kept answer from before the agent was named says nothing about that naming. */
+  #forgetIfNewer({ repository, number }: Pull, entry: Entry, github: GitHubPullRequestResponse): void {
+    if (github.outcome !== "read" || !isOver(github) || Date.parse(github.readAt) <= Date.parse(entry.since)) return;
     this.#store().prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
   }
+}
+
+function entryOf(row: Record<string, unknown>): Entry {
+  const text = (value: unknown) => typeof value === "string" ? value : null;
+  return { shown: String(row.shown), cairnId: text(row.cairn_id), session: text(row.session),
+    node: String(row.node), name: String(row.name), since: String(row.since), saidBy: String(row.said_by) };
 }
 
 /** Closed, merged or unknown to GitHub. */

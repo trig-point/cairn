@@ -9,7 +9,6 @@ import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
 import type { AttributedAgentStateMessage } from "../src/feed/index.ts";
 import { PullRequestAgents } from "../src/pull-request-agents.ts";
-import { SenderIdentityStore } from "../src/sender-identity.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 
@@ -23,12 +22,12 @@ const PROJECT: ExternalRef = { connectionId: "linear", externalId: "board" };
 type Shape = Readonly<{ ticket?: string; role?: "orchestrator" | "lane"; node?: string; parent?: string }>;
 const agent = (name: string, { ticket, role = "lane", node = NODE, parent }: Shape = {}) => ({ nodeId: node, message: {
   type: "agent.state", agentId: name, name, agentName: name, paneId: `pane-${name}`, sessionId: `session-${name}`, agentKind: "claude", role,
-  state: "waiting", parentAgentId: parent ?? null, occurrenceId: `occurrence-${name}`,
+  state: "waiting", cairnAgentId: `cairn-${name}`, cairnAgentIdStatus: "bound", parentAgentId: parent ?? null, occurrenceId: `occurrence-${name}`,
   ...ticket === undefined ? {} : { ticket: { status: "known", key: ticket } },
 } }) as unknown as AttributedAgentStateMessage;
 
-const open = (state: "open" | "closed" = "open"): GitHubPullRequestResponse =>
-  ({ outcome: "read", readAt: new Date(NOW).toISOString(), pullRequest: { title: "t", state, checks: { state: "none" }, reviewDecision: "none" } });
+const open = (state: "open" | "closed" = "open", { title = "t", headBranch = "work", readAt = NOW + 2 * HOUR } = {}): GitHubPullRequestResponse =>
+  ({ outcome: "read", readAt: new Date(readAt).toISOString(), pullRequest: { title, headBranch, state, checks: { state: "none" }, reviewDecision: "none" } });
 
 /** Tickets CAI-1 (pull requests 1 and 2) and CAI-2 (pull request 3), all links read now. */
 function host(context: TestContext) {
@@ -50,21 +49,21 @@ function host(context: TestContext) {
     commit({ connectionId: "linear", externalId: `id-${key}` }, { role: "open-links" },
       { outcome: "read", snapshot: { links: numbers.map((number) => ({ prRef: { connectionId: "github", externalId: `${REPOSITORY}#${number}` } })) } });
   }
-  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: () => null });
   const world = { roster: [] as AttributedAgentStateMessage[], off: [] as string[], github: open() as GitHubPullRequestResponse, now: NOW + HOUR,
-    last: [] as { key: string; nodeId: string; open: boolean; lastSeenMs: number }[], listed: () => {} };
+    last: [] as { key: string; nodeId: string; sessionId: string | null; open: boolean; lastSeenMs: number }[],
+    listed: (_node: string) => {}, asked: [] as number[] };
   const fleet = (): FleetReading => ({ roster: world.roster.filter(({ nodeId }) => !world.off.includes(nodeId)), stamping: new Set([NODE, "m5"].filter((node) => !world.off.includes(node))),
     notReporting: new Map(world.off.map((node) => [node, { machine: node, reason: "offline" as const }])) });
-  const build = () => new PullRequestAgents({ path: join(directory, "agents.sqlite"), hosted: true, identities, fleet,
-    feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener as () => void; return () => undefined; } },
+  const build = () => new PullRequestAgents({ path: join(directory, "agents.sqlite"), hosted: true, fleet,
+    feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener; return () => undefined; } },
     tracked: () => ({ store: () => store }), sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
-    lookUp: async () => () => world.github, now: () => world.now, onError: assert.ifError });
+    lookUp: async ({ number }) => { world.asked.push(number); return () => world.github; }, now: () => world.now, onError: assert.ifError });
   let agents = build();
   // The clock is past the start-up grace for every case but the one that restarts the host.
   world.now = NOW + HOUR;
   const startedEarlier = () => { world.now = NOW - HOUR; agents.close(); agents = build(); world.now = NOW; };
   startedEarlier();
-  context.after(() => { agents.close(); identities.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  context.after(() => { agents.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
   const ask = async (number: number, operation: PullRequestAgentRequestMessage["operation"], caller?: string, repository = REPOSITORY) => {
     const found = world.roster.find(({ message }) => message.name === caller);
     return agents.dispatch({ type: "pull-request-agent.request", requestId: "r", repository, number, operation,
@@ -84,7 +83,9 @@ function host(context: TestContext) {
     context.after(() => database.close());
     return () => Number(database.prepare("PRAGMA data_version").get()!.data_version);
   };
-  return { world, ask, read, name, restart, watch };
+  const emptyProject = () => assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: "unread" }, words: "other", tier: "now",
+    doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  return { world, ask, read, name, restart, watch, emptyProject };
 }
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
@@ -101,7 +102,7 @@ void test("an agent on a machine that is off is not known, never nobody", async 
   assert.equal(await name(9, undefined, "away"), "named");
   world.off = ["m5"];
   assert.deepEqual(await read(9), ["not-known", "away's machine m5 is not connected"]);
-  world.last = [{ key: "CAI-2", nodeId: "m5", open: true, lastSeenMs: NOW }];
+  world.last = [{ key: "CAI-2", nodeId: "m5", sessionId: "session-gone", open: true, lastSeenMs: NOW }];
   assert.deepEqual(await read(3), ["not-known", "the machine of the ticket's last lane is not connected"]);
 });
 
@@ -124,7 +125,7 @@ void test("a late report from gh never undoes a handover", async (context) => {
   const { world, ask, read, name } = host(context);
   world.roster = [agent("first"), agent("second")];
   assert.equal(await name(40, undefined, "second"), "named");
-  assert.equal((await ask(40, { action: "opened" }, "first")).kind, "error");
+  assert.partialDeepStrictEqual(await ask(40, { action: "opened" }, "first"), { code: "already-named" });
   world.roster = [agent("first")];
   assert.equal((await ask(40, { action: "opened" }, "first")).kind, "error");
   assert.deepEqual(await read(40), ["nobody"]);
@@ -172,11 +173,84 @@ void test("one entry per repository and number whatever the case, removed only w
   assert.deepEqual(await read(70), ["nobody"]);
 });
 
-void test("links that are too old are not known, never nobody", async (context) => {
+void test("the branch and title name a pull request's tickets, on the board or not", async (context) => {
   const { world, read } = host(context);
-  world.roster = [agent("builder", { ticket: "CAI-2" })];
+  world.roster = [agent("offboard", { ticket: "CAI-99" })];
+  world.github = open("open", { headBranch: "agent/cai-99-fix" });
+  assert.deepEqual(await read(40), ["worker", "offboard:CAI-99"], "opened a second ago, no stored link");
+  world.github = open("open", { title: "CAI-99 Fix the thing" });
+  assert.deepEqual(await read(41), ["worker", "offboard:CAI-99"]);
+});
+
+void test("a lane on another ticket leaves another pull request's answer at nobody", async (context) => {
+  const { world, read } = host(context);
+  world.roster = [agent("finished", { ticket: "CAI-500" })];
   world.now = NOW + 2 * HOUR;
-  assert.deepEqual(await read(80), ["not-known", "the ticket's pull request links were not read"]);
+  assert.deepEqual(await read(80), ["nobody"]);
+});
+
+void test("a project whose tickets were never read doesn't fail the answer", async (context) => {
+  const { world, read, emptyProject } = host(context);
+  emptyProject();
+  world.roster = [agent("builder", { ticket: "CAI-1" })];
+  assert.deepEqual(await read(1), ["worker", "builder:CAI-1"]);
+});
+
+void test("a named agent that moved is found on its new machine and nobody else may take over", async (context) => {
+  const { world, read, name } = host(context);
+  world.roster = [agent("moved")];
+  assert.equal(await name(70, undefined, "moved"), "named");
+  world.roster = [agent("moved", { node: "m5" }), agent("claimant", { ticket: "CAI-2" })];
+  assert.equal(await name(70, "claimant"), "error");
+  assert.deepEqual(await read(70), ["worker", "moved:named"]);
+  world.off = ["m5"];
+  assert.deepEqual(await read(70), ["not-known", "moved's machine m5 is not connected"]);
+});
+
+void test("a running last lane whose ticket can't be read leaves a doubt", async (context) => {
+  const { world, read } = host(context);
+  world.roster = [agent("quiet")];
+  world.last = [{ key: "CAI-2", nodeId: NODE, sessionId: "session-quiet", open: true, lastSeenMs: NOW }];
+  assert.deepEqual(await read(3), ["not-known", "a lane's ticket was not read"]);
+});
+
+void test("an entry whose agent is gone goes without anybody asking, once GitHub says closed", async (context) => {
+  const { world, read, name } = host(context);
+  world.roster = [agent("ended")];
+  assert.equal(await name(70, undefined, "ended"), "named");
+  world.roster = [];
+  world.github = open("closed");
+  world.asked.length = 0;
+  world.listed(NODE);
+  world.listed(NODE);
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(world.asked, [70], "once an hour");
+  world.github = open();
+  assert.deepEqual(await read(70), ["nobody"]);
+});
+
+void test("an answer from before the agent was named removes nothing", async (context) => {
+  const { world, read, name } = host(context);
+  world.roster = [agent("owner")];
+  assert.equal(await name(70, undefined, "owner"), "named");
+  world.github = open("closed", { readAt: NOW - HOUR });
+  assert.deepEqual(await read(70), ["not-open"]);
+  world.github = open();
+  assert.deepEqual(await read(70), ["worker", "owner:named"]);
+});
+
+void test("an agent without an ID yet is refused by name, and a Cairn ID that is unbound for a moment is kept", async (context) => {
+  const { world, ask, read, name } = host(context);
+  const fresh = agent("fresh");
+  world.roster = [{ ...fresh, message: { ...fresh.message, sessionId: null, cairnAgentIdStatus: undefined } }];
+  assert.partialDeepStrictEqual(await ask(70, { action: "name", agent: "fresh" }), { code: "refused", detail: "fresh has just started and has no ID yet; try again" });
+  const owner = agent("owner");
+  world.roster = [owner];
+  assert.equal(await name(70, undefined, "owner"), "named");
+  world.roster = [{ ...owner, message: { ...owner.message, cairnAgentIdStatus: undefined } }];
+  world.listed(NODE);
+  world.roster = [{ ...owner, message: { ...owner.message, sessionId: "after-clear" } }];
+  assert.deepEqual(await read(70), ["worker", "owner:named"]);
 });
 
 void test("an agent list that changes nothing about a named agent writes nothing, and a new name is kept", async (context) => {
@@ -185,11 +259,11 @@ void test("an agent list that changes nothing about a named agent writes nothing
   assert.equal(await name(70, undefined, "owner"), "named");
   const version = watch();
   const before = version();
-  world.listed();
+  world.listed(NODE);
   await read(70);
   assert.equal(version(), before);
   world.roster = [{ ...world.roster[0]!, message: { ...world.roster[0]!.message, agentName: "renamed" } }];
-  world.listed();
+  world.listed(NODE);
   assert.notEqual(version(), before);
   world.off = [NODE];
   assert.deepEqual(await read(70), ["not-known", "renamed's machine m1 is not connected"]);

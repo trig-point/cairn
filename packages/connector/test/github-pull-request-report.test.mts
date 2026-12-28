@@ -4,7 +4,7 @@ import test from "node:test";
 import { reportOpenedPullRequest, type ReportDependencies } from "../src/github-pull-request-report.ts";
 
 const OPENED = { repository: "First/Repo", number: 7 };
-const RETRY = "Retry: cairn lane pull-request 7 --self --repository First/Repo\n";
+const RETRY = "Retry: cairn lane pull-request 7 --opened --repository First/Repo\n";
 
 void test("gh says the exact retry when the host did not take the report, and nothing when it did", async () => {
   const run = async (ask: ReportDependencies["ask"], environment: NodeJS.ProcessEnv = { HERDR_PANE_ID: "p1" }) => {
@@ -19,5 +19,6 @@ void test("gh says the exact retry when the host did not take the report, and no
   const failed = "Cairn did not record who works on this pull request: ";
   assert.equal(await run(() => Promise.reject(new Error("host away"))), `${failed}host away\n${RETRY}`);
   assert.equal(await run(() => Promise.resolve({ kind: "error", code: "refused", detail: "x is already named" })), `${failed}x is already named\n${RETRY}`);
+  assert.equal(await run(() => Promise.resolve({ kind: "error", code: "already-named", detail: "y is already named" })), `${failed}y is already named\n`);
   assert.equal(await run(() => assert.fail("asked without a pane"), {}), `${failed}this session has no pane Cairn can trust\n${RETRY}`);
 });

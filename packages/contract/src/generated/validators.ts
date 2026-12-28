@@ -443,7 +443,7 @@ export const pullRequestAgentResultSchema = zod.object({
     "node": zod.string().min(1),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
-    "code": zod.enum(["unauthenticated", "invalid", "refused", "unavailable"]),
+    "code": zod.enum(["unauthenticated", "invalid", "refused", "already-named", "unavailable"]),
     "detail": zod.string().min(1),
   }).strict()]),
 }).strip();

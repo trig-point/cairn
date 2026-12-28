@@ -13,9 +13,9 @@ export const pullRequestAgentToolInputSchema = z.object({
 });
 export type PullRequestAgentToolInput = z.infer<typeof pullRequestAgentToolInputSchema>;
 
-/** The command that names the caller for a pull request. */
+/** The command that reports the caller as the one that opened the pull request. */
 export const namePullRequestCommand = (repository: string, number: number): string =>
-  `cairn lane pull-request ${number} --self --repository ${repository}`;
+  `cairn lane pull-request ${number} --opened --repository ${repository}`;
 
 export function pullRequestAgentLines(number: number, result: PullRequestAgentResultMessage["result"]): string[] {
   if (result.kind === "error") return [result.detail];

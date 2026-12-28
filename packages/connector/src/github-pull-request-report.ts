@@ -5,7 +5,7 @@ import { askPullRequestAgent } from "@cairn/host-service/pull-request-agent-clie
 import { callerPane } from "@cairn/host-service/plane-client";
 
 /** How long `gh` waits for the host after it has done its work. */
-const REPORT_LIMIT_MS = 5_000;
+const REPORT_LIMIT_MS = 2_000;
 /** The address is the last thing `gh pr create` prints. */
 const TAIL_CHARACTERS = 4_096;
 const ADDRESS = new RegExp(String.raw`^https://${GITHUB_HOST.replaceAll(".", String.raw`\.`)}/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)\s*$`, "gmu");
@@ -30,16 +30,22 @@ export async function reportOpenedPullRequest(opened: OpenedPullRequest, environ
   { ask, signal }: ReportDependencies = { ask: askPullRequestAgent, signal: AbortSignal.timeout }): Promise<void> {
   const caller = callerPane(environment);
   let problem: string | undefined;
+  let retry = true;
   try {
     if ("refusal" in caller) problem = "this session has no pane Cairn can trust";
     else {
       const result = await ask({ environment, ...opened, operation: { action: "opened" }, paneId: caller.paneId, signal: signal(REPORT_LIMIT_MS) });
-      if (result.kind === "error") problem = result.detail;
+      if (result.kind === "error") {
+        problem = result.detail;
+        // Sending it again can't change who was named since.
+        retry = result.code !== "already-named";
+      }
     }
   } catch (error) {
     problem = error instanceof Error ? error.message : String(error);
   }
   if (problem !== undefined) {
-    stderr.write(`Cairn did not record who works on this pull request: ${problem}\nRetry: ${namePullRequestCommand(opened.repository, opened.number)}\n`);
+    stderr.write(`Cairn did not record who works on this pull request: ${problem}\n`
+      + (retry ? `Retry: ${namePullRequestCommand(opened.repository, opened.number)}\n` : ""));
   }
 }
