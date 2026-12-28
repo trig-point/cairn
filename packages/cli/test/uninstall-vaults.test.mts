@@ -1,62 +1,103 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { eraseUninstallVaults, type CredentialVaultOperations } from "@cairn/sidecar/credential-vault";
-import { put, sandbox, uninstall } from "./support/uninstall-fixture.mts";
+import { put, sandbox, uninstall, windowsServices, type Fixture } from "./support/uninstall-fixture.mts";
 
-/** Both app vaults' entries and their probes', beside one older vault's. As over ssh, an entry can be erased but not read while it is there. */
-function fakeKeychain(stuck?: string, silent = false) {
-  const entries = new Map([["cairn-github-apps", "saved"], ["cairn-github-apps-probe", "left by a crash"], ["cairn-github-workflow-push", "saved"], ["cairn-github-workflow-push-probe", "left"], ["cairn-github-access", "older vault"]]);
+const SAVED = "made-up-saved-key";
+const FILES = ["github-access/tokens.dpapi", "linear-connections/connections.dpapi", "linear-webhooks/webhooks.dpapi",
+  "github-apps/apps.dpapi", "github-apps/probe.dpapi", "github-workflow-push/apps.dpapi", "github-workflow-push/probe.dpapi"];
+const FOLDERS = ["github-access", "linear-connections", "linear-webhooks", "github-apps", "github-workflow-push"];
+const HOSTS = ["cairn-github-access.invalid", "cairn-linear-connections.invalid", "cairn-linear-webhooks.invalid", "cairn-github-apps.invalid",
+  "cairn-github-apps-probe.invalid", "cairn-github-workflow-push.invalid", "cairn-github-workflow-push-probe.invalid"];
+const NEIGHBOURS = ["cairn-github-access.invalid another-state-folder", "github.com person"];
+
+const accountOf = (fixture: Fixture) => createHash("sha256").update(fixture.paths.cairnState).digest("hex");
+const foldersIn = (fixture: Fixture) => FOLDERS.map((folder) => join(fixture.paths.cairnState, folder));
+async function plantFolders(fixture: Fixture) { for (const folder of foldersIn(fixture)) await put(join(folder, "write.sqlite"), ""); }
+async function assertGone(paths: readonly string[]) { for (const path of paths) await assert.rejects(lstat(path), { code: "ENOENT" }, path); }
+
+/** Every saved key of this state folder beside two entries that are not its own. As over ssh, an entry can be erased but not read. */
+function fakeKeychain(fixture: Fixture, hosts: readonly string[] = HOSTS) {
+  const entries = new Set([...hosts.map((host) => `${host} ${accountOf(fixture)}`), ...NEIGHBOURS]);
+  const asked = new Set<string>();
+  const stuck = { rejects: new Set<string>(), silent: false };
   const unused = () => Promise.reject(new Error("not used on macOS"));
   const operations: CredentialVaultOperations = {
     platform: "darwin",
     keychain: (request, operation) => {
-      const name = /^host=(.*)\.invalid$/mu.exec(request)![1]!;
-      if (operation === "erase") {
-        if (name === stuck) return Promise.reject(new Error("locked"));
-        if (!silent) entries.delete(name);
-        return Promise.resolve("");
-      }
-      return entries.has(name) && !silent ? Promise.reject(new Error("User interaction is not allowed")) : Promise.resolve("");
+      const [, host, account] = /^protocol=https\nhost=(.*)\nusername=(.*)\n$/u.exec(request)!;
+      asked.add(`${host} ${account}`);
+      if (operation !== "erase") return Promise.reject(new Error("User interaction is not allowed"));
+      if (stuck.rejects.has(host!)) return Promise.reject(new Error(`locked: ${SAVED}`));
+      if (!stuck.silent) entries.delete(`${host} ${account}`);
+      return Promise.resolve("");
     },
-    keychainEntryExists: (host) => Promise.resolve(entries.has(host.replace(/\.invalid$/u, ""))), userData: unused, inspectFile: unused, createPrivateDirectory: unused, replaceFile: unused,
+    keychainEntryExists: (host, account) => { asked.add(`${host} ${account}`); return Promise.resolve(entries.has(`${host} ${account}`)); },
+    userData: unused, inspectFile: unused, createPrivateDirectory: unused, replaceFile: unused,
   };
-  return { entries, eraseVaultEntries: (state: string) => eraseUninstallVaults(state, operations) };
+  return { entries, asked, stuck, eraseVaultEntries: (state: string) => eraseUninstallVaults(state, operations) };
 }
 
-void test("uninstall erases the GitHub app keys from the Keychain with their folder, and nothing else there", async () => sandbox(async (fixture) => {
-  const folder = join(fixture.paths.cairnState, "github-apps");
-  await put(join(folder, "write.sqlite"), "");
-  const keychain = fakeKeychain();
+void test("uninstall erases every saved key from the Keychain with its folder, and asks about no other entry", async () => sandbox(async (fixture) => {
+  await plantFolders(fixture);
+  const keychain = fakeKeychain(fixture);
   assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
-  assert.deepEqual([...keychain.entries.keys()], ["cairn-github-access"]);
-  await assert.rejects(lstat(folder), { code: "ENOENT" });
+  assert.deepEqual([...keychain.entries], NEIGHBOURS);
+  assert.deepEqual([...keychain.asked].sort(), HOSTS.map((host) => `${host} ${accountOf(fixture)}`).sort());
+  await assertGone(foldersIn(fixture));
 }));
 
-void test("uninstall fails and keeps the app vault's folder when the Keychain entry cannot be erased", async () => sandbox(async (fixture) => {
-  const folder = join(fixture.paths.cairnState, "github-apps");
-  await put(join(folder, "write.sqlite"), "");
-  const keychain = fakeKeychain("cairn-github-apps");
-  // A locked Keychain: the erase reports no error and does nothing, and "get" prints nothing.
-  const locked = fakeKeychain(undefined, true);
-  for (const extra of [{ eraseVaultEntries: keychain.eraseVaultEntries }, { eraseVaultEntries: locked.eraseVaultEntries }, {}]) {
+void test("uninstall names each key that stays in the Keychain, erases the others, and a second run finishes", async () => sandbox(async (fixture) => {
+  await plantFolders(fixture);
+  const keychain = fakeKeychain(fixture);
+  const line = (label: string, host: string) => `Kept a saved ${label} key in the Keychain. Remove it with: security delete-internet-password -s ${host} -a ${accountOf(fixture)}`;
+  keychain.stuck.rejects = new Set(["cairn-github-access.invalid", "cairn-linear-webhooks.invalid"]);
+  assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 1);
+  assert.deepEqual(fixture.output.filter((text) => text.startsWith("Kept a saved")),
+    [line("GitHub", "cairn-github-access.invalid"), line("Linear webhook", "cairn-linear-webhooks.invalid")]);
+  assert.ok(fixture.output.includes("Cairn uninstall incomplete: saved keys are still in the Keychain; unlock the login Keychain and run uninstall again."), fixture.output.join("\n"));
+  assert.equal(fixture.output.join("\n").includes(SAVED), false);
+  assert.deepEqual([...keychain.entries], ["cairn-github-access.invalid", "cairn-linear-webhooks.invalid"].map((host) => `${host} ${accountOf(fixture)}`).concat(NEIGHBOURS));
+
+  // A locked Keychain can also report no error and erase nothing.
+  keychain.stuck.rejects.clear();
+  keychain.stuck.silent = true;
+  for (const extra of [{ eraseVaultEntries: keychain.eraseVaultEntries }, {}]) {
     assert.equal(await uninstall(fixture, extra), 1, fixture.output.join("\n"));
-    assert.equal((await lstat(folder)).isDirectory(), true);
+    for (const folder of foldersIn(fixture)) assert.equal((await lstat(folder)).isDirectory(), true, folder);
     for (const path of [fixture.paths.configPath, fixture.paths.recordPath]) assert.equal((await lstat(path)).isFile(), true, path);
   }
-  assert.deepEqual([...keychain.entries.keys()], ["cairn-github-apps", "cairn-github-access"]);
-  const working = fakeKeychain();
-  assert.equal(await uninstall(fixture, { eraseVaultEntries: working.eraseVaultEntries }), 0, fixture.output.join("\n"));
-  await assert.rejects(lstat(folder), { code: "ENOENT" });
-  assert.deepEqual([...working.entries.keys()], ["cairn-github-access"]);
+
+  keychain.stuck.silent = false;
+  assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
+  assert.deepEqual([...keychain.entries], NEIGHBOURS);
+  await assertGone(foldersIn(fixture));
 }));
 
-void test("uninstall erases both app vaults' entries when only the workflow-push folder is there", async () => sandbox(async (fixture) => {
-  const folder = join(fixture.paths.cairnState, "github-workflow-push");
-  await put(join(folder, "write.sqlite"), "");
-  const keychain = fakeKeychain();
-  assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
-  assert.deepEqual([...keychain.entries.keys()], ["cairn-github-access"]);
-  await assert.rejects(lstat(folder), { code: "ENOENT" });
+void test("one vault folder is enough to erase its key, and without any folder the Keychain is not asked", async () => {
+  for (const [index, folder] of FOLDERS.entries()) await sandbox(async (fixture) => {
+    await put(join(fixture.paths.cairnState, folder, "write.sqlite"), "");
+    const keychain = fakeKeychain(fixture, [["cairn-github-access.invalid", "cairn-linear-connections.invalid", "cairn-linear-webhooks.invalid", "cairn-github-apps.invalid", "cairn-github-workflow-push.invalid"][index]!]);
+    assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
+    assert.deepEqual([...keychain.entries], NEIGHBOURS, folder);
+  });
+  await sandbox(async (fixture) => {
+    const keychain = fakeKeychain(fixture);
+    assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
+    assert.equal(keychain.asked.size, 0);
+  });
+});
+
+void test("uninstall removes every saved key's file on Windows", async () => sandbox(async (fixture) => {
+  const windows = await windowsServices(fixture);
+  const files = FILES.map((file) => join(fixture.paths.cairnState, file));
+  for (const file of files) await put(file, SAVED);
+  const asked: string[] = [];
+  assert.equal(await uninstall(fixture, { ...windows.context, eraseVaultEntries: (state) => { asked.push(state); return Promise.resolve([]); } }), 0, fixture.output.join("\n"));
+  await assertGone([...files, ...foldersIn(fixture)]);
+  assert.deepEqual(asked, []);
+  assert.equal(fixture.output.join("\n").includes(SAVED), false);
 }));
