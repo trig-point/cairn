@@ -342,7 +342,8 @@ const names = (files: readonly StateFile[]): string[] => [...new Set(files.map((
 
 /** What goes back. Reads only. */
 async function filesToRestore(set: SavedSet, folder: string): Promise<Files> {
-  const saved: StateFile[] = set.files.map(({ live, saved: copy }) => ({ live, saved: copy, entry: entryOf(copy)! }));
+  const saved: StateFile[] = set.files.map(({ live, saved: copy }) => ({ live, saved: copy, entry: entryOf(copy)! }))
+    .filter(({ entry }) => entry.after !== "kept");
   const stays = ({ entry }: StateFile): boolean => entry.after === "stays" || entry.name === "fleet-registry";
   const present = saved.filter(({ live }) => existsSync(live));
   const held = new Set(hostStateFiles(set.paths).map(({ entry }) => entry.name));
@@ -466,7 +467,7 @@ const movedLines = ({ back, extra, inPlace }: Moved, settings: readonly string[]
 
 /** Every file that the plan moves has its digest here, or a later run could not tell that somebody changed it. */
 function planFor(set: SavedSet, system: HostSystem | undefined, { back, extra, inPlace }: Moved, tasks: Plan["tasks"], settings: readonly string[], lines: readonly string[]): Plan {
-  const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry }) => entry.after !== "stays" && entry.inPlace !== true);
+  const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry }) => entry.after !== "stays" && entry.after !== "kept" && entry.inPlace !== true);
   const plain = (each: readonly StateFile[]) => each.map(({ live, saved }) => ({ live, saved }));
   const herdr = tasks.changed.some(isHerdrService) || back.some(({ entry, live }) => entry.name === "service-launchers" && isHerdrService(parse(live).name));
   return {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { parseRawFeedEvent } from "@cairn/contract/fleet";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -164,4 +165,10 @@ void test("the host publishes the last answer's model and effort over the start 
   assert.deepEqual(published({ model: "gpt-6.3-astra", effort: "low" }),
     ["max", { value: "gpt-6.3-astra", source: "live" }, { value: "low", source: "live" }]);
   assert.deepEqual(published({ effort: "low", unconfirmed: true })[2], { value: "low", source: "unconfirmed" });
+});
+
+void test("the start role crosses the feed wire into agent.state", () => {
+  const event = parseRawFeedEvent({ event: "agent.list", agents: [snapshot({ started_role: "lane" })] });
+  assert.ok(event.event === "agent.list");
+  assert.equal(mapRawAgentSnapshot(event.agents[0]!, "occurrence-1")?.startedRole, "lane");
 });
