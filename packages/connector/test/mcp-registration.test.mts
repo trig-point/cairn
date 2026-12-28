@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { reportCorpusTools } from "../src/mcp-registration.ts";
+import { corpusToolsReader } from "../src/mcp-registration.ts";
 
 for (const [name, content, expected] of [
   ["a registered server", JSON.stringify({ mcpServers: { "cairn-corpus": { env: { KEY: "secret-value" } } } }), { claude: "registered", codex: "registered" }],
@@ -17,7 +17,9 @@ for (const [name, content, expected] of [
     await mkdir(home, { recursive: true });
     if (content !== undefined) await writeFile(join(home, ".claude.json"), content);
     const said: string[] = [];
-    assert.deepEqual(await reportCorpusTools({}, home, true, line => said.push(line)), expected);
+    const read = corpusToolsReader({}, home, true, line => said.push(line));
+    // Every heartbeat reads again, so an unreadable file is said once.
+    assert.deepEqual([read(), read()], [expected, expected]);
     assert.deepEqual(said, "claude" in expected ? [] : ["claude tool registration unread (not JSON); not reported"]);
   });
 }
@@ -25,5 +27,5 @@ for (const [name, content, expected] of [
 void test("a connector without a corpus host reports codex as without the tool", async context => {
   const home = await mkdtemp(join(tmpdir(), "corpus-tools-"));
   context.after(() => rm(home, { recursive: true, force: true }));
-  assert.equal((await reportCorpusTools({}, home, false)).codex, "missing");
+  assert.equal(corpusToolsReader({}, home, false)().codex, "missing");
 });

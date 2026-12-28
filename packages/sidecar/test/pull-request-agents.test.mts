@@ -79,6 +79,10 @@ function host(context: TestContext) {
     return [result.state, ...result.agents.map(({ name, ticket }) => `${name}:${ticket ?? "named"}`), ...result.reason === undefined ? [] : [result.reason]];
   };
   const stop = () => agents.close();
+  const stored = (number: number, repository = REPOSITORY) => {
+    const { state, agents: found } = agents.reader()({ repository, number });
+    return [state, ...found.map(({ name, ticket }) => `${name}:${ticket ?? "named"}`)];
+  };
   const completed = (number: number) => {
     const completion = { sourceChangedAt: new Date(NOW).toISOString(), sequence: 1, startedAt: new Date(NOW).toISOString() };
     commit({ connectionId: "linear", externalId: "id-CAI-2" }, { role: "links", completion },
@@ -101,7 +105,7 @@ function host(context: TestContext) {
   /** What the next read of CAI-1's links stores. */
   const linked = (repository: string) => commit({ connectionId: "linear", externalId: "id-CAI-1" }, { role: "open-links" },
     { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${repository}#1` } }] } });
-  return { world, ask, read, name, restart, watch, emptyProject, stop, completed, renamed, linked };
+  return { stored, world, ask, read, name, restart, watch, emptyProject, stop, completed, renamed, linked };
 }
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
@@ -395,4 +399,21 @@ void test("after forget the lost name finds neither the lane nor the named agent
   linked(NEW);
   assert.deepEqual([await read(1, OLD), await read(40, OLD)], [["nobody"], ["nobody"]]);
   assert.deepEqual([await read(1, NEW), await read(40, NEW)], [["worker", "builder:CAI-1"], ["worker", "owner:named"]]);
+});
+
+void test("the board's reader answers as the command does, from the stored links and without asking GitHub", (context) => {
+  const { world, stored } = host(context);
+  world.roster = [agent("builder", { ticket: "CAI-2" }), agent("boss", { role: "orchestrator" })];
+  assert.deepEqual([stored(3), stored(1)], [["worker", "builder:CAI-2"], ["nobody"]]);
+  world.off = ["m5"];
+  assert.deepEqual([stored(1), world.asked], [["nobody"], []]);
+});
+
+void test("the board's reader finds an agent and a lane of a renamed repository", async (context) => {
+  const { world, ask, stored, renamed, linked } = host(context);
+  world.roster = [agent("builder", { ticket: "CAI-1" }), agent("owner")];
+  linked(OLD);
+  assert.equal((await ask(40, { action: "name", agent: "owner" }, undefined, OLD)).kind, "named");
+  renamed();
+  for (const repository of [NEW, OLD]) assert.deepEqual([stored(40, repository), stored(1, repository)], [["worker", "owner:named"], ["worker", "builder:CAI-1"]]);
 });

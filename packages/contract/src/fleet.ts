@@ -309,6 +309,8 @@ export {
   type ManagedStartSettlement,
   type LaneCopyActionPayload,
   type LaneCopyActionResult,
+  type LaneCopiesResult,
+  type LaneCopyListed,
   type WorkspaceCreateActionPayload,
   type ClaudeResumeSelection,
   type WorkspaceCreateActionResult,
