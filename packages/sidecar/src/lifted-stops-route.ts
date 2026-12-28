@@ -37,7 +37,7 @@ const UNREAD: Readonly<Record<StartUnreadKind, string>> = {
   "earlier-task": "An earlier task could not be read", "plan-not-ready": "The plan shows the task as not ready",
 };
 
-export function listLiftedStops(store: LiftedStopStore, starts: Options["starts"], now: number): LiftedStops {
+function listLiftedStops(store: LiftedStopStore, starts: Options["starts"], now: number): LiftedStops {
   const waiting = starts.waitingTickets(now - WAITING_MS);
   const started = starts.liftsStarted();
   const lifts = store.list().reverse();
