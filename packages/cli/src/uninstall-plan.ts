@@ -44,7 +44,8 @@ import { readHerdrSigning, type HerdrSigningPlan } from "./uninstall-herdr-signi
 import { mcpNotices, mcpSafeState, readMcp, removesMcp, type AgentMcpRemove, type McpPlan } from "./uninstall-mcp.ts";
 import { retainedPath, socketPath } from "./member-install-record.ts";
 import { isDeepStrictEqual } from "node:util";
-import { withoutKept, type Keeping } from "./kept-gateways.ts";
+import { staying, withoutKept, type Keeping } from "./kept-gateways.ts";
+import { MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
 
 export type UninstallContext = ProgressContext & Readonly<{
   clock?: Pick<AdmissionClock, "now" | "schedule"> & Partial<Pick<AdmissionClock, "wait">>;
@@ -288,8 +289,8 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   // A restore's copy of a person's store is named in the "Kept:" list.
   const kept = [...layout.kept.map((entry): KeptPath => inputs.personal.guarded.includes(entry.path) ? { ...entry, listed: true } : entry), ...await keptNote(inputs.personal, layout.entries)];
   const dockers = codexLoginDockers(recordedGateways(inputs, context), context.docker);
-  // Kept gateways have their own copy of the logins, so these go with the state folder.
-  for (const held of context.keeping === undefined ? await heldCodexLogins(inputs.paths.cairnState, dockers) : []) if (!await inputs.retained.protects(held.path)) kept.push(held);
+  // A kept codex-lb has its own copy of the logins, so these go with the state folder.
+  for (const held of !staying(context.keeping, "container", MODEL_GATEWAY_CONTAINER_NAMES.codex) ? await heldCodexLogins(inputs.paths.cairnState, dockers) : []) if (!await inputs.retained.protects(held.path)) kept.push(held);
   for (const path of uninstallLockFiles(inputs)) {
     if (await entryAt(path) !== undefined) kept.push({ path, reason: "shared setup or install lock" });
   }

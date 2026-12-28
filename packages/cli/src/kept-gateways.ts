@@ -86,8 +86,8 @@ function unfinished(record: InstallRecord): string | undefined {
 
 type Source = Readonly<{ name: string; path: string }>;
 
-async function planKept(inputs: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ manifest: Omit<KeptManifest, "files">; sources: readonly Source[] }>> {
-  const { record, docker } = inputs;
+/** The gateway this record and this Docker allow to be kept. */
+async function keepable({ record, docker }: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ gateway: ModelGatewayInstallRecord }>> {
   if (record.member !== undefined) return refusal(`${KEEP_OPTION} works only on the host.`);
   const gateway = record.modelGateway;
   if (gateway === undefined) return record.movedGateways === undefined ? refusal("There are no model gateways to keep.")
@@ -96,6 +96,13 @@ async function planKept(inputs: KeepInputs): Promise<Readonly<{ refusal: string 
   if (owed !== undefined) return refusal(owed);
   if (!await dockerAvailable(docker)) return refusal(`Docker did not answer. Start it, then run: ${COMMAND} ${KEEP_OPTION}`);
   if (docker.commandPrefix?.startsWith("wsl.exe") === true) return refusal(`${KEEP_OPTION} doesn't work with Docker in WSL yet.`);
+  return { gateway };
+}
+
+type Objects = Readonly<{ containers: readonly KeptContainer[]; volumes: KeptManifest["volumes"] }>;
+
+/** Each recorded object as Docker holds it now. */
+async function liveObjects(docker: ModelGatewayDockerAdapter, gateway: ModelGatewayInstallRecord): Promise<Readonly<{ refusal: string }> | Objects> {
   const containers: KeptContainer[] = [];
   const volumes: { name: string; created: boolean }[] = [];
   for (const resource of gateway.resources) {
@@ -112,6 +119,16 @@ async function planKept(inputs: KeepInputs): Promise<Readonly<{ refusal: string 
     if (live === "other") return refusal(`Docker container ${resource.name} is not the one Cairn recorded.`);
     containers.push(live);
   }
+  return { containers, volumes };
+}
+
+async function planKept(inputs: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ manifest: Omit<KeptManifest, "files">; sources: readonly Source[] }>> {
+  const allowed = await keepable(inputs);
+  if ("refusal" in allowed) return allowed;
+  const { gateway } = allowed;
+  const objects = await liveObjects(inputs.docker, gateway);
+  if ("refusal" in objects) return objects;
+  const { containers, volumes } = objects;
   const config = JSON.parse(await readOptionalText(inputs.configPath) ?? "{}") as CairnConfigInput;
   const sources = await keptSources(inputs, gateway, config);
   if ("refusal" in sources) return sources;
@@ -200,7 +217,9 @@ function removalLines(manifest: Omit<KeptManifest, "files">, folder: string, pla
   const borrowedImages = new Set(borrowed.map((container) => container.image));
   const containers = manifest.containers.filter((container) => container.created).map((container) => container.name);
   const volumes = manifest.volumes.filter((volume) => volume.created && !borrowedVolumes.has(volume.name)).map((volume) => volume.name);
-  const images = [...new Set(manifest.containers.map((container) => container.image))].filter((image) => !borrowedImages.has(image));
+  // An update leaves the earlier image, which only the receipt still names.
+  const made = [...manifest.containers.map((container) => container.image), ...manifest.receiptImages.flatMap((image) => image.ownership === "created" ? [image.name] : [])];
+  const images = [...new Set(made)].filter((image) => !borrowedImages.has(image));
   const foreign = [...new Set([...borrowed.map((container) => container.name), ...manifest.volumes.map((volume) => volume.name).filter((name) => !volumes.includes(name)), ...borrowedImages])];
   const line = (kind: string, names: readonly string[]) => names.length === 0 ? [] : [`${command} ${kind} ${names.map((name) => quoted(name, platform)).join(" ")}`];
   return [...line("container rm --force", containers), ...line("volume rm", volumes), ...line("image rm", images),

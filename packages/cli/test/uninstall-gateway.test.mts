@@ -664,11 +664,14 @@ void test("a container Cairn only uses is left out of the removal commands, and 
   const gateway = await keptHost(fixture);
   await changeRecord(fixture, (record) => { record.modelGateway = { ...record.modelGateway!,
     resources: record.modelGateway!.resources.map((resource) => resource.name.startsWith("codex-lb") ? { ...resource, created: false } : resource) }; });
+  const earlier = "ghcr.io/karpeleslab/teamclaude:0.0.1";
+  await recordReceipt(fixture.context.environment, "darwin", "model-gateway", { kind: "docker", object: "image", name: earlier }, "created");
   const context = { ...uninstallContext(fixture), docker: keepingDocker(gateway, "no") };
   assert.equal(await runUninstallCommand(["--yes", "--keep-gateways"], context), 0, fixture.output.join("\n"));
   const notes = await readFile(join(keptFolder(fixture), "remove.txt"), "utf8");
   assert.match(notes, /^docker container rm --force 'teamclaude' 'teamclaude-login'$/mu);
   assert.match(notes, /^docker volume rm 'teamclaude-data'$/mu);
+  assert.ok(notes.split("\n").some((line) => line.startsWith("docker image rm ") && line.includes(`'${earlier}'`)), notes);
   assert.match(notes, /^Not made by Cairn, so not listed: codex-lb, codex-lb-data, /mu);
   assert.ok(fixture.output.includes("  codex-lb will not start again by itself after a restart."), fixture.output.join("\n"));
   assert.ok(notes.split("\n").includes(`rm -rf '${keptFolder(fixture)}'`), notes);
@@ -684,6 +687,19 @@ void test("a stopped gateway is named as stopped, and the sign-in helper in neit
   assert.equal(await runUninstallCommand(["--keep-gateways"], { ...uninstallContext(fixture), docker }), 1);
   assert.deepEqual(fixture.output.filter((line) => line.startsWith("  Model gateways, ")),
     ["  Model gateways, still running: teamclaude", "  Model gateways, stopped: codex-lb"]);
+}));
+
+void test("--keep-gateways keeps codex-lb's saved logins while a volume it kept no copy for remains", async () => sandbox(async (fixture) => {
+  const gateway = await keptHost(fixture);
+  await changeRecord(fixture, (record) => {
+    const resources = record.modelGateway!.resources, codex = resources.filter((resource) => resource.name.startsWith("codex-lb"));
+    record.modelGateway = { ...record.modelGateway!, resources: resources.filter((resource) => !codex.includes(resource)) };
+    record.movedGateways = [{ resources: codex.map((resource) => ({ ...resource, created: false })), dockerHost: MOVED_HOST }];
+  });
+  const remote = fakeDocker(new Map([["codex-lb", CODEX_LB_IMAGE]]), new Set(["codex-lb-data"]), new Set([CODEX_LB_IMAGE]));
+  const context = { ...uninstallContext(fixture), docker: gateway.docker, gatewayDocker: () => remote };
+  assert.equal(await runUninstallCommand(["--yes", "--keep-gateways"], context), 0, fixture.output.join("\n"));
+  assert.ok(await entryAt(gateway.logins.saved), fixture.output.join("\n"));
 }));
 
 for (const [name, arrange, line] of [
