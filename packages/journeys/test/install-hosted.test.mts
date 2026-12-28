@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
-import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { bundleInstallDrivers } from "../support/install-bundle.mts";
 import { fetchPublished } from "../support/install-download.mts";
 import { ELEVATED_REFUSAL, STAGE_BODIES, STAGE_MINUTES, checkResult, followRedirects, hostAnswers, hostedMachine, plant, probeGui, refusedElevated, run, runStage, sidecarReady, stageDecision, type DriverStage, type PlanState } from "../support/install-hosted.mts";
 import type { HostedOutcome, HostedStage } from "../support/install-hosted-result.mts";
@@ -207,4 +208,13 @@ void test("plant records a baseline as unavailable once its limit passes", async
   const environment = { GITHUB_RUN_ID: "9001", GITHUB_RUN_ATTEMPT: "1", ImageOS: "macos15", ImageVersion: "1" };
   const state = await plant("macos", build, join(home, "receipts"), home, environment, AbortSignal.abort());
   for (const check of ["nothing-running", "keys-removed"] as const) assert.match(state.unavailable?.[check] ?? "", /stopped at its time limit/u);
+});
+
+void test("the install drivers can be bundled for the test machines", async context => {
+  const folder = await mkdtemp(join(await realpath(tmpdir()), "cairn-install-bundle-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const out = join(folder, "drivers");
+  await bundleInstallDrivers(out);
+  const written = await readdir(out);
+  for (const driver of ["install-macos-host-guest.mjs", "install-windows.mjs"]) assert.ok(written.includes(driver), driver);
 });

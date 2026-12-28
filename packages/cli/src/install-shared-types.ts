@@ -58,6 +58,8 @@ export type HostInstallRequest = Readonly<{
   /** The fleet machine that runs the balancers; with it, the whole fleet reaches models through the gateway. */
   modelGatewayMachine?: string;
   modelGatewayKinds?: readonly ModelBalancerId[];
+  /** Setup sets it: a host without a review setting serves its own review database. */
+  keepReviewHistory?: true;
   /** Setup sets it: leaving a kind out of `modelGatewayKinds` takes it out of the fleet without `overwrite`; its container and data stay. */
   dropGatewayKinds?: true;
   /** The install sets it when `overwrite` comes with `modelGatewayKinds` that omit `gemini`: Gemini's container and keys are deleted. */

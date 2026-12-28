@@ -86,6 +86,7 @@ import { trustReceiptRun } from "./trust/shared.ts";
 import { codexMcpRegistrationReader, resolveCorpusMcpFlags } from "./actions/launch-flags.ts";
 import { DaemonProtocolError, getDaemonProtocolLayout } from "./daemon/client-protocol.ts";
 import { readMachineCredential } from "./uplink/credential.ts";
+import { withoutMuseKeys } from "./child-environment.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
 import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
@@ -392,7 +393,7 @@ function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPo
   const providedPaths = providedWindowsHarnessPaths(environment);
   return {
     createPrivateDirectory: (directory, signal) => withWindowsScriptSignal(signal, () => securePrivateDirectory(directory)),
-    readVersion: (path, options) => readWindowsCliVersion(path, options, environment, harnessVersionIn),
+    readVersion: (path, options) => readWindowsCliVersion(path, options, withoutMuseKeys(environment), harnessVersionIn),
     providedPathCopies: (cli, signal) => withWindowsScriptSignal(signal, async () => {
       const found = await resolveCli(cli);
       return providedPaths(found);
@@ -946,6 +947,7 @@ export async function buildConnector(
       spawnRoot: connectorConfig.paths.spawnRoot,
       agentRoutes: connectorConfig.agentRoutes,
       claudeReader,
+      openMask,
       claudeProcesses: claudeSessionStatus,
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,

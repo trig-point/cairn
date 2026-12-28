@@ -59,16 +59,26 @@ function readEvidence(raw: string, options: PanelOptions, expectedHead: string, 
   return { envelope, manifest, runDir, sidecarDir, seats };
 }
 
-async function runReview(args: string[], execution: PanelExecution) {
+/** `answer` runs as soon as the panel's result is out, before the run is sent to the store. */
+async function runReview(args: string[], execution: PanelExecution, answer: (settle: () => object & { ok: boolean }) => void) {
   const options = parseReviewPanelOptions(args);
   if (options === "help") throw new Error("Use ship --help for adapter options");
   const expectedHead = reviewHeadOption(options.expectedHead);
   const outputs: string[] = [];
-  const exit = await runReviewPanelCommand(args, text => outputs.push(text), execution);
+  let answered = false;
+  const settle = (exit: number) => {
+    answered = true;
+    answer(() => readResult(exit, outputs, options, expectedHead, execution.artifactRoot));
+  };
+  const exit = await runReviewPanelCommand(args, text => outputs.push(text), { ...execution, beforeDelivery: settle });
+  if (!answered) settle(exit);
+}
+
+function readResult(exit: number, outputs: string[], options: PanelOptions, expectedHead: string, artifactRoot: string | undefined) {
   if (exit !== 0 || outputs.length !== 1) throw new Error("Review panel did not complete with one result");
   const raw = outputs[0]!;
   const { envelope, manifest, runDir, sidecarDir, seats } = readEvidence(
-    raw, options, expectedHead, execution.artifactRoot,
+    raw, options, expectedHead, artifactRoot,
   );
   if (envelope.sidecarRunDir !== sidecarDir || envelope.targetBranch !== options.targetBranch ||
     envelope.baseRef !== `refs/remotes/${options.baseRemote}/${options.targetBranch}` ||
@@ -136,18 +146,25 @@ export async function runShipReviewCommand(args: string[],
 ): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 2;
+  const refuse = (error: unknown) => output(JSON.stringify({ ok: false, kind: "ship-review-refused",
+    reason: error instanceof Error ? error.message : "Ship review failed" }));
+  const answer = (settle: () => object & { ok: boolean }) => {
+    try {
+      const result = settle();
+      output(JSON.stringify(result));
+      if (result.ok) exitCode = 0;
+    } catch (error) { refuse(error); }
+  };
   try {
     const [verb, ...options] = args;
     if (verb === "--help" && options.length === 0) { output(usage); exitCode = 0; return exitCode; }
-    let result;
-    if (verb === "run") result = await runReview(options, execution);
-    else if (verb === "records") result = await readRecords(options, execution.historyRoute ?? configuredHistory, execution.signal);
-    else throw new Error("Expected ship run or ship records. See ship --help.");
-    output(JSON.stringify(result));
-    if (result.ok) exitCode = 0;
+    if (verb === "run") await runReview(options, execution, answer);
+    else if (verb === "records") {
+      const records = await readRecords(options, execution.historyRoute ?? configuredHistory, execution.signal);
+      answer(() => records);
+    } else throw new Error("Expected ship run or ship records. See ship --help.");
   } catch (error: unknown) {
-    output(JSON.stringify({ ok: false, kind: "ship-review-refused",
-      reason: error instanceof Error ? error.message : "Ship review failed" }));
+    refuse(error);
   } finally { await emitCommandRun("review-panel-ship", started, exitCode, process.env); }
   return exitCode;
 }
