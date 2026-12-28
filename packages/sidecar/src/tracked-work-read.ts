@@ -38,6 +38,7 @@ import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, typ
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 import { sameLinearProject } from "./tracked-work-keys.ts";
+import type { DirectorMachine } from "./director-machines.ts";
 
 /** What the routes need from the running tracked-work reads. `store()` is undefined once shutdown begins. */
 type PaidAgent = Readonly<{ machine: string; agent: string; paidKey?: string; paidRecord?: "unreadable" | "unmatched" }>;
@@ -46,6 +47,8 @@ export type TrackedWorkAccess = Readonly<{
   store: () => TrackedWorkStore | undefined;
   /** Each Linear connection, with the workspace from its linear.app URLs when it has one. */
   connections: readonly Readonly<{ connectionId: string; workspace?: string }>[];
+  /** True while the Settings key store has not been read, so an empty `connections` does not mean there is no key. */
+  connectionsUnread?: boolean;
   policyFor: (connectionId: string) => ConnectionPolicy;
   refreshItem: (itemId: string) => void;
   /** Reads the initiative's project list and then each project it gained; its failures go to diagnostics. */
@@ -177,12 +180,12 @@ const denied = (requestId: string): Reply => refuse(requestId, "unauthorized", "
 const idle = (access: TrackedWorkAccess, store: TrackedWorkStore) => access.connections.length === 0 && store.listItems().length === 0;
 
 /**
- * Not configured while no Linear connection exists, from config or Settings, and no item is stored. Otherwise a missing
- * store could not open or has closed.
+ * Not configured while no Linear connection exists, from config or Settings, and no item is stored. Otherwise the saved
+ * keys are not read yet, or a store could not open or has closed.
  */
-const unavailable = (requestId: string, access: TrackedWorkAccess | undefined): Reply => access === undefined || access.connections.length === 0
+const unavailable = (requestId: string, access: TrackedWorkAccess | undefined): Reply => access === undefined || (access.connections.length === 0 && access.connectionsUnread !== true)
   ? { type: "error", requestId, code: "not-configured", message: "Linear is not connected", configKey: LINEAR_CONFIG_KEY }
-  : refuse(requestId, "internal", "Tracked work store is unavailable");
+  : refuse(requestId, "internal", access.connectionsUnread === true && access.store() !== undefined ? "Linear connections are not read" : "Tracked work store is unavailable");
 
 type Refusal = Readonly<{ refused: string; message: string }>;
 const noConnection: Refusal = { refused: "registration.projectRef.connectionId", message: "projectRef.connectionId: no Linear connection has this name" };
@@ -305,7 +308,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -620,6 +623,10 @@ export function createTrackedWorkDispositions(
       if (operation.action === "paid-agents") {
         const agents = options.paidAgents?.();
         return agents === undefined ? refuseDirector("unavailable") : { kind: "paid-agents", agents };
+      }
+      if (operation.action === "machines") {
+        const machines = options.machines?.();
+        return machines === undefined ? refuseDirector("unavailable") : { kind: "machines", machines };
       }
       const store = access?.store();
       if (access === undefined || store === undefined) return refuseDirector("unavailable");

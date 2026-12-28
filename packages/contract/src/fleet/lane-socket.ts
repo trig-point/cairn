@@ -39,11 +39,17 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "operator.ask.request",
   "operator.ruling.request",
   "director.inbox.request",
+  // Each agent reaches only its own changes; the host takes the owner from the pane.
+  "workflow-change.request",
   // Their handlers accept only the director named on the Operator asks page.
   "director.startup-asks.request",
   "tracked-work.director.request",
   // A change is the named director's only; the list holds no key and names no pane.
   "director.gateway.request",
+  // The gateway move program's question: a state and fixed words.
+  "gateway.pause.request",
+  // The gateway move's lists: who is busy, and who a person has to look at afterwards.
+  "gateway.move.agents.request",
   // The named director's only; it names the caller's pane and the target.
   "director.role.request",
   // The named director's only; it names the caller's pane and the crew.

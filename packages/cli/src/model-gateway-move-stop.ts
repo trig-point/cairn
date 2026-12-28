@@ -161,20 +161,28 @@ export async function releaseGateways(run: StopRun, held: readonly HeldGateway[]
 export async function removeHeldGateways(run: StopRun, held: readonly HeldGateway[], alsoRemove: readonly string[] = []): Promise<Readonly<{ left: readonly string[] }>> {
   refuseOpenUpdate(run);
   return installWait(run, "removing the old gateways", run.clock, async () => {
-    const present: Readonly<{ entry: HeldGateway; state: ServerState }>[] = [];
-    for (const entry of held) {
-      const state = await readState(run.adapter, entry.id, true);
-      if (state === "gone") continue;
-      if (state === undefined) throw new MoveProblem(`${entry.name} could not be checked.`);
-      if (entry.startedAt === undefined) throw new MoveProblem("The stop was not finished. Nothing was removed.");
-      if (isUp(state) || (await readRun(run, entry.id)).startedAt !== entry.startedAt) throw new MoveProblem(`${state.name} has run since the stop. Nothing was removed.`);
-      present.push({ entry, state });
-    }
+    const { present } = await readStillStopped(run, held, "Nothing was removed.");
     const removed = present.filter(({ entry, state }) => (entry.created || alsoRemove.includes(entry.name)) && state.name === heldGatewayName(entry.name));
     // Without --force Docker refuses one that started since the check, and without --volumes it keeps the data.
     for (const { entry, state } of removed) await docker(run.adapter, ["container", "rm", entry.id], `Docker could not remove ${state.name}.`);
     return { left: present.filter((candidate) => !removed.includes(candidate)).map(({ state }) => state.name) };
   });
+}
+
+/** Reads only. Throws unless every held container that is still there is down, in the run that was stopped. */
+export async function readStillStopped(run: StopRun, held: readonly HeldGateway[], consequence: string):
+  Promise<Readonly<{ present: readonly Readonly<{ entry: HeldGateway; state: ServerState }>[]; gone: readonly string[] }>> {
+  const present: Readonly<{ entry: HeldGateway; state: ServerState }>[] = [];
+  const gone: string[] = [];
+  for (const entry of held) {
+    const state = await readState(run.adapter, entry.id, true);
+    if (state === "gone") { gone.push(entry.name); continue; }
+    if (state === undefined) throw new MoveProblem(`${entry.name} could not be checked.`);
+    if (entry.startedAt === undefined) throw new MoveProblem(`The stop was not finished. ${consequence}`);
+    if (isUp(state) || (await readRun(run, entry.id)).startedAt !== entry.startedAt) throw new MoveProblem(`${state.name} has run since the stop. ${consequence}`);
+    present.push({ entry, state });
+  }
+  return { present, gone };
 }
 
 function refuseOpenUpdate(run: StopRun): void {

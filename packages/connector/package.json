@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./gateway-key-records": {
+      "types": "./dist/model-gateway/key-records.d.ts",
+      "import": "./dist/model-gateway/key-records.js"
+    },
     "./codex-gateway-check": {
       "types": "./dist/model-gateway/codex-gateway-check.d.ts",
       "import": "./dist/model-gateway/codex-gateway-check.js"

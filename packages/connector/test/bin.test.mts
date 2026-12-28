@@ -1,3 +1,4 @@
+import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -30,6 +31,7 @@ import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import {
   ConnectorStartupError,
   buildConnector,
+  gatewayOptions,
   createConnectorDirectoryListing,
   createModelGateway,
   createTrustSeeder,
@@ -2690,4 +2692,15 @@ void test("agy's help counts only when the call ended cleanly", { timeout: CONNE
   };
   assert.equal(await help("process.exit(0);"), "Usage of acp");
   await assert.rejects(help("process.exit(3);"), { code: 3 });
+});
+
+void test("the connector's gateway parts read this machine's own record for whether the gateways move", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-moving-gateways-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  await mkdir(dirname(resolveHostRecordPaths(environment).recordPath), { recursive: true, mode: 0o700 });
+  const moving = gatewayOptions(undefined, {}, environment, () => undefined).gatewaysMoving;
+  assert.equal(await moving(), false);
+  await recordOpenMove({ role: "gateways", machine: "other", previousMachine: "this", by: "test", how: "terminal" }, environment);
+  assert.equal(await moving(), true);
 });

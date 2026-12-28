@@ -1,8 +1,8 @@
-import {AGENT_CONFIG_REPOSITORY} from '@cairn/contract/config-values';
+import {AGENT_CONFIG_REPOSITORY, CAIRN_SOURCE_REPOSITORY} from '@cairn/contract/config-values';
 import {BATCH_SIZE, type Entry} from './github.ts';
 import {prepare, type PullRequestEvidence, type Comparison, type Round} from './recorder.ts';
 export interface Options {since: string; until?: string; repos: string[]; operator: string; dryRun: boolean}
-const DEFAULT_REPOS: readonly string[] = ['trig-point/cairn', AGENT_CONFIG_REPOSITORY];
+const DEFAULT_REPOS: readonly string[] = [CAIRN_SOURCE_REPOSITORY, AGENT_CONFIG_REPOSITORY];
 function parseSince(value: string): string {
   if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/.test(value)) throw new Error('Invalid --since: use YYYY-MM-DD or a UTC ISO timestamp');
   const parsed = new Date(value);
@@ -161,7 +161,8 @@ export async function runSweep(options: Options, source: Source, store: Store, l
   log({event: 'complete', prs: result.prs, candidates: result.candidates, written: result.written, checksUnread: result.checksUnread, unreachable: result.unreachable.map(entry => entry.repo), dryRun: options.dryRun});
   return result;
 }
+export const RUN_LIMIT_MINUTES = 60;
 export function runDeadline(expire: () => void): () => void {
-  const timer = setTimeout(expire, 30 * 60 * 1000);
+  const timer = setTimeout(expire, RUN_LIMIT_MINUTES * 60 * 1000);
   return () => clearTimeout(timer);
 }

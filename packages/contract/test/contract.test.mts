@@ -86,8 +86,11 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "operator.ask.output",
   "operator.ruling.request",
   "director.inbox.request",
+  "workflow-change.request",
   "director.startup-asks.request",
   "director.gateway.request", // The gateway machine is set in config.
+  "gateway.pause.request", // One answer for the whole fleet.
+  "gateway.move.agents.request", // The lists cover every machine.
   "director.role.request", // The target machine is inside the operation.
   "director.crew.request", // A crew is a name, on whichever machine it runs.
   "agent.restarts.request", // No nodeId asks every machine of the fleet.
@@ -1056,7 +1059,7 @@ void test("the director's tracked-work message is strict, leaves a bad address o
 });
 
 void test("the board setting's actions come last in the director's union, and its change is strict but leaves bad values to the host", () => {
-  assert.deepEqual(trackedWorkDirectorRequestSchema.shape.operation.options.map(({ shape }) => shape.action.value), ["add", "set-orchestrator", "directed-crews", "paid-agents", "board-setting", "set-board-setting"]);
+  assert.deepEqual(trackedWorkDirectorRequestSchema.shape.operation.options.map(({ shape }) => shape.action.value), ["add", "set-orchestrator", "directed-crews", "paid-agents", "machines", "board-setting", "set-board-setting"]);
   const request = { type: "tracked-work.board-setting.request", requestId: "r" };
   for (const accepted of [request, { ...request, change: { limit: 99 } }, { ...request, change: { projects: ["item-1", "item-1"] } }]) assert.deepEqual(parseClientMessage(accepted), accepted);
   for (const refused of [{ ...request, by: "operator" }, { ...request, change: { limit: 1, projcts: [] } }, { ...request, change: { limit: 1.5 } }, { ...request, change: { projects: "item-1" } }]) assert.throws(() => parseClientMessage(refused), JSON.stringify(refused));
