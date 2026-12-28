@@ -89,7 +89,7 @@ import {
   type ResizeSocketFactory,
 } from "./daemon/resize.ts";
 import type { CorpusPublisherPort } from "./corpus/publisher.ts";
-import type { CorpusReaderPort } from "./corpus/reader.ts";
+import { corpusReaderRestarting, type CorpusReaderPort } from "./corpus/reader.ts";
 import type { RoutedWriteResults } from "./corpus/operation-records.ts";
 import type { CorpusApprovalPort } from "./corpus/publish-approval.ts";
 import type { CorpusInboxPort } from "./corpus/inbox-port.ts";
@@ -2899,7 +2899,7 @@ export class FleetConnector {
     }
     void reader.call(frame.tool, frame.arguments).catch((error: unknown): CorpusReadResult => {
       this.onDiagnostic(`corpus read ${frame.requestId} failed in the reader`, error);
-      return { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" };
+      return corpusReaderRestarting(this.options.credential.nodeId);
     }).then(reply);
   }
 

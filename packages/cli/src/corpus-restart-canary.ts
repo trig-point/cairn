@@ -56,5 +56,12 @@ export async function runCorpusCanary(run: CanaryRun): Promise<CanaryResult> {
   const stamp = reply === undefined || reply.isError ? null : /^build: (\S+) @ (\S+)$/mu.exec(reply.text);
   const bundle = stamp === null ? null : stampedBundleName(stamp[1]!, stamp[2]!);
   const outcome = bundle === null ? "unavailable" : bundle === run.expectedBundle ? "passed" : "identity";
-  return { passed: outcome === "passed" && cleanup === "absent" && id !== null, bundle, id, cleanup, outcome };
+  const refusal = reply?.isError ? reply.text.split("\n").filter(line => !line.startsWith("build: ")).join(" ").trim() : undefined;
+  return { passed: outcome === "passed" && cleanup === "absent" && id !== null, bundle, id, cleanup, outcome, ...(refusal === undefined ? {} : { refusal }) };
+}
+
+/** The receipt's line with what the check read; the saved message stays as older receipts have it. */
+export function corpusRestartReport(receipt: Readonly<{ message: string; canary: Readonly<{ bundle: string | null }> }>, refusal: string | undefined): string {
+  if (receipt.canary.bundle !== null) return `${receipt.message.replace(/\.$/u, "")}. The check found ${receipt.canary.bundle}.`;
+  return refusal === undefined ? receipt.message : `${receipt.message}. The check got: ${refusal}`;
 }

@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { ContentBlock } from "@modelcontextprotocol/sdk/types.js";
+import { CORPUS_MEMBER_READ_DEADLINE_MS } from "@cairn/contract/fleet";
 import { MESSAGE_LIMIT, startToolProcess } from "./seat-stdio.ts";
 
 export function connectCorpus(server: string, settings: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; inSeatSession?: boolean }) {
@@ -33,7 +34,8 @@ export function connectCorpus(server: string, settings: { cwd: string; env: Node
       });
     },
   };
-  const options = { timeout: 15_000, signal: settings.signal };
+  // Outlasts the corpus host's own limit, so its refusal arrives instead of a timeout.
+  const options = { timeout: CORPUS_MEMBER_READ_DEADLINE_MS + 5_000, signal: settings.signal };
   const ready = client.connect(transport, options);
   void ready.catch(() => connection?.close());
   return {
@@ -42,8 +44,10 @@ export function connectCorpus(server: string, settings: { cwd: string; env: Node
       if (name !== "aidb_search" && name !== "aidb_get") throw new Error("Corpus tool unavailable");
       await ready;
       const answer = await client.callTool({ name, arguments: args }, undefined, options);
-      if (answer.isError || !Array.isArray(answer.content)) throw new Error("Corpus read failed");
-      return (answer.content as ContentBlock[]).map((block) => block.type === "text" ? block.text : "").join("\n").trim();
+      if (!Array.isArray(answer.content)) throw new Error("Corpus read failed");
+      const text = (answer.content as ContentBlock[]).map((block) => block.type === "text" ? block.text : "").join("\n").trim();
+      if (answer.isError) throw new Error(text || "Corpus read failed");
+      return text;
     },
   };
 }

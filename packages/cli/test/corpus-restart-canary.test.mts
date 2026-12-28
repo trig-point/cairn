@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as pollAgain } from "node:timers/promises";
 import test from "node:test";
 import type { OwnedCorpusDefinition } from "../src/corpus-launch.ts";
-import { runCorpusCanary, type CanaryRun } from "../src/corpus-restart-canary.ts";
+import { corpusRestartReport, runCorpusCanary, type CanaryRun } from "../src/corpus-restart-canary.ts";
 import type { CorpusCensus, CorpusOwner } from "../src/corpus-restart-census.ts";
 import type { RestartClock } from "../src/corpus-restart-clock.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
@@ -74,6 +74,11 @@ void test("R7 a canary that reads the expected build and removes only its own ow
   assert.equal(wrong.result.passed, false); assert.equal(wrong.result.outcome, "identity");
   const failedStatus = await attempt(context, STAMP, { isError: true });
   assert.equal(failedStatus.result.passed, false); assert.equal(failedStatus.result.outcome, "unavailable"); assert.equal(failedStatus.result.bundle, null);
+  const refused = await attempt(context, `${STAMP}\n[host-corpus-restarting] Corpus reader on host is restarting`, { isError: true });
+  const unverified = { message: "Corpus recovery is unverified", canary: refused.result };
+  assert.equal(corpusRestartReport(unverified, refused.result.refusal), "Corpus recovery is unverified. The check got: [host-corpus-restarting] Corpus reader on host is restarting");
+  assert.equal(corpusRestartReport({ ...unverified, canary: passed.result }, passed.result.refusal),
+    "Corpus recovery is unverified. The check found server-abc1234-20261020T100000000Z.mjs.");
 });
 
 void test("R8 a child stalled in initialize is cut off at the canary's budget, closed, and its owner stopped before the hook returns (red: the hook never settled)", options, async context => {

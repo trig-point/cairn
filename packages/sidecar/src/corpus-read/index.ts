@@ -115,7 +115,7 @@ export class CorpusReadRouter {
   }
 
   #unreachable(): CorpusReadResult {
-    return { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: this.#canonicalNodeId, message: `Corpus host ${this.#canonicalNodeId} is unreachable` };
+    return { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: this.#canonicalNodeId, message: `Corpus host ${this.#canonicalNodeId} is unreachable: its connector is not connected (stopped, or the machine is off)` };
   }
 
   #settle(requestId: string, result: CorpusReadResult): void {
