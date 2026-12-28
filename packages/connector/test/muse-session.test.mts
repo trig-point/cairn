@@ -565,6 +565,11 @@ void test("a Muse list shows the folder's own conversations by title, else first
     { sessionId: "first-words", title: "please fix", lastActiveAt: at(5) },
     { sessionId: "unnamed-thread", title: "unnamed-", lastActiveAt: at(1) },
   ], olderCount: 0, complete: true, unreadable: 1 });
+
+  const captured: unknown = JSON.parse(readFileSync(new URL("./fixtures/muse-session-list.json", import.meta.url), "utf8"));
+  assert.deepEqual((await museList(join(tmpdir(), "cairn-no-muse-home"), captured)).entries, [
+    { sessionId: "01a2bed1-5d88-7b20-9525-b4d1f9ee3628", title: "Reply with the word ready", lastActiveAt: "2026-12-28T22:42:02.924Z" },
+  ]);
 });
 
 void test("a Muse folder or file that cannot be opened is reported, never listed as empty", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (context) => {
@@ -578,6 +583,8 @@ void test("a Muse folder or file that cannot be opened is reported, never listed
     await rm(home, { recursive: true, force: true });
   });
   const empty = { sessions: [], nextCursor: null };
+  const aborted = { ...findOptions(findServer(empty, { count: 0 })), museHome: home, signal: AbortSignal.abort() };
+  await assert.rejects(listMuseSessions(aborted), { name: "SessionListRefusal" });
   await chmod(file, 0);
   assert.equal((await museList(home, empty)).unreadable, 1);
   await chmod(day, 0);

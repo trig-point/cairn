@@ -126,7 +126,7 @@ export class SessionListReader {
       listCaller(request.nodeId),
       "agent.sessions.list",
       { kind: request.kind, workingDirectory: request.workingDirectory },
-      { deadline: Deadline.after(request.kind === "gemini"
+      { deadline: Deadline.after(request.kind === "gemini" || request.kind === "muse"
         // The connector refuses a larger budget.
         ? Math.min(this.#options.geminiDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS)
         : this.#options.callDeadlineMs, this.#clock), mutation: false },

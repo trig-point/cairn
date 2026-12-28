@@ -200,7 +200,9 @@ const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).
  * Why each unopenable session file could not be opened; none is read. `muse serve` leaves out what it
  * cannot open and says nothing, so an unreadable folder is refused here rather than listed as empty.
  */
-async function unopenedMuseFiles(folder: string, depth: number, failures: unknown[] = []): Promise<readonly unknown[]> {
+async function unopenedMuseFiles(folder: string, depth: number, signal: AbortSignal,
+  failures: unknown[] = []): Promise<readonly unknown[]> {
+  if (signal.aborted) throw new SessionListRefusal(MUSE_STORE.unread, { cause: signal.reason });
   if (depth === 0) {
     try {
       await (await open(join(folder, "session.jsonl"), "r")).close();
@@ -217,7 +219,7 @@ async function unopenedMuseFiles(folder: string, depth: number, failures: unknow
     throw new SessionListRefusal(MUSE_STORE.unread, { cause: error });
   }
   for (const entry of entries) {
-    if (entry.isDirectory()) await unopenedMuseFiles(join(folder, entry.name), depth - 1, failures);
+    if (entry.isDirectory()) await unopenedMuseFiles(join(folder, entry.name), depth - 1, signal, failures);
   }
   return failures;
 }
@@ -225,7 +227,7 @@ async function unopenedMuseFiles(folder: string, depth: number, failures: unknow
 /** The folder's saved Muse conversations, newest first. */
 export async function listMuseSessions(options: ListOptions & Readonly<{ museHome: string }>): Promise<SessionListResult> {
   // Sessions sit at `sessions/YYYY/MM/DD/<id>`.
-  const unopened = await unopenedMuseFiles(join(options.museHome, "sessions"), 4);
+  const unopened = await unopenedMuseFiles(join(options.museHome, "sessions"), 4, options.signal);
   const listed = await listSavedSessions(MUSE_STORE, options);
   return { ...listed, unreadable: listed.unreadable + unopened.length };
 }
