@@ -1,12 +1,12 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { DatabaseSync } from "node:sqlite";
 import type { ReviewCompany } from "@cairn/contract/review-panel";
-import { storedFindingMarks, type PanelRunRead, type PanelRunRecord } from "@cairn/contract/review-history-tools";
+import { storedFindingMarks, type CompaniesNow, type PanelRunRead, type PanelRunRecord, type PanelSetUpRecord } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
-import { countReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
+import { companiesNowOf, countReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { changeOneReviewRow } from "./write-round.ts";
@@ -70,12 +70,7 @@ export function recordPanelRunWithin(database: DatabaseSync, nodeId: string, { b
   changeOneReviewRow(database.prepare(`INSERT INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?)`),
     nodeId, run.runId, run.repository, run.commit, receivedAt, body, gzipSync(brief.text));
   if (run.setUp !== undefined && run.seats.length > 0) {
-    if (!setUpExists(database)) {
-      database.exec(setUpDefinition);
-      database.exec(`CREATE INDEX ${setUpTable}_ran ON ${setUpTable} (ran_at)`);
-    }
-    changeOneReviewRow(database.prepare(`INSERT INTO main.${setUpTable} VALUES (?, ?, ?, ?, ?)`),
-      nodeId, run.runId, ranAt(run.seats), receivedAt, JSON.stringify(run.setUp));
+    insertSetUp(database, nodeId, run.runId, ranAt(run.seats), receivedAt, run.setUp);
   }
   return { ok: true, status: "recorded", runId: run.runId };
 }
@@ -113,12 +108,41 @@ function roundsOf(database: DatabaseSync, commit: string): CountRound[] {
   });
 }
 
+/** Asked for now, unlike a count, so a company set up since a run shows beside that run too. */
+function companiesNow(database: DatabaseSync): CompaniesNow {
+  try {
+    // A computer whose clock runs ahead still counts.
+    return companiesNowOf(setUpReports(database, new Date().toISOString(), "9999"));
+  } catch {
+    return { state: "not-read" };
+  }
+}
+
+function insertSetUp(database: DatabaseSync, nodeId: string, runId: string, at: string, receivedAt: string, reviewers: unknown): void {
+  if (!setUpExists(database)) {
+    database.exec(setUpDefinition);
+    database.exec(`CREATE INDEX ${setUpTable}_ran ON ${setUpTable} (ran_at)`);
+  }
+  changeOneReviewRow(database.prepare(`INSERT INTO main.${setUpTable} VALUES (?, ?, ?, ?, ?)`),
+    nodeId, runId, at, receivedAt, JSON.stringify(reviewers));
+}
+
+export type PanelSetUpWriteResult = { readonly ok: true; readonly companies: CompaniesNow };
+
+export function recordPanelSetUpWithin(database: DatabaseSync, nodeId: string, { runId, setUp }: PanelSetUpRecord,
+  receivedAt: string): PanelSetUpWriteResult {
+  const stored = setUpExists(database)
+    && database.prepare(`SELECT 1 FROM main.${setUpTable} WHERE node_id = ? AND run_id = ?`).get(nodeId, runId) !== undefined;
+  if (!stored) insertSetUp(database, nodeId, runId, receivedAt, receivedAt, setUp);
+  return { ok: true, companies: companiesNow(database) };
+}
+
 /** The reports of the 30 days up to a run's time. */
-function setUpReports(database: DatabaseSync, at: string): CountSetUp[] {
+function setUpReports(database: DatabaseSync, at: string, until = at): CountSetUp[] {
   if (!setUpExists(database)) return [];
   const from = new Date(Date.parse(at) - 30 * 86_400_000).toISOString();
   const rows = database.prepare(`SELECT node_id, ran_at, received_at, set_up_json FROM main.${setUpTable} WHERE ran_at BETWEEN ? AND ?`)
-    .all(from, at) as { node_id: string; ran_at: string; received_at: string; set_up_json: string }[];
+    .all(from, until) as { node_id: string; ran_at: string; received_at: string; set_up_json: string }[];
   return rows.map((row) => ({ machine: row.node_id, at: row.ran_at, receivedAt: row.received_at,
     reviewers: JSON.parse(row.set_up_json) as CountSetUp["reviewers"] }));
 }
@@ -148,9 +172,9 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, requ
   if ("runId" in asked) {
     const row = exists ? database.prepare(`SELECT * FROM main.${table} WHERE node_id = ? AND run_id = ?`)
       .get(asked.machine, asked.runId) as Row | undefined : undefined;
-    if (row === undefined) return { run: null };
+    if (row === undefined) return { run: null, companies: companiesNow(database) };
     const { brief, ...body } = JSON.parse(row.body_json) as Body;
-    return { run: { machine: row.node_id, receivedAt: row.received_at, ...body,
+    return { companies: companiesNow(database), run: { machine: row.node_id, receivedAt: row.received_at, ...body,
       brief: { ...brief, text: gunzipSync(row.brief_gzip).toString("utf8") } } };
   }
   const page = asked.page ?? 1;
@@ -164,7 +188,7 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, requ
     // A count that could not be made is never read as passed.
     count = uncounted("not-read", error instanceof Error ? error.message : String(error));
   }
-  return { page, more: rows.length > page * pageSize, count, runs: rows.slice((page - 1) * pageSize, page * pageSize).map((row) => {
+  return { page, more: rows.length > page * pageSize, count, companies: companiesNow(database), runs: rows.slice((page - 1) * pageSize, page * pageSize).map((row) => {
     const { seats, brief, changedFiles, filesNotInPatch, ...body } = JSON.parse(row.body_json) as Body;
     return { machine: row.node_id, receivedAt: row.received_at, ...body, brief, changedFiles: changedFiles.length, filesNotInPatch,
       seats: seats.map(seat => ({ ...seat, text: undefined })) };

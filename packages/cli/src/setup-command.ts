@@ -28,7 +28,7 @@ import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPat
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
 import { memberAdmitLine } from "./install-member.ts";
-import { reviewsNotActiveLine, setupReviewHistoryStep, setupReviewStep } from "./setup-reviews.ts";
+import { oneCompanyAtSetupEnd, reviewsNotActiveLine, setupReviewHistoryStep, setupReviewStep } from "./setup-reviews.ts";
 import { runSetupSteps, pinnedNodeStep, type SetupOptions, type SetupStep } from "./setup-runner.ts";
 import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
@@ -38,6 +38,7 @@ import { SetupCancelled, SetupStepFailed, setupCommandName } from "./setup-types
 import { cannotReplaceAnswers, replaceableAnswersFile, followInstalledGateways, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
 import { decodeSetupJoin, hostSetupDestination, printedHostDestination, retainMemberRepository, setupJoinCommand, setupJoinPrinter } from "./setup-join.ts";
 import { askAddedGatewayAnswers, askMachineName, askSetupQuestions, askYesNo, setupSummary, type SetupPrompt, type SetupCloudflareQuestions } from "./setup-questions.ts";
+import type { SetUpRecord } from "./review-request.ts";
 import type { ToolClock } from "./herdr-signing/mac-tools.ts";
 import { SYSTEM_TOOL_CLOCK } from "./herdr-signing/mac-tools.ts";
 import { discardTypedAhead } from "./terminal-typed-ahead.ts";
@@ -98,6 +99,8 @@ interface SetupCommandOptions {
   browser?: DashboardBrowser;
   /** Reads a host's join details for `--join <address>`; tests pass a fake. */
   readJoin?: JoinDetailsReader;
+  /** Tells the host what is set up on this computer; tests pass a fake. */
+  recordSetUp?: SetUpRecord;
   /** Looks up an agent before its question; tests pass a fake. */
   resolveAgentCli?: Parameters<typeof readAbsentAgents>[0];
   /** Says which keys the host has saved; tests pass a fake. */
@@ -608,10 +611,12 @@ function canPrintSetupComplete(part: RunnablePart | undefined, options: SetupCom
 }
 
 /** `cairn setup agents` can finish a setup whose install part could not turn reviews on. */
-async function printSetupComplete(answers: SetupAnswers, { environment, platform, print }: SetupCommandOptions): Promise<void> {
+async function printSetupComplete(answers: SetupAnswers, { environment, platform, print, recordSetUp }: SetupCommandOptions): Promise<void> {
   const reviews = await reviewsNotActiveLine({ answers, environment, platform });
+  const alone = await oneCompanyAtSetupEnd({ environment, platform }, answers.destination.browserOrigin, recordSetUp);
   print("Setup complete.");
   if (reviews !== undefined) print(reviews);
+  if (alone !== undefined) print(alone);
 }
 
 /** An install that left agents out still finished, so only a clean run takes the manual-resume code. */

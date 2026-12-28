@@ -1,12 +1,14 @@
 import { existsSync } from "node:fs";
 import { resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
-import { ReviewAdmission } from "@cairn/critic-harness";
+import { ReviewAdmission, reviewPanelRoster } from "@cairn/critic-harness";
 import { createReviewHistory } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { installHome } from "./install-receipt-writes.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { activateReviewAdmission, activationInputs } from "./review-panel/activate.ts";
+import { readReviewConfig, reviewersSetUp } from "./review-panel/seat-login.ts";
+import { companiesLine, recordSetUp, type SetUpRecord } from "./review-request.ts";
 import { hostReviewHistoryPath, reviewHistoryProblem } from "./review-history-setting.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
@@ -22,6 +24,7 @@ const isActive = (context: ReviewContext) => ReviewAdmission.isActive(context.an
 
 const ACTIVATE = "Run cairn review-panel activate.";
 const firstLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.replace(/[:.]$/u, "");
+const SET_UP_LIMIT_MILLISECONDS = 10_000;
 /** The reason keeps its first line only, so the line names the command that prints all of it. */
 const notActive = (reason: string) => `Reviews are not active: ${reason}. ${ACTIVATE}`;
 
@@ -29,6 +32,20 @@ const notActive = (reason: string) => `Reviews are not active: ${reason}. ${ACTI
 export async function reviewsNotActiveLine(context: ReviewContext, progress = bindInstallProgress()): Promise<string | undefined> {
   try { return await installWait({ progress }, "checking reviews", admissionClock, () => isActive(context)) ? undefined : `Reviews are not active. ${ACTIVATE}`; }
   catch (error) { return notActive(firstLine(error)); }
+}
+
+/** Tells the host what is set up here; the line only when one company reviews, and nothing when the host can't be asked. */
+export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Context, "environment" | "platform">,
+  browserOrigin: string | undefined, record: SetUpRecord = recordSetUp, progress = bindInstallProgress()): Promise<string | undefined> {
+  try {
+    const companies = await installWait({ progress }, "checking reviewers", admissionClock, () => record(
+      reviewersSetUp(reviewPanelRoster, readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
+      AbortSignal.timeout(SET_UP_LIMIT_MILLISECONDS), environment));
+    return companies.state === "not-read" ? undefined : companiesLine(companies, browserOrigin);
+  } catch {
+    // Setup has finished; a notice never fails it.
+    return undefined;
+  }
 }
 
 /** A step that may refuse: setup still finishes, with one line that says why. */

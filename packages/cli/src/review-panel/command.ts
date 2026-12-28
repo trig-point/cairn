@@ -14,7 +14,7 @@ import {
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { storeApproachCheck } from "../review-request.ts";
+import { companiesLine, readCompaniesNow, storeApproachCheck, type CompaniesRead } from "../review-request.ts";
 import { askRiskQuestion, type RiskAsk } from "./risk-question.ts";
 import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
@@ -231,6 +231,8 @@ type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibra
   artifactRoot?: string; commits?: Commits; profile?: string;
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
+  /** Asks the host which companies review now; the installed route unless given. */
+  readCompanies?: CompaniesRead;
   /** Called before the saved run is sent, for a caller that prints its own result. */
   beforeDelivery?: (exitCode: number) => void;
   /** Stores an approach check and returns why it could not. */
@@ -844,6 +846,12 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }
 }
 
+async function printCompanies(runId: string, read: CompaniesRead = readCompaniesNow) {
+  const companies = await read(runId, AbortSignal.timeout(20_000));
+  const line = companiesLine(companies, readReviewConfig().connector?.uplink.browserOrigin);
+  if (line !== undefined) process.stderr.write(`cairn review-panel: ${line}\n`);
+}
+
 export async function runReviewPanelCommand(args: string[], output: (text: string) => void = text => process.stdout.write(`${text}\n`),
   execution: ReviewExecution = {}): Promise<number> {
   const started = process.hrtime.bigint();
@@ -865,6 +873,8 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       if (execution.artifactRoot === undefined) {
         execution.beforeDelivery?.(exitCode);
         await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+        // After delivery, so that this run's own report counts.
+        await printCompanies(options.requestId, execution.readCompanies);
       }
     }
   } catch (error: unknown) {

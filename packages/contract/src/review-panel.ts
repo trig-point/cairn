@@ -5,6 +5,21 @@ export const museReviewSeatId = "musewonder-1.0";
 /** The companies whose models review. */
 export const REVIEW_COMPANIES = ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot", "minimax", "ember", "alibaba", "meta", "xai", "xiaomi"] as const;
 export type ReviewCompany = (typeof REVIEW_COMPANIES)[number];
+/** The name people read for each company. `offered` are the ones a person can add under Providers in Settings. */
+export const REVIEW_COMPANY_NAMES: Readonly<Record<ReviewCompany, Readonly<{ name: string; offered?: true }>>> = {
+  openai: { name: "Codex", offered: true }, anthropic: { name: "Claude", offered: true }, google: { name: "Gemini", offered: true },
+  zhipu: { name: "GLM" }, deepseek: { name: "DeepSeek" }, moonshot: { name: "Kimi" }, minimax: { name: "MiniMax" },
+  ember: { name: "Ember" }, alibaba: { name: "Qwen" }, meta: { name: "Muse" }, xai: { name: "Grok" }, xiaomi: { name: "MiMo" },
+};
+export const PROVIDERS_SECTION_ID = "providers";
+export const PROVIDERS_SETTINGS_PATH = `/settings#${PROVIDERS_SECTION_ID}`;
+
+/** `offered` are the companies that could give a second opinion; the one that reviews is left out. */
+export function oneCompanyLine(company: ReviewCompany, offered: readonly ReviewCompany[]): string {
+  const name = (of: ReviewCompany) => REVIEW_COMPANY_NAMES[of].name;
+  const others = offered.filter((other) => other !== company).map(name);
+  return `Reduced: only ${name(company)} reviews.${others.length ? ` Add ${others.join(" or ")} for a second opinion` : ""}`;
+}
 /** The most tokens one gateway reviewer request may ask for, thinking and answer together. The yo adapter refuses more. */
 export const gatewayAnswerTokenLimit = 131_072;
 export const museRefusalStatuses = ["signed_out", "quota_exhausted"] as const;

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Readable } from "node:stream";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
 import { waitForHistory } from "../src/review-busy.ts";
-import { isUnenrolledMember, runReviewReport, runReviewRequest, panelAnswer } from "../src/review-request.ts";
+import { isUnenrolledMember, runReviewReport, runReviewRequest, panelAnswer, companiesLine } from "../src/review-request.ts";
 
 void test("preserves the caller mutation ID and raw tool result", async () => {
   const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
@@ -641,4 +641,12 @@ void test("only the store's confirmation of that run counts, and only a named re
     ["invalid write", reply({ code: "BAD_INPUT", message: "no" }, true), "refused"], ["store error", reply({ code: "STORE_ERROR", message: "no" }, true), "unreached"],
     ["no host", { kind: "fleet" as const, result: { outcome: "unavailable" as const, reason: "data-host-unavailable" as const } }, "unreached"],
   ] as const) assert.equal(panelAnswer(answer, "run-1").kind, expected, name);
+});
+
+void test("the line about one company links to Providers, says when it was not read and is silent otherwise", () => {
+  const one = { state: "one", line: "Reduced: only Codex reviews.", settings: "/settings#providers" } as const;
+  assert.equal(companiesLine(one, "https://cairn.example.test"), "Reduced: only Codex reviews.: https://cairn.example.test/settings#providers");
+  assert.equal(companiesLine(one, undefined), "Reduced: only Codex reviews.: Settings on the host, under Providers");
+  assert.equal(companiesLine({ state: "not-read" }, undefined), "Reviewer companies: not read");
+  for (const state of ["none", "several", "unknown"] as const) assert.equal(companiesLine({ state }, undefined), undefined, state);
 });

@@ -224,11 +224,25 @@ export const panelRunInput = z.strictObject({
   seats: z.array(storedSeat).min(1).max(40)
     .refine((seats) => new Set(seats.map((seat) => seat.seatId)).size === seats.length, { message: "Name each seat once" }),
   /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
-  setUp: z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100).optional(),
+  setUp: setUpReviewers.optional(),
 }).refine((run) => run.complete === (run.stopCode === null), { message: "Only an incomplete run has a stop code" });
 export type PanelRunRecord = z.output<typeof panelRunInput>;
 export type PanelRunWrite = z.input<typeof panelRunInput>;
 export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
+
+const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
+
+/** Whether reviewers of only one company are set up now. `unknown`: no computer has reported. */
+export const companiesNowSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("one"), line: z.string(), settings: z.string() }),
+  z.strictObject({ state: z.enum(["none", "several", "unknown", "not-read"]) }),
+]);
+export type CompaniesNow = z.output<typeof companiesNowSchema>;
+
+/** What setup says about its own computer, so that the answer counts before that computer's next review. */
+export const panelSetUpInput = z.strictObject({ runId: storedRunId, setUp: setUpReviewers });
+export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
+export const panelSetUpRecorded = z.object({ ok: z.literal(true), companies: companiesNowSchema });
 
 export const panelRunReadInput = z.union([
   // Stored names and commits are lower case, so a caller's capitals are folded on the way in.

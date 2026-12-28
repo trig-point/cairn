@@ -9,7 +9,7 @@ import { judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type 
 import {
   easternDay, shiftDay, reportMarkdownFor,
 } from "@cairn/contract/review-report";
-import { approachRecorded, isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV, panelRunRecorded, reportStoreError } from "@cairn/contract/review-history-tools";
+import { approachRecorded, companiesNowSchema, isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV, panelRunRecorded, reportStoreError, type CompaniesNow, type PanelRunWrite } from "@cairn/contract/review-history-tools";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -282,8 +282,8 @@ export function isUnenrolledMember(
   return dataHostNodeId !== nodeId && subscriptionJudge === undefined && codexJudge === undefined && claudeJudge === undefined;
 }
 
-async function loadInstalledReviewRoute(): Promise<InstalledRoute> {
-  const config = await loadConfig().catch((error: unknown) => ({
+async function loadInstalledReviewRoute(environment?: NodeJS.ProcessEnv): Promise<InstalledRoute> {
+  const config = await loadConfig(environment && { environment }).catch((error: unknown) => ({
     failure: error instanceof ConfigResolutionError ? error.failure ?? "unreadable" : "unreadable" as const,
   }));
   if ("failure" in config && config.failure !== "missing") {
@@ -352,6 +352,44 @@ export function panelAnswer(reply: RequestReply, runId: unknown): Awaited<Return
   if (isError !== true && stored.success && stored.data.runId === runId) return { kind: "stored" };
   const refusal = reportStoreError.safeParse(value);
   return { kind: isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached", why: body };
+}
+
+async function askCompanies(operation: ReviewHistoryOperation, signal: AbortSignal,
+  environment?: NodeJS.ProcessEnv): Promise<CompaniesNow> {
+  try {
+    const local = await loadInstalledReviewRoute(environment);
+    if ("kind" in local) return { state: "not-read" };
+    const reply = await requestLocalReviewHistory(local, operation, signal);
+    if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") return { state: "not-read" };
+    const body = reply.result.result.content[0]?.text;
+    const answer = JSON.parse(typeof body === "string" ? body : "{}") as { companies?: unknown };
+    return companiesNowSchema.parse(answer.companies);
+  } catch {
+    // A host that cannot be asked, or an older one, never reads as fine.
+    return { state: "not-read" };
+  }
+}
+
+export type CompaniesRead = (runId: string, signal: AbortSignal) => Promise<CompaniesNow>;
+
+/** The read of one run carries the state now, stored run or not, whatever machine is named. */
+export const readCompaniesNow: CompaniesRead = (runId, signal) =>
+  askCompanies({ name: "review_run_read", arguments: { machine: "-", runId } }, signal);
+
+export type SetUpRecord = (reviewers: NonNullable<PanelRunWrite["setUp"]>, signal: AbortSignal,
+  environment: NodeJS.ProcessEnv) => Promise<CompaniesNow>;
+
+export const recordSetUp: SetUpRecord = (reviewers, signal, environment) => {
+  const runId = `setup-${randomUUID()}`;
+  return askCompanies({ name: "review_set_up_record", operationId: runId, arguments: { runId, setUp: reviewers } }, signal, environment);
+};
+
+/** What a person reads about it: nothing unless one company reviews alone or the host could not say. */
+export function companiesLine(companies: CompaniesNow, browserOrigin: string | undefined): string | undefined {
+  if (companies.state === "not-read") return "Reviewer companies: not read";
+  if (companies.state !== "one") return undefined;
+  const link = browserOrigin === undefined ? "Settings on the host, under Providers" : `${browserOrigin}${companies.settings}`;
+  return `${companies.line}: ${link}`;
 }
 
 /** Sends one pull request panel's run through this machine's connector. */

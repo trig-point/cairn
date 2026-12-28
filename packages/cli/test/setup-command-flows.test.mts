@@ -1,3 +1,4 @@
+import type { SetUpRecord } from "../src/review-request.ts";
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { takePrivateRunLock, withSharedPowerShell } from "@cairn/host-service";
 import { setupGitConfig } from "./support/setup-git-config.mts";
@@ -191,7 +192,15 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
       };
     }
     const reviewsLine = () => lines[lines.indexOf("Setup complete.") + 1], notActive = "Reviews are not active. Run cairn review-panel activate.";
-    assert.equal(await runSetupCommand(["--answers", file], options), 0, lines.join("\n"));
+    const told: number[] = [], alone = "Reduced: only Codex reviews.";
+    const recordSetUp: SetUpRecord = reviewers => { told.push(reviewers.length); return Promise.resolve({ state: "one", line: alone, settings: "/settings#providers" }); };
+    assert.equal(await runSetupCommand(["--answers", file], { ...options, recordSetUp }), 0, lines.join("\n"));
+    assert.equal(lines[lines.indexOf("Setup complete.") + 2],
+      role === "host" ? `${alone}: https://${recorded.dns.name}/settings#providers` : `${alone}: Settings on the host, under Providers`);
+    assert.ok(told.length === 1 && told[0]! > 0, "setup tells the host what is set up here");
+    lines.length = 0;
+    assert.equal(await runSetupCommand(["--answers", file], { ...options, recordSetUp: () => Promise.reject(new Error("host down")) }), 0, lines.join("\n"));
+    assert.ok(!lines.some(line => line.startsWith("Reduced:") || line.includes("not read")), lines.join("\n"));
     assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
     assert.equal(reviewsLine(), notActive);
     afterSteps = undefined;
