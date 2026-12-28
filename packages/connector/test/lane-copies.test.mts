@@ -169,14 +169,21 @@ void describe("a lane's own copy", () => {
     assert.equal(limits, 6);
   });
 
-  void test("says no agent runs only when every terminal's folder is resolved", async context => {
+  void test("says no agent runs only when every agent's folder is resolved, and a deleted folder is no doubt", async context => {
     const { base, main, copies } = await fixture(context);
     const copy = await made(copies(), main);
     const link = join(base, "link");
     await symlink(copy.root, link, "junction");
     const why = async (panes: NonNullable<Parameters<LaneCopies["list"]>[0]>) => (await copies().list(panes, running()))[0]!.why;
     assert.equal(await why([{ folders: [link], agent: true }]), "Its agent runs.");
-    assert.equal(await why([{ folders: [join(base, "nowhere")], agent: false }]), "Cannot tell whether its agent runs.");
+    const reported: string[] = [];
+    const gone = [{ folders: [join(base, "nowhere")], agent: false }, { folders: [join(base, "removed")], agent: true }];
+    const [deleted] = await copies().list(gone, running(), { report: line => reported.push(line) });
+    assert.deepEqual([deleted!.why, reported], ["No agent runs there. It holds no work.", []]);
+    // A name with a zero byte fails to resolve on every system, with a code other than ENOENT.
+    const broken = join(base, "bad\0folder");
+    assert.equal(await why([{ folders: [broken], agent: true }]), "Cannot tell whether its agent runs.");
+    assert.equal(await why([{ folders: [broken], agent: false }]), "No agent runs there. It holds no work.");
     assert.equal(await why([{ folders: [], agent: true }]), "Cannot tell whether its agent runs.");
   });
 

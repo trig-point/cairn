@@ -17,7 +17,7 @@ export type ListLimits = Readonly<{
   report?: (line: string, error: unknown) => void;
 }>;
 type Machine = ListLimits & Readonly<{ panes: readonly PaneFolder[] | undefined; signal: AbortSignal; windows: boolean }>;
-/** Where the terminals are; `proved` only if each folder was resolved and each agent has one. */
+/** Where the terminals are; `proved` only if each agent has a folder and each of an agent's was resolved. */
 type Places = Readonly<{ agents: readonly string[]; all: readonly string[]; proved: boolean }>;
 
 const COPY_LOOK_MILLISECONDS = 5_000;
@@ -52,17 +52,21 @@ async function within<Result>(ends: AbortSignal, read: () => Promise<Result>): P
 async function placesOf(machine: Machine): Promise<Places | undefined> {
   const { panes, signal, report } = machine;
   if (panes === undefined) return undefined;
-  let proved = panes.every(pane => !pane.agent || pane.folders.length > 0);
+  const unresolved = new Set<string>();
   const resolved = new Map<string, readonly string[]>(await Promise.all([...new Set(panes.flatMap(pane => pane.folders))].map(async folder => {
     try {
       return [folder, [folder, await within(readLimit(machine), () => realpath(folder))]] as const;
     } catch (error) {
       signal.throwIfAborted();
-      proved = false;
-      report?.(`A terminal's folder could not be resolved for the list of copies: ${folder}`, error);
+      // A folder that is not there cannot be a link to a copy that is, so its own spelling is enough.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        unresolved.add(folder);
+        report?.(`A terminal's folder could not be resolved for the list of copies: ${folder}`, error);
+      }
       return [folder, [folder]] as const;
     }
   })));
+  const proved = panes.every(pane => !pane.agent || (pane.folders.length > 0 && !pane.folders.some(folder => unresolved.has(folder))));
   const spellings = (of: readonly PaneFolder[]) => of.flatMap(pane => pane.folders.flatMap(folder => resolved.get(folder)!));
   return { agents: spellings(panes.filter(pane => pane.agent)), all: spellings(panes), proved };
 }
