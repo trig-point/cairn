@@ -494,6 +494,7 @@ export const UPLINK_REFUSAL_CODES = [
   "prompt-draft-present",
   "prompt-messages-queued",
   // A guarded /compact refused before typing: no line confirms this press yet,
+  "handoff-pending",
   "handoff-unconfirmed",
   // something came after the line,
   "handoff-outdated",

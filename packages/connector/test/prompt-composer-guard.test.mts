@@ -983,14 +983,44 @@ async function strictSend(required: object, text: string, state: AgentCompactPro
 void test("a guarded compact is typed only when its press is confirmed, and each other reading has its own refusal", hang, async () => {
   const confirmed = await strictSend({ sessionCommand: true, compact: CONFIRMED_BY }, "/compact");
   assert.deepEqual(confirmed.result, { accepted: true, sessionCommand: "delivered", transcriptMark: 42 });
-  assert.deepEqual(confirmed.asked, [[SESSION_ID, 7, "press-1"]]);
-  const refusals = [["pending", "handoff-unconfirmed"], ["no-line", "handoff-unconfirmed"], ["outdated", "handoff-outdated"],
+  assert.deepEqual(confirmed.asked.map((call) => (call as unknown[]).slice(0, 3)), [[SESSION_ID, 7, "press-1"]]);
+  assert.ok((confirmed.asked[0] as unknown[])[3] instanceof AbortSignal);
+  const refusals = [["pending", "handoff-pending"], ["no-line", "handoff-unconfirmed"], ["outdated", "handoff-outdated"],
     ["queued", "prompt-messages-queued"], ["compacted", "handoff-compacted"], ["unreadable", "handoff-unreadable"]] as const;
   for (const [state, code] of refusals) {
     const { daemon, reply } = await strictSend({ sessionCommand: true, compact: CONFIRMED_BY }, "/compact", state);
     assert.equal(refusalCode(reply), code, state);
     assert.equal(daemon.typed(), false, state);
   }
+});
+
+void test("a conversation that cannot be opened refuses the compact as unreadable and is reported", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "idle";
+  const diagnostics: string[] = [];
+  const commandProof: CommandProofReader = { ...PROOF, compact: () => Promise.reject(new Error("EACCES")) };
+  const reply = await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, commandProof, sessionCommand: "/compact", diagnostics,
+    extra: { requireIdleEmpty: { claudeSessionId: SESSION_ID, sessionCommand: true, compact: CONFIRMED_BY } } });
+  assert.equal(refusalCode(reply), "handoff-unreadable");
+  assert.equal(daemon.typed(), false);
+  assert.ok(diagnostics.includes("Could not read the conversation for a compaction proof"));
+});
+
+void test("a late answer to the handoff question keeps its mark", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "idle";
+  const time = new SteppedTime();
+  const frames: string[] = [];
+  const write = Promise.withResolvers<void>();
+  daemon.afterPrompt = () => write.promise;
+  const reply = await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, commandProof: PROOF, budgetMs: 1999, time, frames,
+    extra: { requireIdleEmpty: { claudeSessionId: SESSION_ID, handoffAsk: true } } });
+  assert.equal(reply.outcome, "unknown");
+  write.resolve();
+  await settle();
+  while (frames.length < 2 && time.step()) await settle();
+  const late = JSON.parse(frames[1] ?? "null") as ConnectorActionReplyFrame | null;
+  assert.deepEqual(late?.outcome === "ok" ? late.result : late, { accepted: true, transcriptMark: 42 });
 });
 
 void test("Compact anyway asks for no confirmation and keeps every other check", hang, async () => {

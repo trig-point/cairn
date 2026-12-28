@@ -753,7 +753,7 @@ const isStrictSend = (required: PromptInputActionPayload["requireIdleEmpty"]): b
 /** Why a `/compact` is refused for each reading of the conversation that does not confirm its press. */
 const COMPACT_PROOF_REFUSALS: Readonly<Record<Exclude<AgentCompactProof["state"], "confirmed">, readonly [UplinkRefusalCode, string]>> = {
   "no-line": ["handoff-unconfirmed", "the agent did not confirm its handoff"],
-  pending: ["handoff-unconfirmed", "the agent has not confirmed its handoff yet"],
+  pending: ["handoff-pending", "the agent has not confirmed its handoff yet"],
   outdated: ["handoff-outdated", "something came after the confirmation"],
   queued: ["prompt-messages-queued", "messages are queued"],
   compacted: ["handoff-compacted", "the conversation was compacted since the press"],
@@ -1986,7 +1986,7 @@ export class ActionExecutor {
       case "agent.compact.proof": {
         if (this.commandProof === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no compaction proof");
         const { claudeSessionId, from, pressId } = entry.request.payload;
-        return await this.commandProof.compact(claudeSessionId, from, pressId);
+        return await this.compactState(entry, claudeSessionId, from, pressId);
       }
       case "gateway.key.issue":
       case "gateway.key.store":
@@ -4139,7 +4139,7 @@ export class ActionExecutor {
       writeWithConnect: true,
       beforeWrite: async () => {
         mark = await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId, marked);
-        if (compact?.confirmed !== undefined) await this.refuseUnlessConfirmed(sessionId, compact.confirmed);
+        if (compact?.confirmed !== undefined) await this.refuseUnlessConfirmed(entry, sessionId, compact.confirmed);
       },
     });
     if (handoffAsk === true) return { accepted: true, ...markField(mark) };
@@ -4159,9 +4159,22 @@ export class ActionExecutor {
     }
   }
 
+  /** A conversation that cannot be opened or read is "unreadable", which a caller asks again. */
+  private async compactState(entry: PendingAction, sessionId: string, from: number, pressId?: string): Promise<AgentCompactProof> {
+    try {
+      return await this.commandProof!.compact(sessionId, from, pressId, entry.abort.signal);
+    } catch (error: unknown) {
+      if (entry.abort.signal.aborted) throw error;
+      this.onDiagnostic("Could not read the conversation for a compaction proof", error);
+      return { state: "unreadable" };
+    }
+  }
+
   /** Refuses a `/compact` whose press is not confirmed by the conversation as it stands now. */
-  private async refuseUnlessConfirmed(sessionId: string, { pressId, from }: Readonly<{ pressId: string; from: number }>): Promise<void> {
-    const { state } = await this.commandProof!.compact(sessionId, from, pressId);
+  private async refuseUnlessConfirmed(
+    entry: PendingAction, sessionId: string, { pressId, from }: Readonly<{ pressId: string; from: number }>,
+  ): Promise<void> {
+    const { state } = await this.compactState(entry, sessionId, from, pressId);
     if (state !== "confirmed") {
       const [code, why] = COMPACT_PROOF_REFUSALS[state];
       throw new ActionRefusalError(code, why);
@@ -9492,7 +9505,7 @@ export class ActionExecutor {
   }
 
   private sendLatePromptOk(entry: PendingAction, result: ActionResult): void {
-    if (entry.request.action !== "agent.prompt" || isStrictSend(entry.request.payload.requireIdleEmpty)) {
+    if (entry.request.action !== "agent.prompt" || entry.request.payload.requireIdleEmpty?.sessionCommand === true) {
       return;
     }
     const reply: ConnectorActionReplyFrame = {

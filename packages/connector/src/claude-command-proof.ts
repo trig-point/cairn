@@ -10,7 +10,7 @@ export type CommandProofReader = Readonly<{
   mark(sessionId: string): Promise<number>;
   /** undefined while nothing from `from` on settles it. */
   read(sessionId: string, command: AgentCommandName, from: number): Promise<AgentCommandProof | undefined>;
-  compact(sessionId: string, from: number, pressId?: string): Promise<AgentCompactProof>;
+  compact(sessionId: string, from: number, pressId?: string, signal?: AbortSignal): Promise<AgentCompactProof>;
 }>;
 
 type Entry = Readonly<{ uuid?: unknown; parentUuid?: unknown; isSidechain?: unknown; type?: unknown; message?: { content?: unknown } }>;
@@ -51,7 +51,7 @@ export function createCommandProofReader(claudeHome: string): CommandProofReader
     async mark(sessionId) {
       return (await readPage(claudeHome, sessionId))?.followCursor.offset ?? 0;
     },
-    compact: (sessionId, from, pressId) => readCompactProof(claudeHome, sessionId, from, pressId),
+    compact: (sessionId, from, pressId, signal) => readCompactProof(claudeHome, sessionId, from, pressId, signal),
     async read(sessionId, command, from) {
       const { success } = AGENT_COMMANDS[command];
       const entries = (await entriesAfter(claudeHome, sessionId, from)).filter((entry) => entry.isSidechain !== true);

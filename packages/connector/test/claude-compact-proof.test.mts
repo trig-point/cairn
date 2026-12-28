@@ -27,8 +27,16 @@ const commandRecords = [
 ];
 const stopHook = [prompt("Stop hook feedback:\ngo on", { isMeta: true }), { type: "attachment", attachment: { type: "hook_blocking_error" } }];
 
+const queueTook = (operation: string, content?: string) =>
+  ({ type: "queue-operation", operation, ...(content === undefined ? {} : { content }), timestamp: "2026-01-01T00:00:01Z" });
+const shellLine = { type: "user", message: { content: "<bash-input>ls</bash-input>" } };
+const answer = { ...toolResult, toolUseResult: { questions: [], answers: { "Which one?": "the second" } } };
+const report = "<task-notification>done</task-notification>";
+
 const ASKED = prompt(`Bring the handoff up to date, then end with: ${LINE}`);
 const CONFIRMED = [ASKED, thinking("m1"), reply("m1", `Done.\n\n${LINE}`)];
+
+const AGAIN = reply("m4", LINE);
 
 const CASES: readonly (readonly [name: string, records: readonly object[], state: string])[] = [
   ["the line as the last line of an ended reply", CONFIRMED, "confirmed"],
@@ -48,7 +56,19 @@ const CASES: readonly (readonly [name: string, records: readonly object[], state
   ["a queued message taken up after the line", [...CONFIRMED, queuedCommand], "outdated"],
   ["an answer or tool result after the line", [...CONFIRMED, toolResult], "outdated"],
   ["a tool call after the line", [...CONFIRMED, toolCall], "outdated"],
-  ["a turn a Stop hook continues", [...CONFIRMED, ...stopHook, reply("m3", "continued")], "outdated"],
+  ["a turn a Stop hook continues, before its next reply", [...CONFIRMED, ...stopHook], "pending"],
+  ["a turn a Stop hook continues", [...CONFIRMED, ...stopHook, reply("m3", "continued")], "no-line"],
+  ["a Stop hook, then the line again", [...CONFIRMED, ...stopHook, AGAIN], "confirmed"],
+  ["a queued message dequeued, before its prompt record", [...CONFIRMED, enqueue, queueTook("dequeue")], "outdated"],
+  ["a queued message removed, before its prompt record", [...CONFIRMED, enqueue, queueTook("remove", "and this")], "outdated"],
+  ["a queued message given back unsent", [...CONFIRMED, enqueue, queueTook("popAll", "and this")], "confirmed"],
+  ["a task report taken from the queue", [...CONFIRMED, queueTook("enqueue", report), queueTook("dequeue")], "confirmed"],
+  ["a shell line of the person", [...CONFIRMED, shellLine], "outdated"],
+  ["the line again after a prompt", [...CONFIRMED, prompt("also do this"), AGAIN], "outdated"],
+  ["the line again after a message was taken from the queue", [...CONFIRMED, enqueue, queueTook("dequeue"), AGAIN], "outdated"],
+  ["the line again after a shell line", [...CONFIRMED, shellLine, AGAIN], "outdated"],
+  ["the line again after an answer", [...CONFIRMED, answer, AGAIN], "outdated"],
+  ["the line again after the agent's own tool call", [...CONFIRMED, toolCall, toolResult, AGAIN], "confirmed"],
   ["a message still queued", [...CONFIRMED, enqueue], "queued"],
   ["a compaction since the mark", [...CONFIRMED, boundary, ...commandRecords], "compacted"],
 ];
@@ -85,6 +105,15 @@ void test("a conversation that cannot be read to its end is never read as nothin
     } finally {
       await rm(home, { recursive: true, force: true });
     }
+  }
+});
+
+void test("an aborted read stops and names no state", async () => {
+  const { home } = await session(lines(CONFIRMED));
+  try {
+    await assert.rejects(createCommandProofReader(home).compact(SESSION, 0, "press-1", AbortSignal.abort()), { name: "AbortError" });
+  } finally {
+    await rm(home, { recursive: true, force: true });
   }
 });
 
