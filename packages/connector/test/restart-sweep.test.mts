@@ -161,7 +161,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     log: (message) => state.lines.push(message),
     switches: {
       update: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
-      complete: async (switchId) => await completeAgentSwitch(path, switchId),
+      complete: async (switchId, launched) => await completeAgentSwitch(path, switchId, launched),
       readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 500 }),
       read: async (switchId) => {
         const store = await readAgentIdentities(path);
@@ -1532,12 +1532,12 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
     waiting: {
       restart: "2 waiting marked", "ended by hand": "2 waiting unmarked", clear: "2 closed:conversation-changed marked",
       "resume of another record": "3,2 closed:conversation-changed unmarked", "another agent": "1,2 closed:conversation-changed tried",
-      cancel: "2 closed:cancelled unmarked", dismiss: "2 closed:cancelled unmarked",
+      cancel: "2 waiting marked", dismiss: "2 waiting marked",
     },
     "waiting, process gone": {
       restart: "1,2 starting marked", "ended by hand": "1,2 starting unmarked", clear: "2 stopped:conversation-changed marked",
       "resume of another record": "3,2 stopped:conversation-changed unmarked", "another agent": "2 stopped:conversation-changed marked",
-      cancel: "2 closed:cancelled unmarked", dismiss: "2 closed:cancelled unmarked",
+      cancel: "1,2 starting marked", dismiss: "1,2 starting marked",
     },
     stopped: {
       restart: "2 stopped:start-unconfirmed marked", "ended by hand": "2 stopped:start-unconfirmed unmarked",
@@ -1587,7 +1587,11 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
       if (event === "cancel" || event === "dismiss") {
         made.state.ready = false;
         await made.list(panes);
-        if (event === "cancel") assert.ok(typeof await made.sweep.cancelSwitch(idOf(1), () => undefined) === "object", state);
+        if (event === "cancel") {
+          const answer = await made.sweep.cancelSwitch(idOf(1), () => undefined);
+          // A missing agent counts as gone, so a waiting switch cannot be cancelled.
+          assert.equal(typeof answer === "object" ? "cancelled" : answer, state.startsWith("waiting") ? "running" : "cancelled", state);
+        }
         else await made.sweep.answer(idOf(1));
         made.state.ready = true;
       }
@@ -1631,7 +1635,7 @@ void test("the not-back entry carries the open switch, and neither the paid key'
 });
 
 void test("cancel closes the switch of a missing agent whose mark went while it was being answered", async (context) => {
-  const made = await rig(context, [record(1, { switch: switched({ goneAtMs: 5 }),
+  const made = await rig(context, [record(1, { switch: switched({ state: "stopped", reason: "start-unconfirmed", goneAtMs: 5 }),
     launchSettings: { permissionMode: "default", paidKey: "team" } })]);
   made.state.ready = false;
   await made.list([pane(1)]);
@@ -1777,6 +1781,7 @@ void test("five passing refusals in a row stop the switch", async (context) => {
   made.state.answer = refusal("busy");
   for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
   assert.deepEqual([made.state.started.length, await made.standing()], [5, ["stopped", "start-refused", "start refused"]]);
+  assert.equal(made.state.lines.filter((line) => /^switch \S+: stopped \(start-refused\)$/u.test(line)).length, 1);
 });
 
 void test("a switch left starting by a crash before the first key is only looked for", async (context) => {
@@ -1804,7 +1809,10 @@ void test("a process on the conversation ends the switch: done in the wanted mod
     const { switch: now, launchSettings, permissionMode } = await made.stored();
     assert.deepEqual(now === undefined ? undefined : [now.state, now.reason], expected);
     // Done removes the switch and records the new mode in the same write.
+    const { launchTerminalId, launchProcess } = await made.stored();
     if (expected === undefined) assert.deepEqual([launchSettings?.permissionMode, permissionMode], ["bypass", "bypass"]);
+    // Without the found launch a resting bypass agent carries no mark.
+    if (expected === undefined) assert.deepEqual([launchTerminalId, launchProcess], ["new-1", { pid: 20, startedAtMs: 500 }]);
     assert.equal(made.state.started.length, 0);
   }
 });
@@ -2225,6 +2233,46 @@ void test("a person's Start types nothing after a reading that failed and then s
   assert.deepEqual([asked, (await made.stored()).switch?.state], [undefined, "waiting"]);
 });
 
+void test("a switch that can start nowhere ends as stopped, so a person can cancel it", async (context) => {
+  for (const [name, options, panes] of [
+    ["the machine is not ready", { ready: () => false }, [shellPane()]],
+    ["the pane folder did not read", {}, [{ paneId: "w1:p1", terminalId: "old-1" }]],
+  ] as const) {
+    const made = await switchRig(context, goneSwitch({}), options);
+    await made.list([...panes]);
+    assert.equal((await made.standing())?.[0], "waiting", name);
+    made.state.now += LOCAL_RESUME_BUDGET_MS;
+    await made.list([...panes]);
+    assert.equal((await made.standing())?.[0], "stopped", name);
+  }
+});
+
+void test("a row that says switching ends as stopped, whatever keeps the switch from going on", async (context) => {
+  const live = () => Promise.resolve(new Set([sessionOf(1)]));
+  for (const [name, options, panes, ends, arrange] of [
+    ["only the old process is read", { liveClaudeSessions: live }, [shellPane()], ["stopped", "other-process", undefined], "old"],
+    ["a Claude outside Herdr has the conversation", { liveClaudeSessions: live }, [], ["stopped", "other-process", undefined], undefined],
+    ["an upgrade holds the lock", {}, [shellPane()], ["stopped", "start-refused", undefined], "lock"],
+    ["judging throws", {}, [shellPane()], ["stopped", "start-refused", undefined], "throws"],
+    ["the sessions are unread", { liveClaudeSessions: () => Promise.resolve(undefined) }, [shellPane()], ["stopped", "start-refused", "Sessions unread"], undefined],
+    ["a reconnect comes in the middle", { ready: () => false }, [shellPane()], ["stopped", "start-refused", "Machine not ready"], "reconnect"],
+  ] as const) {
+    const made = await switchRig(context, goneSwitch(arrange === "old" ? { process: { pid: 20, startedAtMs: 500 } } : {}), options);
+    if (arrange === "old") made.state.processes.set("w1:p1", inPane("bypass"));
+    const lock = arrange === "lock" ? await takeHerdrUpgradeLock(made.root) : undefined;
+    if (arrange === "throws") made.state.prompt = () => Promise.reject(new Error("unread"));
+    await made.list([...panes]);
+    assert.equal((await made.standing())[0], "waiting", name);
+    made.state.now += LOCAL_RESUME_BUDGET_MS / 2;
+    if (arrange === "reconnect") made.sweep.reset();
+    await made.list([...panes], [], 2);
+    made.state.now += LOCAL_RESUME_BUDGET_MS / 2;
+    await made.list([...panes], [], 2);
+    lock?.release();
+    assert.deepEqual(await made.standing(), ends, name);
+  }
+});
+
 void test("a saved switch that needs a gateway isn't tried while the gateways move, and its Start stays good", async (context) => {
   let moving = true;
   const made = await switchRig(context, goneSwitch({ paidKey: "work", byPerson: true }), { gatewaysMoving: () => moving });
@@ -2262,4 +2310,17 @@ void test("a restore the move refuses is tried again until it works", async (con
   made.state.answer = () => Promise.resolve(undefined);
   await made.list([pane(1)]);
   assert.equal(made.state.started.length, 9);
+});
+
+void test("a switch that can start nowhere is not timed while the gateways move", async (context) => {
+  let moving = true;
+  const made = await switchRig(context, goneSwitch({ paidKey: "work" }), { gatewaysMoving: () => moving, ready: () => false });
+  for (let tries = 0; tries < 4; tries += 1, made.state.now += LOCAL_RESUME_BUDGET_MS) await made.list([shellPane()]);
+  assert.equal((await made.standing())[0], "waiting", "during the move");
+  moving = false;
+  await made.list([shellPane()]);
+  assert.equal((await made.standing())[0], "waiting", "just after");
+  made.state.now += LOCAL_RESUME_BUDGET_MS;
+  await made.list([shellPane()]);
+  assert.equal((await made.standing())[0], "stopped");
 });

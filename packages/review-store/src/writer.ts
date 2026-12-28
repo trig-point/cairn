@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
+import { recordRiskAnswerWithin, type StoredRiskAnswer } from "./risk/answers.ts";
 import { inspectReviewHistory, requireWritableHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
@@ -30,6 +31,7 @@ export interface ReviewRoundWriter {
   /** Safe to repeat, so it takes no receipt. */
   changeRepositoryLink(change: RepositoryLinkChange): RepositoryLinkResult;
   readonly databasePath: string;
+  recordRiskAnswer(answer: StoredRiskAnswer): void;
   recordRound(round: ReviewRoundInput, timestamp: string): ReviewRecordResult;
   /** Reuse the authenticated caller node and operation ID to retry the same parsed JSON input. */
   writeWithReceipt(identity: ReviewOperationIdentity, request: ReceiptedReviewOperation): ReceiptedReviewResult;
@@ -312,6 +314,10 @@ export function openReviewRoundWriter(options: WriterOptions): ReviewRoundWriter
   const { database, checkIdentity, path } = openWritableHistory(options);
   return {
     databasePath: path,
+    recordRiskAnswer: (answer) => withWriteLock(database, checkIdentity, () => {
+      verifyWriterSchema(database);
+      recordRiskAnswerWithin(database, answer);
+    }),
     recordRound: (input, timestamp) => {
       if (!database.isOpen) throw new ReviewHistoryError("invalid-use", "Review writer is closed");
       const validated = validateReviewRound(input, timestamp, input?.repo);

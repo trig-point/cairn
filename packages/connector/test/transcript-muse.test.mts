@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
+import type { MaskedText } from "../src/transcript/mask.ts";
+import { MuseTranscriptReader } from "../src/transcript/muse/mapping.ts";
+import { TranscriptReaderRegistry, type TranscriptReaderPage, type TranscriptReadRequest } from "../src/transcript/registry.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeout } from "./support/await-with-deadline.mts";
+
+const SESSION = "00000000-0000-7000-8000-000000000003";
+/** A real session.jsonl with its texts replaced, one line of each kind. */
+const RECORDED = (await readFile(new URL("./fixtures/muse-session-file.jsonl", import.meta.url), "utf8")).trimEnd().split("\n");
+const COMPACTION = RECORDED.findIndex((line) => line.includes("context_compaction_installed"));
+const RESULT = RECORDED.findIndex((line) => line.includes("tool_result_batch_committed"));
+
+/** A Muse data folder whose session began on an earlier day than a newer, unrelated folder. */
+async function home(context: test.TestContext, lines: readonly string[]) {
+  const museHome = await mkdtemp(join(tmpdir(), "muse-transcript-"));
+  context.after(async () => { await rm(museHome, { recursive: true, force: true }); });
+  const folder = join(museHome, "sessions", "2026", "12", "27", SESSION);
+  await mkdir(folder, { recursive: true });
+  await mkdir(join(museHome, "sessions", "2027", "01", "02"), { recursive: true });
+  const file = join(folder, "session.jsonl");
+  const text = (some: readonly string[]) => some.map((line) => `${line}\n`).join("");
+  await writeFile(file, text(lines));
+  return { museHome, folder, file, append: async (more: readonly string[]) => { await appendFile(file, text(more)); } };
+}
+
+function opened(museHome: string) {
+  const diagnostics: string[] = [];
+  const reader = new MuseTranscriptReader({
+    museHome, inlineClipBytes: 1_000, onDiagnostic: (message) => diagnostics.push(message), openMask: () => (text) => text as MaskedText,
+  });
+  const read = (request: Partial<TranscriptReadRequest> = {}) => reader.read(
+    { sessionId: SESSION, direction: "after", limit: 200, signal: new AbortController().signal, ...request });
+  return { reader, read, diagnostics };
+}
+
+const shown = (page: TranscriptReaderPage) => page.entries.map(({ item }) =>
+  item.kind === "divider" ? "divider" : item.kind === "tool" ? `tool:${item.toolName}:${item.inputSummary}:${String(item.text)}` : `${item.kind}:${item.text}`);
+
+const CALL = "tool:bash:seq 1 2:1\n2\n";
+const BEFORE_COMPACTION = ["you:example request", "agent:example reply", CALL, "agent:example reply"];
+
+void test("a recorded Muse session shows the messages, each call's output and not its envelope, the compaction and the failed turn", { timeout }, async (context) => {
+  const { read, reader, diagnostics } = opened((await home(context, RECORDED)).museHome);
+  const served = await new TranscriptReaderRegistry({ muse: reader }).readerFor("muse")
+    .read({ sessionId: SESSION, direction: "after", limit: 200, signal: new AbortController().signal });
+  assert.deepEqual(served.entries.filter(({ item }) => item.kind === "tool").map(({ item }) => item.kind === "tool" && item.noFullOutput), [true, true]);
+  const items = shown(await read());
+  assert.deepEqual(items.slice(0, 5), [...BEFORE_COMPACTION, "divider"]);
+  assert.equal(items.filter((item) => item === CALL).length, 2);
+  assert.equal(items.at(-1), "agent:model failed: model `example-model` does not exist or you lack access");
+  assert.match(diagnostics.join(" "), /event:reasoning_committed=1.*retained-marker=1/u);
+});
+
+void test("messages from before a Muse compaction stay, in an open chat and in a new one", { timeout }, async (context) => {
+  const session = await home(context, RECORDED.slice(0, COMPACTION));
+  const open = opened(session.museHome);
+  const first = await open.read();
+  assert.deepEqual(shown(first), BEFORE_COMPACTION);
+  await session.append(RECORDED.slice(COMPACTION));
+  const more = await open.read({ cursor: first.cursor });
+  const fresh = shown(await opened(session.museHome).read());
+  assert.deepEqual([...shown(first), ...shown(more)], fresh);
+  assert.deepEqual(fresh.slice(0, 4), BEFORE_COMPACTION);
+});
+
+void test("a Muse call without a result is running until its result is appended", { timeout }, async (context) => {
+  const session = await home(context, RECORDED.slice(0, RESULT));
+  const { read } = opened(session.museHome);
+  const first = await read();
+  assert.equal(shown(first).at(-1), "tool:bash:seq 1 2:null");
+  await session.append(RECORDED.slice(RESULT, RESULT + 1));
+  assert.deepEqual(shown(await read({ cursor: first.cursor })), [CALL]);
+});
+
+void test("reading a Muse session an item at a time gives what one read gives", { timeout }, async (context) => {
+  const { read } = opened((await home(context, RECORDED)).museHome);
+  const whole = shown(await read());
+  const walked: string[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await read({ direction: "before", limit: 1, ...(cursor === undefined ? {} : { cursor }) });
+    walked.unshift(...shown(page));
+    cursor = page.cursor;
+    if (page.reachedEnd) break;
+  }
+  assert.deepEqual(walked, whole);
+});
+
+void test("two records framed in one Muse line can be paged between", { timeout }, async (context) => {
+  const record = (id: string, text: string) => JSON.stringify({ payload_type: "runtime.session", recorded_at: 1_798_430_000_000_000,
+    payload: { kind: "run", event: { kind: "assistant_message_committed", message_id: id, text } } });
+  const frame = JSON.stringify({ children: [{ record_json: record("one", "first") }, { record_json: record("two", "second") }] });
+  const { read } = opened((await home(context, [frame])).museHome);
+  const newest = await read({ direction: "before", limit: 1 });
+  assert.deepEqual(shown(newest), ["agent:second"]);
+  assert.deepEqual(shown(await read({ direction: "before", limit: 1, cursor: newest.cursor })), ["agent:first"]);
+});
+
+void test("a Muse ! command shows as a shell call with its output", { timeout }, async (context) => {
+  const record = (payload_type: string, payload: object) => JSON.stringify({ payload_type, recorded_at: 1_798_430_000_000_000, payload: { record: payload } });
+  const { read } = opened((await home(context, [
+    record("user_shell.command", { command_id: "command-1", command_text: "cat example.txt" }),
+    record("user_shell.result", { command_id: "command-1", exit_code: 0, visible_output: "example output" }),
+  ])).museHome);
+  assert.deepEqual(shown(await read()), ["tool:shell:cat example.txt:example output"]);
+});
+
+void test("a symlinked Muse session file reads as no conversation", { timeout, skip: fileSymlinkSkip }, async (context) => {
+  const session = await home(context, RECORDED);
+  await rm(session.file);
+  await writeFile(join(session.folder, "elsewhere"), `${RECORDED.join("\n")}\n`);
+  await symlink(join(session.folder, "elsewhere"), session.file);
+  assert.deepEqual((await opened(session.museHome).read()).entries, []);
+});
+
+void test("a failed Muse turn without a reason is counted as left out", { timeout }, async (context) => {
+  const failed = JSON.stringify({ payload_type: "runtime.session", payload: { kind: "run", run_id: "run-1", event: { kind: "terminal", terminal: "failed" } } });
+  const { read, diagnostics } = opened((await home(context, [failed])).museHome);
+  assert.deepEqual((await read()).entries, []);
+  assert.match(diagnostics.join(" "), /turn:failed-without-reason=1/u);
+});
+
+void test("an unknown Muse session reads as empty", { timeout }, async (context) => {
+  const { museHome } = await home(context, RECORDED);
+  assert.deepEqual((await opened(museHome).read({ sessionId: "00000000-0000-7000-8000-000000000099" })).entries, []);
+});
+
+void test("a Muse day folder that is a link is not followed", { timeout }, async (context) => {
+  const { museHome } = await home(context, RECORDED);
+  const day = join(museHome, "sessions", "2026", "12", "27");
+  await rename(day, join(museHome, "moved"));
+  await linkDirectory(join(museHome, "moved"), day);
+  assert.deepEqual((await opened(museHome).read()).entries, []);
+});
+
+void test("a Muse session folder replaced by a link after the first read is not followed", { timeout }, async (context) => {
+  const session = await home(context, RECORDED);
+  const { read } = opened(session.museHome);
+  const first = await read();
+  await rename(session.folder, join(session.museHome, "moved"));
+  await linkDirectory(join(session.museHome, "moved"), session.folder);
+  await assert.rejects(read({ cursor: first.cursor }), { code: "cursor-stale" });
+});
+
+const museRecord = (payload_type: string, payload: object) => JSON.stringify({ payload_type, recorded_at: 1_798_430_000_000_000, payload });
+
+void test("a failed Muse command says so, with or without output", { timeout }, async (context) => {
+  const results = [{ exit_code: 2, terminal_status: "completed", output: "" }, { exit_code: null, terminal_status: "killed", output: "partial" }]
+    .map((result, index) => ({ tool_call_id: `call-${String(index)}`, text: JSON.stringify({ chunk_id: "exec", ...result }) }));
+  const calls = results.map(({ tool_call_id }) => ({ call_id: tool_call_id, name: "bash", args: '{"command":"false"}' }));
+  const run = (event: object) => museRecord("runtime.session", { kind: "run", run_id: "run-1", event });
+  const { read } = opened((await home(context, [
+    run({ kind: "assistant_tool_calls_committed", tool_calls: calls }), run({ kind: "tool_result_batch_committed", results }),
+  ])).museHome);
+  assert.deepEqual(shown(await read()), ["tool:bash:false:Exit code 2", "tool:bash:false:Status: killed\npartial"]);
+});
+
+void test("a typed Muse slash command shows as typed, once", { timeout }, async (context) => {
+  const started = (run_id: string, prompt: string) => museRecord("runtime.session", { kind: "run", run_id, event: { kind: "started", prompt } });
+  const accepted = museRecord("runtime.user_intent.accepted", { intent_id: "run-2", surface: "main", model_messages: [{ content: [{ kind: "text", text: "/etc/hosts" }] }] });
+  const { read } = opened((await home(context, [started("run-1", "/probe-hello typed-words"), accepted, started("run-2", "/etc/hosts")])).museHome);
+  assert.deepEqual(shown(await read()), ["you:/probe-hello typed-words", "you:/etc/hosts"]);
+});

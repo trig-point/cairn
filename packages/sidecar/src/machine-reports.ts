@@ -1,9 +1,12 @@
+import type { CorpusToolsReport } from "@cairn/contract";
 import { readFileSync } from "node:fs";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { compareRoleNumber, recordedRolesOf, reportedOs, type MachineOs, type RecordedRole, type RoleReport } from "@cairn/contract/fleet";
 
 /** What a machine's newest hello said about itself. Without `os`, the machine never reported its system. */
-export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string; connectorProtocol?: number | undefined; updateNeedsPassword?: true | undefined }>;
+export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string; connectorProtocol?: number | undefined; updateNeedsPassword?: true | undefined;
+  /** Never saved: only a hello since the host started says it. */
+  corpusTools?: CorpusToolsReport | undefined }>;
 export type MachineReportsOptions = Readonly<{
   path: string;
   /** The generation of the credential a machine is admitted under now; undefined for one that is not admitted. */
