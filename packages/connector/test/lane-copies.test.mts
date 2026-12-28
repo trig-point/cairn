@@ -54,6 +54,8 @@ function heldFolder(store: LaneCopyStore, main: string, root: string) {
     } });
 }
 
+const unreported = (line: string) => assert.fail(line);
+
 const request1 = (folder: string, attemptId = "attempt-1") => ({ attemptId, lane: "lane-abc-12", ticket: "ABC-12", folder });
 const running = () => new AbortController().signal;
 const free = () => Promise.resolve(undefined);
@@ -78,8 +80,8 @@ void describe("a lane's own copy", () => {
     assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
     assert.deepEqual(await made(copies(), join(main, "sub")), copy);
     const second = await made(copies(), main, "attempt-2");
-    assert.deepEqual(await copies().others(copy, running()), [second.startFolder]);
-    assert.deepEqual(await copies().others(second, running()), [copy.startFolder]);
+    assert.deepEqual(await copies().others(copy, running(), unreported), [second.startFolder]);
+    assert.deepEqual(await copies().others(second, running(), unreported), [copy.startFolder]);
     await copies().remove("attempt-2", free, running());
     assert.deepEqual(store.list(), [copy]);
   });
@@ -408,7 +410,7 @@ void describe("a lane's own copy", () => {
     const held = heldFolder(store, main, copy.root);
     const line = "The copy is gone; its empty folder is still open in a program:";
     assert.deepEqual(await held.remove("attempt-1", free, running()), { removed: false, kept: line, root: copy.root });
-    assert.deepEqual(await copies().others(other, running()), []);
+    assert.deepEqual(await copies().others(other, running(), unreported), []);
     const listed = (await copies().list([{ folders: [copy.root], agent: false }], running()))[0]!;
     assert.deepEqual([listed.why, listed.push], [`${line} ${copy.root}`, undefined]);
     assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
@@ -425,6 +427,17 @@ void describe("a lane's own copy", () => {
     assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is no longer a checkout.", root: copy.root });
     assert.equal(await readFile(join(copy.root, "note"), "utf8"), "x");
     assert.equal((await copies().list([], running()))[0]!.why, "No agent runs there. Its folder is no longer a checkout. Kept: Its folder is no longer a checkout.");
+  });
+
+  void test("that cannot be checked stays named beside the other copies of its ticket", async context => {
+    const { base, main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const second = await made(copies(), main, "attempt-2");
+    const third = await made(copies(), main, "attempt-3");
+    store.write({ ...second, mainCheckout: join(base, "away") });
+    const reported: string[] = [];
+    assert.deepEqual(await copies().others(copy, running(), line => reported.push(line)), [second.startFolder, third.startFolder]);
+    assert.deepEqual(reported, [`Could not check another copy: ${second.root}`]);
   });
 
   void test("leaves a branch and a folder that were already there", async context => {

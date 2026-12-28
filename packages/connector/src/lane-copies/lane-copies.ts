@@ -79,10 +79,17 @@ export class LaneCopies {
   }
 
   /** Where the other copies made for this copy's ticket are started. */
-  public async others({ attemptId, ticket }: LaneCopy, signal: AbortSignal): Promise<readonly string[]> {
+  public async others({ attemptId, ticket }: LaneCopy, signal: AbortSignal, report: (line: string, error: unknown) => void): Promise<readonly string[]> {
     const rest = this.options.store.list().filter(copy => copy.ticket === ticket && copy.attemptId !== attemptId && (copy.phase === "ready" || copy.kept !== undefined));
     // A record can outlive its worktree, and nothing can be started in what is left of one.
-    const there = await Promise.all(rest.map(async copy => await exists(join(copy.root, ".git")) && await listedByGit(copy, this.limited(signal))));
+    const there = await Promise.all(rest.map(async copy => {
+      // Only a proved "gone" leaves a copy out, so one that cannot be read stays named.
+      try { return await exists(join(copy.root, ".git")) && await listedByGit(copy, this.limited(signal)); }
+      catch (error) {
+        report(`Could not check another copy: ${copy.root}`, error);
+        return true;
+      }
+    }));
     return rest.filter((_copy, index) => there[index]).map(copy => copy.startFolder);
   }
 

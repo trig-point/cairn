@@ -41,7 +41,7 @@ export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyAct
     }
     // The list is only for the answer, so one that cannot be read does not refuse the start.
     let others: readonly string[] = [];
-    try { others = await copies.others(made.copy, machine.signal); }
+    try { others = await copies.others(made.copy, machine.signal, machine.onRefusal); }
     catch (error) { machine.onRefusal("Could not list the other copies.", error); }
     return { kind: "copy", root, startFolder, mainCheckout, branch, others };
   } catch (error) {
