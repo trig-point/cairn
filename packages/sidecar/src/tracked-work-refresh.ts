@@ -34,7 +34,7 @@ import { askBuildSessions, buildSessionsOf, type BuildTokenSources } from "./tra
 import { reviewTokensDue, type MergedWindow } from "./tracked-work-review-tokens.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, presentMembers, startedMembers } from "./tracked-work-pr-status.ts";
 import { joinLinks } from "./repository-join.ts";
-import { storedRepositoryNames } from "./repository-names.ts";
+import { storedRepositoryNames, type RepositoryNames } from "./repository-names.ts";
 import { isClosedByArchive, deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
@@ -176,9 +176,9 @@ export class TrackedWorkRefresher {
   /** Items whose link read for a tick has not ended; a later tick joins it. */
   readonly #linkSweeps = new Map<string, Promise<readonly string[]>>();
   readonly #linkTicks = new Map<string, number>();
-  /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. The age of an outside answer does not matter here: an open one and an expired one both leave dependent tasks waiting. */
   /** Settles when the last asked read of the review store has ended; unset while none runs. */
   #reviewsRead: Promise<void> | undefined;
+  /** Every project's ready tickets, for the items and reads `key` names; a keel commit clears it. The age of an outside answer does not matter here: an open one and an expired one both leave dependent tasks waiting. */
   #ready: Readonly<{ key: string; tickets: Readonly<{ members: ReadonlySet<string>; outside: ReadonlyMap<string, readonly ExternalRef[]> }> }> | undefined;
   readonly #statusTicks = new Map<string, Readonly<{ scheduledAt: number; failures: number }>>();
   readonly #merges: MergePhase | undefined;
@@ -926,6 +926,7 @@ export class TrackedWorkRefresher {
       .filter((member) => only === undefined ? this.#linkDue(member.issueRef, member.completion, driver.refreshIntervalMs)
         : only.ids.has(member.issueRef.externalId) && !this.#holds(member.issueRef, { role: "links", completion: member.completion }, only.refusal))
       .map((member) => member.issueRef.externalId);
+    let names: RepositoryNames | undefined;
     for (let start = 0; start < memberIds.length; start += LIGHT_BATCH) {
       const tickets: RefreshTicket<"links">[] = [];
       const completed = this.#completedMembers(projectRef);
@@ -943,7 +944,7 @@ export class TrackedWorkRefresher {
       spent = addCost(spent, reads.cost);
       if (signal.aborted) return spent;
       for (const ticket of tickets) {
-        const read = await this.#joinNames(ticket.subject, reads.get(ticket.subject.externalId) ?? { outcome: "failed", failure: "no-outcome", readAt: this.#now().toISOString() }, signal);
+        const read = await this.#joinNames(ticket.subject, names ??= storedRepositoryNames(this.#store), reads.get(ticket.subject.externalId) ?? { outcome: "failed", failure: "no-outcome", readAt: this.#now().toISOString() }, signal);
         if (signal.aborted) return spent;
         this.#commit(ticket, read);
       }
@@ -952,9 +953,8 @@ export class TrackedWorkRefresher {
   }
 
   /** The one place a tracker's addresses are filed under a renamed repository's first linked name. */
-  async #joinNames<Role extends "links" | "open-links">(issue: ExternalRef, result: RefreshResult<Role>, signal: AbortSignal): Promise<RefreshResult<Role>> {
+  async #joinNames<Role extends "links" | "open-links">(issue: ExternalRef, names: RepositoryNames, result: RefreshResult<Role>, signal: AbortSignal): Promise<RefreshResult<Role>> {
     if (result.outcome !== "read") return result;
-    const names = storedRepositoryNames(this.#store);
     const held = [...this.#store.listObservations("links", issue), ...this.#store.listObservations("open-links", issue)]
       .flatMap(({ confirmed }) => confirmed?.outcome === "read" ? confirmed.snapshot.links : []);
     const links = await joinLinks(result.snapshot.links, held, names,
@@ -1532,6 +1532,7 @@ export class TrackedWorkRefresher {
     const intervalOf = (issue: ExternalRef) => started.has(refKey(issue)) ? OPEN_LINKS_INTERVAL_MS : READY_LINKS_INTERVAL_MS;
     const due = this.#ticketsToRead(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), intervalOf(issue))
       && (sweep || this.#linksNeverRead(issue))));
+    let names: RepositoryNames | undefined;
     for (let index = 0; index < due.length; index += LIGHT_BATCH) {
       if (signal.aborted) return spent;
       const batch = due.slice(index, index + LIGHT_BATCH);
@@ -1543,7 +1544,7 @@ export class TrackedWorkRefresher {
       if (signal.aborted) return spent;
       for (const issue of batch) {
         const read = reads.get(issue.externalId);
-        const joined = read === undefined ? undefined : await this.#joinNames(issue, read, signal);
+        const joined = read === undefined ? undefined : await this.#joinNames(issue, names ??= storedRepositoryNames(this.#store), read, signal);
         if (signal.aborted) return spent;
         this.#storeOpenLinks(issue, joined, { startedAt, itemId: item.itemId, tickAt, sent: reads.cost.requests > 0 });
       }

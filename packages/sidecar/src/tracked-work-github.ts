@@ -317,9 +317,11 @@ export class GitHubMergeReader {
   /** Each parsed ref waiting under the owner whose token reads it first; a ref that does not parse fails at once. */
   async #queueTargets(refs: readonly ExternalRef[], fail: (ref: ExternalRef, reason: string, sent?: boolean) => void, lookup: Lookup, signal: AbortSignal): Promise<Map<string, Target[]>> {
     const queues = new Map<string, Target[]>();
+    // Reading the names parses the stored review answer, so once for all of them.
+    const names = this.#names();
     for (const [priority, ref] of refs.entries()) {
       const unjoined = readUnjoined(ref.externalId);
-      const parsed = parseTarget(ref, priority, this.#names());
+      const parsed = parseTarget(ref, priority, names);
       // A refused number counts as read, so its row says why.
       if (unjoined?.why === "mismatch") fail(ref, MISMATCH, true);
       else if (unjoined !== undefined) fail(ref, "repository-unconfirmed");
