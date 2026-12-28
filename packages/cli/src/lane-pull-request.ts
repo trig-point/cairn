@@ -28,13 +28,16 @@ function parsed(args: readonly string[]) {
     if (number === undefined || !/^[1-9]\d*$/u.test(number) || positionals.length > 2 || values.self === true && agent !== undefined) return undefined;
     if (values.machine !== undefined && agent === undefined) return undefined;
     return { ...values, number: Number(number), agent };
-  } catch { return undefined; }
+  } catch (error) {
+    // An unknown flag; the reason goes above the usage.
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 export async function runLanePullRequestCommand(args: readonly string[], runtime: LanePullRequestRuntime): Promise<number> {
   const request = parsed(args);
-  if (request === undefined) {
-    runtime.warn(`cairn: invalid lane pull-request command\n${LANE_PULL_REQUEST_USAGE}`);
+  if (request === undefined || typeof request === "string") {
+    runtime.warn(`cairn: ${request ?? "invalid lane pull-request command"}\n${LANE_PULL_REQUEST_USAGE}`);
     return 2;
   }
   const { environment } = runtime;

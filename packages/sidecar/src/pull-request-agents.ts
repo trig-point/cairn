@@ -173,7 +173,6 @@ export class PullRequestAgents {
       const { reads, linked } = links(issueRef);
       if (linked && lanesOn(issueRef, { fleet, issueOf }).includes(agent)) {
         lanes.push({ agent, ticket: ticket.key });
-        tickets.set(ticket.key, { issueRef, key: ticket.key });
       } else if (!linked && (reads.latest === "failed" || reads.latest === "refused" || reads.confirmed === null
         || this.#now() - Date.parse(reads.confirmed.readAt) > READY_LINKS_INTERVAL_MS + PR_STATUS_MAX_AGE_MS)) unread = true;
     }
