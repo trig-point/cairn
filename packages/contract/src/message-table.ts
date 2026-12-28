@@ -426,6 +426,8 @@ const managedRouteField = {
 const managedStartId = { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source } as const;
 const startReleaseToken = { kind: "string", pattern: "^[\\s\\S]{1,81}$", optional: true } as const;
 // The paid key's name in Settings. Only the operator's page sends it; the relay has no field.
+/** The ticket a web start names. The host drops an unusable one and never refuses the start over it. */
+const startTicketField = { kind: "string", optional: true } as const;
 const paidKeyField = { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true } as const;
 const managedOfferField = {
   kind: "object",
@@ -2439,6 +2441,7 @@ export const wireMessageTable = {
       ...spawnLaunchFields,
       setupCheck: { kind: "boolean", optional: true },
       paidKey: paidKeyField,
+      ticket: startTicketField,
     },
   },
   "agent.spawn.managed": {
@@ -2447,6 +2450,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.spawn.managed" },
       requestId: requestIdField,
       ...spawnLaunchFields,
+      ticket: startTicketField,
       placement: managedPlacementField,
       paidKey: paidKeyField,
     },

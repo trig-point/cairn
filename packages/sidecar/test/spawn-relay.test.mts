@@ -392,6 +392,14 @@ void test("a ticketed Claude or Codex start on a named machine passes with a pub
   }
 });
 
+void test("a command line start names itself, the machine it came from and the verified agent in the named pane", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const { options, requesters } = harness();
+  options.senders = { deliveryIdLength: 12, agentInPane: () => "unread", bindStart: () => undefined,
+    agentNameInPane: (node, pane) => `${node}/${pane}` };
+  await new SpawnRelay(options).relay("source", { ...frame, ticket: "CAI-1", senderPane: "pane" }, new AbortController().signal);
+  assert.deepEqual([requesters[0]!.source, requesters[0]!.ticket], [{ via: "command", machine: "source", agent: "source/pane" }, "CAI-1"]);
+});
+
 void test("a sessionless start receives one prompt and releases its transferred lease", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const { relay, leases, calls } = harness(undefined, null);
   assert.equal((await relay.relay("source", frame, new AbortController().signal)).outcome, "started");

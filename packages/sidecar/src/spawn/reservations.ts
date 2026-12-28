@@ -220,6 +220,8 @@ function matchesReplayOccurrence(row: ReplayRecord, occurrence: AgentStateMessag
 
 export type LaneReservation = Readonly<{
   id: string;
+  /** The ID the start came under, which stays when it is tried again. */
+  startId: string;
   dispatched(): boolean;
   beforeCreate(replyFields?: SpawnReplyFields, workingDirectory?: string, oneShot?: boolean,
     launch?: { target: LaunchTarget; record: AgentLaunchRecord }): void;
@@ -469,6 +471,7 @@ export class LaneReservations {
     };
     const reservation: LaneReservation = {
       id: randomUUID(),
+      startId: requestId,
       dispatched: () => { const phase = this.#rows.get(key)?.phase; return phase !== undefined && phase !== "held"; },
       beforeCreate: (replyFields, workingDirectory, oneShot, launch) => {
         launchRequired = launch?.target.management === true;
@@ -799,13 +802,39 @@ export class LaneReservations {
     return attemptIds;
   }
 
+  #onProof: ((attemptId: string, outcome: "started" | "failed") => void) | undefined;
+
+  /** Hears when an attempt is confirmed or proved ended, whenever that proof comes. */
+  public onAttemptProof(listener: (attemptId: string, outcome: "started" | "failed") => void): void {
+    this.#onProof = listener;
+  }
+
+  /** The newest ticket of an attempt on this conversation; null when attempts know it and none named one. */
+  public newestTicketOfSession(sessionId: string, beforeMs: number): string | null | undefined {
+    this.requireStorage();
+    let newest: { ticket: string; at: number } | undefined;
+    let seen = false;
+    for (const row of this.#rows.values()) {
+      const at = Date.parse(row.createdAt ?? "");
+      if (at >= beforeMs || ![row.start?.resumeSessionId, row.live?.sessionId, row.reply?.sessionId].includes(sessionId)) continue;
+      seen = true;
+      if (typeof row.ticket === "string" && (newest === undefined || at > newest.at)) newest = { ticket: row.ticket, at: Number.isNaN(at) ? 0 : at };
+    }
+    return newest?.ticket ?? (seen ? null : undefined);
+  }
+
   private store(row: Row, saveLaunch?: () => void, required = false): void {
+    const before = this.#rows.get(keyOf(row));
+    const proof = before?.id !== row.id ? undefined
+      : before.reply === undefined && row.reply !== undefined ? "started" as const
+        : before.failure === undefined && row.failure !== undefined ? "failed" as const : undefined;
     const save = () => this.database.prepare("INSERT INTO lane_attempts VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET state = excluded.state")
       .run(row.request.requestId, JSON.stringify(row));
     if (saveLaunch === undefined || this.withLaunchStore(required, launches => launches.transaction(() => {
       saveLaunch(); save(); return true;
     })) !== true) this.write(save);
     this.index(row);
+    if (proof !== undefined) this.#onProof?.(row.id, proof);
   }
 
   private requireStorage(): void {

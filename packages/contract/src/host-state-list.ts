@@ -56,6 +56,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "ask-output", root: "fleet", path: ".operator-ask-output", kind: "sqlite", after: "stays" },
   { name: "sender-identity", root: "fleet", path: ".sender-identity.sqlite", kind: "sqlite", after: "stays" },
   { name: "session-tickets", root: "fleet", path: ".session-tickets.sqlite", kind: "sqlite", after: "stays" },
+  { name: "readiness-starts", root: "fleet", path: ".readiness-starts.sqlite", kind: "sqlite", after: "stays" },
   { name: "turn-completions", root: "fleet", path: ".turn-completions.sqlite", kind: "sqlite", after: "stays" },
   { name: "terminals", root: "fleet", path: ".terminals.sqlite", kind: "sqlite", after: "stays" },
   { name: "webhooks", root: "fleet", path: ".webhooks", kind: "sqlite", after: "stays" },

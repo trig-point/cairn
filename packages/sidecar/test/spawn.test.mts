@@ -10,6 +10,7 @@ import { createPaidKeyRefusal } from "../src/gateway-accounts.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnMessage, AgentStateMessage } from "@cairn/contract";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { LaneReservations } from "../src/spawn/reservations.ts";
+import { ReadinessStartStore } from "../src/readiness-start-store.ts";
 import {
   SpawnHandler,
   SpawnAdapterFailure,
@@ -925,6 +926,36 @@ void test("red condition: non-busy start failures are not retried", async () => 
     assert.deepEqual(port.closeAttempts, expectedClosedPanes);
     assert.deepEqual(port.closedPaneIds, expectedClosedPanes);
   }
+});
+
+void test("every way out of a start is recorded, a repeat adds no row, and the store never stands in the way", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-starts-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, "starts.sqlite");
+  const starts = new ReadinessStartStore({ path, lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(() => pool.close());
+  const port = new FakeSpawnPort();
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool, starts,
+    directoryResolver: { resolve: (_node, resolved) => Promise.resolve({ absolutePath: resolved }) },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, onDiagnostic: () => undefined });
+  const requester: SpawnRequester = { ownerId: "operator", admissionOwner: "operator", ticket: "CAI-1", source: { via: "command", machine: "source" } };
+  const start = (requestId: string, name: string) => handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId, name }, requester);
+  port.createFailure = new SpawnAdapterFailure("refused", { dispatch: "not dispatched" });
+  await start("retried", "first-agent");
+  delete port.createFailure;
+  assert.equal((await start("retried", "first-agent")).type, "agent.spawned");
+  await start("retried", "first-agent");
+  port.startFailure = { message: "agent exited" };
+  assert.equal((await start("broken", "second-agent")).type, "error");
+  port.createFailure = { message: "reply lost" };
+  await start("lost", "third-agent");
+  starts.close();
+  const database = new DatabaseSync(path);
+  context.after(() => database.close());
+  assert.deepEqual(database.prepare("SELECT start_id, outcome, ticket, via FROM readiness_starts ORDER BY started_ms, rowid").all().map(row => Object.values(row)), [
+    ["retried", "started", "CAI-1", "command"], ["broken", "failed", "CAI-1", "command"], ["lost", "unconfirmed", "CAI-1", "command"],
+  ]);
 });
 
 void test("create-pane failure returns one spawn failure and never starts an agent", async () => {

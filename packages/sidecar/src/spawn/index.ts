@@ -2,6 +2,7 @@ import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "
 import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
+import type { ReadinessStartStore, StartFacts, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
  * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
@@ -136,6 +137,9 @@ export type StartAgentOptions = Readonly<{
   onSent?: (requestId: string) => void;
 }>;
 
+/** Where a start came from, as its entry point says; only verified machine and agent names. */
+export type StartSource = Readonly<{ via: StartVia; machine?: string | undefined; agent?: string | undefined; ticket?: string | undefined }>;
+
 export type SpawnRequester = Readonly<{
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
   /** The director's new orchestrator gets that role's environment and tools, whatever its name. */
@@ -167,6 +171,7 @@ export type SpawnRequester = Readonly<{
   operator?: true;
   claudeResume?: ClaudeResumeSelection;
   codexResumeSessionId?: string;
+  source?: StartSource;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
   ticket?: string;
   oneShot?: boolean;
@@ -276,6 +281,25 @@ function managedPlacementError(response: PlacementResponse, requestId: string, e
   }
   if (!(error instanceof ReservationRefused)) throw error;
   return response(refusedPlacementStatus(error, reservation), { ...target, message: error.message });
+}
+
+function startFacts(message: AgentSpawnMessage, requester: SpawnRequester, reservation: LaneReservation | undefined): StartFacts {
+  const { source } = requester;
+  return {
+    // A reservation's own ID is new after "not sent", so the row goes by the start ID or the request ID, which stay.
+    // Without a reservation a request ID can come back for a second agent, as a web page's does, so it names no row.
+    startId: reservation === undefined ? undefined : reservation.startId,
+    requestId: message.requestId,
+    attemptId: reservation?.id,
+    via: source?.via ?? "unknown",
+    requesterNode: source?.machine,
+    requesterName: source?.agent,
+    nodeId: message.nodeId,
+    agentName: message.name,
+    agentKind: message.kind,
+    resumeSessionId: message.resumeSessionId,
+    ticket: requester.ticket ?? source?.ticket,
+  };
 }
 
 function legacyReserve(claim: ReturnType<SpawnHandler["claimReservation"]>, message: AgentSpawnMessage): (() => LaneReservation) | undefined {
@@ -458,6 +482,7 @@ export interface DaemonSpawnPort {
 }
 
 export type SpawnHandlerOptions = Readonly<{
+  starts?: Pick<ReadinessStartStore, "accepted"> | undefined;
   readStartAttempt?: ReadStartAttempt;
   machines: MachineDirectory;
   reservations?: LaneReservations;
@@ -704,6 +729,7 @@ function placedRoute(kind: string, route: ManagedRoute, { message, preflight }: 
 }
 
 export class SpawnHandler {
+  readonly #starts: SpawnHandlerOptions["starts"];
   readonly #machines: MachineDirectory;
   readonly #reservations: LaneReservations | undefined;
   readonly #readStartAttempt: ReadStartAttempt | undefined;
@@ -756,6 +782,7 @@ export class SpawnHandler {
     if (!Number.isFinite(busyRetryBackoffMs) || busyRetryBackoffMs <= 0) {
       throw new RangeError("busyRetryBackoffMs must be a positive finite number");
     }
+    this.#starts = options.starts;
     this.#machines = options.machines;
     this.#reservations = options.reservations;
     this.#readStartAttempt = options.readStartAttempt;
@@ -1156,17 +1183,43 @@ export class SpawnHandler {
         requester.onPaneClosed?.(pane);
       } };
     }
-    let createdPane: CreatedPane;
+    // The one place every start passes, new or resumed; it only queues, so nothing here can hold the start up.
+    const recorded = this.#starts?.accepted(startFacts(message, spawnRequester, reservation));
+    let outcome: StartOutcomeName = "unconfirmed";
+    let paneExists = false;
     try {
-      createdPane = await this.#port.createPane(
-        message.nodeId,
-        resolvedWorkingDirectory,
-        withCodexResume(message, spawnRequester),
-      );
+      let createdPane: CreatedPane;
+      try {
+        createdPane = await this.#port.createPane(
+          message.nodeId,
+          resolvedWorkingDirectory,
+          withCodexResume(message, spawnRequester),
+        );
+      } catch (error: unknown) {
+        const failure = this.createPaneFailure(message, error, spawnRequester);
+        if (failure.dispatch === NOT_DISPATCHED) outcome = "not-sent";
+        return failure;
+      }
+      paneExists = true;
+      const result = await this.startInPane(message, parentResolution, createdPane, spawnRequester, resolvedWorkingDirectory, progress);
+      outcome = result.type === "agent.spawned" ? "started" : result.type === "agent.spawn.pending" ? "unconfirmed" : "failed";
+      return result;
     } catch (error: unknown) {
-      return this.createPaneFailure(message, error, spawnRequester);
+      if (paneExists) outcome = "failed";
+      throw error;
+    } finally {
+      recorded?.ended(outcome);
     }
+  }
 
+  private async startInPane(
+    message: AgentSpawnMessage,
+    parentResolution: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    createdPane: CreatedPane,
+    spawnRequester: SpawnRequester,
+    resolvedWorkingDirectory: string,
+    progress: SpawnProgress | undefined,
+  ): Promise<ServerMessage> {
     spawnRequester.onPaneCreated?.(createdPane);
     const postCreateStartTime = this.#clock();
     const spawnDeadline = postCreateStartTime + this.#startTimeoutMs;

@@ -1754,6 +1754,7 @@ export type AgentSpawnMessage = {
   numberTakenName?: boolean | undefined;
   setupCheck?: boolean | undefined;
   paidKey?: string | undefined;
+  ticket?: string | undefined;
 };
 
 export type AgentSpawnManagedMessage = {
@@ -1770,6 +1771,7 @@ export type AgentSpawnManagedMessage = {
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
   numberTakenName?: boolean | undefined;
+  ticket?: string | undefined;
   placement: ({
     mode: "automatic";
     version: "1";

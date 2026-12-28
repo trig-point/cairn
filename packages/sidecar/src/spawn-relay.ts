@@ -11,7 +11,7 @@ import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_M
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
-  type SpawnHandler, type SpawnRequester } from "./spawn/index.ts";
+  type SpawnHandler, type SpawnRequester, type StartSource } from "./spawn/index.ts";
 import { MAX_SESSION_KEYS_BYTES, type PaneObserver, type SessionInputHandler } from "./input/index.ts";
 import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
 import { fleetBrief, type FleetBrief, type ReadFleet } from "./spawn-relay-fleet.ts";
@@ -22,6 +22,7 @@ type BriefSenders = Readonly<{
   deliveryIdLength: number;
   agentInPane(nodeId: string, paneId: string, roster: ReturnType<FeedConsumer["getRoster"]>): StartedBy | string;
   bindStart(nodeId: string, occurrenceId: string, sessionId: string): void;
+  agentNameInPane?(nodeId: string, paneId: string | undefined, roster: ReturnType<FeedConsumer["getRoster"]>): string | undefined;
 }>;
 type StartDirector = Readonly<{ ref: NonNullable<DirectorSnapshot["designation"]>["ref"]; name: string | null }>;
 export type DirectorStarts = Readonly<{
@@ -317,9 +318,11 @@ export class SpawnRelay {
     const ownerId = `node:${source}`;
     const target = "placement" in request ? ("nodeId" in request.placement ? request.placement.nodeId : undefined) : request.nodeId;
     const fleet = fleetBrief(this.#options.fleet, target, cause => { this.#options.onDiagnostic?.(new Error("brief-without-machine-list", { cause })); });
+    const origin: StartSource = { via: host === undefined ? "command" : "host", machine: source,
+      agent: this.#options.senders?.agentNameInPane?.(source, senderPane, this.#options.feed.getRoster({ completedOnly: true })) };
     const spawned = "placement" in request
-      ? await this.startManaged(source, request, ownerId, fleet, signal, host)
-      : await this.startForRelay(source, request, ownerId, fleet, signal);
+      ? await this.startManaged(source, request, ownerId, fleet, signal, origin, host)
+      : await this.startForRelay(source, request, ownerId, fleet, signal, origin);
     if (!("type" in spawned)) return spawned;
     const fleetLines = fleet.lines(spawned.nodeId);
     const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: [request.firstPrompt, ...fleetLines, kickoffLine(request, spawned)].join("\n") };
@@ -456,7 +459,7 @@ export class SpawnRelay {
     });
   }
   private async startManaged(source: string, frame: ManagedRelayFrame,
-    ownerId: string, fleet: FleetBrief, signal: AbortSignal, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    ownerId: string, fleet: FleetBrief, signal: AbortSignal, origin: StartSource, host?: HostStart): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { type, firstPrompt, parentName, parentNode, profile, placement, requestId, resumeOfferProof, ticket, oneShot, orchestrator, ...intent } = frame;
     void type; void orchestrator;
     const { resumeSessionId } = intent;
@@ -479,6 +482,7 @@ export class SpawnRelay {
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
       oneShot,
+      source: origin,
       ...orchestratorField(frame),
       ...(host === undefined ? { fromLane: true as const } : {}),
       ...this.codexSignInCheck(frame),
@@ -534,10 +538,10 @@ export class SpawnRelay {
   }
 
   private async startForRelay(source: string, frame: Extract<PromptRelayFrame, { nodeId: string }>,
-    ownerId: string, fleet: FleetBrief, signal: AbortSignal): Promise<AgentSpawnedMessage | SpawnRelayReply> {
+    ownerId: string, fleet: FleetBrief, signal: AbortSignal, origin: StartSource): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
     const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet), isCurrent: () => !signal.aborted,
-      oneShot: frame.oneShot, ...orchestratorField(frame), ...this.codexSignInCheck(frame) };
+      source: origin, oneShot: frame.oneShot, ...orchestratorField(frame), ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;

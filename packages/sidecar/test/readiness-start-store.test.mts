@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { READINESS_START_LIMITS, ReadinessStartStore, resumeTicketLookup, type StartFacts, type ResumeTicketLookup } from "../src/readiness-start-store.ts";
+
+const FACTS: StartFacts = { startId: "start", requestId: "request", attemptId: "attempt", via: "command", requesterNode: "source",
+  requesterName: "orch", nodeId: "machine-a", agentName: "lane", agentKind: "claude", resumeSessionId: undefined, ticket: undefined };
+
+async function world(context: TestContext, options: { lookup?: ResumeTicketLookup; limits?: typeof READINESS_START_LIMITS } = {}) {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-starts-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, "starts.sqlite");
+  let time = 1_000;
+  const faults: string[] = [];
+  const open = () => new ReadinessStartStore({ path, lookup: options.lookup ?? (() => ({ kind: "none" })), now: () => time += 1,
+    // The test drains, so nothing is written behind its back.
+    schedule: () => undefined, onDiagnostic: message => faults.push(message), ...(options.limits === undefined ? {} : { limits: options.limits }) });
+  const query = (sql: string) => {
+    const database = new DatabaseSync(path);
+    try { return database.prepare(sql).all().map(row => ({ ...row })); } finally { database.close(); }
+  };
+  const rows = (columns: string) => query(`SELECT ${columns} FROM readiness_starts ORDER BY started_ms`);
+  return { path, open, rows, query, faults };
+}
+
+void test("a start is recorded with its answer, and one queued on a store that cannot be opened is written later", async context => {
+  const { path, open, rows, query, faults } = await world(context);
+  await mkdir(path);
+  const store = open();
+  store.accepted({ ...FACTS, ticket: "CAI-1" }).ended("started");
+  store.accepted({ ...FACTS, startId: undefined, attemptId: undefined }).ended("failed");
+  store.drain();
+  store.drain();
+  assert.deepEqual(faults, [`Agent starts at ${path} could not be opened`]);
+  await rm(path, { recursive: true });
+  store.drain();
+  assert.deepEqual(rows("ticket, ticket_from, outcome, answer, would_refuse, unread_causes, via, requester_name"), [
+    { ticket: "CAI-1", ticket_from: "named", outcome: "started", answer: "not-read", would_refuse: null, unread_causes: '[{"kind":"not-judged-yet"}]', via: "command", requester_name: "orch" },
+    { ticket: null, ticket_from: null, outcome: "failed", answer: "no-ticket", would_refuse: 0, unread_causes: "[]", via: "command", requester_name: "orch" },
+  ]);
+  assert.equal(query("SELECT * FROM host_runs").length, 1);
+  store.close();
+});
+
+void test("a retry after not sent goes on in its row, and the same ID for another agent does not", async context => {
+  const { open, rows } = await world(context);
+  const store = open();
+  store.accepted(FACTS).ended("not-sent");
+  store.drain();
+  store.accepted({ ...FACTS, attemptId: "second" }).ended("started");
+  store.drain();
+  assert.deepEqual(rows("start_id, attempt_id, started_ms, outcome"), [{ start_id: "start", attempt_id: "second", started_ms: 1_002, outcome: "started" }]);
+  store.accepted({ ...FACTS, startId: "other-start" }).ended("not-sent");
+  store.accepted({ ...FACTS, startId: "other-start", agentName: "someone-else" }).ended("started");
+  store.drain();
+  assert.deepEqual(rows("agent_name, outcome").slice(1), [{ agent_name: "lane", outcome: "not-sent" }, { agent_name: "someone-else", outcome: "started" }]);
+  store.close();
+});
+
+void test("a later proof settles only the unconfirmed row of its own attempt", async context => {
+  const { open, rows } = await world(context);
+  const store = open();
+  for (const [name, outcome] of [["pending", "unconfirmed"], ["other", "unconfirmed"], ["lost", "failed"]] as const) {
+    store.accepted({ ...FACTS, startId: name, attemptId: name }).ended(outcome);
+  }
+  store.settled("pending", "started");
+  store.settled("lost", "started");
+  store.drain();
+  assert.deepEqual(rows("outcome").map(row => row.outcome), ["started", "unconfirmed", "failed"]);
+  store.close();
+});
+
+void test("a host stop leaves open starts unconfirmed and keeps the answers it had", async context => {
+  const { open, rows } = await world(context, { lookup: () => assert.fail("a stopping host looks nothing up") });
+  const store = open();
+  store.accepted({ ...FACTS, startId: "named", ticket: "CAI-1" });
+  store.accepted({ ...FACTS, startId: "resumed", resumeSessionId: "session" });
+  store.close();
+  assert.deepEqual(rows("outcome, answer, unread_causes"), [
+    { outcome: "unconfirmed", answer: "not-read", unread_causes: '[{"kind":"not-judged-yet"}]' },
+    { outcome: "unconfirmed", answer: "not-read", unread_causes: '[{"kind":"host-stopped"}]' },
+  ]);
+});
+
+void test("a start left open by a host that died reads unconfirmed once the next one records", async context => {
+  const { open, rows, query } = await world(context);
+  const first = open();
+  first.accepted(FACTS);
+  first.drain();
+  assert.deepEqual(rows("outcome"), [{ outcome: null }]);
+  const next = open();
+  next.drain();
+  assert.deepEqual(rows("outcome"), [{ outcome: "unconfirmed" }]);
+  assert.equal(query("SELECT * FROM host_runs").length, 2);
+  next.close();
+});
+
+void test("a resume takes the session's old ticket, else an attempt's, and says no ticket only of a conversation it knows", async context => {
+  type Reading = { kind: "ticket"; key: string } | { kind: "none" | "unknown" };
+  const history = (...readings: Reading[]) => () => ({ kind: "read" as const,
+    rows: readings.map(reading => ({ nodeId: "a", agentKind: "claude", sessionId: "s", name: null, reading, firstSeenMs: 1, lastSeenMs: 1 })) });
+  const sessions: Record<string, ReturnType<typeof history> | (() => { kind: "unavailable" })> = {
+    old: history({ kind: "ticket", key: "CAI-1" }, { kind: "ticket", key: "CAI-2" }, { kind: "none" }), bare: history({ kind: "none" }),
+    attempt: history(), unseen: history(), unclear: history({ kind: "unknown" }), broken: () => ({ kind: "unavailable" }), locked: history(),
+  };
+  const attempts = { newestTicketOfSession: (session: string) => {
+    if (session === "locked") throw new Error("storage unavailable");
+    return session === "attempt" ? "CAI-3" : undefined;
+  } };
+  const { open, rows } = await world(context, { lookup: resumeTicketLookup({ forSession: session => sessions[session]!() }, attempts) });
+  const store = open();
+  for (const session of Object.keys(sessions)) store.accepted({ ...FACTS, startId: session, resumeSessionId: session }).ended("started");
+  store.drain();
+  assert.deepEqual(rows("start_id, ticket, ticket_from, answer, unread_causes").map(row => Object.values(row)), [
+    ["old", "CAI-2", "session", "not-read", '[{"kind":"not-judged-yet"}]'],
+    ["bare", null, null, "no-ticket", "[]"],
+    ["attempt", "CAI-3", "attempt", "not-read", '[{"kind":"not-judged-yet"}]'],
+    ["unseen", null, null, "not-read", '[{"kind":"conversation-unseen"}]'],
+    ["unclear", null, null, "not-read", '[{"kind":"session-history"}]'],
+    ["broken", null, null, "not-read", '[{"kind":"session-history"}]'],
+    ["locked", null, null, "not-read", '[{"kind":"attempts"}]'],
+  ]);
+  store.close();
+});
+
+void test("past the caps a lookup is left unread and a row is counted as lost", async context => {
+  const { open, rows, query } = await world(context, { limits: { rows: 2, lookups: 1, busyMs: 50 } });
+  const store = open();
+  for (const startId of ["first", "second", "third"]) store.accepted({ ...FACTS, startId, resumeSessionId: startId }).ended("started");
+  store.drain();
+  assert.deepEqual(rows("unread_causes").map(row => row.unread_causes), ["[]", '[{"kind":"queue-full"}]']);
+  assert.deepEqual(query("SELECT lost FROM host_runs"), [{ lost: 1 }]);
+  store.close();
+});
+
+void test("the table takes every answer the next step can give and no other", async context => {
+  const { path, open, query } = await world(context);
+  const store = open();
+  store.drain();
+  const database = new DatabaseSync(path);
+  context.after(() => database.close());
+  const insert = database.prepare("INSERT INTO readiness_starts (start_id, started_ms, via, node_id, agent_name, agent_kind, resumed, answer, would_refuse) VALUES (?, 1, 'web', 'a', 'b', 'claude', 0, ?, ?)");
+  const taken: string[] = [];
+  for (const answer of [null, "no-ticket", "clear", "waits", "not-read"]) {
+    for (const wouldRefuse of [null, 0, 1]) {
+      try { insert.run(`${answer}:${wouldRefuse}`, answer, wouldRefuse); taken.push(`${answer}:${wouldRefuse}`); }
+      catch (error) { assert.match(String(error), /CHECK constraint/u); }
+    }
+  }
+  assert.deepEqual(taken, ["null:null", "no-ticket:0", "clear:0", "waits:0", "waits:1", "not-read:null", "not-read:0"]);
+  assert.equal(query("SELECT * FROM readiness_starts").length, 7);
+  store.close();
+});
