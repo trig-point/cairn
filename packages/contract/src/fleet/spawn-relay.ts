@@ -134,7 +134,8 @@ const replySchema = schema.union([
   }).refine(result => result.ok
     ? result.closed && result.paneId !== undefined && result.occurrenceId !== undefined && result.code === undefined
     : result.code !== undefined),
-  agentSpawnPlacementSchema.omit({ type: true, requestId: true }).extend({
+  // No relayed start is an orchestrator, and the extra literal breaks how this union is told apart.
+  agentSpawnPlacementSchema.omit({ type: true, requestId: true, orchestratorRole: true }).extend({
     relay: schema.literal(1), outcome: schema.literal("placement"),
     resumeOfferProof: resumeOfferProof.optional(),
   }).strict().refine(reply => (reply.offer === undefined || matchesRoute(reply.offer.kind, reply.offer))

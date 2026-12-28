@@ -529,8 +529,8 @@ export class SpawnRelay {
     if (missing !== undefined) return missing;
     if (result?.type === "agent.spawned") return result;
     if (result?.type === "agent.spawn.placement") {
-      const { type: resultType, requestId: correlation, ...facts } = result;
-      void resultType; void correlation;
+      const { type: resultType, requestId: correlation, orchestratorRole: unused, ...facts } = result;
+      void resultType; void correlation; void unused;
       return confirmedPlacementRefusal(result, refusalCode) ?? { relay: 1, outcome: "placement", ...facts,
         ...(resumeSessionId === undefined || facts.offer === undefined ? {} : {
           resumeOfferProof: this.resumeOfferProof(ownerId, admissionPayload, facts.offer).toString("hex"),
