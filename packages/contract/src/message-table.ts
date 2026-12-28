@@ -3122,6 +3122,8 @@ export const wireMessageTable = {
       parentLinksUnavailable: { kind: "boolean", optional: true },
       parentLabel: parentLabelField,
       role: agentRoleField,
+      // The role the running session was started with; its hooks and MCP tools keep it until a restart.
+      startedRole: agentRoleField,
       agentKind: agentKindField,
       harness: reportedHarnessField,
       model: reportedModelField,
