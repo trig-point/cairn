@@ -23,6 +23,8 @@ const realTimer: RelayTimer = (callback, milliseconds) => {
 };
 
 const RELAY_DOWN_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
+// input-overloaded is the listener's reply to a connection over its limit, sent before it reads anything.
+const UNTAKEN_READ_CODES = new Set(["connector-relay-down", "input-overloaded"]);
 
 /** The local reply in the shape the browser route's reply had, so one mapping serves both. */
 function replyRecord(reply: CorpusRelayLocalReply): Record<string, unknown> {
@@ -58,13 +60,15 @@ export async function exchangeCorpusRelay(
 	return first;
 }
 
-/** Repeats a read the connector never accepted for about 15 s, so a restarting connector does not fail it. */
+/** Repeats a read the connector never took for about 15 s, so a restart or a full connector does not fail it at once. */
 export function exchangeCorpusReadRelay(target: RelayTarget, request: CorpusReadLocalRequest, timer: RelayTimer = realTimer,
 	connectTo: (socketPath: string) => Socket = connect, clock?: RetryClock): Promise<ExchangeResult> {
 	return retryConnect(() => exchangeRelay(target, request, timer, connectTo),
-		(result) => !result.ok && !result.sent && result.code === "connector-relay-down" ? result.code : undefined,
-		{clock});
+		(result) => !result.ok && !result.sent && result.code !== undefined && UNTAKEN_READ_CODES.has(result.code) ? result.code : undefined,
+		{clock}).then((result) => !result.ok && result.code === "input-overloaded" ? {...result, message: STAYED_FULL} : result);
 }
+
+const STAYED_FULL = "This machine's connector stayed full while the read waited. Nothing was sent.";
 
 function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | CorpusReadLocalRequest, timer: RelayTimer, connectTo: (socketPath: string) => Socket): Promise<ExchangeResult> {
 	return new Promise((settle) => {
@@ -100,7 +104,7 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 			}
 			received = Buffer.concat([received, chunk]);
 		});
-		socket.on("end", () => {
+		function readReply(): void {
 			const line = received.toString("utf8").split("\n", 1)[0] ?? "";
 			if ("type" in request && Buffer.byteLength(line, "utf8") > MAX_CORPUS_READ_REPLY_BYTES) {
 				finish({ok: false, sent: true, code: "reply-too-large", message: "The connector reply exceeds the corpus read cap"});
@@ -120,9 +124,9 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 					return;
 				}
 				if ("type" in request) {
-					const readReply = parseCorpusReadLocalReply(line);
-					if (readReply.requestId !== request.requestId) throw new Error("Unmatched corpus read reply");
-					finish({ok: true, reply: {...readReply.result}});
+					const answer = parseCorpusReadLocalReply(line);
+					if (answer.requestId !== request.requestId) throw new Error("Unmatched corpus read reply");
+					finish({ok: true, reply: {...answer.result}});
 					return;
 				}
 				reply = parseCorpusRelayLocalReply(line);
@@ -145,8 +149,14 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 				return;
 			}
 			finish({ok: true, reply: replyRecord(reply)});
-		});
+		}
+		socket.on("end", readReply);
 		socket.on("error", (error: NodeJS.ErrnoException) => {
+			// On Windows a refusal can arrive whole and then fail a large request still being written.
+			if (received.includes("\n")) {
+				readReply();
+				return;
+			}
 			if (!written && RELAY_DOWN_CODES.has(error.code ?? "")) {
 				finish({ok: false, sent: false, code: "connector-relay-down", message: "This machine's connector is not running. Nothing was sent."});
 				return;

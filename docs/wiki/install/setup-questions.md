@@ -2,7 +2,7 @@
 
 [Install overview](../onboarding.md)
 
-What each setup question means. A member gets the host's answers from the host's uplink address, so setup asks only for the member's node ID, which agents run there, and the scheduled review repository.
+What each setup question means. A member gets the host's answers from the host's uplink address, so setup asks only for the member's node ID, which agents run there, the scheduled review repository, and the machine name.
 
 ## Host or member?
 

@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH } from "@cairn/contract/workflow-change-view";
+
+import { launchBrowser } from "./support/launched-browser.mts";
+import { openWorkflowChanges } from "./support/workflow-changes-page.mts";
+
+launchBrowser();
+
+const AT = "2026-12-27T18:00:00.000Z";
+const listed = { id: "change-1", version: 3, repository: "acme/widgets", branch: "agent/proof", title: "Say goodbye", handedInAt: AT };
+const text = { kind: "text", text: "on: push\n" } as const;
+const view = {
+  ...listed, head: "a".repeat(40), repositoryNumber: 1, defaultBranch: { name: "main", commit: "b".repeat(40) }, commitMessage: "Say goodbye",
+  files: [{ path: ".github/workflows/ci.yml", change: "changed" as const, headMode: 0o100644, newText: "on: release\n", head: text, default: text }],
+  otherFiles: [], complete: true, missing: [], digest: "d".repeat(64),
+};
+
+const answers = {
+  list: { changes: [{ ...listed, files: [] }] },
+  view: { outcome: "view" as const, view, sending: { state: "ready" as const }, lastPress: null },
+};
+
+void test("a Discard confirmed offline fails there and then, and reconnecting sends nothing", async (context) => {
+  const change = await openWorkflowChanges(answers, `/${listed.id}`);
+  context.after(change.close);
+  const { page, posts } = change;
+  await page.getByRole("button", { name: "Send to GitHub" }).waitFor();
+  await change.setOffline(true);
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
+  await page.getByRole("alert").filter({ hasText: "The host didn't answer" }).waitFor();
+  await page.clock.runFor(10_000);
+  await page.getByText("Out of date. Reload the page.").waitFor();
+  await change.setOffline(false);
+  await page.clock.runFor(10_000);
+  // The list is read again, so anything held for the reconnect is gone by now.
+  await page.getByText("Out of date. Reload the page.").waitFor({ state: "hidden" });
+  assert.deepEqual(posts, []);
+});
+
+void test("a load and a reload send nothing, Send posts the shown digest once, and Discard asks first", async (context) => {
+  const title = "t".repeat(200);
+  const newText = `# token is read-only${" ".repeat(500)}permissions: {}\n`;
+  const wide = { ...view, title, commitMessage: title, files: [{ ...view.files[0]!, newText }] };
+  const change = await openWorkflowChanges({ ...answers, view: { ...answers.view, view: wide } }, `/${listed.id}`, { viewport: { width: 390, height: 844 } });
+  context.after(change.close);
+  const { page, posts } = change;
+  const send = page.getByRole("button", { name: "Send to GitHub" });
+  await send.waitFor();
+  await change.load();
+  await send.waitFor();
+  assert.equal(await page.locator("main").evaluate((main) => main.scrollWidth - main.clientWidth), 0);
+  const long = page.locator("[data-row]").filter({ hasText: "permissions: {}" }).first();
+  assert.equal(await long.locator("[data-line-number]").count(), 1);
+  // Back again, the page still has the last answer, which Send must not trust.
+  await page.getByRole("link", { name: "Back to changes" }).click();
+  const release = change.holdViews();
+  await page.getByRole("link", { name: listed.title }).click();
+  await send.waitFor();
+  assert.equal(await send.isDisabled(), true);
+  release();
+  await page.getByText("Out of date. Reload the page.").waitFor({ state: "hidden" });
+  assert.equal(await send.isEnabled(), true);
+  assert.deepEqual(posts, []);
+  await send.click();
+  await page.getByText("The branch has moved.").waitFor();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Discard change" });
+  await confirm.waitFor();
+  const press = { path: WORKFLOW_CHANGE_PRESS_API_PATH, body: { id: listed.id, version: 3, digest: view.digest } };
+  assert.deepEqual(posts, [press]);
+  await confirm.getByRole("button", { name: "Discard" }).click();
+  await page.getByRole("heading", { name: "Workflow changes" }).waitFor();
+  assert.deepEqual(posts, [press, { path: WORKFLOW_CHANGE_DISCARD_API_PATH, body: { id: listed.id, version: 3 } }]);
+});
