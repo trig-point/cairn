@@ -32,7 +32,7 @@ Each task is one pull request and one Linear ticket, named at the start of the t
 - [ ] 3.3 CAI-7499: Messages and notifications in the web app and from the host say Harborwall
 - [ ] 3.4 CAI-7500: Output and help of the commands say Harborwall
 - [x] 3.5 CAI-7766: OPS (no PR): the final name, Harborwall, may be used in public
-- [ ] 3.6 CAI-7803: The web app, the website and new GitHub apps say Harborwall
+- [x] 3.6 CAI-7803: The web app, the website and new GitHub apps say Harborwall
 
 ## 4. Builds and new installs carry the new name
 
