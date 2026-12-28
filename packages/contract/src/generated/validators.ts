@@ -1036,6 +1036,10 @@ export const trackedWorkMayStartResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("waits-for-event"),
     "event": zod.string().min(1),
+    "heldBy": zod.enum(["plan", "ticket"]).optional(),
+  }).strict(), zod.object({
+    "kind": zod.literal("waits-for-blocker"),
+    "blockers": zod.array(zod.string().min(1)).max(50),
   }).strict(), zod.object({
     "kind": zod.literal("not-in-plan"),
     "repository": zod.string().min(1),

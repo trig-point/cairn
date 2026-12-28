@@ -266,7 +266,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 ## Keel wave map
 
 `cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
-earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+earlier task, blocker or outside event it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
 
 A click on a project in the list marks it at once. A project you already opened since you came to the
 page shows its last content at once, and `Read <time>` in the header says how old it is until the new
