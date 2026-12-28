@@ -845,6 +845,11 @@ export class FleetConnector {
           switchClaudeSessions: async () => await options.claudeSessionStatus?.sessionsByProcess(),
           switchRoute: () => ({ managed: options.managedRoutes?.().claude, current: options.launchRoutes?.().claude }),
           switchGatewayReady: options.switchGatewayReady,
+          switchGeminiRoute: () => options.managedRoutes?.().gemini,
+          switchGeminiConversation: async (pid: number) => {
+            const held = (await readHeldConversations([pid], this.geminiLockOptions())).get(pid);
+            return typeof held === "object" ? held.conversation : undefined;
+          },
           client: daemonClient,
           unroutedGemini: this.unroutedGemini,
           maxBudgetMilliseconds:

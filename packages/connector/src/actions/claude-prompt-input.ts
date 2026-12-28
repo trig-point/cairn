@@ -167,6 +167,44 @@ export function readClaudeStopScreen(screen: string): "approval" | "question" | 
   return turnWorking(lines, composer) ? "working" : "unclear";
 }
 
+const GEMINI_TURN_FOOTER = /^(?:esc to cancel|Press up to edit queued messages)\s{2,}\S/u;
+const GEMINI_SPINNER_ACTIVITY = /^[\u2801-\u28FF]+\s+\S/u;
+const GEMINI_QUEUED_ROW = /^▸\s/u;
+/** One row of agy's task strip. */
+export const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] \S/u;
+
+/** What stands above agy's input box, from rows without styling. */
+export function geminiActivity(rows: readonly string[], upperRuleIndex: number) {
+  let hasQueuedRow = false;
+  const activity = rows.slice(0, upperRuleIndex).findLast((text) => {
+    if (GEMINI_QUEUED_ROW.test(text)) {
+      hasQueuedRow = true;
+      return false;
+    }
+    return text !== "";
+  });
+  return {
+    hasSpinner: activity !== undefined && GEMINI_SPINNER_ACTIVITY.test(activity),
+    hasQueuedRow,
+    hasTaskRow: activity !== undefined && GEMINI_TASK_ROW.test(activity),
+  };
+}
+
+export function isGeminiTurnFooter(footer: string): boolean {
+  return GEMINI_TURN_FOOTER.test(footer);
+}
+
+/** Whether agy's screen shows a running turn, which Herdr can report as done. Needs ANSI. */
+export function geminiTurnShowing(screen: string): boolean {
+  const styled = screenLines(screen).map((line) => styledCharacters(line));
+  if (styled.includes(undefined)) return false;
+  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trim());
+  const box = lowestAgentBox(lines, "gemini");
+  if (box === undefined) return false;
+  const { hasSpinner, hasQueuedRow } = geminiActivity(lines, box.topRuleIndex);
+  return hasSpinner || hasQueuedRow || isGeminiTurnFooter(lines.findLast((line) => line !== "") ?? "");
+}
+
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
 
 /** ready only over a composer that holds nothing but Claude's dim suggestion, with no turn on screen. Needs ANSI. */

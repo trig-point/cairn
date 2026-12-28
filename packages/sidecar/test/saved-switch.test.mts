@@ -87,7 +87,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
     },
   };
   const outcome = runSavedSwitch({
-    switchId: "switch", nodeId: NODE, agentId: "terminal", occurrenceId: "occurrence", permissionMode: "bypass",
+    kind: "claude", switchId: "switch", nodeId: NODE, agentId: "terminal", occurrenceId: "occurrence", permissionMode: "bypass",
     caller: {
       sessionKey: { nodeId: NODE, sessionId: "session" }, ownerId: "operator", epoch: 1,
       operatorCurrent: () => operator,

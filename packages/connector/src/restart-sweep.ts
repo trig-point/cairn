@@ -564,6 +564,12 @@ export class RestartSweep {
       holds: async (record, paneId) => {
         try {
           const info = await options.processInfo(paneId);
+          if (record.agentKind === "gemini") {
+            const pane = await switches.readPane(paneId);
+            if (pane !== undefined && await options.geminiBack(pane, info, record.tuple.value)) return true;
+            // A starting agy holds no lock yet, so one whose arguments name the conversation is waited for.
+            return argvNamesSession("gemini", info, record.tuple.value) ? undefined : false;
+          }
           if (argvNamesSession("claude", info, record.tuple.value)) return true;
           const named = await options.claudeSessions();
           return foregroundPids(info).some((pid) => named.get(pid) === record.tuple.value);
@@ -572,7 +578,11 @@ export class RestartSweep {
           return undefined;
         }
       },
-      runningElsewhere: async (record) => await this.runningElsewhere(record),
+      runningElsewhere: async (record) => {
+        if (record.agentKind !== "gemini") return await this.runningElsewhere(record);
+        const held = await this.geminiElsewhere(record, "own read");
+        return held === "another agy" ? undefined : held;
+      },
       refusal: async (record, records, pane, lists, saved) => {
         const assessed = await this.assess(record, records, pane, lists, saved);
         return assessed.kind === "reason" ? { reason: assessed.reason } : { folder: assessed.folder };

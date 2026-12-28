@@ -83,7 +83,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   outsideChild: "Shell has another child",
   tree: "Process tree unreadable",
   endUnrecorded: "Could not record the end",
-  endUnconfirmed: "Could not confirm Claude ended",
+  endUnconfirmed: "Could not confirm the agent ended",
   endLate: "End took too long",
-  endFailed: "Could not end Claude",
+  endFailed: "Could not end the agent",
 } as const);

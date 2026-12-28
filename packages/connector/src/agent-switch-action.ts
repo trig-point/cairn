@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  AGENT_SWITCH_REFUSALS as WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type RawAgentSnapshot,
+  AGENT_SWITCH_REFUSALS as WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ManagedRoute, type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
 
 import {
@@ -9,7 +9,7 @@ import {
   switchInEffect, type SavedSwitch, without, type SaveSwitchChecks, type SaveSwitchOutcome,
 } from "./agent-identities.ts";
 import { listedTuple, markFolders } from "./agent-identity-binder.ts";
-import { agentProcessId } from "./launch-readback.ts";
+import { agentProcessId, geminiArgvBypass, harnessArgv } from "./launch-readback.ts";
 
 /** The part of the executor's identity port a switch needs, named here so neither file imports the other. */
 type SwitchStore = Readonly<{
@@ -38,6 +38,8 @@ export type AgentSwitchDependencies = Readonly<{
   allowBypass: boolean;
   /** The mode the session runs in now; undefined where it cannot be read. */
   readMode(sessionId: string): Promise<string | undefined>;
+  /** The route this machine recorded for a Gemini conversation; undefined is agy's own sign-in. Throws where unread. */
+  geminiRoute(paneId: string, sessionId: string): ManagedRoute | undefined;
   end?: Readonly<{
     preflight(owner: AgentIdentityRecord, saved: SavedSwitch): Promise<void>;
     send(saved: SavedSwitch, dispatch: (deadlineAtMs?: number) => void): Promise<boolean | "endLate">;
@@ -206,7 +208,7 @@ async function releaseEnd(marked: SavedSwitch, updateSwitch: NonNullable<SwitchS
 }
 
 function sameConversation(record: AgentIdentityRecord, sessionId: string): boolean {
-  return record.agentKind === "claude" && record.tuple.value === sessionId;
+  return (record.agentKind === "claude" || record.agentKind === "gemini") && record.tuple.value === sessionId;
 }
 
 async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step: "save" }>, deps: AgentSwitchDependencies,
@@ -217,7 +219,10 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   const agents = await deps.listAgents();
   const agent = agents.find((row) => row.terminal_id === terminalId && row.pane_id === paneId);
   const session = agent?.agent_session;
-  if (agent === undefined || session?.agent !== "claude" || session.value !== sessionId) throw refuse("not-found", WORDS.gone);
+  const kind = session?.agent === "claude" ? "claude" : session?.agent === "agy" ? "gemini" : undefined;
+  if (agent === undefined || session === undefined || session === null || kind === undefined || session.value !== sessionId) {
+    throw refuse("not-found", WORDS.gone);
+  }
   if (agents.filter((row) => listedTuple(row)?.value === sessionId).length > 1) throw refuse("launch-precondition-failed", WORDS.twoPanes);
   if (!agent.name) throw refuse("launch-precondition-failed", WORDS.unnamed);
   const info = await deps.processInfo(paneId);
@@ -225,18 +230,22 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   const process = pid === undefined ? undefined : await deps.readBirth(pid);
   if (process === undefined) throw refuse("launch-precondition-failed", WORDS.process);
   const known = records.find((record) => sameConversation(record, sessionId));
-  const { cwd, agentFolder } = markFolders("claude", agent, known?.attached);
+  const { cwd, agentFolder } = markFolders(kind, agent, known?.attached);
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
   // A hand-started agent has no record, and its arguments only say the mode it began in.
-  const live = known?.launchSettings !== undefined ? undefined : await deps.readMode(sessionId).catch((error: unknown) => {
+  const live = known?.launchSettings !== undefined || kind === "gemini" ? undefined : await deps.readMode(sessionId).catch((error: unknown) => {
     deps.onError?.("Could not read the session's mode", error);
     return undefined;
   });
-  const mode = known?.launchSettings?.permissionMode ?? (live === undefined ? undefined : live === "bypass" ? "bypass" : "default");
+  // agy changes its mode by no command, so the arguments it runs with say it.
+  const argv = kind === "gemini" ? harnessArgv(info) : undefined;
+  const mode = known?.launchSettings?.permissionMode ?? (argv !== undefined ? (geminiArgvBypass(argv) ? "bypass" : "default")
+    : live === undefined ? undefined : live === "bypass" ? "bypass" : "default");
+  const route = kind === "claude" ? expectedRoute : geminiSavedRoute(deps, paneId, sessionId);
   return {
     cairnAgentId: deps.newAgentId(),
     herdrSession: deps.identities.herdrSession,
-    agentKind: "claude",
+    agentKind: kind,
     tuple: { agent: session.agent, source: session.source, kind: session.kind, value: session.value },
     lastName: agent.name,
     lastBoundTerminalId: terminalId,
@@ -247,9 +256,18 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
       ...(mode === undefined ? { detail: "Previous mode unread" } : {}),
       home: { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) },
       deadlineAtMs: deps.nowMs() + SWITCH_STOP_DEADLINE_MS,
-      ...(expectedRoute === undefined ? {} : { expectedRoute }),
+      ...(route === undefined ? {} : { expectedRoute: route }),
       ...(paidKey === undefined ? {} : { paidKey }) },
   };
+}
+
+function geminiSavedRoute(deps: AgentSwitchDependencies, paneId: string, sessionId: string): ManagedRoute | undefined {
+  try {
+    return deps.geminiRoute(paneId, sessionId);
+  } catch (error: unknown) {
+    deps.onError?.("Could not read the Gemini conversation's route", error);
+    throw deps.refuse("launch-precondition-failed", WORDS.conversationUnreadable);
+  }
 }
 
 export type SwitchSettleDependencies = Readonly<{

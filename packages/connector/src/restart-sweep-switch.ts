@@ -1,4 +1,4 @@
-import { GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
+import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -6,7 +6,7 @@ import { shownSwitch, without, type AgentIdentityRecord, type ProcessIdentity, t
 import { listedTuple } from "./agent-identity-binder.ts";
 import type { PromptState } from "./shell-prompt.ts";
 import type { SettingsBypass } from "./claude-settings-launch.ts";
-import { agentProcessId, claudeArgvBypass, harnessArgv, harnessCwd } from "./launch-readback.ts";
+import { agentProcessId, claudeArgvBypass, geminiArgvBypass, harnessArgv, harnessCwd } from "./launch-readback.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 
 export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
@@ -166,7 +166,8 @@ export class SwitchStarts {
 
   /** Left as it is, before anything is launched: a launch that ends runs the sweep again at once. */
   private heldByMove(saved: SavedSwitch): boolean {
-    const needsGateway = typeof saved.paidKey === "string" || saved.expectedRoute?.label === GATEWAY_ROUTE_LABEL;
+    const needsGateway = typeof saved.paidKey === "string" || saved.expectedRoute?.label === GATEWAY_ROUTE_LABEL
+      || saved.expectedRoute?.label === GEMINI_GATEWAY_ROUTE_LABEL;
     return needsGateway && this.sweep.gatewaysMoving?.() === true;
   }
 
@@ -237,13 +238,15 @@ export class SwitchStarts {
     }
     const argv = harnessArgv(info);
     if (argv === undefined) return await this.stop(saved, "mode-unread");
-    if ((claudeArgvBypass(argv) ? "bypass" : "default") !== saved.permissionMode) return await this.close(saved, "other-mode");
+    const bypass = record.agentKind === "gemini" ? geminiArgvBypass(argv) : claudeArgvBypass(argv);
+    if ((bypass ? "bypass" : "default") !== saved.permissionMode) return await this.close(saved, "other-mode");
     // Ready once Herdr lists it in the pane.
     if (!lists.agents.some((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId)) {
       progress.look = waited;
       return;
     }
-    if (!await this.runsInWantedMode(saved, progress, info, argv, birth.startedAtMs)) return;
+    // agy has no other record of its mode than the arguments just read.
+    if (record.agentKind === "claude" && !await this.runsInWantedMode(saved, progress, info, argv, birth.startedAtMs)) return;
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
   }
@@ -275,11 +278,15 @@ export class SwitchStarts {
     delete progress.since;
     let held: string | undefined;
     try {
-      await this.sweep.resume({ type: "session.resume", kind: "claude", unasked: true, switchId: saved.id, name: record.lastName!, paneId, terminalId,
+      const claude = record.agentKind === "claude";
+      // A Gemini start takes its route from the conversation's own record.
+      const way = !claude ? {} : saved.expectedRoute === undefined ? { ownLogin: true as const } : { expectedRoute: saved.expectedRoute };
+      await this.sweep.resume({ type: "session.resume", kind: claude ? "claude" : "gemini", unasked: true, switchId: saved.id,
+        name: record.lastName!, paneId, terminalId,
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
-        ...(saved.permissionMode === "default" ? { sayDefaultMode: true } : {}),
-        ...(saved.expectedRoute === undefined ? { ownLogin: true } : { expectedRoute: saved.expectedRoute }),
+        ...(claude && saved.permissionMode === "default" ? { sayDefaultMode: true } : {}),
+        ...way,
         // No list proves what is in a terminal now; only this reading, right before each line, does.
         readyLine: async () => {
           held = await this.notFree(record, saved, pane);

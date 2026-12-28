@@ -53,7 +53,7 @@ export type {
   RawPaneLifecycleEvent,
 } from "./fleet/feed-types.ts";
 export type { LaunchEnvironment, LaunchRoutes } from "./fleet/launch-route.ts";
-export { GATEWAY_ROUTE_LABEL } from "./fleet/launch-route.ts";
+export { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "./fleet/launch-route.ts";
 export {
   ACTIVE_RUN_LABEL_MAX,
   CLAUDE_SESSION_STATUSES,

@@ -41,7 +41,7 @@ import { withoutTrailingSeparator } from "./sessions/aliases.ts";
 export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: number): "bypass" | "default" | undefined {
   const argv = processInfo.foreground.find(process => process.pid === pid)?.argv;
   if (!argv?.[0]) return undefined;
-  return bypassLaunchFlags("gemini")?.some(flag => argv.slice(1).includes(flag)) ? "bypass" : "default";
+  return geminiArgvBypass(argv.slice(1)) ? "bypass" : "default";
 }
 
 function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
@@ -71,6 +71,10 @@ export type ClaudeSessionLaunchTarget = Readonly<{ sessionId: string; cwd: strin
  * is installed as `claude/versions/2.1.282`, so its name and argv0 are both "2.1.282", and the
  * same group also holds caffeinate and every MCP server the harness started.
  */
+export function geminiArgvBypass(argv: readonly string[]): boolean {
+  return (bypassLaunchFlags("gemini") ?? []).some((flag) => argv.includes(flag));
+}
+
 export function harnessArgv(processInfo: unknown): readonly string[] | undefined {
   const argv = groupLeader(processInfo)?.argv;
   if (!Array.isArray(argv) || !argv.every((token): token is string => typeof token === "string")) {
