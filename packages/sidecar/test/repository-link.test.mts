@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changeRepositoryLink, type RepositoryLinkOptions } from "../src/repository-link.ts";
+import { changeRepositoryLink, repositoryLinkDisposition, type RepositoryLinkOptions } from "../src/repository-link.ts";
 
 type Send = NonNullable<RepositoryLinkOptions["github"]>["sendCall"];
 type Reply = Awaited<ReturnType<Send>>;
@@ -11,6 +11,7 @@ const renamed = answered(named(7, "owner/new"), named(7, "owner/new"));
 function host(reply: Reply, options: { access?: boolean | "unchecked"; stored?: unknown; storeError?: boolean } = {}) {
   const writes: unknown[] = [];
   const asked: string[] = [];
+  let changes = 0;
   const answer = async (request: Readonly<{ from: string; to: string }>) => changeRepositoryLink({
     github: {
       keyFor: (owner) => Promise.resolve(options.access === "unchecked" ? { kind: "deferred", reason: "access-unchecked" } as never : options.access === false ? { kind: "refused", reason: "no-access" } as never
@@ -23,9 +24,10 @@ function host(reply: Reply, options: { access?: boolean | "unchecked"; stored?: 
         text: JSON.stringify(options.stored ?? { ok: true, status: "recorded", names: [request.from, request.to] }) }] } });
     },
     stopping: new AbortController().signal,
+    changed: () => { changes += 1; },
     onError: assert.fail,
   }, { action: "renamed", ...request });
-  return { writes, asked, answer };
+  return { writes, asked, answer, changes: () => changes };
 }
 
 void test("the host records a rename when both names give one number and the new name", async () => {
@@ -56,4 +58,18 @@ for (const [title, reply, access, reason] of [
 void test("the review store's refusal reaches the caller", async () => {
   const { answer } = host(renamed, { storeError: true, stored: { code: "NAME_TAKEN", message: "owner/new belongs elsewhere" } });
   assert.deepEqual(await answer({ from: "owner/old", to: "owner/new" }), { outcome: "refused", reason: "owner/new belongs elsewhere" });
+});
+
+void test("the host reads the links again after a rename is done, and not after a refused one", async () => {
+  const run = async (name: string) => {
+    let changes = 0;
+    const sent = Promise.withResolvers<unknown>();
+    const disposition = repositoryLinkDisposition({ github: undefined, stopping: new AbortController().signal, onError: assert.fail, changed: () => { changes += 1; },
+      reviews: () => Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ ok: true, status: "forgotten", names: [] }) }] } }) });
+    assert.ok(disposition.kind === "handler");
+    void disposition.handle({ type: "repository.rename.request", requestId: "one", operation: { action: "forget", name } }, { send: sent.resolve } as never);
+    await sent.promise;
+    return changes;
+  };
+  assert.deepEqual([await run("owner/old"), await run("not a name")], [1, 0]);
 });

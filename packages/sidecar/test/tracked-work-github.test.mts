@@ -7,6 +7,7 @@ import type { OwnerAccess } from "../src/github-access.ts";
 import { RATE_LIMIT_FALLBACK_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "../src/tracked-work-limits.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { refKey } from "../src/tracked-work-state.ts";
+import { repositoryNames, unjoinedExternalId } from "../src/repository-names.ts";
 import { blob, KEEL_EXPRESSION, KEEL_ROWS, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
 
 type Fields = Record<string, unknown>;
@@ -809,4 +810,62 @@ void test("a credential rejected by a single call is not sent again by the sweep
   assert.equal(failureIn(await lookup), "no-access");
   assert.equal(failureOf(await sweep, cairn(2710)), "no-access");
   assert.equal(calls.length, 2);
+});
+
+const RENAMED = { githubId: 7, present: "new-owner/engine", first: "trig-point/cairn", names: ["trig-point/cairn", "new-owner/engine"] };
+function renamedSetup(databaseId = 7) {
+  const run = setup({ access: ownerTokens(), readyOwners: ["trig-point", "new-owner"], respond: (call) => Response.json(answer(call, (body) => {
+    Object.assign(body.data.pr0!, { nameWithOwner: "new-owner/engine", databaseId });
+    return body;
+  })) });
+  run.reader.followRepositoryNames(() => repositoryNames([RENAMED]));
+  return run;
+}
+
+void test("a renamed repository is asked by its present name with the present owner's key and filed under the first name", async () => {
+  const target = cairn(2708);
+  const { read, calls } = renamedSetup();
+  const { result } = outcomeOf(await read([target]), target);
+  assert.deepEqual(calls.map((call) => [askedAs(call), call.variables.owner, call.variables.name0]), [["new-owner", "new-owner", "engine"]]);
+  assert.match(calls[0]!.query, /databaseId/u);
+  assert.equal(result.outcome === "read" ? result.snapshot.repositoryRef.externalId : result.outcome, "trig-point/cairn");
+});
+
+void test("an answer under the present name with another repository's number is refused", async () => {
+  const target = cairn(2708);
+  assert.equal(failureOf(await renamedSetup(8).read([target]), target), "repository-mismatch");
+});
+
+void test("a missing pull request of a renamed repository still reads as absent", async () => {
+  const [seen, gone] = [cairn(2708), cairn(5)];
+  const run = setup({ access: ownerTokens(), respond: (call, count) => Response.json(answer(call, (body) => {
+    Object.assign(body.data.pr0!, { nameWithOwner: "new-owner/engine", databaseId: 7 });
+    if (count === 1) return body;
+    repo(body).pullRequest = null;
+    return { ...body, errors: [{ type: "NOT_FOUND", path: ["pr0", "pullRequest"], message: "Could not resolve to a PullRequest" }] };
+  })) });
+  run.reader.followRepositoryNames(() => repositoryNames([RENAMED]));
+  await run.read([seen]);
+  assert.equal(outcomeOf(await run.read([gone]), gone).result.outcome, "absent");
+});
+
+void test("an address that did not join is never sent to GitHub and reads as a mismatch", async () => {
+  const target = ref(unjoinedExternalId("trig-point/cairn#2708", "mismatch"));
+  const { read, calls } = renamedSetup();
+  const reads = await read([target]);
+  assert.deepEqual([failureOf(reads, target), reads.reads.get(refKey(target))!.sent, calls.length], ["repository-mismatch", true, 0]);
+});
+
+void test("a plan of a renamed repository is read by the present name and refused under another number", async () => {
+  const asked = async (databaseId: number) => {
+    const { reader, calls } = setup({ access: ownerTokens(), respond: () => {
+      const reply = keelReply(blob()) as { data: { repository: Fields } };
+      Object.assign(reply.data.repository, { nameWithOwner: "new-owner/engine", databaseId });
+      return Response.json(reply);
+    } });
+    reader.followRepositoryNames(() => repositoryNames([RENAMED]));
+    const { result } = await readKeelFile(reader);
+    return [calls[0]!.variables.owner, calls[0]!.variables.name, result.outcome === "failed" ? result.failure : result.outcome];
+  };
+  assert.deepEqual([await asked(7), await asked(8)], [["new-owner", "engine", "read"], ["new-owner", "engine", "repository-mismatch"]]);
 });

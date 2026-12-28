@@ -8,6 +8,7 @@ import { isPlanMissing, keelObservation, planReads } from "./tracked-work-keel-n
 import { PR_STATUS_MAX_AGE_MS, REVIEWS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
+import { storedRepositoryNames } from "./repository-names.ts";
 import { deliveryReader, LINK_SWEEP_MS, PULL_REQUEST_REF, railOrder } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { descriptionWaitOf, openBlockers, outsideBlockerSnapshots } from "./tracked-work-readiness.ts";
@@ -318,7 +319,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
 
   /** What became of a completed member's pull requests. A merge is final; the links and an open pull request are read again every sweep. */
   function deliveryOf(evidence: ItemEvidence): (member: Member) => BoardInput["delivery"] {
-    const read = deliveryReader(evidence);
+    const read = deliveryReader(evidence, storedRepositoryNames(store));
     const links = new Map(evidence.links.map(({ subject, rows }) => [refKey(subject), rows]));
     const merges = new Map(evidence.merges.map(({ subject, rows }) => [refKey(subject), rows]));
     return (member) => {

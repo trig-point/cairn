@@ -12,6 +12,7 @@ import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRound
 import { queryReviewRecurrence } from "./query-recurrence.ts";
 import { queryLastApproachChecks } from "./approach-checks.ts";
 import { queryLastRounds, queryReviewTokens } from "./report-rounds.ts";
+import { readRepoLinks } from "./repository-links.ts";
 import { queryReviewReport } from "./review-report-markdown.ts";
 import { listLegacyBatches, readLegacyPreviewBaseline } from "./query-legacy.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
@@ -266,7 +267,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryScorecard: (filters) => readWithin(opened, () => queryScorecard(opened, filters, revisionFive)),
       queryReport: (date, now) => readWithin(opened, () => queryReviewReport(opened, date, now, options.judgeClock)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => ({
-        pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets),
+        pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets), links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
       readTransaction,
       close: () => {

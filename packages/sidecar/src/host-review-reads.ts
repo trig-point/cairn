@@ -44,7 +44,8 @@ function tokensAnswer(answer: ReviewHistoryResult): TokensSnapshot | string {
 }
 
 /** Asks for the review tokens of merged pull requests, one batch after the other. A failed batch keeps what `previous` says about its pull requests. */
-export async function readReviewTokens(read: HostReviewRead, asked: NonNullable<ReviewsInput["tokens"]>, previous: TokensSnapshot | null, signal: AbortSignal, now: () => Date): Promise<RefreshResult<"review-tokens">> {
+export async function readReviewTokens(read: HostReviewRead, asked: NonNullable<ReviewsInput["tokens"]>, previous: TokensSnapshot | null, signal: AbortSignal, now: () => Date,
+  firstName: (repository: string) => string = (repository) => repository): Promise<RefreshResult<"review-tokens">> {
   const good: TokensSnapshot[] = [];
   let failure: string | undefined;
   for (let start = 0; start < asked.pullRequests.length && !signal.aborted; start += REVIEW_TOKENS_BATCH) {
@@ -58,7 +59,7 @@ export async function readReviewTokens(read: HostReviewRead, asked: NonNullable<
   const kept = [...failure === undefined || previous === null ? [] : [previous], ...good];
   const answers = new Map(kept.flatMap(({ pullRequests }) => pullRequests.map((counts) => [pullKey(counts), counts])));
   // Batches of one repository each count its unnamed rounds, so they are kept by repository and never added up.
-  const unnamed = new Map(kept.flatMap(({ unnamedRounds }) => unnamedRounds.map((entry) => [entry.repository.toLowerCase(), entry])));
+  const unnamed = new Map(kept.flatMap(({ unnamedRounds }) => unnamedRounds.map((entry) => [firstName(entry.repository).toLowerCase(), entry])));
   return { outcome: "read", readAt, sourceChangedAt: null, snapshot: { pullRequests: asked.pullRequests.flatMap((pull) => answers.get(pullKey(pull)) ?? []),
     unnamedRounds: [...unnamed.values()], ...failure === undefined ? {} : { failure } } };
 }

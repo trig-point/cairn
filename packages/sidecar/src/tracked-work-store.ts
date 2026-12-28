@@ -1115,7 +1115,7 @@ function stamp(
     const generations = new Map((previous as StoredSnapshot<"links"> | null)?.links.map((link) => [refKey(link.prRef), link.linkGeneration]));
     return {
       links: (snapshot as SourceSnapshot<"links">).links.map((link) => ({
-        prRef: link.prRef,
+        ...link,
         linkGeneration: generations.get(refKey(link.prRef)) ?? ticket.sequence,
       })),
     };

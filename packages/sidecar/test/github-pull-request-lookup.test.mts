@@ -7,6 +7,7 @@ import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import type { OwnerAccess } from "../src/github-access.ts";
 import { CHECK_VERDICTS, headChecksOf } from "../src/github-check-runs.ts";
 import { createPullRequestLookUp } from "../src/github-pull-request-lookup.ts";
+import { repositoryNames } from "../src/repository-names.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { allowsRepository } from "../src/tracked-work-read.ts";
@@ -334,4 +335,17 @@ void test("the route takes only a repository name and a pull request number", as
   for (const [name, body] of rows) statuses.push([name, (await fetch(url, post(JSON.stringify(body)))).status]);
   assert.deepEqual(statuses, rows.map(([name, , status]) => [name, status]));
   assert.deepEqual(asked, [MERGED]);
+});
+
+void test("a lookup of a renamed repository asks by the present name under either name and refuses another number", async () => {
+  const link = { githubId: 7, present: "new-owner/engine", first: "trig-point/cairn", names: ["trig-point/cairn", "new-owner/engine"] };
+  const asked = async (repository: string, databaseId: number) => {
+    const run = setup({ respond: replying(changed((reply) => { Object.assign(reply.data.repository as Fields, { nameWithOwner: "new-owner/engine", databaseId }); })) });
+    run.reader.followRepositoryNames(() => repositoryNames([link]));
+    const response = await run.answer({ repository, number: 251 });
+    const { variables } = JSON.parse(run.calls[0]!) as { variables: Fields };
+    return [run.asked[0], variables.name, response.outcome === "read" ? "read" : response.reason];
+  };
+  assert.deepEqual([await asked("trig-point/cairn", 7), await asked("new-owner/engine", 7), await asked("trig-point/cairn", 8)],
+    [["new-owner", "engine", "read"], ["new-owner", "engine", "read"], ["new-owner", "engine", "failed"]]);
 });

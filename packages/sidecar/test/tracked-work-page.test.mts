@@ -13,6 +13,7 @@ import { boardOf, readinessOf } from "../src/tracked-work-ready-waits.ts";
 import { ticketVerdicts } from "../src/tracked-work-ready-verdict.ts";
 import { blockerStateReader } from "../src/tracked-work-status.ts";
 import { refKey, requestKey, type ItemEvidence } from "../src/tracked-work-state.ts";
+import { unjoinedExternalId } from "../src/repository-names.ts";
 import type { StoredObservation } from "../src/tracked-work-store.ts";
 import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
@@ -1628,4 +1629,32 @@ void test("another project's unknown ticket is named, and so is the old ticket l
   assert.deepEqual(causes(old, answer({ at: iso(0), reason: "linear: 500" })), [["keel", "unknown ticket NOPE-1"], ["membership", "linear: 502"]]);
   assert.deepEqual(causes(theirs, new Map()), [["keel", null]], "never asked is only not read yet");
   assert.equal(causes(theirs, answer(null)), undefined, "Linear has no such ticket, so nothing is in doubt");
+});
+
+const renamedLinks = [{ githubId: 7, present: "new-owner/engine", first: "trig-point/cairn", names: ["trig-point/cairn", "new-owner/engine"] }];
+const renamedReviews = () => row(reviewsScope, { pullRequests: [lastRound(2)], tickets: [], links: renamedLinks });
+const openMerge = (repository: string) => ({ state: "open", repositoryRef: ref(repository, "github") }) as StoredSnapshot<"merge">;
+const completedPulls = (pulls: readonly (readonly [string, string])[]) => {
+  const built = detail(buildTrackedWorkPage({ ...reviewInput(renamedReviews()), startedPrReads: new Map(),
+    items: [{ item: item("a"), evidence: evidence(pulls.map(([ticket]) => member(ticket, "done")), pulls.map(([ticket, pr]) => [ticket, [pr]]),
+      pulls.map(([, pr]) => [pr, openMerge("trig-point/cairn")])) }] }));
+  return new Map(built.pullRequests.map(({ issueRef, name, url, reviewRound }) => [issueRef.externalId, { name, url, reviewRound }]));
+};
+
+void test("a pull request filed under a renamed repository's first name shows its reviews under the present name and address", () => {
+  const shown = completedPulls([["CAI-2", "trig-point/cairn#1"]]).get("CAI-2");
+  assert.deepEqual([shown!.name, shown!.url], ["new-owner/engine#1", `https://${GITHUB_HOST}/new-owner/engine/pull/1`]);
+  assert.match(shown!.reviewRound ?? "", /SHIP/u);
+});
+
+void test("a row still stored under the present name finds the same review", () => {
+  const shown = completedPulls([["CAI-2", "new-owner/engine#1"]]).get("CAI-2");
+  assert.match(shown!.reviewRound ?? "", /SHIP/u);
+});
+
+void test("a stranger's pull request of the same number under a former name gets neither our review nor our name", () => {
+  const pulls = completedPulls([["CAI-2", "trig-point/cairn#1"], ["CAI-3", unjoinedExternalId("trig-point/cairn#1", "mismatch")]]);
+  const stranger = pulls.get("CAI-3");
+  assert.deepEqual([stranger!.name, stranger!.url, stranger!.reviewRound], ["trig-point/cairn#1", `https://${GITHUB_HOST}/trig-point/cairn/pull/1`, undefined]);
+  assert.match(pulls.get("CAI-2")!.reviewRound ?? "", /SHIP/u);
 });

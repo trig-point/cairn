@@ -9,6 +9,7 @@ import { planResolver, ticketNaming, type ResolvePlan } from "./tracked-work-pla
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import type { ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
+import { storedRepositoryNames } from "./repository-names.ts";
 import { keelSourceOf, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { KeelNoticeRow, TrackedWorkStore } from "./tracked-work-store.ts";
 
@@ -538,9 +539,11 @@ export class KeelNotices {
     const named = ({ orchestratorName }: TrackedItem) => orchestratorName !== undefined && crews.includes(orchestratorName);
     if (item.orchestratorName !== undefined) return named(item);
     if (crew !== null) return crews.includes(crew.name);
-    const repository = planRepository(item, evidence.project);
+    const names = storedRepositoryNames(store);
+    const filed = (repository: string | undefined) => repository === undefined ? undefined : names.first(repository);
+    const repository = filed(planRepository(item, evidence.project));
     return repository !== undefined && store.listItems().some((other) => other.abandonment === null && named(other)
-      && planRepository(other, store.listObservations("project", other.projectRef)) === repository);
+      && filed(planRepository(other, store.listObservations("project", other.projectRef))) === repository);
   }
 
   #directorPane(): NoticeTarget | undefined {
