@@ -2582,13 +2582,17 @@ void test("a Gemini list client reads from Cairn's own agy folder, with no route
   const root = await mkdtemp(join(tmpdir(), "cairn-acp-list-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const started: (readonly string[])[] = [];
-  const client = await createGeminiAcpClient(root, () => {}, { HOME: root }, undefined, { listing: true,
+  const environments: NodeJS.ProcessEnv[] = [];
+  const inherited = { HOME: root, GOOGLE_API_KEY: "a-key-of-this-shell", GEMINI_API_KEY: "another-key-of-this-shell", HTTPS_PROXY: "http://proxy.invalid" };
+  const client = await createGeminiAcpClient(root, () => {}, inherited, undefined, { listing: true,
     readHelp: () => Promise.resolve("--cli_dir_name"),
-    startChild: (args) => { started.push(args); throw new Error("no child in this test"); } });
+    startChild: (args, env) => { started.push(args); environments.push(env); throw new Error("no child in this test"); } });
   await assert.rejects(client.call({ method: "session/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
     signal: context.signal }));
   await client.stopAndWaitForExit();
   assert.deepEqual(started, [["acp", "--cli_dir_name=cairn-acp"]]);
+  assert.deepEqual(environments, [{ HOME: root, GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:9", GEMINI_API_KEY: "cairn-gateway-placeholder",
+    NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" }]);
 });
 
 void test("a Gemini list on Windows runs the installed agy a gateway call runs", async context => {
