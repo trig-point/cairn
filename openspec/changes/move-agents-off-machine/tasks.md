@@ -1,4 +1,4 @@
-Version 1, as the operator approved it on Dec 25, 2026. Nothing here is built before Web V1's own tickets. The stop (2.1) also waits for CAI-7063, which ends exactly the checked process; the machine mode does not need it. Credit Genie's lanes never leave the host Mac. A lane of version 1 runs Claude or Codex; Gemini follows after CAI-7051 and is reported as not moved until then. CAI-4139 is the parent. Mutation testing is paused until Web V1 ships.
+Version 1, as the operator approved it on Dec 25, 2026. Nothing here is built before Web V1's own tickets. The stop (2.1) also waits for CAI-7063, which ends exactly the checked process; the machine mode does not need it. Credit Genie's lanes never leave the host Mac. A lane of version 1 runs Claude or Codex; Gemini follows after CAI-7051 and is reported as not moved until then. CAI-4139 is the parent of sections 1 to 3. Sections 4 to 6 hold the other open work of the project "Agent status, connections and moving lanes", so that the project has one plan. Mutation testing is paused until Web V1 ships.
 
 ## 1. Machine mode and plane operation
 
@@ -108,6 +108,42 @@ Provider and connector helpers can be tested locally using disposable inputs. Ta
   - Save the request ID, source, targets and duration before the first call, in the CLI and in the MCP tool, so that a lost first reply finds the same move.
   - The real try covers Mac to Windows, a reboot of the source in the middle, the original ID and the history.
 
+## 4. Agents report their own state
+
+- [ ] 4.1 CAI-4654 Capture fresh sign-in receipts for Claude Code and Codex. Waits: Web V1 is out.
+- [ ] 4.2 CAI-4618 The connector receives agent reports, ties each to its start record and keeps the latest per agent. Waits: Web V1 is out.
+- [ ] 4.3 CAI-4656 Persist ordered current readings from agent reports (depends on: 4.2)
+- [ ] 4.4 CAI-4621 The connector forwards each agent's latest report to the sidecar, which holds it per agent (depends on: 4.3)
+- [ ] 4.5 CAI-4622 Reports with an unknown event or shape are counted and shown by name, and an unchecked CLI version reads unverified (depends on: 4.2)
+- [ ] 4.6 CAI-4623 A Claude Code agent started by Cairn reports through its hooks and status line, with the user's settings untouched (depends on: 4.2)
+- [ ] 4.7 CAI-4624 Claude Code's reports become its state, session, model and effort (depends on: 4.3, 4.6)
+- [ ] 4.8 CAI-4625 A Codex agent started by Cairn reports through its hooks, and its reports become its state (depends on: 4.3)
+- [ ] 4.9 CAI-4657 Publish adapter validation counts and unverified versions (depends on: 4.5, 4.7, 4.8)
+- [ ] 4.10 CAI-4627 An agent Cairn started is waiting or working because its own report says so, never because its screen matched (depends on: 4.7)
+- [ ] 4.11 CAI-4629 An agent Cairn started is blocked because its report says so, and a live agent with an old report reads record-stale (depends on: 4.10)
+- [ ] 4.12 CAI-4630 A prompt sent through Cairn is confirmed by the agent's own prompt-submitted report, with no screen read (depends on: 4.10)
+- [ ] 4.13 CAI-4628 The page shows the model and effort of an agent's last answer, and "at start" only before the first one
+- [ ] 4.14 CAI-4633 The web app shows an agent's live model and effort and words the record reasons (depends on: 4.9, 4.13)
+- [ ] 4.15 CAI-4632 The nightly proves an agent started through Cairn is ready after sign-in and takes a prompt with no screen match (depends on: 4.8, 4.10)
+- [ ] 4.16 CAI-4631 agent-config: remove the hooks that report agent state to herdr once Cairn's reports are live on every fleet machine (depends on: 4.8, 4.10)
+
+## 5. Lane commands
+
+- [ ] 5.1 CAI-4660 Resolve the verified managed lane for CLI commands. Waits: Web V1 is out.
+- [ ] 5.2 CAI-4613 `cairn lane read` prints a lane's recent screen text and current state (depends on: 5.1)
+- [ ] 5.3 CAI-4635 agent-config: lane-start, lane-amend and run-and-notify use the cairn lane commands instead of calling herdr (depends on: 5.2). Waits: CAI-4634 is merged.
+- [ ] 5.4 CAI-4637 agent-config: skill documents tell agents to use the cairn lane commands, not herdr (depends on: 5.3)
+
+## 6. Status on the page and connections
+
+- [ ] 6.1 CAI-5138 Cairn Web and the host record every transport drop with its cause, the hop that failed and its duration. Waits: One real report has been read on the host; the code is merged.
+- [ ] 6.2 CAI-5140 A transport drop shorter than the measured threshold that reconnects cleanly never shows in Cairn Web (depends on: 6.1). Waits: One day of reports from 6.1 sets the threshold.
+- [ ] 6.3 CAI-2263 A Claude Code agent that asks a question in plain prose shows question, not waiting. Waits: Web V1 is out.
+- [ ] 6.4 CAI-3563 Every "screen unreadable" reading is logged with why. Waits: Web V1 is out.
+- [ ] 6.5 CAI-6042 The Fleet rail and pane header show when a lane stays working with no output. Waits: Web V1 is out and the operator picked the stall time.
+- [ ] 6.6 CAI-7191 The start form lists a folder's past Gemini conversations too. Waits: Web V1 is out.
+- [ ] 6.7 CAI-6950 When a fleet machine dies without warning, its agents can be recovered on another machine. Waits: Web V1 is out and the operator asks for it.
+
 ## Keel
 
 ```json keel
@@ -116,26 +152,53 @@ Provider and connector helpers can be tested locally using disposable inputs. Ta
   "tasks": [
     { "task": "1.1", "ticket": "CAI-4162", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.2", "ticket": "CAI-4168", "noPr": null, "dependsOn": ["1.1", "1.3", "2.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "1.3", "ticket": "CAI-7084", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "1.3", "ticket": "CAI-7084", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
     { "task": "1.3a", "ticket": "CAI-7104", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "none" },
     { "task": "1.4", "ticket": "CAI-7085", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
     { "task": "1.5", "ticket": "CAI-7086", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "none" },
     { "task": "1.5a", "ticket": "CAI-7105", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "none" },
     { "task": "1.5b", "ticket": "CAI-7106", "noPr": null, "dependsOn": ["1.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.1", "ticket": "CAI-4161", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7063 is merged: it ends exactly the checked process, which this stop uses.", "complexity": "judgment", "gate": "none" },
+    { "task": "2.1", "ticket": "CAI-4161", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
     { "task": "2.1a", "ticket": "CAI-7107", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.2", "ticket": "CAI-4163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-4163", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
     { "task": "2.2a", "ticket": "CAI-7108", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.3", "ticket": "CAI-4164", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "2.4", "ticket": "CAI-4165", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.3", "ticket": "CAI-4164", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
+    { "task": "2.4", "ticket": "CAI-4165", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
     { "task": "2.4a", "ticket": "CAI-7109", "noPr": null, "dependsOn": ["2.4"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.5a", "ticket": "CAI-7110", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.5a", "ticket": "CAI-7110", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
     { "task": "2.5", "ticket": "CAI-4167", "noPr": null, "dependsOn": ["2.5a"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.6", "ticket": "CAI-4166", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.6", "ticket": "CAI-4166", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
     { "task": "3.1a", "ticket": "CAI-7111", "noPr": null, "dependsOn": ["1.1", "1.3", "1.3a"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-4169", "noPr": null, "dependsOn": ["1.2", "2.1", "2.1a", "2.2", "2.3", "2.4", "2.5", "2.6", "3.1a"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1b", "ticket": "CAI-7112", "noPr": null, "dependsOn": ["2.2a", "2.4a", "3.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.2", "ticket": "CAI-4170", "noPr": null, "dependsOn": ["3.1b"], "complexity": "judgment", "gate": "none" }
+    { "task": "3.2", "ticket": "CAI-4170", "noPr": null, "dependsOn": ["3.1b"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.1", "ticket": "CAI-4654", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.2", "ticket": "CAI-4618", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.3", "ticket": "CAI-4656", "noPr": null, "dependsOn": ["4.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.4", "ticket": "CAI-4621", "noPr": null, "dependsOn": ["4.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.5", "ticket": "CAI-4622", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.6", "ticket": "CAI-4623", "noPr": null, "dependsOn": ["4.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.7", "ticket": "CAI-4624", "noPr": null, "dependsOn": ["4.3", "4.6"], "complexity": "standard", "gate": "none" },
+    { "task": "4.8", "ticket": "CAI-4625", "noPr": null, "dependsOn": ["4.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.9", "ticket": "CAI-4657", "noPr": null, "dependsOn": ["4.5", "4.7", "4.8"], "complexity": "standard", "gate": "none" },
+    { "task": "4.10", "ticket": "CAI-4627", "noPr": null, "dependsOn": ["4.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.11", "ticket": "CAI-4629", "noPr": null, "dependsOn": ["4.10"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.12", "ticket": "CAI-4630", "noPr": null, "dependsOn": ["4.10"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.13", "ticket": "CAI-4628", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.14", "ticket": "CAI-4633", "noPr": null, "dependsOn": ["4.9", "4.13"], "complexity": "standard", "gate": "none" },
+    { "task": "4.15", "ticket": "CAI-4632", "noPr": null, "dependsOn": ["4.8", "4.10"], "complexity": "standard", "gate": "none" },
+    { "task": "4.16", "ticket": "CAI-4631", "noPr": null, "dependsOn": ["4.8", "4.10"], "complexity": "mechanical", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-4660", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
+    { "task": "5.2", "ticket": "CAI-4613", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.3", "ticket": "CAI-4635", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "CAI-4634 is merged.", "complexity": "standard", "gate": "none" },
+    { "task": "5.4", "ticket": "CAI-4637", "noPr": null, "dependsOn": ["5.3"], "complexity": "standard", "gate": "none" },
+    { "task": "6.1", "ticket": "CAI-5138", "noPr": null, "dependsOn": [], "waitsFor": "One real report has been read on the host; the code is merged.", "complexity": "standard", "gate": "none" },
+    { "task": "6.2", "ticket": "CAI-5140", "noPr": null, "dependsOn": ["6.1"], "waitsFor": "One day of reports from 6.1 sets the threshold.", "complexity": "standard", "gate": "none" },
+    { "task": "6.3", "ticket": "CAI-2263", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "standard", "gate": "none" },
+    { "task": "6.4", "ticket": "CAI-3563", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "standard", "gate": "none" },
+    { "task": "6.5", "ticket": "CAI-6042", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out and the operator picked the stall time.", "complexity": "standard", "gate": "none" },
+    { "task": "6.6", "ticket": "CAI-7191", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "standard", "gate": "none" },
+    { "task": "6.7", "ticket": "CAI-6950", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out and the operator asks for it.", "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

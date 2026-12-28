@@ -3,15 +3,17 @@
  * review report ask the host, which checks the caller; that read goes to this machine's connector.
  */
 import {randomUUID} from "node:crypto";
+import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, riskReadInput, storedReport, type RiskReadInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
@@ -28,6 +30,7 @@ interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: Pa
 /** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
 const ROLES = ["director"] as const;
 const LANE_STARTERS = ["director", "orchestrator"] as const;
+const EVERY_AGENT = ["director", "orchestrator", "lane"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
 const REPLY_MILLISECONDS = 10_000;
@@ -553,9 +556,54 @@ async function readRiskAnswer(options: DirectorToolOptions, question: RiskReadIn
 	return {...line(parsed.data.content[0].text), ...(parsed.data.isError === true ? {isError: true as const} : {})};
 }
 
+function workflowChangeAnswer(reply: ServerMessage, read: readonly string[], lost: "no-answer" | "unconfirmed") {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? lost : "refused");
+	}
+	if (reply.type !== "workflow-change.result") return failure("invalid-reply");
+	const {result} = reply;
+	if (result.kind === "error") return {...line(`[${result.code}] ${result.detail}`), isError: true as const};
+	return line([...read, ...workflowChangeResultLines(result)].join("\n"));
+}
+
+const refusedInput = (text: string) => ({...line(`[invalid] ${text}`), isError: true as const});
+
+async function workflowChange(options: SessionToolOptions, {action, checkout, branch, title, ticket, reason, id}: WorkflowChangeToolInput) {
+	// The shared server of a Mac host cannot prove whose changes these are, list included.
+	if (options.environment.MCPMUX_ENGINE === "1") {
+		return {...line(`[pane-proof-needed] Run \`cairn workflow-change ${action}\` instead.`), isError: true as const};
+	}
+	const lost = action === "list" ? "no-answer" : "unconfirmed";
+	const ask = (operation: WorkflowChangeRequestMessage["operation"], read: readonly string[] = []) => askAsSession(
+		paneId => ({type: "workflow-change.request", requestId: randomUUID(), paneId, operation}),
+		reply => workflowChangeAnswer(reply, read, lost), lost, {undoable: false}, options);
+	if (action === "list") return ask({action});
+	if (action === "withdraw") return id === undefined ? refusedInput("withdraw needs id") : ask({action, id: id.toLowerCase()});
+	if (checkout === undefined || branch === undefined || title === undefined) return refusedInput("send needs checkout, branch and title");
+	if (!isAbsolute(checkout)) return refusedInput("checkout must be an absolute path");
+	let read: WorkflowCheckout;
+	try { read = await readWorkflowCheckout({directory: checkout, branch, environment: options.environment}); }
+	catch (error) {
+		if (error instanceof WorkflowCheckoutError) return refusedInput(error.message);
+		console.error("[cairn-mcp] checkout not read:", error instanceof Error ? error.name : typeof error);
+		return refusedInput("Could not read the checkout");
+	}
+	const {repository, head, files} = read;
+	return ask({action, repository, branch, head, title, ticket, reason, files: [...files]}, workflowCheckoutLines(read));
+}
+
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
 	const [add, setOrchestrator, , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
+	registrar.registerTool("workflow_change", {
+		roles: EVERY_AGENT,
+		title: "Hand in a workflow change",
+		description: "Hands a change under .github/workflows/ to Cairn, the same as cairn workflow-change. It sends nothing to GitHub. " +
+			"Push the branch without the workflow files first. send reads checkout (an absolute path) and takes the working tree's difference from the pushed head of branch, " +
+			"with title and optionally ticket and reason; sending again for the branch replaces your change. list shows your changes. withdraw takes id.",
+		inputSchema: workflowChangeToolInputSchema,
+	}, input => workflowChange(options, input));
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
 		title: "Add a project or initiative to the Tracked work board",
