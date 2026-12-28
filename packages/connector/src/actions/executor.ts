@@ -4999,7 +4999,7 @@ export class ActionExecutor {
     const listed = gemini ? "agy" : "claude";
     if (others.some((row) => row.name === name)) throw switchRefusal("nameTaken");
     if (others.some((row) => row.agent_session?.agent === listed && row.agent_session.value === sessionId)) throw switchRefusal("twoPanes");
-    if (gemini) await this.checkGeminiSwitchRoute(entry, saved, cwd);
+    if (gemini) await this.checkGeminiSwitch(entry, saved, cwd, name);
     else await this.checkSwitchRoute(entry, saved, cwd);
     // Outside the check below, so a refusal keeps its own reason before the session ends.
     if (owner.githubRepo === undefined) await this.githubWorktreeStep(() => this.withoutRepository());
@@ -5037,8 +5037,12 @@ export class ActionExecutor {
   }
 
   /** The route the start will take, asked while the agent still runs. */
-  private async checkGeminiSwitchRoute(entry: PendingAction, saved: SavedSwitch, cwd: string): Promise<void> {
-    const { home, sessionId, expectedRoute } = saved;
+  private async checkGeminiSwitch(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
+    this.checkGeminiSwitchRoute(saved);
+    await this.checkGeminiSwitchStart(entry, saved, cwd, name);
+  }
+
+  private checkGeminiSwitchRoute({ home, sessionId, expectedRoute }: SavedSwitch): void {
     let now: ManagedRoute | undefined;
     try { now = this.geminiSwitchRoute(home.paneId, sessionId); }
     catch (error: unknown) {
@@ -5046,11 +5050,35 @@ export class ActionExecutor {
       throw switchRefusal("conversationUnreadable");
     }
     if (expectedRoute === undefined ? now !== undefined : !sameWayIn(now, expectedRoute)) throw switchRefusal("routeChanged");
-    if (now !== undefined) {
-      const route = await this.switchCheck("signIn", () => Promise.resolve(this.launchRoute?.(null, "gemini", home.paneId,
-        entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, cwd, false, true)));
-      if (route?.accepted !== true) throw switchRefusal("signIn");
+  }
+
+  /** Asks what a Gemini start would refuse on, so that nothing ends which could not be started again. */
+  private async checkGeminiSwitchStart(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
+    const { home: { paneId }, sessionId, permissionMode } = saved;
+    const payload: AgentStartActionPayload = { kind: "gemini", name, paneId, resumeSessionId: sessionId, workingDirectory: cwd,
+      permissionMode, args: [] };
+    const folder = await this.switchCheck("folderUnavailable", async () => await this.geminiResumeFolder(entry, payload)) ?? cwd;
+    const route = await this.switchCheck("signIn", async () => {
+      const asksGateway = this.asksGeminiGateway(payload, folder);
+      return await this.geminiStartRoute(payload, true, asksGateway,
+        () => this.resolveStartRoute(null, entry, payload, true, asksGateway));
+    });
+    try {
+      await this.switchCheck("signIn", async () => await this.checkGeminiProgram(entry, route));
+      // A separate agy answers this, which takes seconds: the last look at the screen comes after.
+      const held = await this.switchCheck("conversationUnreadable", async () => await this.checkResume(entry, { kind: "gemini",
+        sessionId, workingDirectory: folder, gatewayRoute: route.childEnv === undefined ? undefined : route }));
+      if (!held) throw switchRefusal("conversationUnavailable");
+    } finally {
+      route.release?.();
     }
+  }
+
+  private async checkGeminiProgram(entry: PendingAction, route: Extract<LaunchRouteOutcome, { accepted: true }>): Promise<void> {
+    if (route.childEnv === undefined) await this.checkAgentPresence(entry, "gemini");
+    else await this.geminiExecutable();
+    const corpus = await this.corpusMcpFlags?.("gemini");
+    if (corpus?.accepted === false) throw new ActionRefusalError("launch-precondition-failed", corpus.reason);
   }
 
   private switchPaidAccount(saved: SavedSwitch): LaunchAccount {

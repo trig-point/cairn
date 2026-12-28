@@ -1,3 +1,5 @@
+import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
+import { SessionListRefusal } from "../src/sessions/types.ts";
 import { SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "@cairn/contract";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -252,7 +254,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
-  agy?: { box?: string; stays?: boolean };
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted" };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -326,8 +328,9 @@ async function switchEndFixture(context: test.TestContext, options: {
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
     seedTrust: () => Promise.resolve("already-trusted"),
     switchGeminiConversation: () => Promise.resolve(sessionId),
-    sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
-    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present" }),
+    sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
+      : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
+    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present" }),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
     endProcesses: (targets, bounds) => {
@@ -2352,3 +2355,13 @@ void test("a Windows end types /exit to agy and presses Enter only when the box 
   assert.equal((await other.end()).outcome, "unknown");
   assert.deepEqual([other.sent, other.keys, other.calls], [["/exit"], [], []]);
 });
+
+for (const [conversation, words] of [["not held", AGENT_SWITCH_REFUSALS.conversationUnavailable],
+  ["unlisted", AGENT_SWITCH_REFUSALS.conversationUnreadable]] as const) {
+  void test(`nothing ends where agy's conversation is ${conversation}`, async (context) => {
+    const fixture = await switchEndFixture(context, { agy: { conversation } });
+    const reply = await fixture.end();
+    assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: words });
+    assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+  });
+}

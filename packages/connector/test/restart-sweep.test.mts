@@ -1784,6 +1784,23 @@ void test("five passing refusals in a row stop the switch", async (context) => {
   assert.equal(made.state.lines.filter((line) => /^switch \S+: stopped \(start-refused\)$/u.test(line)).length, 1);
 });
 
+void test("a Gemini start whose reader is unavailable once is tried again, and one agy starts", async (context) => {
+  const session = sessionOf(1);
+  const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:agy", kind: "id", value: session } });
+  const made = await switchRig(context, goneSwitch(), {}, [gemini]);
+  let refusals = 0;
+  made.state.answer = () => refusals++ === 0
+    ? Promise.reject(new LocalResumeRefusal("refused", "reader-unavailable", true)) : Promise.resolve();
+  await made.list([shellPane()]);
+  await made.list([shellPane()]);
+  assert.equal((await made.standing())[0], "waiting");
+  made.state.now += 120_000;
+  await made.list([shellPane()]);
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.standing())[0]], [2, "starting"]);
+});
+
 void test("a switch left starting by a crash before the first key is only looked for", async (context) => {
   const made = await switchRig(context, goneSwitch({ state: "starting", written: true }));
   await made.list([shellPane()]);

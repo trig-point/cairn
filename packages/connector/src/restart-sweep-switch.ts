@@ -1,3 +1,4 @@
+import { geminiRefusalVerdict } from "./gemini-restart.ts";
 import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
@@ -277,8 +278,8 @@ export class SwitchStarts {
     if (!this.sweep.current(epoch)) return await this.takeBack(saved);
     delete progress.since;
     let held: string | undefined;
+    const claude = record.agentKind === "claude";
     try {
-      const claude = record.agentKind === "claude";
       // A Gemini start takes its route from the conversation's own record.
       const way = !claude ? {} : saved.expectedRoute === undefined ? { ownLogin: true as const } : { expectedRoute: saved.expectedRoute };
       await this.sweep.resume({ type: "session.resume", kind: claude ? "claude" : "gemini", unasked: true, switchId: saved.id,
@@ -307,7 +308,9 @@ export class SwitchStarts {
       // Anything that may have reached the pane is looked for, never typed again.
       if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
       progress.failures = (progress.failures ?? 0) + 1;
-      if (!this.sweep.passes(error) || progress.failures >= REFUSALS_BEFORE_STOPPING) {
+      // A Gemini refusal that passes by itself is judged as for a restart.
+      const passes = (claude ? undefined : geminiRefusalVerdict(error.code, error.refusalCause)?.retry) ?? this.sweep.passes(error);
+      if (!passes || progress.failures >= REFUSALS_BEFORE_STOPPING) {
         return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? this.sweep.refusalWords(error));
       }
       this.pause(progress);
