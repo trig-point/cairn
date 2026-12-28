@@ -170,6 +170,13 @@ so in **Set role**, with the time, and you change it there.
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
 
+### The director keeps an agent's terminal at one size
+
+With the MCP tool `director_pane_size` the director can have an agent's terminal stay at 120 columns by
+40 rows, whoever views it. `keep` turns it on, `release` turns it off and `read` says how it stands. It
+is off until the director turns it on. If something on that machine, such as an attached Herdr client,
+keeps putting its own size back, the tool says that the size cannot be kept.
+
 ### Running an ask's command
 
 An ask can carry one command. Its page shows a card with the **Machine**, the **Folder**, the whole
