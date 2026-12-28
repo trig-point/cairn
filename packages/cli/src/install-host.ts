@@ -384,7 +384,7 @@ export function installAdmissionOptions(context: HostInstallContext, paths: Host
   return context.platform === "win32" ? { hostAdmission: hostAdmissionOptions(context, paths, manager) } : {};
 }
 
-/** Why the asked gateway machine is refused. `startsHere`: this run would start the gateways on this host. */
+/** Why the asked gateway machine is refused. An open move refuses only a run that would start gateways here. */
 async function hostGatewayRefusal(environment: ConfigEnvironment, request: HostInstallRequest): Promise<string | undefined> {
   if (request.modelGatewayMachine === undefined) return undefined;
   const standing = await readGatewayStanding(environment, request.modelGatewayMachine);
