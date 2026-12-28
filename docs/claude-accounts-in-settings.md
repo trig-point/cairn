@@ -19,7 +19,7 @@ With no account to show, the row can also read:
 - "No accounts": press Add account. The button is missing unless you are signed in as the operator, and while the row says "Live list unavailable".
 - "Agents use their machine's own sign-in": your fleet has no model gateway, and nothing is wrong. To share accounts, see [below](#set-up-shared-accounts).
 - "Gateway doesn't include Claude: agents can't start": your fleet has a model gateway without Claude, so Claude Code agents don't start on any machine. [Include another agent kind in the gateway](wiki/install/day-two.md#include-another-agent-kind-in-the-gateway).
-- "Waiting for usage": usage has not been read yet.
+- "Reading accounts": the accounts have not been read yet.
 
 Some names and states in the list need a word:
 
@@ -79,4 +79,4 @@ A paid key is not a Claude account: the row reads "No accounts" when only paid k
 
 ## The list
 
-When the live list cannot be read, the row says why and shows what the Usage page shows. "Live list unavailable: gateway machine needs an update" means the gateway runs an earlier TeamClaude. Run `cairn model-gateway update` on that machine.
+When the live list cannot be read, the row says why and shows the accounts' names and sign-in states where Cairn has them. "Live list unavailable: gateway machine needs an update" means the gateway runs an earlier TeamClaude. Run `cairn model-gateway update` on that machine.

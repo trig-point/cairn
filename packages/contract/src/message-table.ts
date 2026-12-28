@@ -1,3 +1,4 @@
+import type { ModelBalancerId } from "./config-schema.ts";
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
 import { ASK_ID_PATTERN } from "./ask-id.ts";
 import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES } from "./design-decision.ts";
@@ -117,7 +118,16 @@ const maxUsageRequestIdLength = 64;
 const usageRequestIdPattern = `^[A-Za-z0-9._-]{1,${maxUsageRequestIdLength}}$`;
 const usageRequestIdField = { kind: "string", pattern: usageRequestIdPattern } as const;
 const usageRequestIdRegex = new RegExp(usageRequestIdPattern, "u");
-const emptyUsageReply = JSON.stringify({ type: "usage.snapshot", requestId: "", snapshot: "" });
+const balancerMachineField = { kind: "object", optional: true, fields: { machine: { kind: "string", minLength: 1, optional: true } } } as const;
+const balancerMachinesField = {
+  kind: "object",
+  optional: true,
+  fields: { claude: balancerMachineField, codex: balancerMachineField, gemini: balancerMachineField } satisfies Readonly<Record<ModelBalancerId, FieldDefinition>>,
+} as const;
+/** Room for every balancer with the longest machine name. */
+const longestEntry = { machine: "x".repeat(64) };
+const emptyUsageReply = JSON.stringify({ type: "usage.snapshot", requestId: "", snapshot: "",
+  balancers: { claude: longestEntry, codex: longestEntry, gemini: longestEntry } });
 
 export const USAGE_REQUEST_DEADLINE_MS = 5_000;
 export const MAX_USAGE_REPLY_BYTES = 2 * MAX_USAGE_SNAPSHOT_BYTES + emptyUsageReply.length + maxUsageRequestIdLength;
@@ -1871,6 +1881,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "usage.snapshot" },
       requestId: usageRequestIdField,
       snapshot: nonEmptyStringField,
+      balancers: balancerMachinesField,
     },
   },
   "tracked-work.page.get": {

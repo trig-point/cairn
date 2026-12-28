@@ -1398,6 +1398,17 @@ export const usageSnapshotSchema = zod.object({
   "type": zod.literal("usage.snapshot"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "snapshot": zod.string().min(1),
+  "balancers": zod.object({
+    "claude": zod.object({
+      "machine": zod.string().min(1).optional(),
+    }).strip().optional(),
+    "codex": zod.object({
+      "machine": zod.string().min(1).optional(),
+    }).strip().optional(),
+    "gemini": zod.object({
+      "machine": zod.string().min(1).optional(),
+    }).strip().optional(),
+  }).strip().optional(),
 }).strip();
 export const trackedWorkPageGetSchema = zod.object({
   "type": zod.literal("tracked-work.page.get"),

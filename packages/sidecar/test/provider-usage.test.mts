@@ -7,6 +7,7 @@ import { parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME, type ProviderUsageEch
 import { createGeminiUsage } from "../src/connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "../src/connector-uplink/provider-usage.ts";
 import { createGatewayAccountRefusal } from "../src/gateway-accounts.ts";
+import { balancerMachines } from "../src/balancer-machines.ts";
 
 const observedAt = "2026-11-22T09:20:00.000Z";
 const owner = { id: "first", nodeId: "owner", credentialGeneration: 1 };
@@ -274,5 +275,22 @@ void test("a gateway without a Gemini balancer reads as not installed", async ()
     world.answer = () => Promise.resolve({ status: "unavailable", reason });
     world.now += 60_000;
     assert.deepEqual(await settled(), { status: "not-installed" }, reason);
+  }
+});
+
+void test("the installed balancers and their machines come from the gateway and the usage sources", () => {
+  const names: Record<string, string> = { gateway: "gateway-box", elsewhere: "other-box" };
+  const relay = (...balancers: ("claude" | "codex" | "gemini")[]) => ({ gatewayNodeId: "gateway", balancers });
+  const at = (machine: string) => ({ machine });
+  for (const [label, modelRelay, providerUsage, expected] of [
+    ["all three, with no usage source to read codex", relay("claude", "codex", "gemini"), undefined,
+      { claude: at("gateway-box"), codex: at("gateway-box"), gemini: at("gateway-box") }],
+    ["only one", relay("codex"), undefined, { codex: at("gateway-box") }],
+    ["none", undefined, undefined, {}],
+    ["a source of its own", undefined, { codex: { mode: "explicit" as const, nodeId: "elsewhere" } }, { codex: at("other-box") }],
+    ["a machine with no name", undefined, { claude: { mode: "explicit" as const, nodeId: "unnamed" } }, { claude: {} }],
+  ] as const) {
+    assert.deepEqual(balancerMachines({ config: { modelRelay, sidecar: { providerUsage } }, recordedMachine: undefined,
+      nameFor: (nodeId) => names[nodeId] }), expected, label);
   }
 });

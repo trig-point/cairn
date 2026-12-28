@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { before } from "node:test";
-import type { ProviderAccountsResult } from "@cairn/contract";
+import { BALANCER_PAGES, type BalancerMachines, type ProviderAccountsResult } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
@@ -12,29 +12,25 @@ import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import type { ProviderSettingsSection } from "../src/features/settings/providers/ProviderSettingsSection.tsx";
 import type { UsageReading } from "../src/features/transport/index.ts";
-import type { AccountRow, GeminiAccounts } from "../src/features/usage/index.tsx";
+import type { AccountRow } from "../src/features/usage/index.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let Row: typeof AccountRow;
-let Gemini: typeof GeminiAccounts;
 let Section: typeof ProviderSettingsSection;
 before(async () => {
   const [usagePage, settings] = await loadWebSsrModules([
     "/src/features/usage/index.tsx", "/src/features/settings/providers/ProviderSettingsSection.tsx",
   ]);
-  ({ AccountRow: Row, GeminiAccounts: Gemini } = usagePage as { AccountRow: typeof AccountRow; GeminiAccounts: typeof GeminiAccounts });
+  ({ AccountRow: Row } = usagePage as { AccountRow: typeof AccountRow });
   ({ ProviderSettingsSection: Section } = settings as { ProviderSettingsSection: typeof ProviderSettingsSection });
 });
 
-void test("the Usage page names each account state under the label and nothing for an active one", () => {
-  const observedAt = "2026-11-22T06:00:00.000Z";
-  const window = { status: "unavailable" } as const;
+void test("a Settings row names each account state under the label and nothing for an active one", () => {
   for (const [accountState, line] of [
     ["active", undefined], ["sign-in-required", "Needs sign-in"], ["refused", "Access refused"],
     ["off", "Turned off"], ["unknown", "State unknown"],
   ] as const) {
-    const markup = renderToStaticMarkup(createElement(Row, { account: {
-      provider: "claude", displayLabel: "Work", observedAt, accountState, fiveHour: window, weekly: window } }));
+    const markup = renderToStaticMarkup(createElement(Row, { account: { displayLabel: "Work", accountState } }));
     const lines = [...markup.matchAll(/<\/h3>(?:<p[^>]*>([^<]*)<\/p>)?<\/div>/gu)].map((match) => match[1]);
     assert.deepEqual(lines, [line], accountState);
   }
@@ -73,8 +69,8 @@ void test("a Settings row for an unread provider shows its reason and not an emp
     claude: { status: "unavailable", reason: "waiting-for-observation", lastObservedAt: null },
     codex: { status: "unconfigured" },
   } }));
-  assert.match(rows[0] ?? "", /Waiting for usage/u);
-  assert.match(rows[1] ?? "", />Usage not configured</u);
+  assert.match(rows[0] ?? "", /Reading accounts/u);
+  assert.match(rows[1] ?? "", />Account list not set up</u);
   assert.doesNotMatch(rows.join(""), /No accounts|<ul/u);
 });
 
@@ -97,7 +93,7 @@ void test("the Codex row in Settings lists codex-lb's own accounts and numbers t
     claude: { status: "unconfigured" }, codex: { status: "unconfigured" },
   } }, { status: "available", observedAt, accounts: [live("Work", "aaaa1"), live("Work", "bbbb1"), live(null, "cccc1"), live("Unnamed account dddd", "eeee1"), live(null, "dddd1")] }));
   assert.match(rows[1] ?? "", />Work \(aaaa\)<.*>Work \(bbbb\)<.*>Unnamed account cccc<.*>Unnamed account dddd<.*>Unnamed account dddd1</su);
-  assert.doesNotMatch(rows[1] ?? "", /Usage not configured|Live list unavailable/u);
+  assert.doesNotMatch(rows[1] ?? "", /Account list not set up|Live list unavailable/u);
 });
 
 void test("a Codex list that cannot be read says why and keeps the Usage rows", () => {
@@ -140,11 +136,11 @@ void test("a Settings row with no account to show says which case applies", () =
     [unconfigured, { status: "unavailable", reason: "not-configured" },
       ["Agents use their machine&#x27;s own sign-in"],
       ["Agents use their machine&#x27;s own sign-in"]],
-    [waiting, undefined, ["Waiting for usage"], ["Waiting for usage"]],
-    [stale, undefined, ["Usage stale"], ["Usage stale"]],
+    [waiting, undefined, ["Reading accounts"], ["Reading accounts"]],
+    [stale, undefined, ["Accounts out of date"], ["Accounts out of date"]],
     [unconfigured, { status: "unavailable", reason: "unreachable" },
-      ["Live list unavailable: gateway machine unreachable", "Usage not configured"],
-      ["Live list unavailable: gateway machine unreachable", "Usage not configured"]],
+      ["Live list unavailable: gateway machine unreachable", "Account list not set up"],
+      ["Live list unavailable: gateway machine unreachable", "Account list not set up"]],
   ] as const) {
     const [claudeRow = "", codexRow = ""] = rowsFor(usage, list);
     assert.deepEqual(lines(claudeRow), claudeLines);
@@ -164,7 +160,7 @@ void test("a Settings row with no account to show says which case applies", () =
   assert.deepEqual(lines(noLogin), ["No codex-lb login for Cairn"]);
   assert.deepEqual(links(noLogin), [loginSetup]);
   for (const row of rowsFor(waiting, undefined, false)) {
-    assert.deepEqual(lines(row), ["Waiting for usage"]);
+    assert.deepEqual(lines(row), ["Reading accounts"]);
     assert.doesNotMatch(row, /<button/u);
   }
 });
@@ -233,19 +229,27 @@ void test("each Settings setup link points at a heading of its page", () => {
   }
 });
 
-void test("a window measured too long ago is marked stale in the live Codex list", () => {
-  const window = (measuredAt: string) => ({ status: "available", percentUsed: 40, resetAt: null, measuredAt }) as const;
-  const rows = providerRows(settingsMarkup({ kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } },
-    { status: "available", observedAt, accounts: [{ handle: "a", accountState: "active", displayLabel: "Work",
-      fiveHour: window("2000-01-01T00:00:00.000Z"), weekly: window(new Date().toISOString()) }] }));
-  assert.equal(rows[1]?.match(/>Stale</gu)?.length, 1);
-});
-
-void test("a window whose reset has passed is marked stale in the live Codex list", () => {
-  const past = { status: "available", percentUsed: 40, resetAt: "2000-01-01T00:00:00.000Z", measuredAt: null } as const;
-  const rows = providerRows(settingsMarkup({ kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } },
-    { status: "available", observedAt, accounts: [{ handle: "a", accountState: "active", displayLabel: "Work", fiveHour: past, weekly: { status: "unavailable" } }] }));
-  assert.match(rows[1] ?? "", />Stale</u);
+void test("a Settings row keeps each account's state and sign-in, shows no numbers and links its balancer's page", () => {
+  const full = { status: "available", percentUsed: 40, resetAt: "2026-11-22T11:00:00.000Z", measuredAt: observedAt } as const;
+  const listed = { status: "available", observedAt, accounts: [
+    { handle: "aaaa1", accountState: "sign-in-required", displayLabel: "Work", fiveHour: full, weekly: full },
+  ] } as const;
+  const machine = { machine: "gateway-box" };
+  const reading: UsageReading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
+    balancers: { claude: machine, codex: machine, gemini: machine } };
+  const client = new QueryClient();
+  client.setQueryData(["settings", "provider-accounts", "claude"], listed);
+  const markup = settingsMarkup(reading, listed, client);
+  for (const row of providerRows(markup).slice(0, 2)) {
+    assert.match(row, />Needs sign-in<.*>Sign in again</su);
+    assert.match(row, />Opens on gateway-box</u);
+    assert.doesNotMatch(row, /%|Resets|Last read|5-hour|Weekly/u);
+  }
+  assert.deepEqual(links(markup).filter(([, href = ""]) => href.startsWith("http://")),
+    [["Open TeamClaude", BALANCER_PAGES.claude.url], ["Open codex-lb", BALANCER_PAGES.codex.url],
+      ["Open CLIProxyAPI", BALANCER_PAGES.gemini.url]]);
+  assert.match(markup, /<code>cairn model-gateway open gemini<\/code>/u);
+  assert.deepEqual(links(settingsMarkup({ ...reading, balancers: {} })).filter(([, href = ""]) => href.startsWith("http://")), []);
 });
 
 void test("a host without an Access session does not ask for the Codex list", () => {
@@ -817,27 +821,6 @@ void test("paid keys are listed apart, added by name and key, and removed after 
   assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
 });
 
-void test("the Gemini section has its own line for each state, and unknown counts are never zero", () => {
-  const line = (gemini: Parameters<typeof GeminiAccounts>[0]["gemini"]) =>
-    renderToStaticMarkup(createElement(Gemini, { gemini })).replace(/<time[^>]*>[^<]*<\/time>/gu, "TIME").replace(/<[^>]+>/gu, "|").replace(/\|+/gu, "|");
-  const read = <Row,>(rows: Row[], stale = false) => ({ status: "read" as const, rows, readAt: "2026-11-22T06:00:00.000Z", stale });
-  const available = { status: "available" as const, keys: read([]) };
-  const account = { pausedUntil: null, counts: null };
-  const rows = line({ ...available, accounts: read([
-    { ...account, state: "refused" }, { ...account, state: "sign-in-required" },
-    { ...account, state: "paused", pausedUntil: "2026-11-22T07:00:00.000Z" },
-  ]) });
-  assert.match(rows, /Google account 1\|Blocked by Google\|Requests unknown.*Google account 2\|Needs a new sign-in.*Paused by its quota until TIME/u);
-  assert.match(line({ ...available, accounts: read([{ ...account, state: "active" }]) }), /\|Google account\|Requests unknown/u);
-  assert.match(line({ ...available, accounts: read([]) }), /No accounts and no keys/u);
-  assert.match(line({ ...available, keys: read([], true), accounts: { status: "not-read", reason: "http-server-error" } }),
-    /Accounts not read: Read failed\|.*Keys last read \|?TIME\|Stale/u);
-  assert.equal(line({ status: "unavailable", reason: "reading" }), "|Reading|");
-  assert.match(line({ status: "unavailable", reason: "container-stopped" }), /Balancer is stopped/u);
-  assert.equal(line({ status: "unavailable", reason: "unreachable" }), "|Not read: Gateway unreachable|");
-  assert.equal(line({ status: "not-installed" }), "|Not installed|");
-});
-
 void test("Codex's paid key is added by name, listed, and removed after asking", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const browser = await chromium.launch({ headless: true });
   context.after(() => browser.close());
@@ -1129,24 +1112,39 @@ void test("Remove names a Google account as its row does and takes away the acco
   assert.deepEqual(removed, ["a".repeat(43), "b".repeat(43)]);
 });
 
-void test("with no shared account set up the Usage page is one line, and with one gateway it keeps a line for every provider", async () => {
+void test("the Usage page links each installed balancer on its machine, and says none only when it knows", async () => {
   const unconfigured = { status: "unconfigured" } as const;
+  const ready = (balancers?: BalancerMachines): UsageReading =>
+    ({ kind: "ready", providers: { claude: unconfigured, codex: unconfigured }, ...(balancers === undefined ? {} : { balancers }) });
+  const on = { machine: "gateway-box" };
+  const gemini = "For the key, first run there: cairn model-gateway open gemini";
   const browser = await chromium.launch();
   const shown = async (usage: UsageReading) => {
     const page = await openDashboardPage(browser, { width: 390, height: 844 }, { route: "/usage", usage });
     try {
       await page.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
-      return (await page.locator("main h2, main [role=status]").allInnerTexts()).map((line) => line.split("\n")[0]);
+      return {
+        text: await page.locator("main h2, main a, main p").allInnerTexts(),
+        links: await page.locator("main a").evaluateAll((found) => found.map((link) =>
+          [link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")])),
+      };
     } finally {
       await closeDashboardPage(page);
     }
   };
+  const opened = (...ids: ("claude" | "codex" | "gemini")[]) => ids.map((id) => [BALANCER_PAGES[id].url, "_blank", "noreferrer"]);
   try {
-    assert.deepEqual(await shown({ kind: "ready", providers: { claude: unconfigured, codex: unconfigured },
-      gemini: { status: "not-installed" } }), ["No shared accounts in use"]);
-    assert.deepEqual(await shown({ kind: "ready", providers: {
-      claude: { status: "fresh", observedAt, accounts: [] }, codex: unconfigured } }),
-    ["Claude", "No accounts", "Codex", "Usage not configured", "Gemini", "Not installed"]);
+    for (const [label, usage, text, links] of [
+      ["all three", ready({ claude: on, codex: on, gemini: on }),
+        ["Claude", "Open TeamClaude", "Opens on gateway-box", "Codex", "Open codex-lb", "Opens on gateway-box",
+          "Gemini and Muse", "Open CLIProxyAPI", "Opens on gateway-box", gemini], opened("claude", "codex", "gemini")],
+      ["one, on a machine with no name", ready({ codex: {} }), ["Codex", "Open codex-lb", "Opens on the gateway machine"], opened("codex")],
+      ["none", ready({}), ["No shared accounts in use"], []],
+      ["a host that does not say", ready(), ["Usage unavailable"], []],
+      ["not read yet", { kind: "loading" }, ["Loading usage"], []],
+    ] as const) {
+      assert.deepEqual(await shown(usage), { text, links }, label);
+    }
   } finally {
     await browser.close();
   }
