@@ -455,9 +455,12 @@ void test("a command begun since the last list holds back an end that would carr
   assert.deepEqual(rig.seen.writes, []);
 });
 
-void test("a move that takes the machine during the wrap-up ends nothing and cancels the switch", async () => {
-  const rig = await prompted();
-  rig.hold();
-  rig.list();
-  assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("held"), ["prompt", "cancel"]]);
+// Test contract corrected because: after the save the row says how the switch went, so the click is not answered as refused.
+void test("a machine held during the wrap-up is asked to cancel, and the row answers whether it did", async () => {
+  for (const cancel of [undefined, "refused"] as const) {
+    const rig = await prompted(undefined, cancel === undefined ? {} : { cancel });
+    rig.hold();
+    rig.list();
+    assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("left"), ["prompt", "cancel"]], cancel ?? "taken");
+  }
 });

@@ -41,6 +41,8 @@ export interface RestartRecord extends RestartTarget {
   readonly droppedFlags?: readonly string[];
   /** Set once the page has claimed the session's lease back after a switch that worked. */
   readonly leaseReclaimed?: true;
+  /** The switch was cancelled, which the row says in its own words. */
+  readonly cancelled?: true;
   /** The session lease the switch writes under, captured when it began: a restarting row may read sessionless. */
   readonly lease?: LeaseKey;
   /** Set once the page has asked for that lease, so an unclaimed reading after it means refused. */
@@ -145,7 +147,7 @@ export function restartNotice(record: RestartRecord | undefined): string | null 
     case "switching":
       return null;
     case "ended":
-      return "Not switched";
+      return record.cancelled === true ? "Switch cancelled" : "Not switched";
     case "restarted":
       return record.droppedFlags !== undefined && record.droppedFlags.length > 0 ? RESTART_OUTCOME_WORDS.restarted : null;
     case "refused":
@@ -331,6 +333,11 @@ export class RestartStateStore {
     const mine = saved !== undefined && saved.id === record.switchId;
     if ((mine && saved.state !== "closed") || row.away === true || row.sessionId === null) {
       return undefined;
+    }
+    // A cancelled switch ended nothing, so the input of the same conversation goes back too.
+    if (mine && saved.reason === "cancelled" && row.sessionId === record.sessionId) {
+      this.set({ ...record, status: "ended", cancelled: true, leaseReclaimed: true });
+      return { nodeId: record.nodeId, sessionId: record.sessionId };
     }
     if (mine || row.sessionId !== record.sessionId || row.bypass !== (record.permissionMode === "bypass")) {
       this.set({ ...record, status: "ended" });

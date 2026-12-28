@@ -389,7 +389,7 @@ export async function runSavedSwitch(request: SavedSwitchRequest, deps: SavedSwi
     outcome = stopped("failed");
   }
   if (progress.saved && outcome.kind === "stopped" && !LEFT_SAVED.has(outcome.reason)) await cancel(deps, request, link);
-  // An agent that leaves after the save is restarted by its machine, so the switch goes on.
-  if (progress.saved && outcome.kind === "stopped" && outcome.reason === "gone") return stopped("left");
+  // After the save the row says how it went: the machine may carry the switch on, or have taken the cancel.
+  if (progress.saved && outcome.kind === "stopped" && (outcome.reason === "gone" || outcome.reason === "held")) return stopped("left");
   return outcome;
 }

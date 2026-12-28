@@ -133,7 +133,6 @@ export class SwitchStarts {
     if (!launched) delete progress.busy;
   }
 
-  /** True only in an empty shell at its own prompt; otherwise the switch waits or ends here. */
   /** An unread pane folder may still be read; any other refusal stands. */
   private async refused(saved: SavedSwitch, progress: Progress, reason: string): Promise<void> {
     if (reason === "waiting") return await this.outlast(saved, progress, "start-refused", "Pane unread");
@@ -151,6 +150,7 @@ export class SwitchStarts {
     return false;
   }
 
+  /** True only in an empty shell at its own prompt; otherwise the switch waits or ends here. */
   private async atPrompt(saved: SavedSwitch, paneId: string, progress: Progress, epoch: number): Promise<boolean> {
     const shell = await this.sweep.shellState(paneId);
     if (shell === "not proved empty") this.pause(progress);

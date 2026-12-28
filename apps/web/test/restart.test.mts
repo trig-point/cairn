@@ -214,6 +214,14 @@ void test("a switch that ended without switching says so and claims nothing", ()
   }
 });
 
+void test("a cancelled switch says so and gives the input of the same conversation back once", () => {
+  const store = switching();
+  const cancelled = row({ agentSwitch: { ...saved("closed"), reason: "cancelled" }, bypass: false });
+  assert.deepEqual(store.settleSwitch(target, cancelled), { nodeId: target.nodeId, sessionId: SESSION_ID });
+  assert.equal(restartNotice(store.get(target)), "Switch cancelled");
+  assert.equal(store.settleSwitch(target, cancelled), undefined);
+});
+
 void test("a refused Claude switch shows the machine's reason as its one line", () => {
   const store = new RestartStateStore();
   const fixture = bridgeFixture(store);
