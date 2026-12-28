@@ -20,9 +20,9 @@ const MESSAGE_DATED_MS = 10 * 60_000;
 export const MESSAGE_KEPT_MS = 30 * 24 * 60 * 60_000;
 const NOT_CONFIRMED = "it may or may not have been typed";
 
-/** Where a message goes, or came from, as its row keeps it. */
 type WireRef = ReturnType<typeof fleetParentRefToWire>;
 
+/** Where a message goes, or came from, as its row keeps it. */
 export type MessageAgent = Readonly<{
   node: string;
   agentKind: string;
@@ -209,6 +209,8 @@ export class AgentMessageDelivery {
       // Only the oldest message of a target may be typed, so two keep their order.
       const busy = new Set<string>(this.#tries.keys());
       const open = this.#options.store.open();
+      // A message that waits for a fact holds back only its own sender's later ones to that target.
+      const waiting = new Set<string>();
       for (const message of open) {
         if (message.state !== "held") {
           // Still `trying` with no try here: the write that should have ended it failed.
@@ -217,10 +219,12 @@ export class AgentMessageDelivery {
           continue;
         }
         const found = this.#find(message);
-        // Asked even while the target is away, so a sender whose parent changed hears of the new one.
         // Asked on every pass, so a sender whose parent changed hears of the new one while the old one is away or busy.
         const may = this.#stillAllowed(message, typeof found === "object" && !("gone" in found) ? found : undefined);
-        if (typeof may === "object" || this.#expire(message, found) || busy.has(message.targetKey)) continue;
+        if (typeof may === "object" || this.#expire(message, found)) continue;
+        const line = JSON.stringify([message.senderKey, message.targetKey]);
+        if (may === "wait") waiting.add(line);
+        if (waiting.has(line) || busy.has(message.targetKey)) continue;
         busy.add(message.targetKey);
         if (typeof found === "object" && !("gone" in found)) this.#start(message, found);
       }

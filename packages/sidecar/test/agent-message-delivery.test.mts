@@ -24,7 +24,7 @@ function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-delivery-"));
   const path = join(folder, "messages.sqlite");
   const world = {
-    now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, may: "yes" as MayWrite, screen: undefined as string | undefined,
+    now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, may: "yes" as MayWrite, waits: new Set<string>(), screen: undefined as string | undefined,
     answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], late: () => undefined as void, beforeWrite: () => undefined as void, targets: [] as unknown[],
   };
   let ticks: (() => void)[] = [];
@@ -53,7 +53,7 @@ function host(context: TestContext) {
       },
       leases: new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined }),
       holderOf: () => world.holder === undefined ? undefined : ({ ownerId: world.holder, epoch: 1 }) as never,
-      mayWrite: () => world.may,
+      mayWrite: (saved) => (world.waits.has(saved.id) ? "wait" : world.may),
       holdsOperatorView: (owner) => owner === "view", machines: () => ["m5", "jetragon", "um870"],
       input: {
         occupiedLine: () => { world.reads += 1; world.duringRead(); return Promise.resolve(world.screen); },
@@ -549,4 +549,17 @@ void test("the right is asked while the target is busy, not only when it can be 
   world.may = { refused: "your parent is now other. Send it again" };
   await tick();
   assert.partialDeepStrictEqual(store.hear(message("b")), { state: "given-up" });
+});
+
+void test("a message that waits for a fact holds back only its sender's later ones to that target", async (context) => {
+  const { world, agent, start } = host(context);
+  agent();
+  agent(lane);
+  const { delivery } = start();
+  world.waits.add("a");
+  assert.deepEqual(await delivery.submit(message("a")), { state: "pending" });
+  assert.deepEqual(await delivery.submit(message("a-second")), { state: "pending" });
+  assert.equal(world.reads, 0, "no screen is read for one that waits");
+  assert.equal((await delivery.submit(message("b", { senderKey: "m5:p2" }))).state, "delivered");
+  assert.deepEqual(world.typed.map((typed) => typed.prompt), ["text b"]);
 });

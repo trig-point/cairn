@@ -192,7 +192,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, mayStillWrite } from "./agent-message.ts";
+import { agentMessageDisposition, hiddenPanes, mayStillWrite } from "./agent-message.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
 import { createGlossary } from "./glossary/index.ts";
@@ -1865,7 +1865,8 @@ async function composeStartedSidecar(
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => agentMessageMachines(),
-    hidden: (nodeId: string, paneId: string, agentId: string) => paneProtection.hidesPane(nodeId, paneId, agentId) };
+    // Built at each call: the terminal protection is composed further down.
+    hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
   const agentMessageMachines = () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)];
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
     mayWrite: (message, target) => mayStillWrite(messageFleet, message, target),
