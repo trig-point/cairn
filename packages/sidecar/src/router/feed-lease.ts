@@ -403,6 +403,7 @@ export class FeedLeaseRouterController {
       "pull-request-agent.request": { kind: "unsupported" },
       "agent.command.request": { kind: "unsupported" },
       "agent.restarts.request": { kind: "unsupported" },
+      "lane.copies.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
       "director.gateway.request": { kind: "unsupported" },
       "gateway.pause.request": { kind: "unsupported" },

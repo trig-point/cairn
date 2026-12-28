@@ -57,7 +57,7 @@ function NextStepsView({ view, busy, onOpenTicket, onRetry }: {
                 {row.ticket === null ? BOARD_WHOLE_PROJECT_WORDS : onOpenTicket === undefined ? <code>{row.ticket}</code>
                   : <button type="button" className="tw-task cursor-pointer" title={`Open ${row.ticket}`} onClick={() => onOpenTicket(row.ticket!)}><code>{row.ticket}</code></button>}
               </span>
-              <span className="tracked-next__what">{row.what}{row.clear === null ? null : <span className="tracked-next__muted">{row.clear}</span>}</span>
+              <span className="tracked-next__what">{row.what}{row.clear === null ? null : <span className="tracked-next__muted">{row.clear}</span>}{row.workers.map((line, index) => <span key={`${index}:${line}`}>{line}</span>)}</span>
               <span className="tracked-next__muted">{row.since}</span>
             </li>
           ))}

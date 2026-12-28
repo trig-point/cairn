@@ -180,6 +180,7 @@ import {
   type StartAttemptActionResult,
   type LaneCopyActionPayload,
   type LaneCopyActionResult,
+  type LaneCopiesResult,
   type BulkMoveHoldResult,
   type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
@@ -695,6 +696,7 @@ type ActionResult =
   | BulkMoveHoldResult
   | StartAttemptActionResult
   | LaneCopyActionResult
+  | LaneCopiesResult
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
   | ProviderEndpointsResult
@@ -1015,11 +1017,16 @@ const RECOGNIZED_SHELL_NAMES = new Set([
   "cmd",
 ]);
 
+/** The list of copies reads its panes within this, and keeps this much of its time to answer. */
+const COPY_PANES_MILLISECONDS = 2_000;
+const COPY_ANSWER_MILLISECONDS = 1_500;
+
 const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   Record<UplinkActionName, ReadonlyMap<string, UplinkRefusalCode>>
 > = {
   "agent.start.attempt": new Map(),
   "lane.copy": new Map(),
+  "lane.copies": new Map(),
   "bulk-move.hold": new Map(),
   "workspace.create": new Map(),
   "agent.start": new Map([
@@ -1415,7 +1422,7 @@ export class ActionExecutor {
         (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
-        && (actionName !== "lane.copy" || this.laneCopies !== undefined)
+        && (!["lane.copy", "lane.copies"].includes(actionName) || this.laneCopies !== undefined)
         && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
@@ -1860,6 +1867,8 @@ export class ActionExecutor {
         return await this.readStartAttempt(entry, entry.request);
       case "lane.copy":
         return await this.executeLaneCopy(entry, entry.request.payload);
+      case "lane.copies":
+        return await this.listLaneCopies(entry);
       case "workspace.create":
       case "agent.start": {
         const earlier = this.earlierStarts(entry);
@@ -4722,6 +4731,26 @@ export class ActionExecutor {
       },
       onRefusal: (line, cause) => { this.onDiagnostic(line, cause); },
     });
+  }
+
+  private async listLaneCopies(entry: PendingAction): Promise<LaneCopiesResult> {
+    if (this.laneCopies === undefined) throw new ActionRefusalError("internal", "lane.copies is not served here");
+    // Unread panes make each line say it cannot tell, never that the agent ended.
+    const paneLimit = entry.deadline.earliest(Deadline.after(COPY_PANES_MILLISECONDS, this.clock));
+    const panes = await this.requestDaemon(entry, "pane.list", {}, "pane_list", paneLimit, { readOnly: true }).then(listed => {
+      if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
+      return listed.panes.map(value => {
+        const pane = requireRecord(value, "pane.list");
+        return { folders: [pane.cwd, pane.foreground_cwd].filter(folder => typeof folder === "string"),
+          agent: typeof pane.agent === "string" && pane.agent !== "" };
+      });
+    }).catch((error: unknown) => {
+      this.onDiagnostic("The panes could not be read for the list of copies.", error);
+      return undefined;
+    });
+    const until = AbortSignal.timeout(Math.max(0, Math.floor(entry.deadline.remainingMs()) - COPY_ANSWER_MILLISECONDS));
+    const report = (line: string, error: unknown) => { this.onDiagnostic(line, error); };
+    return { copies: await this.laneCopies.list(panes, entry.abort.signal, { until, report }) };
   }
 
   private requireAdmittedCopy(entry: PendingAction): void {

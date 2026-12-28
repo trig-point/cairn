@@ -1842,6 +1842,12 @@ export type AgentCommandRequestMessage = {
   };
 };
 
+export type LaneCopiesRequestMessage = {
+  type: "lane.copies.request";
+  requestId: string;
+  nodeId?: string | undefined;
+};
+
 export type AgentRestartsRequestMessage = {
   type: "agent.restarts.request";
   requestId: string;
@@ -3062,6 +3068,25 @@ export type AgentCommandResultMessage = {
   reason?: string | undefined;
 };
 
+export type LaneCopiesResultMessage = {
+  type: "lane.copies.result";
+  requestId: string;
+  fleetNotRead?: boolean | undefined;
+  machines: Array<{
+    nodeId: string;
+    state: "listed" | "no-answer";
+    reason?: string | undefined;
+    copies?: Array<{
+      folder: string;
+      agent: string;
+      ticket: string;
+      branch: string;
+      why: string;
+      push?: string | undefined;
+    }> | undefined;
+  }>;
+};
+
 export type AgentRestartsResultMessage = {
   type: "agent.restarts.result";
   requestId: string;
@@ -3824,6 +3849,7 @@ export type ClientMessage =
   | PaneDetachMessage
   | PaneRecentReadMessage
   | AgentCommandRequestMessage
+  | LaneCopiesRequestMessage
   | AgentRestartsRequestMessage
   | AgentSessionsListMessage
   | TranscriptReadMessage
@@ -3917,6 +3943,7 @@ export type ServerMessage =
   | PaneDetachedMessage
   | PaneRecentMessage
   | AgentCommandResultMessage
+  | LaneCopiesResultMessage
   | AgentRestartsResultMessage
   | AgentSessionsListedMessage
   | TranscriptPageMessage

@@ -195,6 +195,7 @@ import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
+import { laneCopiesDisposition } from "./lane-copies-read.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
 import { createGlossary } from "./glossary/index.ts";
 import { codexGlossaryModel } from "./glossary/codex-model.ts";
@@ -981,6 +982,11 @@ function savedStart(store: DurableRevocationStore, statePath: string, diagnostic
     diagnostics(`This start could not be saved in ${holderPath}; no move can start until Cairn restarts`);
   }
   return store.startId;
+}
+
+// A host without an uplink has no lanes, so the board shows nobody's name.
+function agentsForBoard(agents: PullRequestAgents, uplink: unknown): PullRequestAgents | undefined {
+  return uplink === undefined ? undefined : agents;
 }
 
 async function composeStartedSidecar(
@@ -2026,8 +2032,9 @@ async function composeStartedSidecar(
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
+  const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, questions: () => {
+    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
       return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
@@ -2055,6 +2062,7 @@ async function composeStartedSidecar(
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
   });
+  boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
@@ -2082,6 +2090,14 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         members: () => [hostNodeId, ...machineRegistry.admittedGenerations().keys()],
+        callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+        diagnostics,
+      }),
+      "lane.copies.request": laneCopiesDisposition({
+        authority: machineAuthority,
+        capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+        isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+        members: () => fleetStateReadable ? [hostNodeId, ...machineRegistry.admittedGenerations().keys()] : undefined,
         callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
         diagnostics,
       }),
