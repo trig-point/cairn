@@ -102,8 +102,9 @@ void test("a press shows sending, commit and handing back apart, with GitHub's l
   assert.ok(markup.includes(`href="${settingsUrl}"`));
   assert.match(words(render({ lastPress: { outcome: "not-sent", reason: "The branch moved", commit: null, handedBack: true } })),
     /Not sent\n+The branch moved[\s\S]*No commit[\s\S]*Access handed back/u);
-  assert.match(words(render({ lastPress: { outcome: "unknown", reason: "GitHub did not answer", commit: null, handedBack: true } })),
-    /Not known whether it was sent\.\n+GitHub did not answer[\s\S]*Access handed back/u);
+  const unknown = words(render({ lastPress: { outcome: "unknown", reason: "GitHub did not answer", commit: null, handedBack: true } }));
+  assert.match(unknown, /Not known whether it was sent\.\n+GitHub did not answer[\s\S]*Access handed back/u);
+  assert.equal(unknown.includes("No commit"), false);
 });
 
 void test("the list says when a newer change for the same branch is open", () => {

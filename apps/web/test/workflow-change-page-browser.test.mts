@@ -34,7 +34,7 @@ void test("a Discard confirmed offline fails there and then, and reconnecting se
   await page.getByText("Out of date. Reload the page.").waitFor();
   await change.setOffline(false);
   await page.clock.runFor(10_000);
-  // The list is read again, so anything held for the reconnect has gone by now.
+  // The list is read again, so anything held for the reconnect is gone by now.
   await page.getByText("Out of date. Reload the page.").waitFor({ state: "hidden" });
   assert.deepEqual(posts, []);
 });

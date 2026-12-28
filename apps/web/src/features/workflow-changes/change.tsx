@@ -28,7 +28,7 @@ const mode = (value: number | null): string => value === null ? "none" : value.t
 function Comparison({ title, before, after, missing }: Readonly<{
   title: string; before: WorkflowText; after: string | WorkflowText; missing: string;
 }>): React.JSX.Element {
-  // A side that could not be read counts as empty, so the other one still shows whole.
+  // An unreadable side counts as empty, so the other side still shows in full.
   const next = typeof after === "string" ? after : after.kind === "text" ? after.text : "";
   const unreadable = before.kind === "unreadable" || (typeof after !== "string" && after.kind === "unreadable");
   const previous = before.kind === "text" ? before.text : "";
@@ -72,7 +72,8 @@ function PressResult({ press }: Readonly<{ press: WorkflowPress }>): React.JSX.E
   return <section className="break-words" aria-label="Last send">
     <p className="m-0">{OUTCOMES[press.outcome]}</p>
     {press.reason !== null && <p className="m-0"><ExactText text={press.reason} /></p>}
-    <p className="m-0">{press.commit === null ? "No commit" : <>Commit <code className="break-all">{press.commit}</code></>}</p>
+    {press.commit !== null ? <p className="m-0">Commit <code className="break-all">{press.commit}</code></p>
+      : press.outcome === "not-sent" && <p className="m-0">No commit</p>}
     <p className="m-0">{press.handedBack ? "Access handed back" : "Handing back not proven"}</p>
   </section>;
 }
