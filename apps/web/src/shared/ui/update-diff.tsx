@@ -17,11 +17,12 @@ export function UpdateDiff({ rows, render }: Readonly<{ rows: readonly DiffRow[]
         <div
           key={rowIndex}
           data-row={row.type}
-          className={cn("whitespace-pre-wrap break-words px-2", row.type === "add" && ADD_BG, row.type === "del" && DEL_BG)}
+          className={cn("flex px-2", row.type === "add" && ADD_BG, row.type === "del" && DEL_BG)}
         >
           <span
             className={cn(
-              "mr-2 select-none",
+              // Its own column, so no wrapped line can pass for a marker.
+              "mr-2 w-[1ch] shrink-0 select-none whitespace-pre",
               row.type === "add" && "text-[var(--diff-add-fg,var(--color-ok))]",
               row.type === "del" && "text-[var(--diff-remove-fg,var(--color-needs-human))]",
               row.type === "ctx" && "text-muted-foreground/40",
@@ -29,8 +30,10 @@ export function UpdateDiff({ rows, render }: Readonly<{ rows: readonly DiffRow[]
           >
             {row.type === "add" ? "+" : row.type === "del" ? "−" : " "}
           </span>
-          {(render === undefined ? row.text : render(row.text)) || " "}
-          {row.unterminated === true ? <span className="ml-2 select-none text-muted-foreground">(no newline at end)</span> : null}
+          <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {(render === undefined ? row.text : render(row.text)) || " "}
+            {row.unterminated === true ? <span className="ml-2 select-none text-muted-foreground">(no newline at end)</span> : null}
+          </span>
         </div>
       ))}
     </div>

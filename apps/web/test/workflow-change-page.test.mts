@@ -41,11 +41,18 @@ void test("the change page compares each file with both branches, shows other di
 });
 
 void test("a changed line end and a missing last newline make a changed line", () => {
-  assert.deepEqual(exact.textRows("same\nend\r\nlast\n", "same\nend\nlast"), [
+  assert.deepEqual(exact.textRows("same\nend\r\nlast\n", "same\nend\nlast").rows, [
     { type: "ctx", text: "same" },
     { type: "del", text: "end\r" }, { type: "del", text: "last" },
     { type: "add", text: "end" }, { type: "add", text: "last", unterminated: true },
   ]);
+});
+
+void test("two texts too different to compare are shown whole, one removed and one added", () => {
+  const lines = (tag: string) => Array.from({ length: 2_500 }, (_, line) => `${tag} ${String(line)}\n`).join("");
+  const { compared, rows } = exact.textRows(lines("old"), lines("new"));
+  assert.deepEqual([compared, rows.length, rows[0], rows[2_499]?.type, rows[2_500]],
+    [false, 5_000, { type: "del", text: "old 0" }, "del", { type: "add", text: "new 0" }]);
 });
 
 void test("hidden and direction-changing characters are drawn as their names", () => {

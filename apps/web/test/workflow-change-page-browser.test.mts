@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH } from "@cairn/contract/workflow-change-view";
+
+import { launchBrowser } from "./support/launched-browser.mts";
+import { openWorkflowChanges } from "./support/workflow-changes-page.mts";
+
+launchBrowser();
+
+const AT = "2026-12-27T18:00:00.000Z";
+const listed = { id: "change-1", version: 3, repository: "acme/widgets", branch: "agent/proof", title: "Say goodbye", handedInAt: AT };
+const text = { kind: "text", text: "on: push\n" } as const;
+const view = {
+  ...listed, head: "a".repeat(40), repositoryNumber: 1, defaultBranch: { name: "main", commit: "b".repeat(40) }, commitMessage: "Say goodbye",
+  files: [{ path: ".github/workflows/ci.yml", change: "changed" as const, headMode: 0o100644, newText: "on: release\n", head: text, default: text }],
+  otherFiles: [], complete: true, missing: [], digest: "d".repeat(64),
+};
+
+void test("a load and a reload send nothing, Send posts the shown digest once, and Discard asks first", async (context) => {
+  const change = await openWorkflowChanges({
+    list: { changes: [{ ...listed, files: [] }] },
+    view: { outcome: "view", view, sending: { state: "ready" }, lastPress: null },
+  }, `/${listed.id}`);
+  context.after(change.close);
+  const { page, posts } = change;
+  const send = page.getByRole("button", { name: "Send to GitHub" });
+  await send.waitFor();
+  await change.load();
+  await send.waitFor();
+  assert.deepEqual(posts, []);
+  await send.click();
+  await page.getByText("The branch has moved.").waitFor();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Discard change" });
+  await confirm.waitFor();
+  const press = { path: WORKFLOW_CHANGE_PRESS_API_PATH, body: { id: listed.id, version: 3, digest: view.digest } };
+  assert.deepEqual(posts, [press]);
+  await confirm.getByRole("button", { name: "Discard" }).click();
+  await page.getByRole("heading", { name: "Workflow changes" }).waitFor();
+  assert.deepEqual(posts, [press, { path: WORKFLOW_CHANGE_DISCARD_API_PATH, body: { id: listed.id, version: 3 } }]);
+});

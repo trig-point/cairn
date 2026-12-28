@@ -31,11 +31,18 @@ export function ExactText({ text }: Readonly<{ text: string }>): React.JSX.Eleme
   return <>{lines.map((line, index) => <span key={index}>{index > 0 && <br />}{exactLine(line)}</span>)}</>;
 }
 
-/** The rows from the exact text: a changed line end is a changed line. */
-export function textRows(before: string, after: string): DiffRow[] {
-  return diffLines(before, after).flatMap((part) => {
-    const type = part.added ? "add" : part.removed ? "del" : "ctx";
-    return part.value.split(/(?<=\n)/u).filter((line) => line !== "").map((line): DiffRow =>
-      line.endsWith("\n") ? { type, text: line.slice(0, -1) } : { type, text: line, unterminated: true });
-  });
+// Past this many changed lines a comparison holds the page for seconds.
+const MOST_CHANGED_LINES = 4_000;
+
+const rowsOf = (type: DiffRow["type"], value: string): DiffRow[] => value.split(/(?<=\n)/u).filter((line) => line !== "")
+  .map((line): DiffRow => line.endsWith("\n") ? { type, text: line.slice(0, -1) } : { type, text: line, unterminated: true });
+
+/**
+ * The rows from the exact text: a changed line end is a changed line.
+ * Texts too different to compare come whole, all removed and then all added.
+ */
+export function textRows(before: string, after: string): Readonly<{ compared: boolean; rows: DiffRow[] }> {
+  const parts = diffLines(before, after, { maxEditLength: MOST_CHANGED_LINES });
+  if (parts === undefined) return { compared: false, rows: [...rowsOf("del", before), ...rowsOf("add", after)] };
+  return { compared: true, rows: parts.flatMap((part) => rowsOf(part.added ? "add" : part.removed ? "del" : "ctx", part.value)) };
 }

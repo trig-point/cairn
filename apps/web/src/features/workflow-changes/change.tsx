@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { WorkflowChangeView, WorkflowPress, WorkflowSending, WorkflowText } from "@cairn/contract/workflow-change-view";
 
 import { Button } from "../../shared/ui/button.tsx";
@@ -28,15 +28,18 @@ const mode = (value: number | null): string => value === null ? "none" : value.t
 function Comparison({ title, before, after, missing }: Readonly<{
   title: string; before: WorkflowText; after: string | WorkflowText; missing: string;
 }>): React.JSX.Element {
-  const next: WorkflowText = typeof after === "string" ? { kind: "text", text: after } : after;
-  const rows = before.kind === "unreadable" || next.kind === "unreadable" ? undefined
-    : textRows(before.kind === "text" ? before.text : "", next.kind === "text" ? next.text : "");
-  const note = rows === undefined ? "Could not be read" : before.kind === "absent" ? missing : undefined;
+  const next = typeof after === "string" ? after : after.kind === "text" ? after.text : "";
+  const unreadable = before.kind === "unreadable" || (typeof after !== "string" && after.kind === "unreadable");
+  const previous = before.kind === "text" ? before.text : "";
+  // The page renders again on every list read, and a comparison can take most of a second.
+  const shown = useMemo(() => unreadable ? undefined : textRows(previous, next), [unreadable, previous, next]);
+  const note = shown === undefined ? "Could not be read" : before.kind === "absent" ? missing : undefined;
   return <section className="min-w-0 rounded border border-border">
     <h4 className="m-0 border-b border-border px-2 py-1 text-step--1">{title}</h4>
     {note !== undefined && <p className="m-0 px-2 text-ink-2">{note}</p>}
-    {rows !== undefined && rows.length === 0 && <p className="m-0 px-2 text-ink-2">No text</p>}
-    {rows !== undefined && <UpdateDiff rows={rows} render={exactLine} />}
+    {shown?.compared === false && <p className="m-0 px-2 text-ink-2">Too different to compare. Both shown whole.</p>}
+    {shown !== undefined && shown.rows.length === 0 && <p className="m-0 px-2 text-ink-2">No text</p>}
+    {shown !== undefined && <UpdateDiff rows={shown.rows} render={exactLine} />}
   </section>;
 }
 
@@ -94,7 +97,7 @@ export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, o
         <dd className="m-0 whitespace-pre-wrap rounded border border-border p-2 font-mono text-step--1" data-commit-message=""><ExactText text={view.commitMessage} /></dd>
       </div>
     </dl>
-    {view.missing.length > 0 && <ul className="m-0 pl-5 text-needs-human" role="alert">
+    {view.missing.length > 0 && <ul className="m-0 list-none p-0 text-needs-human" role="alert">
       {view.missing.map((sentence, index) => <li key={index}><ExactText text={sentence} /></li>)}
     </ul>}
     {view.files.map((file) => <HandedInFile key={file.path} file={file} />)}
@@ -102,9 +105,9 @@ export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, o
     {view.otherFiles.length === 0 ? <p className="m-0">{view.complete ? "None" : "Unknown"}</p>
       : view.otherFiles.map((file) => <OtherFile key={file.path} file={file} />)}
     {lastPress !== null && <PressResult press={lastPress} />}
-    <ul className="m-0 pl-5 text-ink-2">{LIMITS.map((limit) => <li key={limit}>{limit}</li>)}</ul>
+    <ul className="m-0 list-none p-0 text-ink-2">{LIMITS.map((limit) => <li key={limit}>{limit}</li>)}</ul>
     {sending.state === "unproven" && <div className="flex flex-wrap items-center gap-3">
-      <a className="underline" href={sending.settingsUrl} target="_blank" rel="noreferrer">Open GitHub settings</a>
+      <a className="inline-flex min-h-11 items-center underline" href={sending.settingsUrl} target="_blank" rel="noreferrer">Open GitHub settings</a>
       <Button variant="outline" disabled={busy} onClick={onRemoved}>I removed it</Button>
     </div>}
     <div className="flex flex-wrap items-center gap-3">
