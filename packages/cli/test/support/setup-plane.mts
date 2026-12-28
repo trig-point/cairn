@@ -80,6 +80,14 @@ function laneState(state: AgentStateMessage["state"], sessionId: string | null):
     name: "child-lane", sessionId, paneId: "w9:p1", parentAgentId: ORCHESTRATOR_AGENT_ID, questionId: state === "question" ? "question-lane" : null, state };
 }
 
+/** The case's own replies for this message type, else the shared script's. */
+function repliesFor(message: ClientMessage, protocols: string | undefined, options: FakePlaneOptions): readonly ServerMessage[] | undefined {
+  if (message.type === "director.inbox.request") return options.directorReplies?.(message, protocols);
+  if (message.type === "workflow-change.request") return options.workflowReplies?.(message);
+  if (message.type === "design-decision.request") return options.decisionReplies?.(message);
+  return scriptedReplies(message, options);
+}
+
 /** A plane on a real local socket that answers each request the way the deployed sidecar does. */
 export async function startFakePlane(options: FakePlaneOptions): Promise<FakePlane> {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: options.path, verifyClient: () => options.unauthorized?.() !== true, handleProtocols: () => options.protocols?.[0] ?? "cairn-auth-v1" });
@@ -102,10 +110,7 @@ export async function startFakePlane(options: FakePlaneOptions): Promise<FakePla
       const message = JSON.parse(Buffer.from(Array.isArray(data) ? Buffer.concat(data) : data instanceof ArrayBuffer ? new Uint8Array(data) : data).toString("utf8")) as ClientMessage;
       received.push(message);
       options.onRequest?.(message);
-      const scripted = message.type === "director.inbox.request"
-        ? options.directorReplies?.(message, request.headers["sec-websocket-protocol"])
-        : message.type === "workflow-change.request" ? options.workflowReplies?.(message)
-        : message.type === "design-decision.request" ? options.decisionReplies?.(message) : scriptedReplies(message, options);
+      const scripted = repliesFor(message, request.headers["sec-websocket-protocol"], options);
       if (scripted !== undefined) {
         for (const response of scripted) reply(response);
         return;
