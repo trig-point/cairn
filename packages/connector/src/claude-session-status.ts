@@ -338,15 +338,12 @@ export function resolveSessionsDirectory(claudeHome: string): SessionsDirectory 
     }
     accessSync(path, constants.R_OK | constants.X_OK);
     opendirSync(path).closeSync();
+    // Linux hands a deleted folder's inode number to the next one unless it is still open. Kept open for the process's life.
+    if (process.platform === "linux") openSync(path, constants.O_RDONLY | constants.O_DIRECTORY);
     return { path, dev: stats.dev, ino: stats.ino };
   } catch {
     return undefined;
   }
-}
-
-/** Linux hands a deleted folder's inode number to the next one unless it is still open. Kept open for the process's life. */
-function holdInodeNumber(path: string): void {
-  if (process.platform === "linux") openSync(path, constants.O_RDONLY | constants.O_DIRECTORY);
 }
 
 function sessionsFolderAbsent(claudeHome: string): boolean {
@@ -383,12 +380,10 @@ export function claudeSessionFileSource(options: Readonly<{
   const fileSystem = options.fileSystem ?? NODE_SESSION_FILE_SYSTEM;
   const given = options.sessionsDirectory;
   let directory = "claudeHome" in given ? undefined : given;
-  if (directory !== undefined) holdInodeNumber(directory.path);
   return {
     listFileNames: async () => {
       if (directory === undefined && "claudeHome" in given) {
         directory = resolveSessionsDirectory(given.claudeHome);
-        if (directory !== undefined) holdInodeNumber(directory.path);
         // No folder means no Claude has run here; one that is there and cannot be used is unread.
         if (directory === undefined && sessionsFolderAbsent(given.claudeHome)) return [];
       }
