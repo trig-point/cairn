@@ -730,7 +730,7 @@ export class RestartSweep {
         await this.options.resume({ type: "session.resume", kind: resumableKind(record.agentKind) ?? "claude", unasked: true, name: record.lastName!, paneId, terminalId,
           cwd: record.attached!.cwd, sessionId: record.tuple.value, ...(startFolder === undefined ? {} : { startFolder }),
           // The probes before the launch take seconds, in which the conversation can be opened by hand.
-          ...(record.agentKind === "gemini" ? { stillFree: async () => await this.geminiElsewhere(record) === false } : {}) });
+          ...(record.agentKind === "gemini" ? { stillFree: async () => await this.geminiElsewhere(record, "own read") === false } : {}) });
         next = { terminalId, phase: "started" };
       }
     } catch (error) {
@@ -748,11 +748,20 @@ export class RestartSweep {
   }
 
   /** "another agy" is one whose conversation cannot be told; undefined where nothing can be read. */
-  private async geminiElsewhere({ cairnAgentId, tuple }: AgentIdentityRecord): Promise<boolean | "another agy" | undefined> {
+  private async geminiElsewhere({ cairnAgentId, tuple }: AgentIdentityRecord, read: "shared" | "own read" = "shared",
+  ): Promise<boolean | "another agy" | undefined> {
     if (this.options.platform !== "win32") return await this.options.geminiHeld(tuple.value);
-    const lines = await (this.agyRead ??= this.options.agyCommandLines().finally(() => { this.agyRead = undefined; }));
+    // An earlier start's read is too old to stand for the moment before the line is typed.
+    const lines = await (read === "own read" ? this.options.agyCommandLines()
+      : this.agyRead ??= this.options.agyCommandLines().finally(() => { this.agyRead = undefined; }));
     if (lines === undefined) return undefined;
-    const others = new Set((await this.records())
+    let records: readonly AgentIdentityRecord[];
+    try { records = await this.records(); }
+    catch (error) {
+      this.logOnce("restart sweep: agents unread", error);
+      return undefined;
+    }
+    const others = new Set(records
       .filter((other) => other.cairnAgentId !== cairnAgentId && other.agentKind === "gemini").map((other) => other.tuple.value));
     const holder = geminiCommandLineHolder(lines, tuple.value, others);
     return holder === "unknown" ? "another agy" : holder === "this";

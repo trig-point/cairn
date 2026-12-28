@@ -3488,8 +3488,8 @@
       "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
     },
     "packages/connector/src/connector.ts": {
-      "count": 28,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsCommandLines in agyCommandLines; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
+      "count": 29,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in createRestartSweep; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsCommandLines in agyCommandLines; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,

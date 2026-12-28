@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -35,7 +36,7 @@ import type { ProcessTableRead } from "../src/process-table.ts";
 import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
-import { geminiIsBack } from "../src/gemini-restart.ts";
+import { geminiIsBack, geminiRunningHerdr } from "../src/gemini-restart.ts";
 import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
 import { tryTakeRunLock } from "@cairn/host-service";
@@ -413,6 +414,47 @@ void test("on Windows a Gemini is back when the pane's agy names its conversatio
   const back = async (info: unknown) => await geminiIsBack({ attempts: undefined, daemonIdentity: () => undefined,
     lock: { platform: "win32" } }, { paneId: "w1:p1", terminalId: "new-1" }, info, sessionOf(1));
   assert.deepEqual([await back(running(sessionOf(1))), await back(running(sessionOf(9))), await back(SHELL)], [true, false, false]);
+});
+
+void test("on Windows a gateway Gemini is back by the identity its start recorded, not a socket's", async () => {
+  const argv = ["C:\\agy\\agy.exe", "--conversation", sessionOf(1)];
+  const info = { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, name: "agy.exe", argv }] };
+  const marker = { link: argv[0]!, argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex") };
+  let read: number | undefined;
+  const reader = { readGeminiDaemonIdentity: (generation: number) => { read = generation; return Promise.resolve(); },
+    geminiDaemonIdentity: (generation: number) => read === generation ? "herdr-1" : undefined };
+  const attempts = { geminiConversationRoute: () => "gateway",
+    geminiTerminalLane: (_terminal: string, identity: string) => identity === "herdr-1" ? { id: "lane", marker } : undefined,
+  } as unknown as NonNullable<Parameters<typeof geminiIsBack>[0]["attempts"]>;
+  const daemonIdentity = geminiRunningHerdr("win32", () => undefined, () => reader, () => 3);
+  assert.equal(await geminiIsBack({ attempts, daemonIdentity, lock: { platform: "win32" } },
+    { paneId: "w1:p1", terminalId: "new-1" }, info, sessionOf(1)), true);
+});
+
+void test("the read right before a Windows Gemini is typed joins no other one", async (context) => {
+  let reads = 0;
+  const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => { reads += 1; return Promise.resolve([]); } });
+  await made.list([geminiPane()]);
+  const [target] = made.state.started;
+  reads = 0;
+  await Promise.all([target!.stillFree!(), target!.stillFree!()]);
+  assert.equal(reads, 2);
+});
+
+void test("a Windows Gemini whose agent records cannot be read at its start is asked again", async (context) => {
+  let stored: string | undefined;
+  let path = "";
+  const made = await rig(context, [gemini()], { ...windows, agyCommandLines: () => {
+    if (stored === undefined) { stored = readFileSync(path, "utf8"); writeFileSync(path, "not json"); }
+    return Promise.resolve([]);
+  } });
+  path = made.path;
+  await made.list([geminiPane()]);
+  assert.equal(made.state.started.length, 0);
+  writeFileSync(path, stored!);
+  made.state.now += 60_000;
+  await made.list([geminiPane()]);
+  assert.equal(made.state.started.length, 1);
 });
 
 void test("a Gemini refusal that passes is tried again and a final one is named in its own words", async (context) => {

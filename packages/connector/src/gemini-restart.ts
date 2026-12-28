@@ -1,7 +1,10 @@
 import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 import { GATEWAY_UNREACHABLE_REASON, type GeminiWaitingReason } from "@cairn/contract";
 
+import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
+
 import type { StartAttempts } from "./actions/start-attempts.ts";
+import { WINDOWS_GEMINI_PROOF_MS } from "./gemini-agent-proof.ts";
 import type { GeminiSentence } from "./herdr-run.ts";
 import { readHeldConversations, type GeminiLockOptions } from "./gemini-lock.ts";
 import { agentProcessId, argvNamesSession, harnessArgv, programName } from "./launch-readback.ts";
@@ -30,9 +33,30 @@ export function geminiRefusalVerdict(code: string, cause: string | undefined): G
 
 export type GeminiBackOptions = Readonly<{
   attempts: Pick<StartAttempts, "geminiConversationRoute" | "geminiTerminalLane"> | undefined;
-  daemonIdentity(): string | undefined;
+  daemonIdentity(paneId: string): string | undefined | Promise<string | undefined>;
   lock?: GeminiLockOptions;
 }>;
+
+/** The executor's reading of which Herdr runs. */
+type HerdrReader = Readonly<{
+  readGeminiDaemonIdentity(generation: number, paneId: string, deadline: Deadline): Promise<void>;
+  geminiDaemonIdentity(generation: number): string | undefined;
+}>;
+
+/** Windows names no socket identity for its pipe, so it asks the reader whose answer the start recorded. */
+export function geminiRunningHerdr(
+  platform: NodeJS.Platform, socketIdentity: () => string | undefined,
+  starts: () => HerdrReader | undefined, generation: () => number | undefined,
+): GeminiBackOptions["daemonIdentity"] {
+  if (platform !== "win32") return socketIdentity;
+  return async (paneId) => {
+    const reader = starts();
+    const current = generation();
+    if (reader === undefined || current === undefined) return undefined;
+    await reader.readGeminiDaemonIdentity(current, paneId, Deadline.after(WINDOWS_GEMINI_PROOF_MS, monotonicNowMs));
+    return reader.geminiDaemonIdentity(current);
+  };
+}
 
 /**
  * Whom the command lines show in this conversation. An agy that does not name another agent's saved one may be in it.
@@ -69,7 +93,7 @@ export async function geminiIsBack(
   const { attempts } = options;
   // With no start store nothing here runs on the gateway.
   if (attempts === undefined || attempts.geminiConversationRoute(conversation, pane.paneId) === "own-login") return true;
-  const identity = options.daemonIdentity();
+  const identity = await options.daemonIdentity(pane.paneId);
   const lane = identity === undefined ? undefined : attempts.geminiTerminalLane(pane.terminalId, identity);
   return lane !== undefined && markedProcess(info, lane.marker) === pid;
 }
