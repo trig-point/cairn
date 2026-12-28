@@ -18,9 +18,20 @@ import { prepareWindowsGuestAgents, type GuestCommand } from "../support/install
 import { STAND_IN_TOKEN } from "../support/stand-in-model.mts";
 
 const NEW_CLAUDE = "\\.local\\bin\\claude.exe", NEW_CODEX = "\\Programs\\OpenAI\\Codex\\bin\\codex.exe";
+/** These cases move and delete files, so no folder variable may name a real one. */
+async function madeUpHome(context: TestContext): Promise<string> {
+  const home = await mkdtemp(join(tmpdir(), "windows-guest-"));
+  const before = ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "CLAUDE_CONFIG_DIR"].map(name => [name, process.env[name]] as const);
+  for (const [name] of before) process.env[name] = home;
+  context.after(async () => {
+    for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    await rm(home, { recursive: true, force: true });
+  });
+  return home;
+}
+
 async function preparedGuest(context: TestContext, answers: { install?: { code: number | null; output: string; timedOut?: boolean }; writesNothing?: boolean; warning?: string; found?: string; stuck?: boolean; codex?: { path?: string; version?: string; code?: number } }) {
-  const home = await mkdtemp(join(tmpdir(), "windows-guest-")), pathFile = join(home, "github-path"), steps: string[] = [];
-  context.after(() => rm(home, { recursive: true, force: true }));
+  const home = await madeUpHome(context), pathFile = join(home, "github-path"), steps: string[] = [];
   await mkdir(join(home, ".claude"));
   await writeFile(join(home, ".claude/.credentials.json"), "saved sign-in");
   const claude = join(home, ".local/bin/claude.exe");
@@ -327,8 +338,7 @@ void test("an installer that hangs in a Windows guest is ended with everything i
   Object.defineProperty(process, "platform", { ...platform, value: "win32" });
   syncBuiltinESMExports();
   context.after(() => { Object.defineProperty(process, "platform", platform); context.mock.restoreAll(); syncBuiltinESMExports(); });
-  const home = await mkdtemp(join(tmpdir(), "windows-hang-"));
-  context.after(() => rm(home, { recursive: true, force: true }));
+  const home = await madeUpHome(context);
   const refused = assert.rejects(prepareWindowsGuestAgents({ home, localAppData: home, agents: ["claude"], pathFile: join(home, "path") }, () => Promise.resolve(true)), { message: "Claude Code install failed in the guest: timed out, Downloading" });
   await spawned;
   child.stdout.emit("data", Buffer.from("Downloading"));
