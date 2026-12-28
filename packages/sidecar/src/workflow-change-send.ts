@@ -155,7 +155,7 @@ async function lookAtBranch({ repository, branch, head, files }: WorkflowSendInp
     if (tip === head) return unsent(NOT_MADE);
     const { body: commit, more } = await read(dependencies, token, `${path}/commits/${tip}`, githubMadeCommitSchema);
     if (more || commit.parents.length !== 1 || commit.parents[0]!.sha !== head) return unsent(UNKNOWN);
-    // GitHub can report a deletion and an addition of alike texts as one rename.
+    // GitHub can report a deletion and an addition of similar texts as one rename.
     const changed = new Map(commit.files.flatMap((file) => [
       [file.filename, file.status === "removed" ? null : file.sha] as const,
       ...(file.status === "renamed" && file.previous_filename !== undefined ? [[file.previous_filename, null] as const] : []),

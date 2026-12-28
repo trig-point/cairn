@@ -6,7 +6,7 @@ const oid = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u);
 
 export const githubUserRightSchema = z.object({
   access_token: z.string().min(1),
-  // Caught, so that a right with an odd lifetime is still read and can be handed back.
+  // Caught so a right with an odd lifetime is still read and can be handed back.
   expires_in: z.number().positive().optional().catch(undefined),
 });
 export const githubRefusedRightSchema = z.object({ error: z.string().min(1) });
