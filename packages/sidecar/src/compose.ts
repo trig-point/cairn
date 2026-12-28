@@ -66,6 +66,8 @@ import { hostUpdate, updateCommands } from "./update-command.ts";
 import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
+import { createStartJudge } from "./tracked-work-judge-start.ts";
+import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
@@ -195,6 +197,7 @@ import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
+import { laneCopiesDisposition } from "./lane-copies-read.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
 import { createGlossary } from "./glossary/index.ts";
 import { codexGlossaryModel } from "./glossary/codex-model.ts";
@@ -979,6 +982,11 @@ function savedStart(store: DurableRevocationStore, statePath: string, diagnostic
   return store.startId;
 }
 
+// A host without an uplink has no lanes, so the board shows nobody's name.
+function agentsForBoard(agents: PullRequestAgents, uplink: unknown): PullRequestAgents | undefined {
+  return uplink === undefined ? undefined : agents;
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -1708,7 +1716,9 @@ async function composeStartedSidecar(
     timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
   const ticketHandler = new AgentTicketHandler({ authority: machineAuthority, feed: consumer,
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
-    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock });
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds, timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock,
+    onConfirmed: (agent, ticket) => { sessionTickets.confirmed(agent, ticket, Date.now()); },
+    onUnconfirmed: (agent) => { sessionTickets.unconfirmed(agent); } });
   const renameHandler = new AgentRenameHandler({
     authority: machineAuthority,
     feed: consumer,
@@ -2025,8 +2035,9 @@ async function composeStartedSidecar(
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
+  const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, questions: () => {
+    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
       return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
@@ -2038,6 +2049,7 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
+  judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, diagnostics);
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
   const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
@@ -2054,6 +2066,7 @@ async function composeStartedSidecar(
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
   });
+  boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
@@ -2081,6 +2094,14 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         members: () => [hostNodeId, ...machineRegistry.admittedGenerations().keys()],
+        callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+        diagnostics,
+      }),
+      "lane.copies.request": laneCopiesDisposition({
+        authority: machineAuthority,
+        capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+        isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+        members: () => fleetStateReadable ? [hostNodeId, ...machineRegistry.admittedGenerations().keys()] : undefined,
         callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
         diagnostics,
       }),
@@ -2984,6 +3005,27 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   });
   reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
   return starts;
+}
+
+/** Each recorded start with a ticket is judged beside it; nothing waits for the answer. */
+function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => TrackedWorkAccess | undefined, sessions: SessionTicketStore,
+  attempts: LaneReservations | undefined, diagnostics: (message: string) => void): void {
+  const report = (message: unknown) => diagnostics(message instanceof Error ? message.message : String(message));
+  starts.judgeWith(createStartJudge({
+    reasons: () => tracked()?.startReasons,
+    earlier: {
+      attempts: attempts ?? { workedOn: () => "unread" },
+      sessions,
+      starts,
+      pulls: async (issue, beforeMs, signal) => await tracked()?.startPulls?.(issue, beforeMs, signal) ?? "unread",
+    },
+    save: (start, judgment) => { starts.judged(start, judgment); },
+    schedule: (delayMs, callback) => {
+      const timer = setTimeout(callback, delayMs).unref();
+      return () => clearTimeout(timer);
+    },
+    diagnostics: report,
+  }));
 }
 
 function composedSpawnHandler(options: Readonly<{
