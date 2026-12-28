@@ -8,7 +8,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { typeTerminalTask, waitForDesktop } from "./install-macos-terminal.mts";
 import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from "./install-failure-evidence.mts";
-import { browserFailureEvidence, chooseAgentsWithoutGateway, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, requireSetupCommandLog } from "./install-run-files.mts";
+import { browserFailureEvidence, chooseAgentsWithoutGateway, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, machineCheckLogName, requireSetupCommandLog } from "./install-run-files.mts";
 import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
 import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { gitHubLoginProblems, LOGIN_CHECKS } from "./no-github-login.mts";
@@ -737,7 +737,7 @@ async function captureHost(): Promise<void> {
     await mkdir(staging, { mode: 0o700 });
     const { EVIDENCE, replicaRunDirectory } = await import("./install-macos.mts");
     for (const item of ["report.json", "summary.md", "wrapper.log", "stages.log", "capture-complete.json",
-      ...CAPTURE_STAGES.map(stage => `capture-${stage}.json`), "install-receipt.jsonl", `spawn/${journeyLogName(id.run, id.attempt)}`,
+      ...CAPTURE_STAGES.map(stage => `capture-${stage}.json`), "install-receipt.jsonl", `spawn/${machineCheckLogName(id.run, id.attempt)}`,
       ...[EVIDENCE.setupLog, EVIDENCE.stepTimes, EVIDENCE.services, EVIDENCE.processes, EVIDENCE.errors, "setup-commands.jsonl"].map(file => `evidence/${file}`)]) {
       const content = await readGuest(config, work(config, item));
       if (content === undefined || (content.length === 0 && item !== "wrapper.log")) throw new Error(`Missing private capture evidence: ${item}`);
@@ -967,9 +967,9 @@ async function exportEvidence(config: GuestConfig, id: Identity, runDirectory: s
   });
   // Private like the Windows journey log: kept on the host beside the run folder, never staged for upload.
   const retainedEvidence = `${jobFolder(config, id)}${evidenceSuffix()}`;
-  for (const [label, names] of [["journey log", ["journey.log"]], ["service logs", ["connector.log", "sidecar.log"]]] as const) await step(label, async () => {
+  for (const [label, names] of [["journey log", ["journey.log"]], ["machine check log", ["machine-check.log"]], ["service logs", ["connector.log", "sidecar.log"]]] as const) await step(label, async () => {
     for (const name of names) {
-      const source = name === "journey.log" ? journeyLogName(id.run, id.attempt) : serviceLogName(id.run, id.attempt, name);
+      const source = name === "journey.log" ? journeyLogName(id.run, id.attempt) : name === "machine-check.log" ? machineCheckLogName(id.run, id.attempt) : serviceLogName(id.run, id.attempt, name);
       const bytes = await readGuest(config, work(config, join("spawn", source)), remaining());
       if (bytes) await writeFile(`${retainedEvidence}.${name}`, bytes, { flag: "wx", mode: 0o600 });
     }
