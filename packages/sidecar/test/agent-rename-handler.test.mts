@@ -91,8 +91,11 @@ function world(options: Readonly<{
   return { actionLeg, dispatcher, feed, handler, leases, sentFrames };
 }
 
-async function untilSent(target: ReturnType<typeof world>): Promise<ConnectorActionRequestFrame> {
+async function untilSent(target: ReturnType<typeof world>, pending: Promise<ServerMessage>): Promise<ConnectorActionRequestFrame> {
+  let answered: unknown;
+  void pending.then((response) => { answered = response; }, (error: unknown) => { answered = error; });
   while (target.sentFrames.length === 0) {
+    assert.equal(answered, undefined, `answered without sending: ${JSON.stringify(answered)}`);
     await new Promise((resolve) => setImmediate(resolve));
   }
   return target.sentFrames[0]!;
@@ -115,7 +118,7 @@ void test("a sessionless agent is renamed under its occurrence lease", async () 
     leaseKey: occurrenceLeaseKey(NODE_ID, "occurrence-1"),
   });
   const pending = target.handler.handle(renameMessage(), OPERATOR);
-  const frame = await untilSent(target);
+  const frame = await untilSent(target, pending);
   assert.ok(frame.action === "agent.rename");
   assert.deepEqual(frame.payload.occupant, { terminalId: "terminal-1", sessionId: null });
   target.dispatcher.replyReceived(target.actionLeg, {
@@ -132,7 +135,7 @@ void test("a pane reused after the record was read is checked against the agent 
   const target = world();
   const pending = target.handler.handle(renameMessage(), OPERATOR);
   target.feed.record = liveRecord({ occurrenceId: "occurrence-2", terminalId: "terminal-2", sessionId: "session-2" });
-  const frame = await untilSent(target);
+  const frame = await untilSent(target, pending);
   assert.ok(frame.action === "agent.rename");
   assert.deepEqual(frame.payload.occupant, { terminalId: "terminal-1", sessionId: SESSION_ID });
   target.dispatcher.replyReceived(target.actionLeg, {
@@ -163,7 +166,7 @@ void test("herdr's refusals come back as results the rename field can show", asy
   for (const [code, outcome] of cases) {
     const target = world();
     const pending = target.handler.handle(renameMessage(), OPERATOR);
-    const frame = await untilSent(target);
+    const frame = await untilSent(target, pending);
     target.dispatcher.replyReceived(target.actionLeg, {
       type: "connector.action.reply",
       requestId: frame.requestId,
@@ -184,12 +187,17 @@ void test("a rename takes over an agent another browser holds and is dispatched 
     assert.ok(grant.type === "lease.granted");
     return { epoch: grant.epoch };
   });
-  // A refused rename answers without sending a frame, so whichever comes first is judged.
-  const frame = await Promise.race([untilSent(target), pending]);
-  assert.ok("action" in frame, JSON.stringify(frame));
+  const frame = await untilSent(target, pending);
   target.dispatcher.replyReceived(target.actionLeg, {
     type: "connector.action.reply", requestId: frame.requestId, action: "agent.rename", outcome: "ok", result: { name: "web-lane" },
   });
   assert.equal(renameResult(await pending).outcome, "renamed");
   assert.equal(target.sentFrames.length, 1);
+});
+
+void test("a rename whose take-over is refused answers with that refusal and sends nothing", async () => {
+  const target = world({ leaseKey: "none" });
+  const refusal = { type: "error", requestId: "rename-1", code: "unauthorized", message: "refused" } as const;
+  assert.deepEqual(await target.handler.handle(renameMessage(), OPERATOR, undefined, () => refusal), refusal);
+  assert.equal(target.sentFrames.length, 0);
 });

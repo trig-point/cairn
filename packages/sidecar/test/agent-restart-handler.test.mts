@@ -617,3 +617,29 @@ void test("a switch takes over an agent another browser holds and is saved once"
   });
   assert.equal(switchSteps(target.port).length, 1);
 });
+
+void test("a switch whose take-over is refused answers with that refusal and writes nothing", async () => {
+  const target = world({ claimLease: false });
+  const refusal = { type: "error", requestId: "restart-1", code: "unauthorized", message: "refused" } as const;
+  assert.deepEqual(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, undefined, () => refusal), refusal);
+  assert.deepEqual(target.port.calls, []);
+});
+
+void test("a second browser's click during a switch takes no control, and the first switch goes through", async () => {
+  const target = world();
+  let release!: (held: ConversationHeld) => void;
+  target.port.holdsConversation = () => new Promise<ConversationHeld>((resolve) => { release = resolve; });
+  const first = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  const key = { nodeId: NODE_ID, sessionId: SESSION_ID };
+  const second = await target.handler.handle(restartMessage({ requestId: "restart-1" }), "other-browser", "operator", operatorCurrent, undefined,
+    (leaseKey) => {
+      const grant = target.leases.claim(leaseKey, "other-browser", "restart-1", { takeover: true });
+      assert.ok(grant.type === "lease.granted");
+      return { epoch: grant.epoch };
+    });
+  assert.equal(resultOf(second).outcome, "in-progress");
+  assert.equal(target.leases.authorizeSessionMutation(key, OPERATOR, 1).ok, true);
+  release("held");
+  await first;
+  assert.equal(switchSteps(target.port).length, 1);
+});

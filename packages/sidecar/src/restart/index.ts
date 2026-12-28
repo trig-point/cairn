@@ -158,14 +158,15 @@ export class AgentRestartHandler {
     if (origin !== "operator") return this.#operatorRequired(message);
     // Money is the operator's: a paid row needs the live one on every host, where an ordinary row may need less.
     const paidRow = this.#snapshotOf(message.nodeId, message.agentId)?.paid_key !== undefined;
+    // Before the take-over: a click that meets a running switch must leave it the control it writes under.
+    const flightKey = `${message.nodeId}\u0000${message.agentId}`;
+    if (this.#inFlight.has(flightKey)) {
+      return this.#result(message, "in-progress");
+    }
     const prepared = this.#prepare(message, ownerId, paidRow ? () => operatorCurrent() && liveOperator() : operatorCurrent,
       takeover);
     if (prepared.kind === "reply") {
       return prepared.reply;
-    }
-    const flightKey = `${message.nodeId}\u0000${message.agentId}`;
-    if (this.#inFlight.has(flightKey)) {
-      return this.#result(message, "in-progress");
     }
     const { target } = prepared;
     const admitted = this.#admit(target);

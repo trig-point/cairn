@@ -1919,7 +1919,9 @@ export class FeedLeaseRouterController {
     if (!this.requireCurrent(message.requestId, context, current())) return;
     if (!this.isLiveConnection(context) || this.parentHandler === undefined) return;
     let response: ServerMessage;
-    try { response = await this.parentHandler.handle(message, context.ownerId, current, this.clickTakeover(message.requestId, context)); }
+    const claim = this.clickTakeover(message.requestId, context);
+    const takeover = claim === undefined ? undefined : { isLive: () => this.isLiveConnection(context), claim };
+    try { response = await this.parentHandler.handle(message, context.ownerId, current, takeover); }
     catch { response = { type: "error", requestId: message.requestId, code: "internal", message: "Parent assignment unavailable" }; }
     if (this.isLiveConnection(context)) context.send(response);
   }

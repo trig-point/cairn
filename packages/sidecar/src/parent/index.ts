@@ -7,6 +7,7 @@ import { refusalCode, type RenameHandlerOptions } from "../rename/index.ts";
 
 export type ParentAgentRecord = FleetGroupableAgent;
 type Outcome = AgentParentSetResultMessage["outcome"];
+export type PageTakeover = Readonly<{ isLive(): boolean; claim: LeaseTakeover }>;
 type Options = RenameHandlerOptions & Readonly<{ roster: () => readonly ParentAgentRecord[] }>;
 type Selection = Readonly<{ parent: AgentParentLink | null }> | Readonly<{ refusal: Outcome }>;
 type Ready = Readonly<{ reply: ServerMessage }> | Readonly<{ dispatched: AuthorityOutcome<"agent.parent.set"> }>;
@@ -69,14 +70,14 @@ export class AgentParentHandler {
   }
 
   public handle(message: AgentParentSetMessage, ownerId: string, operatorCurrent?: () => boolean,
-    takeover?: LeaseTakeover): Promise<ServerMessage> {
+    takeover?: PageTakeover): Promise<ServerMessage> {
     const operation = this.tail.then(() => this.handleCurrent(message, ownerId, operatorCurrent, takeover));
     this.tail = operation.catch(() => undefined);
     return operation;
   }
 
   private async handleCurrent(request: AgentParentSetMessage, ownerId: string, operatorCurrent: (() => boolean) | undefined,
-    takeover: LeaseTakeover | undefined): Promise<ServerMessage> {
+    takeover: PageTakeover | undefined): Promise<ServerMessage> {
     let message = request;
     const result = (outcome: Outcome): AgentParentSetResultMessage => ({ type: "agent.parent.set.result", requestId: message.requestId,
       nodeId: message.nodeId, agentId: message.agentId, occurrenceId: message.occurrenceId, outcome, feedDueMs: this.options.feedDueMs });
@@ -94,7 +95,9 @@ export class AgentParentHandler {
     const record = this.options.feed.lookupKillTarget(message.nodeId, message.agentId);
     if (record === undefined || record.occurrenceId !== message.occurrenceId) return error("target-not-found");
     const key: LeaseKey = record.sessionId === undefined ? occurrenceLeaseKey(message.nodeId, record.occurrenceId) : { nodeId: message.nodeId, sessionId: record.sessionId };
-    const taken = afterTakeover(message, key, takeover);
+    // The turn waits behind earlier choices; a page that has since closed takes no control.
+    if (takeover?.isLive() === false) return error("no-lease");
+    const taken = afterTakeover(message, key, takeover?.claim);
     if ("code" in taken) return taken;
     message = taken;
     const authorization = this.options.leases.authorizeSessionMutation(key, ownerId, message.epoch);

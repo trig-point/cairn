@@ -10,7 +10,9 @@ import {
   sessionKeysSchema,
   sessionPromptSchema,
   type AgentQuestionAnswerMessage,
+  type AgentParentSetMessage,
   type AgentRenameMessage,
+  type AgentRestartMessage,
   type LeaseClaimMessage,
   type LeaseGrantedMessage,
   type ServerMessage,
@@ -20,7 +22,9 @@ import type { QuestionAnswerHandler } from "../src/answer/index.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { SessionInputHandler, type DaemonInputPort, type InputTimer } from "../src/input/index.ts";
 import { SessionKillHandler } from "../src/kill/index.ts";
+import type { AgentParentHandler, PageTakeover } from "../src/parent/index.ts";
 import type { AgentRenameHandler } from "../src/rename/index.ts";
+import type { AgentRestartHandler } from "../src/restart/index.ts";
 import {
   LeaseRegistry,
   type LeaseTakeover,
@@ -154,6 +158,8 @@ type AnswerCall = Readonly<{ ownerId: string; epoch: number; writesBefore: numbe
 type ConnectionOptions = Pick<RouterHandlerContext, "browserSocket" | "automationExpiresAt" | "laneNodeId"
   | "laneCredentialCurrent" | "inputOrigin" | "setupHostCurrent" | "operatorAuthenticated">;
 
+type ClickAction = "agent.rename" | "agent.parent.set" | "agent.restart";
+
 type RouterFixture = Readonly<{
   connect: (ownerId: string, frames: ServerMessage[], version?: number, operatorAccess?: RouterHandlerContext["operatorAccess"], options?: ConnectionOptions) => RouterHandlerContext;
   claim: (context: RouterHandlerContext, message: Record<string, unknown>) => Promise<void>;
@@ -163,7 +169,7 @@ type RouterFixture = Readonly<{
   prompt: (context: RouterHandlerContext, message: Record<string, unknown>) => Promise<void>;
   keys: (context: RouterHandlerContext, message: Record<string, unknown>) => Promise<void>;
   kill: (context: RouterHandlerContext) => Promise<void>;
-  rename: (context: RouterHandlerContext) => Promise<void>;
+  click: (action: ClickAction, context: RouterHandlerContext) => Promise<void>;
   freshOwner: () => string;
   expireResumeWindow: () => void;
   holder: () => readonly [string, number] | undefined;
@@ -222,16 +228,26 @@ function routerFixture(): RouterFixture {
       });
     },
   } as unknown as QuestionAnswerHandler;
+  const clicked = (requestId: string, takeover: LeaseTakeover | undefined): Promise<ServerMessage> => {
+    takeover?.(LEASE_KEY);
+    return Promise.resolve({ type: "error", requestId, code: "internal", message: "stub" });
+  };
   const controller = new FeedLeaseRouterController(consumer, leases, (entry) => diagnostics.push(entry), {
     inputHandler,
     answerHandler,
-    // Stands for the rename, parent and switch handlers, which are each given the click's takeover.
+    // Each stands for its handler and uses the take-over the router gives it.
     renameHandler: {
-      handle: (message: AgentRenameMessage, _ownerId: string, _current: unknown, takeover?: LeaseTakeover): Promise<ServerMessage> => {
-        const step = takeover?.(LEASE_KEY);
-        return Promise.resolve({ type: "error", requestId: message.requestId, code: step === undefined ? "no-lease" : "internal", message: "stub" });
-      },
+      handle: (message: AgentRenameMessage, _ownerId: string, _current: unknown, takeover?: LeaseTakeover) =>
+        clicked(message.requestId, takeover),
     } as unknown as AgentRenameHandler,
+    parentHandler: {
+      handle: (message: AgentParentSetMessage, _ownerId: string, _current: unknown, takeover?: PageTakeover) =>
+        clicked(message.requestId, takeover?.claim),
+    } as unknown as AgentParentHandler,
+    restartHandler: {
+      handle: (message: AgentRestartMessage, _ownerId: string, _origin: unknown, _current: unknown, _live: unknown, takeover?: LeaseTakeover) =>
+        clicked(message.requestId, takeover),
+    } as unknown as AgentRestartHandler,
     leaseResumeWindowMs: 1_000,
     ownerIdentityScheduler: (delayMs, callback) => ownerClock.schedule(callback, delayMs),
     killHandler: new SessionKillHandler({
@@ -255,10 +271,13 @@ function routerFixture(): RouterFixture {
   const prompt = handlerOf<ReturnType<typeof sessionPromptSchema.parse>>(table["session.prompt"], "session prompt");
   const keys = handlerOf<ReturnType<typeof sessionKeysSchema.parse>>(table["session.keys"], "session keys");
   const kill = handlerOf<ReturnType<typeof agentKillSchema.parse>>(table["agent.kill"], "agent kill");
-  const rename = handlerOf<AgentRenameMessage>(table["agent.rename"], "agent rename");
   return {
-    rename: (context) => rename({ type: "agent.rename", requestId: "rename", nodeId: "node-a", agentId: "terminal-a",
-      occurrenceId: target.occurrenceId, epoch: 1, name: "web-lane" }, context),
+    click: (action, context) => {
+      const named = { type: action, requestId: action, nodeId: "node-a", agentId: "terminal-a", occurrenceId: target.occurrenceId, epoch: 1 };
+      const fields = { "agent.rename": { name: "web-lane" }, "agent.parent.set": { parentNodeId: null, parentAgentId: null },
+        "agent.restart": { permissionMode: "bypass" } }[action];
+      return handlerOf<unknown>(table[action], action)({ ...named, ...fields }, context);
+    },
     connect: (ownerId, frames, version = 31, operatorAccess, options) => {
       const context: RouterHandlerContext = {
         ownerId,
@@ -632,14 +651,16 @@ void test("Access keys, kill and answers and lane keys still refuse a browser-he
 });
 
 void test("a browser's click takes control of a held agent, and an agent program's click does not", async (testContext) => {
-  const fixture = routerFixture();
-  testContext.after(fixture.close);
-  const service = fixture.connect("service", [], 35, undefined, serviceConnection());
-  await fixture.rename(service);
-  assert.equal(fixture.holder(), undefined);
-  await heldByTabA(fixture, []);
-  await fixture.rename(service);
-  assert.deepEqual(fixture.holder(), ["tab-a", 1]);
-  await fixture.rename(fixture.connect("tab-b", []));
-  assert.deepEqual(fixture.holder(), ["tab-b", 2]);
+  for (const action of ["agent.rename", "agent.parent.set", "agent.restart"] as const) {
+    const fixture = routerFixture();
+    testContext.after(fixture.close);
+    const service = fixture.connect("service", [], 35, undefined, serviceConnection());
+    await fixture.click(action, service);
+    assert.equal(fixture.holder(), undefined, action);
+    await heldByTabA(fixture, []);
+    await fixture.click(action, service);
+    assert.deepEqual(fixture.holder(), ["tab-a", 1], action);
+    await fixture.click(action, fixture.connect("tab-b", []));
+    assert.deepEqual(fixture.holder(), ["tab-b", 2], action);
+  }
 });
