@@ -1,4 +1,4 @@
-import type { AgentSwitchReason } from "@cairn/contract";
+import { SWITCH_ASKS_ABOUT_BACKGROUND_WORK, type AgentSwitchReason } from "@cairn/contract";
 
 import type { AgentRow, RowSwitch } from "../../shared/fleet/model.ts";
 
@@ -52,6 +52,7 @@ export function switchReading({ state, permissionMode, reason, detail }: RowSwit
   Readonly<{ line: string; start: boolean }> | undefined {
   const still = (line: string) => ({ line, start: false });
   if (state === "switched") return undefined;
+  if (state === "waiting" && detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK) return still("Claude is asking in the terminal");
   if (state === "waiting" || state === "starting") return still(`Switching to ${permissionMode}`);
   const why = reasonWords(paneGone && state === "stopped" ? "no-home-pane" : reason, detail);
   if (state === "closed") {
@@ -84,7 +85,7 @@ export const isOpenSwitch = (saved: RowSwitch | undefined): boolean =>
 /** What a switch ends besides the turn, said before the click. */
 export function restartCosts({ agentKind, assignment }: Pick<AgentRow, "agentKind" | "assignment">): string[] {
   if (agentKind !== "claude") return [];
-  // A working agent may be running a command, and its switch ends what runs in the background.
-  if (assignment === "working") return ["Background commands will stop."];
-  return assignment === "question" || assignment === "blocked" ? ["The open question will be declined"] : [];
+  // Any Claude may have some, also one whose turn has ended, and the page cannot see them all.
+  const costs = ["Background commands and scheduled tasks will stop."];
+  return assignment === "question" || assignment === "blocked" ? [...costs, "The open question will be declined"] : costs;
 }

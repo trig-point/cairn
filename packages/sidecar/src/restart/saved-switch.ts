@@ -128,7 +128,8 @@ async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, 
     if (saved.kind === "done") progress.saved = waiting;
     if (deps.port.connection(nodeId) !== link) return stopped("connection-lost");
     if (!waiting) {
-      return stopped("not-saved", saved.kind === "done" ? saved.switch.state : saved.kind === "refused" ? saved.words ?? saved.code : undefined);
+      // Only the machine's own sentence is shown, never a code or a state.
+      return stopped("not-saved", saved.kind === "refused" ? saved.words : undefined);
     }
   }
   return undefined;
@@ -291,8 +292,10 @@ async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
   const ended = await deps.port.switchStep(nodeId, caller, { step: "end", switchId }, run.link);
   if (ended.kind === "unknown") return stopped("end-unconfirmed");
   // The machine refuses only an end that touched nothing; anything else it answers as unknown.
-  if (ended.kind === "refused") return stopped("end-refused", ended.words ?? ended.code);
-  return ended.switch.state === "waiting" ? { kind: "end-requested", switch: ended.switch } : stopped("switch-closed");
+  if (ended.kind === "refused") return stopped("end-refused", ended.words);
+  if (ended.switch.state === "waiting") return { kind: "end-requested", switch: ended.switch };
+  // "starting" and "stopped" say that the agent left first; the machine carries the switch on.
+  return stopped(ended.switch.state === "closed" ? "switch-closed" : "left");
 }
 
 /** A resting list after the message counts only over an empty box. */
@@ -350,7 +353,7 @@ async function listenAndCarryOut(deps: SavedSwitchDependencies, request: SavedSw
 }
 
 /** Where the run stops without cancelling: the saved switch decides, or the cancel could not be sent. */
-const LEFT_SAVED: ReadonlySet<SavedSwitchStop> = new Set(["gone", "connection-lost", "operator-required", "end-unconfirmed", "switch-closed"]);
+const LEFT_SAVED: ReadonlySet<SavedSwitchStop> = new Set(["gone", "connection-lost", "operator-required", "end-unconfirmed", "switch-closed", "left"]);
 
 /** A switch that will not be carried out must not keep holding its pane, or refuse the next click. */
 async function cancel(deps: SavedSwitchDependencies, { nodeId, caller, switchId }: SavedSwitchRequest, link: object): Promise<void> {

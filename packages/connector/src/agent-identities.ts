@@ -539,9 +539,11 @@ export function switchOpen(saved: SavedSwitch): boolean {
   return saved.state === "waiting" || saved.state === "starting" || saved.state === "stopped";
 }
 
-/** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
+/** From a sent end until the switch has stopped, the switch cannot be taken back. */
 export function switchInEffect(saved: SavedSwitch): boolean {
-  return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.endSettled !== true && saved.goneAtMs === undefined);
+  if (saved.state !== "waiting") return saved.state === "starting";
+  // With its process gone the switch is all that starts the agent again.
+  return saved.goneAtMs !== undefined || (saved.endSentAtMs !== undefined && saved.endSettled !== true);
 }
 
 /** A closed switch is dismissed, an open one closed. `unmark` also removes the restore mark, for a missing agent. */
@@ -584,7 +586,9 @@ function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
 }
 
 /** What a row may show: nothing the machine needs for itself. */
-export function shownSwitch({ id, permissionMode, state, reason, detail }: SavedSwitch): AgentSwitch {
+export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail }: SavedSwitch): AgentSwitch {
+  // A row offers Cancel while it says "waiting", which ends with the process.
+  const state = saved === "waiting" && goneAtMs !== undefined ? "starting" : saved;
   return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
 }
 

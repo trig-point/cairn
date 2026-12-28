@@ -15,6 +15,9 @@ export const AGENT_SWITCH_REASONS = [
 ] as const;
 export type AgentSwitchReason = (typeof AGENT_SWITCH_REASONS)[number];
 
+/** The `detail` of a waiting switch whose Claude still asks, in its terminal, what to do with its background work. */
+export const SWITCH_ASKS_ABOUT_BACKGROUND_WORK = "Claude asks about background work";
+
 /** What rows carry. `detail` holds Cairn's own words, never text from a screen or a key. */
 export type AgentSwitch = Readonly<{
   id: string;

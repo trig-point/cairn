@@ -224,3 +224,20 @@ void test("a refused Claude switch shows the machine's reason as its one line", 
   fixture.deliver({ type: "error", requestId: sent.requestId, code: "spawn-failed", message: "A switch is already open" });
   assert.equal(restartNotice(store.get(target)), "A switch is already open");
 });
+
+void test("a second click leaves a running switch and the input it holds alone", () => {
+  const store = switching();
+  assert.equal(store.begin(target, "default", "claude", "scratch-lane"), false);
+  assert.deepEqual(store.settleSwitch(target, row()), { nodeId: target.nodeId, sessionId: SESSION_ID });
+});
+
+void test("the answer of a switch that arrives after a reconnect is still taken", () => {
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "claude", "scratch-lane");
+  store.markSending(target, "restart-1");
+  store.markConnectionLost();
+  assert.equal(store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "bypass",
+    outcome: "switching", sessionId: SESSION_ID, switchId: "switch-1" }), true);
+  assert.equal(restartNotice(store.get(target)), null);
+  assert.deepEqual(store.settleSwitch(target, row()), { nodeId: target.nodeId, sessionId: SESSION_ID });
+});

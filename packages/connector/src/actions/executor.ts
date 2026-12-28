@@ -81,6 +81,7 @@ import {
   inputLineRows,
   promptImageTypeOf,
   supportedAgentKindFor,
+  SWITCH_ASKS_ABOUT_BACKGROUND_WORK,
 } from "@cairn/contract";
 import type {
   AgentCliPresence,
@@ -4236,16 +4237,7 @@ export class ActionExecutor {
         onError: (message, error) => this.onDiagnostic(message, error),
         log: this.onDiagnostic,
         readBirth: async (pid) => await startProcessReader.readBirth(pid),
-        processExists: (pid) => {
-          try { return process.kill(pid, 0); }
-          catch (error: unknown) {
-            // Only "no such process" proves it gone; a refusal to signal still names a live one.
-            const { code } = error as NodeJS.ErrnoException;
-            if (code === "ESRCH") return false;
-            if (code === "EPERM") return true;
-            throw error;
-          }
-        },
+        processExists,
         nowMs: () => this.wallClock().getTime(),
       });
     } catch (error: unknown) {
@@ -4273,6 +4265,7 @@ export class ActionExecutor {
       processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
         undefined, { readOnly: true })).process_info,
       readBirth: async (pid) => await startProcessReader.readBirth(pid),
+      processExists,
       nowMs: () => this.wallClock().getTime(),
       newAgentId: () => randomUUID(),
       allowBypass: this.allowBypass,
@@ -4404,11 +4397,15 @@ export class ActionExecutor {
       return "endLate";
     }
     await this.askSwitchClaudeToLeave(entry, saved);
+    await this.answerBackgroundWorkDialog(entry, saved);
     const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
     if (!this.processAlive(target.pid)) return this.endLeftBySwitchClaude(entry, targets, target.pid);
     const hardDeadlineAtMs = Math.min((lookedAtMs ?? 0) + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs);
     // From the first key on, a Claude that stays now may still leave: never a refusal, and the mark stays.
-    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) throw switchRefusal("endUnconfirmed");
+    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) {
+      await this.noteBackgroundWorkDialog(entry, saved);
+      throw switchRefusal("endUnconfirmed");
+    }
     const outcome = await this.endCapturedProcesses(targets, { deadlineAtMs: hardDeadlineAtMs, connectorPid: process.pid });
     // It may have left by itself meanwhile.
     if (!outcome.ended.includes(target.pid) && !this.processAlive(target.pid)) {
@@ -4452,15 +4449,49 @@ export class ActionExecutor {
     while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
   }
 
-  private async showsExitHint(entry: PendingAction, paneId: string, deadline: Deadline): Promise<boolean> {
+  /** With background work Claude asks before it leaves. The person was told that the work stops. */
+  private async answerBackgroundWorkDialog(entry: PendingAction, saved: SavedSwitch): Promise<void> {
+    const { home, process: target } = saved;
+    if (!this.processAlive(target.pid) || !await this.showsBackgroundWorkDialog(entry, home.paneId)) return;
+    try {
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["enter"] }, "ok", undefined, { readOnly: true });
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not answer Claude's question about background work", safeErrorName(error));
+      return;
+    }
+    const gone = Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
+    while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
+  }
+
+  /** A dialog left open blocks the pane, so the row says that it is there. */
+  private async noteBackgroundWorkDialog(entry: PendingAction, { id, home }: SavedSwitch): Promise<void> {
+    if (!await this.showsBackgroundWorkDialog(entry, home.paneId)) return;
+    try {
+      await this.identities?.updateSwitch?.(id, (current) => ({ ...current, detail: SWITCH_ASKS_ABOUT_BACKGROUND_WORK }));
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not record Claude's open question", safeErrorName(error));
+    }
+  }
+
+  /** Only with "Exit and stop tasks" highlighted, so that Enter can mean nothing else. */
+  private async showsBackgroundWorkDialog(entry: PendingAction, paneId: string): Promise<boolean> {
+    const screen = await this.readSwitchScreen(entry, paneId);
+    return screen !== undefined && screen.includes("Background work is running") && /[❯>]\s*1\.\s*Exit and stop tasks/u.test(screen);
+  }
+
+  private async readSwitchScreen(entry: PendingAction, paneId: string, deadline?: Deadline): Promise<string | undefined> {
     try {
       const reply = await this.requestDaemon(entry, "pane.read", { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "text" },
         "pane_read", deadline, { readOnly: true });
-      return /again to exit/iu.test(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+      return requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
     } catch (error: unknown) {
-      this.onDiagnostic("Could not read Claude's exit hint", safeErrorName(error));
-      return false;
+      this.onDiagnostic("Could not read Claude's screen", safeErrorName(error));
+      return undefined;
     }
+  }
+
+  private async showsExitHint(entry: PendingAction, paneId: string, deadline: Deadline): Promise<boolean> {
+    return /again to exit/iu.test(await this.readSwitchScreen(entry, paneId, deadline) ?? "");
   }
 
   /** When a look that showed this Claude idle and empty was begun, as a leaving one also reads; else undefined. */
@@ -8892,6 +8923,17 @@ function launchMayHaveStarted(launch: LaunchProgress, error: unknown): boolean {
 function conversationKind(found: unknown, wanted: string): string {
   if (typeof found !== "string") return "none";
   return found === wanted ? "same" : `other ${found.slice(0, 8)}`;
+}
+
+function processExists(pid: number): boolean {
+  try { return process.kill(pid, 0); }
+  catch (error: unknown) {
+    // Only "no such process" proves it gone; a refusal to signal still names a live one.
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
+    throw error;
+  }
 }
 
 function scriptCliRefusalCode(admitted: boolean) {

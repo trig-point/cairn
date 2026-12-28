@@ -1,3 +1,4 @@
+import { SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "@cairn/contract";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -206,6 +207,9 @@ async function turns(count = 5): Promise<void> {
 
 /** What the pane shows, going by how many keys went into it. */
 function switchScreen(keys: number, { typed, lostKeys, after }: Readonly<{ typed?: string; lostKeys?: boolean; after?: string }>) {
+  if (keys >= 2 && after === "background work") {
+    return Promise.resolve({ read: { text: "Background work is running\n❯ 1. Exit and stop tasks\n  2. Move to background and exit\n  3. Stay" } });
+  }
   if (keys >= 2 && after === "read fails") return Promise.reject(new Error("no reply"));
   if (keys >= 2 && after === "menu open") return Promise.resolve({ read: { text: "Select model\n❯ 1. Opus\n  2. Sonnet\nEsc to cancel" } });
   const hint = keys === 1 && lostKeys !== true ? "\n  ctrl+c again to exit" : "";
@@ -226,7 +230,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   offered?: string;
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   /** What the look after the keys meets, and a Claude that dies of the first key. */
-  after?: "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
+  after?: "background work" | "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
   /** A stopped switch of another conversation holds the pane, already at the save or only afterwards. */
   held?: "before the save" | "after the save";
@@ -260,7 +264,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       if (options.alive !== undefined) return options.alive();
       return !(options.diesAtFirstKey === true && keys.length > 0);
     },
-    client: { request: (_node, method) => {
+    client: { request: (_node, method, params) => {
       reads.push(method);
       if (method === "agent.list") return Promise.resolve({ agents: [listed] });
       if (method === "agent.get") {
@@ -274,7 +278,7 @@ async function switchEndFixture(context: test.TestContext, options: {
         return switchScreen(keys.length, options);
       }
       if (method === "pane.send_keys") {
-        keys.push("key");
+        keys.push(String((params as { keys: string[] }).keys));
         if (options.lostKeys === true) return Promise.reject(new Error("no pane"));
         return Promise.resolve({});
       }
@@ -440,6 +444,15 @@ void test("a Windows end kills nothing when its look after the keys fails or sho
     // Test contract corrected because: CAI-7280 a process that got a key may still leave, so the end is not refused.
     assert.equal((await end()).outcome, "unknown", after);
     assert.deepEqual([keys.length, calls], [2, []], after);
+  }
+});
+
+void test("a Windows end answers Claude's question about background work, and says so on the row where it stays", async (context) => {
+  for (const leaves of [true, false]) {
+    const made = await switchEndFixture(context, { after: "background work", stepped: true, alive: () => !leaves || !made.keys.includes("enter") });
+    assert.equal((await made.end()).outcome, leaves ? "ok" : "unknown");
+    assert.deepEqual(made.keys, ["ctrl+c", "ctrl+c", "enter"]);
+    assert.equal((await made.saved())?.detail, leaves ? undefined : SWITCH_ASKS_ABOUT_BACKGROUND_WORK);
   }
 });
 

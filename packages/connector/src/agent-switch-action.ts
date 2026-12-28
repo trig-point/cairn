@@ -33,6 +33,7 @@ export type AgentSwitchDependencies = Readonly<{
   listAgents(): Promise<readonly RawAgentSnapshot[]>;
   processInfo(paneId: string): Promise<unknown>;
   readBirth(pid: number): Promise<ProcessIdentity | undefined>;
+  processExists?: (pid: number) => boolean;
   nowMs(): number;
   newAgentId(): string;
   allowBypass: boolean;
@@ -87,6 +88,8 @@ async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
   const saved = owner?.switch;
   if (owner === undefined || saved === undefined) throw refuse("not-found", WORDS.notFound);
   if (deps.end?.writes.get(switchId) === "sending") throw refuse("busy", WORDS.running);
+  // Gone, and not yet written so.
+  if (saved.state === "waiting" && saved.goneAtMs === undefined && await processGone(saved, deps)) throw refuse("busy", WORDS.running);
   const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted) ?? "not-missing";
   if (typeof missing === "object") return shownSwitch(missing.cancelled);
   if (missing === "waiting") throw refuse("busy", WORDS.waiting);
@@ -100,6 +103,13 @@ async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
   if (outcome.kind === "in-effect") throw refuse("busy", WORDS.running);
   if (outcome.kind === "not-found") throw refuse("not-found", WORDS.notFound);
   throw refuse("launch-precondition-failed", WORDS.unreadable);
+}
+
+/** A process that cannot be read is not proved gone. */
+async function processGone({ process: target }: SavedSwitch, deps: AgentSwitchDependencies): Promise<boolean> {
+  if (deps.processExists?.(target.pid) === false) return true;
+  const birth = await deps.readBirth(target.pid);
+  return birth !== undefined && birth.startedAtMs !== target.startedAtMs;
 }
 
 /** The row's Start: a stopped switch waits again, and the sweep starts it behind the same checks. */

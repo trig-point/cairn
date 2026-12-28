@@ -102,7 +102,12 @@ export class SwitchStarts {
     if (progress.busy) return;
     const home = this.sweep.home(record, saved, lists);
     const live = await this.sweep.runningElsewhere(record);
-    if (!this.sweep.current(epoch) || live === undefined) return;
+    if (!this.sweep.current(epoch)) return;
+    // Every wait below is timed: a row that says "starting" offers no Cancel.
+    if (live === undefined) {
+      if (saved.state === "waiting") await this.outlast(saved, progress, "start-refused", UNPROVED);
+      return;
+    }
     if (live) return await this.found(record, saved, home?.pane, lists, progress);
     if (saved.state === "stopped") {
       // "mode-unread" says that it runs, which no longer holds once the process is gone.
@@ -121,10 +126,14 @@ export class SwitchStarts {
     if (!this.sweep.current(epoch)) return;
     if ("reason" in checked) {
       if (checked.reason !== "waiting") await this.stop(saved, "start-refused", checked.reason);
+      else await this.outlast(saved, progress, "start-refused", "Pane unread");
       return;
     }
-    if (restored && !await this.sweep.restoreOff(lists.generation)) return;
-    if (this.sweep.now() < (progress.until ?? 0) || !this.sweep.ready()) return;
+    if (restored && !await this.sweep.restoreOff(lists.generation)) {
+      return await this.outlast(saved, progress, "start-refused", "Herdr restores agents itself");
+    }
+    if (this.sweep.now() < (progress.until ?? 0)) return;
+    if (!this.sweep.ready()) return await this.outlast(saved, progress, "start-refused", "Machine not ready");
     if (!await this.atPrompt(saved, pane.paneId, progress, epoch)) return;
     progress.busy = true;
     const launched = await this.sweep.launch(record.cairnAgentId,

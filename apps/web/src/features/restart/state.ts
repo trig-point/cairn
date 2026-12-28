@@ -229,7 +229,9 @@ export class RestartStateStore {
     lease?: LeaseKey,
     paid?: boolean,
   ): boolean {
-    if (restartInFlight(this.get(target))) {
+    const held = this.get(target);
+    // A saved switch keeps the input the page gives back when it is done.
+    if (restartInFlight(held) || held?.status === "switching") {
       return false;
     }
     this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming",
@@ -273,8 +275,9 @@ export class RestartStateStore {
       this.set({ ...record, status: "failed", errorCode: message.code, errorMessage: message.message });
       return true;
     }
+    const { errorCode: _lost, ...answered } = record;
     this.set({
-      ...record,
+      ...answered,
       status: message.outcome === "restarted" || message.outcome === "switching" ? message.outcome : "refused",
       outcome: message.outcome,
       ...(message.switchId === undefined ? {} : { switchId: message.switchId }),
@@ -354,7 +357,9 @@ export class RestartStateStore {
 
   private findSending(requestId: string | undefined): RestartRecord | undefined {
     for (const record of this.records.values()) {
-      if (record.status === "sending" && record.requestId === requestId) {
+      // The answer of a switch can arrive after a reconnect.
+      const awaited = record.status === "sending" || (record.status === "failed" && record.errorCode === "answer-lost");
+      if (awaited && record.requestId === requestId) {
         return record;
       }
     }

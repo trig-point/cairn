@@ -383,18 +383,21 @@ void test("a switch cancelled in the row stops the run, from the first list that
   rig.become({ agent_status: "blocked" });
   await next(rig);
   assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("switch-closed"), ["prompt"]]);
-  const late = await started(world(QUIET));
-  late.seen.state = "switched";
-  await next(late);
-  late.list();
-  assert.deepEqual([await late.outcome, late.seen.writes], [stoppedBy("switch-closed"), ["end"]]);
+  // Test contract corrected because: an end answered in any state but closed says that the agent left first.
+  for (const state of ["starting", "stopped", "switched"] as const) {
+    const late = await started(world(QUIET));
+    late.seen.state = state;
+    await next(late);
+    late.list();
+    assert.deepEqual([await late.outcome, late.seen.writes], [stoppedBy("left"), ["end"]], state);
+  }
 });
 
 void test("a refused end cancels at once, and an end that got no answer leaves the switch saved", async () => {
   const refused = await started(world(QUIET, { end: "refused" }));
   await next(refused);
   await next(refused);
-  assert.deepEqual([await refused.outcome, refused.seen.writes], [stoppedBy("end-refused", "daemon-refused"), ["end", "cancel"]]);
+  assert.deepEqual([await refused.outcome, refused.seen.writes], [stoppedBy("end-refused"), ["end", "cancel"]]);
   const unanswered = await started(world(QUIET, { end: "unknown" }));
   await next(unanswered);
   await next(unanswered);
@@ -405,9 +408,10 @@ void test("a lost answer to a save cancels the switch, and an answer in another 
   for (const [saves, detail, writes] of [
     [["unknown"], undefined, ["cancel"]],
     [["done", "unknown"], undefined, ["cancel"]],
-    [["done", "refused"], "busy", ["cancel"]],
-    [["refused"], "busy", []],
-    [["done", "stopped"], "stopped", []],
+    // Test contract corrected because: a code or a state is no sentence, so neither is shown.
+    [["done", "refused"], undefined, ["cancel"]],
+    [["refused"], undefined, []],
+    [["done", "stopped"], undefined, []],
   ] as const) {
     const rig = world(QUIET, { saves });
     assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("not-saved", detail), writes], saves.join());

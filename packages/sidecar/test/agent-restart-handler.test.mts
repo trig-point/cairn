@@ -38,8 +38,7 @@ import {
   type RestartFeedView,
   type RestartPort,
   type RestartScreenRead,
-  type RestartStep,
-} from "../src/restart/index.ts";
+  type RestartStep, switchAnswer } from "../src/restart/index.ts";
 import type { RestartEffect } from "../src/restart/holds.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { promptPermissionMode } from "../src/answer/index.ts";
@@ -1951,4 +1950,24 @@ void test("a Gemini switch refuses a pane that an open saved switch holds", asyn
   target.feed.holding = PANE;
   assert.equal(errorOf(await target.switchMode()).message, "A switch is already open");
   assert.deepEqual(target.port.calls, []);
+});
+
+void test("after a save the page is told success or one plain line", () => {
+  const stoppedBy = (reason: string, detail?: string) => switchAnswer({ kind: "stopped", reason,
+    ...(detail === undefined ? {} : { detail }) } as Parameters<typeof switchAnswer>[0]);
+  const rows: readonly (readonly [string, string | undefined, string])[] = [
+    ["left", undefined, "saved"], ["end-unconfirmed", undefined, "saved"],
+    ["unsent-text", undefined, "unsent-text"], ["wrap-up-timeout", undefined, "wrap-up-timeout"],
+    ["operator-required", undefined, "operator-required"], ["gone", undefined, "gone"],
+    ["connection-lost", undefined, "Machine disconnected"], ["not-saved", undefined, "Switch not saved"],
+    ["not-saved", "A switch is already open", "A switch is already open"],
+    ["screen-unread", undefined, "Input box unreadable"], ["write-failed", "busy", "Could not message the agent"],
+    ["paid-key", undefined, "Paid key unavailable"], ["paid-key", "Paid key changed.", "Paid key changed."],
+    ["end-refused", undefined, "Could not end Claude"], ["switch-closed", undefined, "Switch cancelled"],
+    ["held", undefined, "Source held for move"], ["failed", undefined, "Switch failed"],
+  ];
+  for (const [reason, detail, told] of rows) {
+    const answer = stoppedBy(reason, detail);
+    assert.equal(answer.kind === "unavailable" ? answer.words : answer.kind, told, reason);
+  }
 });

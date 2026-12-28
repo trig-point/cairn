@@ -479,19 +479,15 @@ export class AgentRestartHandler {
     return this.#switchReply(target, switchId, outcome);
   }
 
-  /** What the run came to, as the page is told: the saved switch's row carries the rest. */
   #switchReply({ message, sessionId }: Switch, switchId: string, outcome: SavedSwitchOutcome): ServerMessage {
-    const saved = { ...this.#result(message, "switching", { sessionId }), switchId };
-    if (outcome.kind === "end-requested") return saved;
-    switch (outcome.reason) {
-      // The machine may have ended it, or the agent left first: only the saved switch can tell.
-      case "left":
-      case "end-unconfirmed": return saved;
-      case "unsent-text": return this.#result(message, "unsent-text");
-      case "wrap-up-timeout": return this.#result(message, "wrap-up-timeout");
+    const answer = switchAnswer(outcome);
+    switch (answer.kind) {
+      case "saved": return { ...this.#result(message, "switching", { sessionId }), switchId };
+      case "unsent-text":
+      case "wrap-up-timeout": return this.#result(message, answer.kind);
       case "operator-required": return this.#operatorRequired(message);
       case "gone": return this.#gone(message);
-      default: return this.#unavailable(message, switchStopWords(outcome.reason, outcome.detail));
+      case "unavailable": return this.#unavailable(message, answer.words);
     }
   }
 
@@ -1016,6 +1012,25 @@ function recordedSettings({ launch, snapshot }: Switch): Pick<AgentStartActionPa
   const model = launch?.model ?? snapshot.observed_launch?.model;
   const effort = launch?.effort ?? snapshot.observed_launch?.effort;
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+}
+
+export type SwitchAnswer =
+  | Readonly<{ kind: "saved" | "unsent-text" | "wrap-up-timeout" | "operator-required" | "gone" }>
+  | Readonly<{ kind: "unavailable"; words: string }>;
+
+/** What the run came to, as the page is told: the saved switch's row carries the rest. */
+export function switchAnswer(outcome: SavedSwitchOutcome): SwitchAnswer {
+  if (outcome.kind === "end-requested") return { kind: "saved" };
+  switch (outcome.reason) {
+    // The machine may have ended it, or the agent left first: only the saved switch can tell.
+    case "left":
+    case "end-unconfirmed": return { kind: "saved" };
+    case "unsent-text":
+    case "wrap-up-timeout":
+    case "operator-required":
+    case "gone": return { kind: outcome.reason };
+    default: return { kind: "unavailable", words: switchStopWords(outcome.reason, outcome.detail) };
+  }
 }
 
 /** Why a saved switch stopped, in one plain line. */

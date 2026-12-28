@@ -209,6 +209,8 @@ export class RestartSweep {
     if (!this.worked) return off ?? "still waiting for Herdr";
     const { run } = this.options;
     const record = (await this.records()).find((candidate) => candidate.cairnAgentId === cairnAgentId);
+    // A missing agent's process is gone, written or not.
+    if (run.missing?.has(cairnAgentId) === true && record?.switch?.state === "waiting") return "The switch is still running";
     if (record !== undefined && run.missing?.has(cairnAgentId) !== true && record.switch !== undefined) {
       return await this.close(record.switch.id, assertWanted, onClosed);
     }

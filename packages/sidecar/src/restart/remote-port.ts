@@ -24,8 +24,6 @@ import type { RestartEffect, RestartProcess } from "./holds.ts";
 import { RESTART_OPERATOR_REQUIRED, type ConversationHeld, type RestartableKind, type RestartCaller, type RestartPort, type RestartScreenRead, type RestartStartLimits, type RestartStep } from "./index.ts";
 import type { SavedSwitchPort, SwitchPromptStep, SwitchTarget, SwitchStep } from "./saved-switch.ts";
 
-// The whole transcript may be read, which took up to 14 s for 157 MB on a Windows machine.
-
 export type RemoteRestartPortOptions = Readonly<{
   authority: MachineAuthorityRegistry;
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[] | undefined;

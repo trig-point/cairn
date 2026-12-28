@@ -218,7 +218,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     record,
     notice: restartNotice(record),
     detail: restartDetail(record),
-    busy: restartInFlight(record),
+    busy: restartInFlight(record) || record?.status === "switching",
     submit,
     reset,
   };

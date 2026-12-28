@@ -28,12 +28,18 @@ void test("each state of a saved switch has its one line, or none once it is don
   assert.equal(switchReading(saved({ state: "stopped", reason: "start-unconfirmed" }), { paneGone: true })?.line, "Did not come back: pane gone");
 });
 
-void test("only a Claude agent's open question is named before a switch", () => {
-  assert.deepEqual(restartCosts({ agentKind: "claude", assignment: "working" }), ["Background commands will stop."]);
-  assert.deepEqual(restartCosts({ agentKind: "claude", assignment: "question" }), ["The open question will be declined"]);
-  assert.deepEqual(restartCosts({ agentKind: "claude", assignment: "blocked" }), ["The open question will be declined"]);
-  assert.deepEqual(restartCosts({ agentKind: "claude", assignment: "waiting" }), []);
+// Test contract corrected because: every Claude can have background work, also one whose turn has ended.
+void test("every Claude switch says that background work stops, and an open question is named too", () => {
+  const work = "Background commands and scheduled tasks will stop.";
+  for (const [assignment, costs] of [["working", [work]], ["waiting", [work]], ["question", [work, "The open question will be declined"]],
+    ["blocked", [work, "The open question will be declined"]]] as const) {
+    assert.deepEqual(restartCosts({ agentKind: "claude", assignment }), costs, assignment);
+  }
   assert.deepEqual(restartCosts({ agentKind: "gemini", assignment: "blocked" }), []);
+});
+
+void test("a waiting switch says where Claude is asking about its background work", () => {
+  assert.equal(switchReading(saved({ state: "waiting", detail: "Claude asks about background work" }))?.line, "Claude is asking in the terminal");
 });
 
 void test("a detail of the machine that is not a known one stays off the line and goes to the tooltip", () => {
