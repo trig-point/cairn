@@ -10,6 +10,7 @@ import { createInterface } from "node:readline";
 import { test } from "../support/fixtures.mts";
 import { JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, OPERATOR_ASKS_PATH, type AgentStateMessage, type ClientMessage, type OperatorAskRequestMessage } from "@cairn/contract";
 import { parseMachineCredential } from "@cairn/contract/fleet";
+import { claudeSessionFile } from "../support/claude-session-file.mts";
 import { PlaneClient } from "../support/client.mts";
 import { overrideStandInScript, type JourneyHarness } from "../support/harness.mts";
 import { WORK_CEILING_MS } from "../support/processes.mts";
@@ -70,7 +71,9 @@ async function runStandIn(): Promise<void> {
   const directory = join(claudeHome, "projects", process.cwd().replaceAll("/", "-"));
   await mkdir(directory, { recursive: true });
   const transcript = join(directory, `${sessionId}.jsonl`);
+  const writeStatus = claudeSessionFile(claudeHome, sessionId);
   const report = (state: "working" | "idle"): void => {
+    writeStatus(state === "idle" ? "idle" : "busy");
     const result = spawnSync(herdr, ["pane", "report-agent", pane, "--source", "herdr:claude", "--agent", "claude",
       "--state", state, "--seq", String(Date.now()), "--agent-session-id", sessionId, "--agent-session-path", transcript],
     { env: process.env, windowsHide: true });
