@@ -15,7 +15,7 @@ import { ClaudeSettingsFiles } from "../src/model-gateway/claude-settings-files.
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { answering } from "./support/answering-balancer.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
-import { echo, exchangeThrough, FLEET_SECRET, freePort, GATEWAY_NODE, GATEWAY_SECRET, startBalancer, startRelay, until } from "./support/relay-harness.mts";
+import { echo, exchangeThrough, FLEET_SECRET, GATEWAY_NODE, GATEWAY_SECRET, startBalancer, startRelay, until } from "./support/relay-harness.mts";
 
 // The fixtures write owner-only files by mode, which is not how Windows says it.
 const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS, skip: process.platform === "win32" };

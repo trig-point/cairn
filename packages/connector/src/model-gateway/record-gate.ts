@@ -95,7 +95,7 @@ export class GatewayRecordGate {
 
   private next(work: () => Promise<void>): Promise<void> {
     const done = this.turn.then(async () => { if (!this.stopped) await work(); });
-    this.turn = done.catch(() => undefined);
+    this.turn = Promise.allSettled([done]).then(() => undefined);
     return done;
   }
 
@@ -136,7 +136,7 @@ export class GatewayRecordGate {
   private watchRecord(): void {
     const { recordPath, gatewayFaultPath } = resolveHostRecordPaths(this.options.environment);
     const names = new Set([basename(recordPath), basename(gatewayFaultPath)]);
-    const failed = (error: unknown) => {
+    const reportUnwatched = (error: unknown) => {
       this.logOnce(`model gateway: the host record is not watched (${reasonOf(error)}); it is read again at each contact with the host`);
     };
     try {
@@ -144,9 +144,9 @@ export class GatewayRecordGate {
       this.watcher = (this.options.watchFolder ?? watch)(dirname(recordPath), (_event, name) => {
         if (name === null || names.has(name)) void this.refresh();
       });
-      this.watcher.on("error", failed);
+      this.watcher.on("error", reportUnwatched);
     } catch (error: unknown) {
-      failed(error);
+      reportUnwatched(error);
     }
   }
 

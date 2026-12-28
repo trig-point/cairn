@@ -428,6 +428,14 @@ function managedRoutesWith(table: LaunchRouteTable, gateway: ModelGateway | unde
   return routes;
 }
 
+/** The refusal of a start that needs a gateway this machine doesn't run now. */
+function heldLaunch(account: LaunchAccount, gateway: Partial<Pick<ModelGateway, "held">> | undefined, kind: string,
+  requireGateway: boolean | undefined): LaunchRouteOutcome | undefined {
+  const needed = kind === "claude" || kind === "codex" || account !== null || requireGateway === true;
+  const held = needed ? gateway?.held?.() : undefined;
+  return held === undefined ? undefined : { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: held };
+}
+
 export function launchArgsWith(
   account: LaunchAccount,
   table: LaunchRouteTable,
@@ -443,11 +451,10 @@ export function launchArgsWith(
   managed?: boolean,
   requireGateway?: boolean,
 ): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
-  const held = kind === "claude" || kind === "codex" || account !== null || requireGateway === true ? gateway?.held?.() : undefined;
-  if (held !== undefined) return { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: held };
-  const paid = account === null ? undefined
-    : paidLaunch(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed);
-  if (paid !== undefined) return paid;
+  const early = heldLaunch(account, gateway, kind, requireGateway)
+    ?? (account === null ? undefined
+    : paidLaunch(account, gateway, kind, paneId, waitMs, workingDirectory, profileSettings, managed));
+  if (early !== undefined) return early;
   if (kind === "gemini" && requireGateway === true) {
     if (!gateway?.route.covers(kind)) return geminiRefusal("route-missing");
     return geminiGatewayLaunchArgs(gateway, paneId, waitMs, workingDirectory, profileSettings, managed);

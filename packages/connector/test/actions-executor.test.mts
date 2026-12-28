@@ -6862,6 +6862,15 @@ void test("a marked session command shows the rows ahead of a busy agent", async
   assert.doesNotMatch(checks.join(), /draft/u);
 });
 
+function asking(world: ActionWorld, signal: AbortSignal) {
+  return async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
+    const before = replies(world.link).length;
+    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
+    await until(() => replies(world.link).length > before, signal);
+    return replies(world.link)[before];
+  };
+}
+
 void test("a machine that doesn't carry the gateways reads and changes no store of them, and still stores its own key", async (context) => {
   const reached: string[] = [];
   const port = (name: string, result: unknown) => () => { reached.push(name); return Promise.resolve(result as never); };
@@ -6873,12 +6882,7 @@ void test("a machine that doesn't carry the gateways reads and changes no store 
     gatewayKeys: { stop: () => Promise.resolve(), serves: () => true, keyReport: () => ({ state: "missing" }), issue: port("issue", { kind: "ok", value: "made-up" }),
       store: port("store", "a".repeat(64)), reconcile: port("reconcile", { kind: "ok", value: {} }) },
   } });
-  const ask = async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
-    const before = replies(world.link).length;
-    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
-    await until(() => replies(world.link).length > before, context.signal);
-    return replies(world.link)[before];
-  };
+  const ask = asking(world, context.signal);
   for (const [action, payload] of [["balancer.accounts", { balancer: "codex", op: "list" }],
     ["balancer.gatewayEndpoints", { balancer: "endpoints", op: "list" }], ["balancer.providerKeys", { balancer: "codex", op: "list" }]] as const) {
     assert.partialDeepStrictEqual(await ask(action, payload), { outcome: "ok", result: { status: "unavailable", reason: "container-stopped" } });
@@ -6902,12 +6906,7 @@ void test("the old gateway machine refuses every change by its own record, howev
       store: port("store", "a".repeat(64)), reconcile: port("reconcile", { kind: "ok", value: {} }) },
   } });
   const handle = "a".repeat(43);
-  const ask = async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
-    const before = replies(world.link).length;
-    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
-    await until(() => replies(world.link).length > before, context.signal);
-    return replies(world.link)[before];
-  };
+  const ask = asking(world, context.signal);
   for (const [action, payload] of [["balancer.accounts", { balancer: "codex", op: "add" }], ["balancer.accounts", { balancer: "codex", op: "remove", handle }],
     ["balancer.gatewayEndpoints", { balancer: "endpoints", op: "off", name: "local", revision: handle }],
     ["balancer.providerKeys", { balancer: "codex", op: "remove", name: "work" }]] as const) {
