@@ -23,6 +23,9 @@ export const githubAppChangeSchema = z.discriminatedUnion("operation", [
 ]);
 export type GitHubAppChange = z.infer<typeof githubAppChangeSchema>;
 
+/** An app's public page on GitHub; no other address is linked. */
+export const githubAppPageSchema = z.string().url().startsWith(`${GITHUB_WEB_ORIGIN}/apps/`);
+
 /** What a saved app shows. It holds no key, client id or client secret. */
 const githubAppSchema = z.object({
   kind: githubAppKindSchema,
@@ -38,7 +41,7 @@ const githubAppSavedRowSchema = githubAppSchema.extend({
 });
 const githubAppVaultRowSchema = githubAppSavedRowSchema.extend({ kind: z.literal("checks"), privateKey: z.string().min(1).max(8000) }).strict();
 export type GitHubAppVaultRow = z.infer<typeof githubAppVaultRowSchema>;
-const githubWorkflowAppVaultRowSchema = githubAppSavedRowSchema.extend({ kind: z.literal("workflow-push"), clientSecret: z.string().min(1).max(200) }).strict();
+const githubWorkflowAppVaultRowSchema = githubAppSavedRowSchema.extend({ kind: z.literal("workflow-push"), clientSecret: z.string().min(1).max(200), pageUrl: githubAppPageSchema }).strict();
 export type GitHubWorkflowAppVaultRow = z.infer<typeof githubWorkflowAppVaultRowSchema>;
 export const GITHUB_APPS_MAX = 50;
 export const githubAppVaultSchema = z.array(githubAppVaultRowSchema).max(GITHUB_APPS_MAX);
@@ -51,8 +54,6 @@ export const githubAppBeginSchema = z.object({
   manifest: z.record(z.string(), z.unknown()),
 }).strict();
 export const githubAppSavedSchema = z.object({ app: githubAppSchema }).strict();
-/** An app's public page on GitHub; no other address is linked. */
-export const githubAppPageSchema = z.string().url().startsWith(`${GITHUB_WEB_ORIGIN}/apps/`);
 const githubAppStatusSchema = z.object({
   appId: z.number().int().positive(),
   status: z.enum(["not-installed", "all", "selected", "suspended", "unverified"]),
@@ -71,7 +72,7 @@ const githubConvertedAppSchema = githubNumberSchema.extend({
   owner: githubNumberSchema,
 });
 export const githubAppConversionSchema = githubConvertedAppSchema.extend({ pem: z.string().min(1).max(8000) });
-export const githubWorkflowAppConversionSchema = githubConvertedAppSchema.extend({ client_secret: z.string().min(1).max(200) });
+export const githubWorkflowAppConversionSchema = githubConvertedAppSchema.extend({ client_secret: z.string().min(1).max(200), html_url: githubAppPageSchema });
 export const githubInstallationsSchema = z.array(z.object({
   account: z.object({ id: z.number() }).nullable(),
   repository_selection: z.enum(["all", "selected"]),

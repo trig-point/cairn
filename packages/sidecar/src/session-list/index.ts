@@ -4,6 +4,7 @@ import {
   type AgentSessionsListMessage,
   type ErrorMessage,
 } from "@cairn/contract";
+import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import type {
@@ -17,6 +18,8 @@ export type SessionListReaderOptions = Readonly<{
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[];
   isConnectedFor: (nodeId: string) => boolean;
   callDeadlineMs: number;
+  /** A Gemini list starts `agy acp` afresh, which takes several seconds on Windows. */
+  geminiDeadlineMs: number;
   clock?: MonotonicClock;
 }>;
 
@@ -45,7 +48,7 @@ function errorResponse(request: AgentSessionsListMessage, code: SessionListError
 }
 
 function storeName(request: AgentSessionsListMessage): string {
-  return request.kind === "claude" ? "Claude Code" : "Codex";
+  return request.kind === "claude" ? "Claude Code" : request.kind === "gemini" ? "Gemini" : "Codex";
 }
 
 function responseForRefusal(request: AgentSessionsListMessage, reason: unknown): ErrorMessage {
@@ -123,7 +126,10 @@ export class SessionListReader {
       listCaller(request.nodeId),
       "agent.sessions.list",
       { kind: request.kind, workingDirectory: request.workingDirectory },
-      { deadline: Deadline.after(this.#options.callDeadlineMs, this.#clock), mutation: false },
+      { deadline: Deadline.after(request.kind === "gemini"
+        // The connector refuses a larger budget.
+        ? Math.min(this.#options.geminiDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS)
+        : this.#options.callDeadlineMs, this.#clock), mutation: false },
     );
     if (outcome.kind === "refused") {
       return responseForRefusal(request, outcome.reason);

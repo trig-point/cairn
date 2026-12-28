@@ -1,9 +1,9 @@
 // Fetches what a person downloads for the selected build, so install runs start from the published bundle, not the checkout.
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { RELEASE_DOWNLOADS, bootstrapKeys, buildPlace, publicKeys } from "../../../scripts/archive-names.mts";
 
 export type PublishedBuild = { build: string; downloads: string };
@@ -14,6 +14,19 @@ export function captureCommandOutput(stdout: Readable, stderr: Readable) {
   stdout.on("data", (chunk: Buffer) => { standardOutput.push(chunk); output.push(chunk); });
   stderr.on("data", (chunk: Buffer) => { output.push(chunk); });
   return () => ({ stdout: Buffer.concat(standardOutput).toString("utf8"), output: Buffer.concat(output).toString("utf8") });
+}
+
+/** How a command ended and what it printed. If it couldn't start or was stopped, its error carries that output as `privateOutput`. */
+export function commandEnd(child: ChildProcessByStdio<Writable | null, Readable, Readable>): Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; output: string }> {
+  const captured = captureCommandOutput(child.stdout, child.stderr);
+  return new Promise((resolveEnd, reject) => {
+    child.once("error", error => reject(Object.assign(error, { privateOutput: captured().output })));
+    child.once("close", (code, signal) => resolveEnd({ code, signal, ...captured() }));
+  });
+}
+
+export function redactStageError(message: string, token?: string): string {
+  return token ? message.replaceAll(token, "[REDACTED]") : message;
 }
 
 /** The selected build and anonymous HTTPS downloads base; install-runs.yml sets both in every install mode. */

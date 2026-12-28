@@ -6,7 +6,8 @@ import { shutdownFixture } from "./support/shutdown-fixture.mts";
 import { edgeShapedPeer, closePeer } from "./support/edge-shaped-peer.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
 import { settle, waitUntil } from "./support/settle.mts";
-import { CorpusReader, CORPUS_READER_EXIT_WINDOW_MS, type CorpusReaderPort } from "../src/corpus/reader.ts";
+import { CorpusReader, CORPUS_READER_CLOSE_MS, CORPUS_READER_EXIT_WINDOW_MS, CORPUS_READER_MEMORY_LIMIT_BYTES, CORPUS_READER_REPLACE_HOUR_MS,
+  CORPUS_READER_REPLACE_QUIET_MS, CORPUS_READER_WAIT_MS, type CorpusReaderPort } from "../src/corpus/reader.ts";
 import type { CorpusReaderSession } from "../src/corpus/reader-transport.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
@@ -58,7 +59,6 @@ void test("a foreign connector starts no reader and refuses before process acces
 void test("one initialized reader serves ten calls, settles an exit, replaces it and awaits reaping", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
   const world = fixture(); const { reader } = world; reader.start(); reader.start();
   const first = world.sessions[0]!;
-  assert.equal((await reader.call("aidb_get", {})).outcome, "refused");
   first.ready.resolve(); await first.ready.promise;
   assert.equal(reader.current().state, "ready");
   for (let index = 0; index < 10; index += 1) {
@@ -169,4 +169,113 @@ void test("three exits in five minutes fail health while capped backoff continue
   await world.restart(1_000); world.sessions.at(-1)!.exit();
   await world.reader.stop();
   assert.equal(world.timer.countDelay(2_000), 0);
+});
+
+void test("a read waits for a starting reader, is sent once, and is refused when its wait ends", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  const first = world.sessions[0]!;
+  const late = world.reader.call("aidb_get", {});
+  world.timer.runDelay(CORPUS_READER_WAIT_MS);
+  assert.equal((await late).outcome, "refused");
+  const waiting = world.reader.call("aidb_get", {});
+  assert.equal(first.calls.length, 0);
+  first.ready.resolve();
+  assert.equal(await waitUntil(() => first.calls.length === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  first.calls[0]!.resolve({ isError: false, text: "answer" });
+  assert.deepEqual(await waiting, { outcome: "answered", isError: false, text: "answer" });
+  first.closed.resolve(); await world.reader.stop();
+});
+
+void test("a failing reader refuses at once, also a read that was already waiting", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  const waiting = world.reader.call("aidb_get", {});
+  for (const delay of [1_000, 2_000]) { world.sessions.at(-1)!.exit(); await world.restart(delay); }
+  world.sessions.at(-1)!.exit();
+  assert.equal((await waiting).outcome, "refused");
+  assert.equal((await world.reader.call("aidb_get", {})).outcome, "refused");
+  assert.equal(world.timer.countDelay(CORPUS_READER_WAIT_MS), 0);
+  await world.reader.stop();
+});
+
+async function answeredWith(world: ReturnType<typeof fixture>, residentBytes: number): Promise<void> {
+  const session = world.sessions.at(-1)!;
+  const sent = session.calls.length;
+  const replied = world.reader.call("aidb_get", {});
+  session.calls[sent]!.resolve({ isError: false, text: "answer", residentBytes });
+  assert.equal((await replied).outcome, "answered");
+}
+const OVER = CORPUS_READER_MEMORY_LIMIT_BYTES + 1;
+
+void test("a reader over its memory limit is replaced after a quiet minute, at most hourly, and that is no exit", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  world.sessions[0]!.ready.resolve(); await world.sessions[0]!.ready.promise;
+  await answeredWith(world, CORPUS_READER_MEMORY_LIMIT_BYTES);
+  assert.equal(world.timer.countDelay(CORPUS_READER_REPLACE_QUIET_MS), 0);
+  await answeredWith(world, OVER);
+  const busy = world.reader.call("aidb_get", {});
+  assert.equal(world.timer.countDelay(CORPUS_READER_REPLACE_QUIET_MS), 0);
+  world.sessions[0]!.calls.at(-1)!.resolve({ isError: false, text: "answer", residentBytes: OVER });
+  await busy;
+  world.timer.runDelay(CORPUS_READER_REPLACE_QUIET_MS);
+  world.sessions[0]!.closed.resolve();
+  assert.equal(await waitUntil(() => world.sessions.length === 2, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  assert.equal(world.reader.current().exitsInWindow, 0);
+  world.sessions[1]!.ready.resolve(); await world.sessions[1]!.ready.promise;
+  await answeredWith(world, OVER);
+  assert.equal(world.timer.countDelay(CORPUS_READER_REPLACE_QUIET_MS), 0);
+  assert.equal(world.timer.countDelay(CORPUS_READER_REPLACE_HOUR_MS), 1);
+  world.sessions[1]!.closed.resolve(); await world.reader.stop();
+});
+
+void test("a reader over its limit for an hour is replaced at the first moment with no read", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  world.sessions[0]!.ready.resolve(); await world.sessions[0]!.ready.promise;
+  await answeredWith(world, OVER);
+  world.setNow(CORPUS_READER_REPLACE_HOUR_MS);
+  await answeredWith(world, OVER);
+  world.sessions[0]!.closed.resolve();
+  assert.equal(await waitUntil(() => world.sessions.length === 2, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  world.sessions[1]!.closed.resolve(); await world.reader.stop();
+});
+
+void test("a reader that cannot be ended refuses the reads that wait at once", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  world.sessions[0]!.ready.resolve(); await world.sessions[0]!.ready.promise;
+  await answeredWith(world, OVER);
+  world.timer.runDelay(CORPUS_READER_REPLACE_QUIET_MS);
+  const waiting = world.reader.call("aidb_get", {});
+  world.sessions[0]!.closed.reject(new Error("still running"));
+  assert.equal((await waiting).outcome, "refused");
+  assert.equal(world.reader.current().state, "failing");
+  await assert.rejects(world.reader.stop(), /still running/u);
+});
+
+void test("a helper that does not end in time fails the reader until it has ended", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  world.sessions[0]!.ready.resolve(); await world.sessions[0]!.ready.promise;
+  world.sessions[0]!.port.onExit();
+  await world.sessions[0]!.closeRequested.promise;
+  const waiting = world.reader.call("aidb_get", {});
+  world.timer.runDelay(CORPUS_READER_CLOSE_MS);
+  assert.equal((await waiting).outcome, "refused");
+  assert.equal(world.reader.current().state, "failing");
+  assert.equal(world.sessions.length, 1);
+  world.sessions[0]!.closed.resolve();
+  await world.restart(1_000);
+  assert.equal(world.reader.current().state, "restarting");
+  world.sessions[1]!.closed.resolve(); await world.reader.stop();
+});
+
+void test("a waiting read ends at once when it is canceled or the reader stops", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture(); world.reader.start();
+  const controller = new AbortController();
+  const canceled = world.reader.call("aidb_get", {}, controller.signal);
+  controller.abort();
+  await assert.rejects(canceled, { name: "AbortError" });
+  assert.equal(world.timer.countDelay(CORPUS_READER_WAIT_MS), 0);
+  const stopped = world.reader.call("aidb_get", {});
+  world.sessions[0]!.closed.resolve();
+  await world.reader.stop();
+  assert.equal((await stopped).outcome, "refused");
+  assert.equal(world.timer.countDelay(CORPUS_READER_WAIT_MS), 0);
 });

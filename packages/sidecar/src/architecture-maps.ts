@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { architectureModelSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { architecturePointerPaths, checkArchitectureModel, judgeArchitectureModel, MAP_FILE_LIMITS, REPOSITORY_MAP_FILE, type OutdatedLink } from "@cairn/contract/architecture";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import { redactSecrets } from "@cairn/corpus-core/redact";
 import type { ArchitectureStore, StoredMap } from "./architecture-store.ts";
+import type { RepositoryNames } from "./repository-names.ts";
 
 export { REPOSITORY_MAP_FILE };
 
@@ -58,6 +60,7 @@ export type OnboardingView = Readonly<{
   /** The step of the unfinished start that carries this pull request number, under any of the repository's names. */
   laneStep(names: readonly string[], newestPullRequest: number | null): string | undefined;
   lastFailure(repository: string): RepositoryRow["startFailure"];
+  forgetFailures(isFormer: (repository: string) => boolean): void;
 }>;
 
 export type StartRefusal = "onboarding-unavailable" | "repository-unlisted" | "ships-with-cairn" | "map-accepted" | "pull-request-open"
@@ -142,9 +145,13 @@ function storedView(stored: StoredMap | undefined): View {
 
 const retryWait = (failures: number): number => Math.min(MAP_RETRY_MS * 2 ** (failures - 1), MAP_RETRY_MAX_MS);
 
+/** The recorded renames, as one pass over the repositories reads them. */
+type Renames = Readonly<{ linked: (name: string) => boolean; target: (name: string) => string; names: (repository: string) => readonly string[] }>;
+
 /** A repository's present name first, then the old names that lead to it. */
-function namesOf(repository: string, moved: ReadonlyMap<string, string>): [string, ...string[]] {
-  return [repository, ...[...moved].flatMap(([old, name]) => name === repository ? [old] : [])];
+function namesOf(repository: string, moved: ReadonlyMap<string, string>, renames: Renames): [string, ...string[]] {
+  const old = [...moved].flatMap(([from, name]) => name === repository ? [from] : []);
+  return [repository, ...new Set([...old, ...renames.names(repository)].filter(name => name !== repository))];
 }
 
 /** The one place that orders a row's state; the first that applies wins. */
@@ -224,6 +231,9 @@ export class RepositoryMaps {
   readonly #looked = new Map<string, Looked>();
   #lookup: Promise<void> | undefined;
   #starts: OnboardingView | undefined;
+  #links: RepositoryNames["links"] = [];
+  /** Raised when the recorded links differ; what a read under way found then may be filed under a lost name. */
+  #linkChanges = 0;
   readonly #stop = new AbortController();
 
   public constructor(options: RepositoryMapsOptions) {
@@ -232,8 +242,14 @@ export class RepositoryMaps {
 
   public useOnboardingStarts(starts: OnboardingView): void { this.#starts = starts; }
 
+  /** Files what is stored under the links of the review answer the host has just stored. */
+  public refile(): void {
+    if (!this.#stop.signal.aborted) this.#renames();
+  }
+
   /** Answers from what is known and leaves a due pull request lookup running in the background. */
   public async list(): Promise<(RepositoryList & Readonly<{ kind: "read" }>) | Readonly<{ kind: "unreadable" }>> {
+    const renames = this.#renames();
     const listing = await this.#options.store.list();
     const maps = await this.#options.store.maps();
     if (listing.kind !== "read" || maps === undefined) return { kind: "unreadable" };
@@ -243,7 +259,7 @@ export class RepositoryMaps {
     // An old name is still asked about, so that its move is dropped once a repository of that name exists.
     for (const repository of listing.moved.keys()) if (isLookupDue(this.#looked.get(repository), now)) due.push(repository);
     const repositories = listing.repositories.map(({ repository, lastSeenAt }) => {
-      const names = namesOf(repository, listing.moved);
+      const names = namesOf(repository, listing.moved, renames);
       const { row } = this.#load(repository, maps.get(repository));
       const looked = this.#looked.get(repository);
       if (!this.#hasMap(repository, maps.get(repository))) {
@@ -263,8 +279,11 @@ export class RepositoryMaps {
 
   /** Every name of the asked repository, its present one first. Undefined when the store cannot be read. */
   public async names(asked: string): Promise<[string, ...string[]] | undefined> {
+    const renames = this.#renames();
     const listing = await this.#options.store.list();
-    return listing.kind === "read" ? namesOf(listing.moved.get(asked) ?? asked, listing.moved) : undefined;
+    if (listing.kind !== "read") return undefined;
+    const target = renames.target(asked);
+    return namesOf(listing.moved.get(target) ?? target, listing.moved, renames);
   }
 
   /** Reads the map and the pull requests now, and says whether an onboarding lane may start. */
@@ -307,7 +326,7 @@ export class RepositoryMaps {
     const { repository, known } = await this.#known(asked);
     if (known === undefined) return "unreadable";
     if (!known) return "unknown";
-    return await this.#options.store.saveLayout(repository, layout) ? "saved" : "unwritten";
+    return await this.#options.store.saveLayout(this.#renames().target(repository), layout) ? "saved" : "unwritten";
   }
 
   /** Resolves once no lookup or refresh is running. */
@@ -322,14 +341,47 @@ export class RepositoryMaps {
 
   /** The present name of an asked one. The bundled repository is known even without a sighting; `known` is undefined when the store cannot be read. */
   async #known(asked: string): Promise<Readonly<{ repository: string; known: boolean | undefined }>> {
+    const target = this.#renames().target(asked);
     const listing = await this.#options.store.list();
     if (listing.kind !== "read") return { repository: asked, known: undefined };
-    const repository = listing.moved.get(asked) ?? asked;
+    const repository = listing.moved.get(target) ?? target;
     return { repository, known: repository === this.#bundled() || listing.repositories.some(row => row.repository === repository) };
   }
 
   #bundled(): string | undefined {
     return "bundled" in this.#options ? this.#options.bundled : CAIRN_SOURCE_REPOSITORY;
+  }
+
+  /**
+   * Reads the recorded renames and files everything under each repository's present name. Cairn's own keeps the
+   * bundled name, which is the one its page knows.
+   */
+  #renames(): Renames {
+    const names = this.#options.repositoryNames?.();
+    if (names !== undefined && !isDeepStrictEqual(names.links, this.#links)) {
+      this.#links = names.links;
+      this.#linkChanges += 1;
+    }
+    const bundled = this.#bundled();
+    const own = bundled === undefined ? undefined : names?.linkOf(bundled);
+    const target = (name: string): string => {
+      const link = names?.linkOf(name);
+      if (link === undefined) return name;
+      return link.githubId === own?.githubId ? bundled! : link.present.toLowerCase();
+    };
+    const linked = (name: string): boolean => names?.linkOf(name) !== undefined;
+    if (names !== undefined) {
+      const isFormer = (name: string): boolean => target(name) !== name;
+      this.#options.store.refile({ target, linked });
+      // Waiting times and failures of a former name must not reach whoever has it next.
+      for (const name of this.#looked.keys()) if (isFormer(name)) this.#looked.delete(name);
+      this.#starts?.forgetFailures(isFormer);
+    }
+    return {
+      target,
+      linked,
+      names: repository => names?.linkOf(repository)?.names.map(name => name.toLowerCase()) ?? [],
+    };
   }
 
   /** The one place that decides which repository is served from the bundle instead of read from GitHub. */
@@ -372,7 +424,8 @@ export class RepositoryMaps {
   /** At most one refresh runs per repository. */
   #startRefresh(repository: string): void {
     const { source } = this.#options;
-    if (source === undefined || this.#stop.signal.aborted || this.#running.has(repository)) return;
+    // A name that was lost to a rename since it was listed is not read.
+    if (source === undefined || this.#stop.signal.aborted || this.#running.has(repository) || this.#renames().target(repository) !== repository) return;
     // Only a read that starts after a merge was seen can end its wait.
     const merge = this.#looked.get(repository)?.unreadMerge;
     this.#running.set(repository, this.#refresh(source, repository)
@@ -382,6 +435,8 @@ export class RepositoryMaps {
       })
       .then(async finished => {
         this.#running.delete(repository);
+        // A discarded read ends no wait and starts no other; the next request reads again.
+        if (finished === "discarded") return false;
         const looked = this.#looked.get(repository);
         if (looked?.unreadMerge === undefined) return finished;
         if (looked.unreadMerge === merge) looked.unreadMerge = undefined;
@@ -401,23 +456,31 @@ export class RepositoryMaps {
       for (let start = 0; start < repositories.length && !signal.aborted; start += MAP_PULLS_PER_CALL) {
         const maps = await this.#options.store.maps();
         if (maps === undefined) return;
-        // A map may have been accepted since the lookup began.
+        const renames = this.#renames();
+        const seen = this.#linkChanges;
+        // A map may have been accepted, or a name lost, since the lookup began.
         const batch = repositories.slice(start, start + MAP_PULLS_PER_CALL)
-          .filter(repository => moved.has(repository) || !this.#hasMap(repository, maps.get(repository)));
+          .filter(repository => renames.target(repository) === repository && (moved.has(repository) || !this.#hasMap(repository, maps.get(repository))));
         if (batch.length === 0) continue;
         const answers = await source.pulls(owner, batch, signal)
           .catch((error: unknown) => batch.map(() => ({ kind: "could-not-check" as const, reason: String(error) })));
-        await this.#learnBatch(source, batch, answers, moved);
+        await this.#learnBatch(source, batch, answers, moved, { renames, seen });
       }
     }
   }
 
-  async #learnBatch(source: RepositoryMapSource, batch: readonly string[], answers: readonly PullRequestLookup[], moved: ReadonlySet<string>): Promise<void> {
+  async #learnBatch(
+    source: RepositoryMapSource, batch: readonly string[], answers: readonly PullRequestLookup[], moved: ReadonlySet<string>,
+    { renames, seen }: Readonly<{ renames: Renames; seen: number }>,
+  ): Promise<void> {
     for (const [index, repository] of batch.entries()) {
+      // Before other owners are asked about a batch that would be thrown away.
+      if (this.#discards(seen)) return;
       const wasMoved = moved.has(repository);
-      const answer = wasMoved ? answers[index]! : await this.#followed(source, repository, answers[index]!);
+      // GitHub's own redirect teaches nothing about a repository whose rename is recorded.
+      const answer = wasMoved || renames.linked(repository) ? answers[index]! : await this.#followed(source, repository, answers[index]!);
       const stored = await this.#options.store.maps();
-      if (this.#stop.signal.aborted) return;
+      if (this.#discards(seen)) return;
       this.#learn(repository, answer, stored?.get(repository), wasMoved);
     }
   }
@@ -467,9 +530,13 @@ export class RepositoryMaps {
     this.#options.diagnostics(`Repository pull request lookup could not check ${repository}: ${safeText(reason)}`);
   }
 
-  /** Whether the read reached a decision. */
-  async #refresh(source: RepositoryMapSource, repository: string): Promise<boolean> {
+  /** True for what a read found that the host stopped, or changed the links, under. */
+  #discards(seen: number): boolean { return this.#stop.signal.aborted || this.#linkChanges !== seen; }
+
+  /** Whether the read reached a decision; "discarded" when the links changed under it. */
+  async #refresh(source: RepositoryMapSource, repository: string): Promise<boolean | "discarded"> {
     const { store } = this.#options;
+    const seen = this.#linkChanges;
     const before = (await store.maps())?.get(repository);
     const signal = this.#stop.signal;
     // A source that throws is a read that could not finish, so it backs off like any other.
@@ -485,7 +552,7 @@ export class RepositoryMaps {
       && (before.decided.outcome !== "accepted" || before.accepted === undefined || storedCopy(before.accepted.model).problem === undefined);
     const read = head.kind !== "commit" ? head : unchanged ? undefined : await readAt(source, repository, head.commit, signal).catch(thrown);
     const found = read === undefined ? undefined : limitAsFault(read);
-    if (signal.aborted) return false;
+    if (this.#discards(seen)) return "discarded";
     const at = this.#now().toISOString();
     const { failure, ...kept } = before ?? { checkedAt: at };
     if (found?.kind === "could-not-check") {
@@ -517,4 +584,6 @@ export type RepositoryMapsOptions = Readonly<{
   bundled?: string | undefined;
   diagnostics: (message: string) => void;
   now?: () => Date;
+  /** The recorded renames; a host without Tracked work has none. */
+  repositoryNames?: () => RepositoryNames | undefined;
 }>;

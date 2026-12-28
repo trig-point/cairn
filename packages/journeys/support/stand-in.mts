@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { claudeSessionFile, type ClaudeStatus } from "./claude-session-file.mts";
 import { requestGatewayModel } from "./gateway.mts";
 import { gatewayPrompt, gatewayReply } from "./gateway-request.mts";
 import { WORK_CEILING_MS } from "./processes.mts";
@@ -63,12 +64,15 @@ const sessionFlag = process.argv.indexOf("--session-id");
 const resume = process.argv.indexOf("resume");
 const sessionId = sessionFlag < 0 ? (codex ? (resume === -1 ? randomUUID() : process.argv[resume + 1]) : undefined) : process.argv[sessionFlag + 1];
 if (sessionId === undefined) throw new Error("Stand-in launch session missing");
-// Omitting sessions/<pid>.json keeps the pane marked read, so its empty prompt reports waiting.
 const directory = join(agentHome, "projects", process.cwd().replaceAll(/[\\/:]/gu, "-"));
 await mkdir(directory, { recursive: true });
 const path = join(directory, `${sessionId}.jsonl`);
 console.log(`STAND-IN session=${sessionId} transcript=${path}`);
-function report(state: "idle" | "working" | "blocked"): void {
+type HerdrState = "idle" | "working" | "blocked";
+const CLAUDE_STATUS: Readonly<Record<HerdrState, ClaudeStatus>> = { idle: "idle", working: "busy", blocked: "waiting" };
+const writeStatus = codex ? undefined : claudeSessionFile(agentHome, sessionId);
+function report(state: HerdrState, claudeStatus: ClaudeStatus = CLAUDE_STATUS[state]): void {
+  writeStatus?.(claudeStatus);
   const result = spawnSync(herdr!, ["pane", "report-agent", pane!, "--source", `herdr:${kind}`, "--agent", kind, "--state", state, "--seq", String(Date.now()), "--agent-session-id", sessionId!, "--agent-session-path", path], { env: process.env, windowsHide: true });
   if (result.status !== 0) throw new Error(`Stand-in report failed: ${result.stderr.toString()}`);
 }
@@ -100,7 +104,7 @@ async function pick(): Promise<void> {
     process.stdin.on("data", onData);
   });
   console.log(["─".repeat(40), " Select Model", "", " ❯ 1. Default", "   2. Opus", "", " Enter to confirm · Esc to exit"].join("\n"));
-  report("idle");
+  report("idle", "waiting");
   await escaped;
   process.stdin.setRawMode(false);
   for (const reader of lineReaders) process.stdin.on("data", reader);

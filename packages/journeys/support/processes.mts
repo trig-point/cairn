@@ -111,7 +111,7 @@ function remaining(deadline: number): number {
   if (budget <= 0) throw new Error("Process cleanup deadline reached");
   return budget;
 }
-function syncIdentity(pid: number, deadline: number): Row | undefined {
+export function syncIdentity(pid: number, deadline: number): Row | undefined {
   try {
     const stdout = execFileSync("ps", ["-ww", "-p", String(pid), "-o", psColumns], { env: psEnvironment, encoding: "utf8", timeout: remaining(deadline), windowsHide: true });
     const row = parseRows(stdout)[0];

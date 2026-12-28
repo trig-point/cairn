@@ -53,14 +53,14 @@ page shows `Not sent:` with the message's text, and the message comes back once 
 Several refused messages come back one at a time, the first sent first. A message that may have arrived
 does not come back, and neither does a slash command or an answer to a question.
 
-Claude Code can have text standing in its input line, for example a message you stopped within a few
+Claude Code and Gemini can have text standing in the input line, for example a message you stopped within a few
 seconds. Your next message would be typed behind it, so Cairn types nothing and says `Input line has
 text`, with the rows as they stand. Press **Clear line** to remove exactly those rows, then send. A
 slash command held back this way returns to the box too. On the Operator asks page the same notice
 names the agent, and **Retry delivery** sends the saved answer once the line is clear.
 
 Cairn lets the message go when it cannot read the screen in time, when the machine does not offer
-Clear line yet, and for agents other than Claude Code.
+Clear line yet, and for agents other than Claude Code and Gemini.
 A starting agent's page shows the rows without **Clear line**.
 
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
@@ -408,7 +408,8 @@ linked pull request given by a former name joins only when GitHub gives the same
 name; otherwise it shows `repository-mismatch`, or waits while GitHub cannot be asked. A host without
 Tracked work gets no links, and its GitHub lookups refuse a renamed repository.
 
-The architecture pages do not yet follow the link, so wait before renaming a repository they use.
+The architecture pages show a renamed repository once, under its present name, with its map and layout.
+Cairn's own map stays under the name Cairn shipped with.
 
 `cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
 other names stay one history. Reviews keep the name they were written under, and a saved correction
@@ -445,6 +446,10 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
 Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
+
+## Design decisions
+
+When you decide how something is built, the agent that hears it records your words with `cairn decision add`; `cairn decision list` shows them, and no agent can change or remove one.
 
 ## Handing in a workflow change
 
@@ -490,6 +495,9 @@ made from the latest default branch on GitHub. This happens when the folder you 
 checkout of a GitHub repository and `paths.spawnRoot` is set on that machine. A subfolder stays the
 same subfolder. Resuming a conversation makes no copy.
 
+In the browser, give the key in the **ticket (optional)** field of the start form. When a start has no copy and
+the machine says why, the form shows that line with an **Open agent** button.
+
 `.env` files and installed dependencies are not in the copy. `cairn lane start` prints the copy's
 folder and branch, and the folders of other copies for the same ticket. To start in one of those,
 pass it as `--cwd`.
@@ -518,6 +526,9 @@ shows the model and effort Muse itself recorded.
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
+- On Windows, a Gemini conversation does not resume while an agy runs in its folder: the start reads
+  `May be open in <agent>.` Cairn sees only its own terminals, so close an agy you started in a window
+  of your own before you resume a conversation of that folder.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
 The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
