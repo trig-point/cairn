@@ -276,7 +276,6 @@ export class LaneReservations {
   readonly #endedBySession = new Map<string, Set<string>>();
   readonly #endedSessionKeyByRow = new Map<string, string>();
   readonly #pendingRecovery = new Set<string>();
-  readonly #restarting = new Set<string>();
   readonly #observations = new Map<string, Observation>();
   readonly #foregroundCredits = new Map<string, { observation: Observation; occurrenceId: string; isCurrent: () => boolean }>();
   #refreshRecovery: (() => void) | undefined;
@@ -885,7 +884,7 @@ export class LaneReservations {
   }
 
   // A slot is every phase but done, and time frees none. An unseen start (create, start) needs evidence about it: no write, exit, revoke with an empty pane, its pane proved gone, a matching fence, Release or Forget; the roster lists only agents.
-  // A live lane ends on a newer roster with its pane empty of agents (shell open or not) or holding only other known sessions (never for an onboarding claim), unless deferred or restarting.
+  // A live lane ends on a newer roster with its pane empty of agents (shell open or not) or holding only other known sessions (never for an onboarding claim), unless deferred.
   // Slots are also taken or freed by load, reserve, finish, closed, reconcileSettlement, settleAutoClose, reopenResumedRows, Release, Forget and the launches table.
   private index(row: Row): void {
     const { nodeId } = row.request;
@@ -1021,7 +1020,7 @@ export class LaneReservations {
 
   private departed(row: Row, { agents, panes, deferred, position }: Observation): boolean {
     const { binding } = row;
-    return row.phase === "live" && binding !== undefined && !this.#restarting.has(row.id)
+    return row.phase === "live" && binding !== undefined
       && deferred?.has(binding.terminalId) !== true && row.switch === undefined
       // A claim outlives a new session in its pane: with no earlier session to compare, only an absent pane ends it.
       && provesManagedDeparture(agents, binding.paneId,
@@ -1033,8 +1032,7 @@ export class LaneReservations {
   // A replaced control connection relists a sessionless lane under a new occurrence; counting follows it, the replay pin does not.
   private relistedSessionless(row: Row, { agents, position, deferred }: Observation): Row | undefined {
     const { binding, live, request } = row;
-    if (row.phase !== "live" || binding === undefined || live === undefined || live.sessionId !== null || this.#restarting.has(row.id)
-      || deferred?.has(binding.terminalId) === true || row.position === undefined || row.position.sessionId !== position.sessionId
+    if (row.phase !== "live" || binding === undefined || live === undefined || live.sessionId !== null || deferred?.has(binding.terminalId) === true || row.position === undefined || row.position.sessionId !== position.sessionId
       || !newerThan(position, row.position) || agents.some(agent => agent.occurrenceId === live.occurrenceId)) return undefined;
     const successors = agents.filter(agent => agent.paneId === binding.paneId && agent.agentId === binding.terminalId
       && agent.agentKind === request.kind && agent.agentName === request.name && agent.sessionId === null
@@ -1078,7 +1076,6 @@ export class LaneReservations {
       && row.live.cairnAgentId === live.cairnAgentId && row.position?.sessionId === position.sessionId
       && reply === row.reply && row === updated && row.endedAt === undefined && !rebound) return;
     if (reply !== undefined) onRecovered?.(reply);
-    if (row.live?.occurrenceId !== live.occurrenceId) this.#restarting.delete(row.id);
     const launchOccurrence = pinnedOccurrence(row) ?? (activeObservation ? null : live.occurrenceId);
     // A Herdr restart gives the same pane and agent session a new terminal; follow it so terminal-keyed checks still match.
     const next: Row = { ...updated, phase: "live", position, launchOccurrence, liveAt: updated.liveAt ?? new Date().toISOString(),
@@ -1139,7 +1136,7 @@ export class LaneReservations {
     if (!this.isOneShot(nodeId, lane)) return { kind: "not-one-shot" } as const;
     if (this.#closed || this.#writeFailed || session === undefined) return { kind: "missing-saved-row" } as const;
     const matches = charged.filter(row =>
-      row.phase === "live" && row.endedAt === undefined && !this.#restarting.has(row.id)
+      row.phase === "live" && row.endedAt === undefined
       && row.request.kind === lane.agentKind && rowSessionOf(row) === session
       && occurrenceOf(row) === lane.occurrenceId && sameLanePane(row, lane));
     const row = matches.length === 1 ? matches[0] : undefined;
@@ -1206,7 +1203,7 @@ export class LaneReservations {
     if (normalizedSession === undefined || normalizedSession.length === 0) return undefined;
     let best: { row: Row; score: number } | undefined;
     for (const row of this.#rows.values()) {
-      if (row.request.nodeId !== nodeId || row.endedAt !== undefined || this.#restarting.has(row.id)
+      if (row.request.nodeId !== nodeId || row.endedAt !== undefined
         || (row.phase !== "live" && row.phase !== "done")
         || row.failure !== undefined || row.refusal !== undefined) continue;
       const score = matchCloseScore(row, departure, normalizedSession);
@@ -1300,7 +1297,7 @@ export class LaneReservations {
 
   private canReleaseRow(key: string, row: Row): row is Row & { phase: "create" | "start" | "live" } {
     return !this.#active.has(key) && (row.phase === "create" || row.phase === "start"
-      || (row.phase === "live" && (this.#restarting.has(row.id) || this.observedUncredited(row))));
+      || (row.phase === "live" && (this.observedUncredited(row))));
   }
 
   // No inventory, or a deferred terminal, says nothing about the lane, so only a current observation can call it stuck.
@@ -1416,15 +1413,6 @@ export class LaneReservations {
   private recordRelease(row: Row, operator: string, legacyCleanup?: true, endLaunch?: () => void, required = false): void {
     this.store({ ...row, phase: "done", operatorRelease: { by: operator, at: new Date().toISOString(), ...(legacyCleanup === true ? { legacyCleanup } : {}) },
       refusal: row.refusal ?? row.failure?.reason ?? START_RELEASED_REASON }, endLaunch, required);
-    this.#restarting.delete(row.id);
-  }
-
-  public holdRestart(nodeId: string, occurrenceId: string): (() => void) | undefined {
-    const row = [...this.#charged.get(nodeId) ?? []].map((requestId) => this.#rows.get(requestId)!).find((candidate) =>
-      candidate.phase === "live" && candidate.live?.occurrenceId === occurrenceId);
-    if (row === undefined) return undefined;
-    this.#restarting.add(row.id);
-    return () => { this.#restarting.delete(row.id); };
   }
 
   public async recover(read: (row: Readonly<Row>) => Promise<RecoveredAttempt | undefined>): Promise<void> {

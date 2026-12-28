@@ -1,3 +1,7 @@
+import { GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
+import { LaunchRouteTable } from "../src/launch-routes.ts";
+import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
+import { SessionListRefusal } from "../src/sessions/types.ts";
 import { SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "@cairn/contract";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -235,6 +239,19 @@ function offeredRoute(label: string | undefined) {
   return { switchRoute: () => ({ managed: { label, revision: "f".repeat(64) }, current: { route: "configured" as const, label } }) };
 }
 
+/** agy's screen: the box holds what was sent, and its slash menu may stand under it. */
+function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: true; asking?: true }>, sent: readonly string[],
+  keys: readonly string[]): string {
+  if (agy.asking === true) return "Requesting permission for:\n   ping\nRun this command?\n> 1. Yes, run command\n  4. No, cancel";
+  const rule = "─".repeat(40);
+  const typed = sent.length > 0 && !(agy.emptiesOnEnter === true && keys.length > 0);
+  const box = typed ? ` ${agy.box ?? sent[0]!}` : "";
+  const below = agy.menu === true && sent.length > 0 ? ["> /exit              Exit the CLI",
+    "  /explain-adjacent  Explain a new field to an expert", "", "  ↑/↓ Navigate · enter Select · tab Complete",
+    "esc to cancel  Gemini 4 Neon"].join("\n") : "? for shortcuts          Gemini 4 · high";
+  return `  done\n${rule}\n>${box}\n${rule}\n${below}`;
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   /** Another Claude stands in the pane once the switch is saved. */
@@ -251,6 +268,8 @@ async function switchEndFixture(context: test.TestContext, options: {
   sessionsUnread?: boolean;
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
+  /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[] };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -261,22 +280,27 @@ async function switchEndFixture(context: test.TestContext, options: {
     ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
-    agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } };
-  const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv: ["claude.exe"] }] };
+    agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
+    ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId } }) };
+  const info = { shell_pid: 10, foreground_process_group_id: 11,
+    foreground_processes: [{ pid: 11, argv: [options.agy === undefined ? "claude.exe" : "agy.exe"] }] };
+  const sent: string[] = [];
   let reply = Promise.withResolvers<ConnectorActionReplyFrame>();
   const link = { send: (text: string) => {
     const frame = parseConnectorFrame(text);
     if (frame.type === "connector.action.reply") reply.resolve(frame);
   } };
   let claudePid = 11;
+  let wallAheadMs = 0;
   const calls: number[][] = [];
   const reads: string[] = [];
   const keys: string[] = [];
   const diagnostics: string[] = [];
   const executor = new ActionExecutor({
     platform: options.platform ?? "win32", nodeId: NODE_ID, maxBudgetMilliseconds: 60_000, maxOutstandingActions: 1,
-    isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs),
+    isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs + wallAheadMs),
     processAlive: () => {
+      if (options.agy !== undefined) return options.agy.stays === true || !keys.includes("enter");
       if (options.leaves === true) return keys.length < 2;
       if (options.alive !== undefined) return options.alive();
       return !(options.diesAtFirstKey === true && keys.length > 0);
@@ -290,6 +314,13 @@ async function switchEndFixture(context: test.TestContext, options: {
         return Promise.resolve({ agent: other ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed });
       }
       if (method === "pane.get") return Promise.resolve({ pane: listed });
+      if (method === "pane.send_text") {
+        sent.push((params as { text: string }).text);
+        return Promise.resolve({});
+      }
+      // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
+      if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
+      if (method === "pane.read" && options.agy !== undefined) return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys) } });
       if (method === "pane.read") {
         clock.advance(2_000);
         if (keys.length >= 2) clock.advance(options.lookTakesMs ?? 0);
@@ -309,9 +340,14 @@ async function switchEndFixture(context: test.TestContext, options: {
       startMuseSessionServer: () => assert.fail("no Muse") }).port,
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
-    seedTrust: () => Promise.resolve("already-trusted"),
-    sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
-    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present" }),
+    seedTrust: () => Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
+    switchGeminiConversation: () => Promise.resolve(options.agy?.unlocked === true ? undefined : sessionId),
+    agyProcesses: () => Promise.resolve((options.agy?.others ?? []).map((line, index) => ({ pid: 900 + index, line }))),
+    ...(options.agy?.gateway === true ? { startAttempts: { geminiConversationRoute: () => "gateway", close: () => undefined } as never,
+      switchGeminiRoute: () => new LaunchRouteTable(undefined).managedSelection("gemini")?.route } : {}),
+    sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
+      : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
+    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present" }),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
     endProcesses: (targets, bounds) => {
@@ -357,7 +393,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   };
   return { executor, saved, first, end: () => ask({ step: "end", switchId: wish.switchId }),
     cancel: () => ask({ step: "cancel", switchId: wish.switchId }), saveAgain: () => ask({ ...wish, switchId: "switch-two" }),
-    calls, diagnostics, reads, keys, clock };
+    calls, diagnostics, reads, keys, sent, clock };
 }
 
 // From the first key on the answer is never a refusal, and the mark keeps Cancel off until the process has had its time.
@@ -2319,3 +2355,85 @@ void test("a Windows launch saved without its Herdr is refused until its starter
     assert.equal(attempts.geminiGatewayLane(WINDOWS_PANE, "windows:9:9000"), undefined, row);
   }
 });
+
+void test("a POSIX end of a Gemini switch reads agy's screen last and sends one SIGTERM", async (context) => {
+  const signal = context.mock.method(process, "kill", () => true);
+  const { end, reads, sent } = await switchEndFixture(context, { platform: "darwin", agy: {} });
+  assert.equal((await end()).outcome, "ok");
+  assert.deepEqual(reads.slice(-2), ["agent.get", "pane.read"]);
+  assert.deepEqual([signal.mock.calls.map(({ arguments: args }) => args), sent], [[[11, "SIGTERM"]], []]);
+});
+
+void test("a Windows end types /exit to agy and presses Enter only when the box is read holding it", async (context) => {
+  const left = await switchEndFixture(context, { agy: {} });
+  assert.equal((await left.end()).outcome, "ok");
+  assert.deepEqual([left.sent, left.keys], [["/exit"], ["enter"]]);
+  const other = await switchEndFixture(context, { agy: { box: "half a thought /exit", stays: true } });
+  assert.equal((await other.end()).outcome, "unknown");
+  assert.deepEqual([other.sent, other.keys, other.calls], [["/exit"], [], []]);
+});
+
+void test("nothing ends where the folder of a Gemini start is not trusted", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { stopsUntrusted: true } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.geminiTrust });
+  assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
+
+void test("the switch of a gateway conversation is saved as a gateway one", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { gateway: true } });
+  assert.equal((await fixture.saved())?.expectedRoute?.label, GEMINI_GATEWAY_ROUTE_LABEL);
+});
+
+void test("no key reaches agy after the switch's time to write is over", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { slowBox: true, stays: true } });
+  const reply = await fixture.end();
+  assert.deepEqual([fixture.sent, fixture.keys], [["/exit"], []]);
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.endLate });
+});
+
+void test("a question at agy's last look is named, and nothing is sent", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { asking: true } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.question });
+  assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
+
+void test("a Windows agy that names no conversation is switched by the one Herdr lists for its pane", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { unlocked: true } });
+  assert.equal((await fixture.end()).outcome, "ok");
+  assert.deepEqual(fixture.sent, ["/exit"]);
+});
+
+void test("nothing ends on Windows while another agy could hold the conversation", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { unlocked: true, others: ["agy.exe"] } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.geminiElsewhere });
+  assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
+
+void test("a Windows agy that stays after /exit is never ended hard", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { stays: true, emptiesOnEnter: true } });
+  const reply = await fixture.end();
+  assert.deepEqual([reply.outcome, fixture.keys, fixture.calls], ["unknown", ["enter"], []]);
+});
+
+void test("a Windows end presses Enter where agy's slash menu stands under /exit", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { menu: true } });
+  assert.equal((await fixture.end()).outcome, "ok");
+  assert.deepEqual([fixture.sent, fixture.keys], [["/exit"], ["enter"]]);
+});
+
+for (const [conversation, words] of [["not held", AGENT_SWITCH_REFUSALS.conversationUnavailable],
+  ["unlisted", AGENT_SWITCH_REFUSALS.conversationUnreadable]] as const) {
+  void test(`nothing ends where agy's conversation is ${conversation}`, async (context) => {
+    const fixture = await switchEndFixture(context, { agy: { conversation } });
+    const reply = await fixture.end();
+    assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: words });
+    assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+  });
+}
