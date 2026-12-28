@@ -3728,11 +3728,16 @@ export class ActionExecutor {
     if (entry.request.action === "agent.prompt" && entry.request.payload.delivery !== undefined) {
       return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
     }
+    // agy shows a question with Yes selected, so a guarded prompt to it is read as strictly as a delivery.
+    const guarded = entry.request.action === "agent.prompt" && entry.request.payload.composerGuard === true;
+    let agy = false;
     let screen: string | undefined;
     let line: InputLineReading = { state: "unclear" };
     let outcome: string = "failed";
     try {
       const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
+      agy = guarded && deliveryKindOfAgent(agent) === "gemini";
+      if (agy) return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
       if (deadline.expired() || classifyPaneAgent(agent) !== "claude") return undefined;
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
@@ -3743,6 +3748,7 @@ export class ActionExecutor {
       }
       outcome = line.state;
     } catch (error: unknown) {
+      if (agy) throw error;
       this.onDiagnostic("Could not read the input line before typing", safeErrorName(error));
     }
     this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);

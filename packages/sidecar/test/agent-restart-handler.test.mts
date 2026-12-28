@@ -273,7 +273,6 @@ function world(options: Readonly<{
   leases?: LeaseRegistry;
   agentOrder?: AgentOrder;
   admitRestart?: RestartHandlerOptions["admitRestart"];
-  now?: () => number;
   expectedRouteFor?: RestartHandlerOptions["expectedRouteFor"];
   onDiagnostic?: (error: unknown) => void;
 }> = {}) {
@@ -304,7 +303,6 @@ function world(options: Readonly<{
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     ...WAITS,
-    ...(options.now === undefined ? {} : { now: options.now }),
     schedule: timers.schedule,
     ...(options.agentOrder === undefined ? {} : {
       inAgentOrder: <Result>(_nodeId: string, _sessionId: string, _occurrenceId: string, operation: () => Promise<Result>) =>
