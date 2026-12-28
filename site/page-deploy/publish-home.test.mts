@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { parse, type DefaultTreeAdapterTypes } from "parse5";
+import { html, parse, type DefaultTreeAdapterTypes } from "parse5";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "../../packages/contract/src/config-values.ts";
 import { publishHome } from "./publish-home.mts";
 
@@ -24,13 +24,14 @@ void test("the front page links only into its repository and itself, loads nothi
       if (element.tagName !== "a" || value.startsWith("#")) assertHere(value);
       else if (value !== repository) {
         const file = value.startsWith(`${repository}/blob/main/`) ? value.slice(`${repository}/blob/main/`.length) : undefined;
+        assert.ok(!value.includes("#"), `a place in another file cannot be checked: ${value}`);
         assert.ok(file !== undefined && existsSync(new URL(`../../${file}`, import.meta.url)), `not in the repository: ${value}`);
       }
     }
   }
   for (const [, target] of page.matchAll(/url\(\s*["']?([^"')]+)/gu)) if (!target!.startsWith("data:")) assertHere(target!);
   // Addresses written outside markup, such as in a script. An SVG namespace names a format and is never fetched.
-  const written = page.replaceAll(/xmlns='[^']*'/gu, "").match(/(?:[a-z]+:)?\/\/\w[^\s"'`<>)]*/giu) ?? [];
+  const written = page.replaceAll(`xmlns='${html.NS.SVG}'`, "").match(/(?:[a-z]+:)?\/\/\w[^\s"'`<>)]*/giu) ?? [];
   for (const address of written) assert.ok(address === repository || address.startsWith(`${repository}/`), `foreign address: ${address}`);
   assert.doesNotMatch(page, /@import|\bfetch\(|XMLHttpRequest|WebSocket|sendBeacon|\bimport\(|\{\{/u);
   const title = elements.find(element => element.tagName === "title")?.childNodes[0];
