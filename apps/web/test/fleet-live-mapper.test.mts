@@ -717,3 +717,10 @@ void test("carries reported os onto MachineFeed and omits it when absent", () =>
 void test("carries the start role to the agent row", () => {
   assert.equal(mapAgentStateMessage({ ...agentState("machine-a", "started"), startedRole: "lane" }, "live").startedRole, "lane");
 });
+
+void test("the agent row carries the host's kept size, so every device shows the same switch", () => {
+  const row = mapAgentStateMessage({ ...agentState("machine-a", "kept"), paneSize: "kept" }, "live");
+
+  assert.equal(row.paneSize, "kept");
+  assert.equal("paneSize" in mapAgentStateMessage(agentState("machine-a", "older-host"), "live"), false);
+});
