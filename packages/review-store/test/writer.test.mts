@@ -2039,7 +2039,7 @@ const panelRun = (more: object = {}) => ({ version: 1, runId: "panel-run-1", rep
   seats: [panelSeat("codex", "Looks wrong.\nVERDICT: HOLD", { verdict: "SHIP" })], ...more });
 
 void test("the day's report counts each run that started without knowing once, by reason, and runs with no answer apart", (context) => {
-  const { options, open } = fixture(context);
+  const { options, open, read } = fixture(context);
   provisionReviewReceipts(options);
   const writer = open();
   const answer = (state: string, reason?: string) => ({ pullRequestAgent: { commit: "a".repeat(40), askedAt: timestamp, state, ...reason && { reason } } });
@@ -2053,10 +2053,8 @@ void test("the day's report counts each run that started without knowing once, b
       }
     } finally { reader.close(); }
   });
-  const reader = openReviewHistory(options);
-  // Closed here, because Windows cannot delete the fixture's folder while the database is open.
-  let day;
-  try { ({ day } = reader.queryReport(easternDay(Date.now()), new Date().toISOString())); } finally { reader.close(); }
+  const reader = read();
+  const { day } = reader.queryReport(easternDay(Date.now()), new Date().toISOString());
   assert.deepEqual(day.unknownWorker, { reasons: [{ reason: "host away", runs: 3 }, { reason: "no open pull request", runs: 1 }], noAnswer: 1 });
 });
 
