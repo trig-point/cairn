@@ -75,6 +75,20 @@ const outcomeOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>,
   return { terminal, result };
 };
 
+void test("an open pull request of an archived repository is marked by both reads", async () => {
+  const target = cairn(2710);
+  const read = async (isArchived: boolean) => {
+    const { reader } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+      Object.assign(body.data.pr0!, { isArchived });
+      Object.assign(pull(body), { state: "OPEN", merged: false, isDraft: false, headRefOid: "a".repeat(40), commits: { nodes: [{ commit: { oid: "a".repeat(40), statusCheckRollup: null } }] } });
+      return body;
+    })) });
+    const [status, merge] = [await reader.readPrStatuses([target], new AbortController().signal), await reader.readMerges([target], new AbortController().signal)];
+    return [status, merge].map(({ reads }) => { const { result } = reads.get(refKey(target))!; return result.outcome === "read" && "archived" in result.snapshot; });
+  };
+  assert.deepEqual([await read(true), await read(false)], [[true, true], [false, false]]);
+});
+
 void test("the PR status query separates rollup errors and unusable heads from malformed pulls", async () => {
   const oid = "a".repeat(40);
   // Test contract corrected because: CAI-7366 reads the checks themselves, so a rollup carries them.

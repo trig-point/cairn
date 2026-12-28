@@ -67,8 +67,8 @@ export function neglectWindows(): ReadonlyMap<string, number> {
   }));
 }
 
-/** Every section still waits on its producer; one leaves this list when that producer's first real read lands. */
-const SECTIONS_NOT_SET_UP: readonly TrackedWorkSection[] = ["lanes", "assignments", "asks", "keel", "mirror", "reviewRounds", "merge"];
+/** Every section still waits on its producer; one leaves this list when that producer's first real read lands. A mirror is not listed: unused is not missing. */
+const SECTIONS_NOT_SET_UP: readonly TrackedWorkSection[] = ["lanes", "assignments", "asks", "keel", "reviewRounds", "merge"];
 
 /** How one item's connection is read. A null interval never makes that read stale. */
 export type ConnectionPolicy = Readonly<{ derive: DerivePolicy; staleAfterMs: number | null }>;
@@ -1387,7 +1387,9 @@ export function deliveryReader(evidence: ItemEvidence): (member: PresentMember) 
 function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<PullRequestRow, "merge" | "title"> {
   if (confirmed === null) return { merge: null };
   if (confirmed.outcome === "absent") return { merge: { state: "missing" } };
-  const { title, ...merge } = confirmed.snapshot;
+  const { title, archived, ...stored } = confirmed.snapshot;
+  // As `confirmedPrStatus`: it can never merge.
+  const merge = archived && stored.state === "open" ? { ...stored, state: "closed-unmerged" as const } : stored;
   delete merge.openedAt;
   if ("headOid" in merge) delete merge.headOid;
   return title === undefined ? { merge } : { merge, title };

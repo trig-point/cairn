@@ -103,7 +103,7 @@ function missingReason(step: DerivedResult["decidedAtStep"], evidence: ItemEvide
 /** Only a fresh read of the tickets can say that nothing moves, and a finished ticket's open pull request still can. */
 function canJudge(input: StatusInput): boolean {
   const { membership: [membership], merges } = input.evidence;
-  return isFresh(input, membership) && finishedTried(input) && !merges.some(({ rows }) => rows.some(({ confirmed }) => confirmed?.snapshot?.state === "open"));
+  return isFresh(input, membership) && finishedTried(input) && !merges.some(({ rows }) => rows.some(({ confirmed }) => confirmed?.snapshot?.state === "open" && !confirmed.snapshot.archived));
 }
 
 /**

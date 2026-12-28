@@ -52,7 +52,9 @@ export function openLinksFor(store: TrackedWorkStore, issueRef: ExternalRef): St
 }
 
 export function confirmedPrStatus(row: Observation<"pr-status">) {
-  return "confirmed" in row && row.confirmed?.outcome === "read" ? row.confirmed : null;
+  const confirmed = "confirmed" in row && row.confirmed?.outcome === "read" ? row.confirmed : null;
+  // An open pull request of an archived repository is not open work. The stored row stays open, so it is read again.
+  return confirmed?.snapshot.archived && confirmed.snapshot.state === "open" ? { ...confirmed, snapshot: { ...confirmed.snapshot, state: "closed" as const } } : confirmed;
 }
 
 export function loadStartedPrReads(store: TrackedWorkStore, projects: readonly ExternalRef[]): StartedPrReads {

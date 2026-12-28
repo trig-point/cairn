@@ -82,7 +82,7 @@ void test("CAI-5279: the rail lists now, next and later, then other stored tiers
   const director = page(items, { directors: { scope: "director", director: { name: "tracker", node: "m5" } }, project: null });
   assert.deepEqual([director.rail, director.selection], [[], { kind: "none" }]);
   assert.deepEqual(page([]).selection, { kind: "none" });
-  assert.deepEqual(built.notSetUp, ["lanes", "assignments", "asks", "keel", "mirror", "reviewRounds", "merge"]);
+  assert.deepEqual(built.notSetUp, ["lanes", "assignments", "asks", "keel", "reviewRounds", "merge"]);
   assert.equal(encodeTrackedWorkPage(built).ok, true);
 });
 
@@ -547,6 +547,18 @@ const rounds = (input: ReturnType<typeof reviewInput>) => {
   const built = detail(buildTrackedWorkPage(input));
   return [built.members?.[0]?.pullRequests?.[0]?.reviewRound, built.pullRequests[0]?.reviewRound];
 };
+
+void test("an open pull request of an archived repository is closed to every list, and no round is asked of it", () => {
+  const input = reviewInput(reviews(lastRound(2)));
+  const [stored] = input.items;
+  const archived = <Row extends StoredObservation<"merge"> | StoredObservation<"pr-status">>(read: Row): Row =>
+    ({ ...read, confirmed: { ...read.confirmed!, snapshot: { ...read.confirmed!.snapshot!, archived: true as const } } });
+  const built = detail(buildTrackedWorkPage({ ...input,
+    items: [{ ...stored!, evidence: { ...stored!.evidence, merges: stored!.evidence.merges.map((merge) => ({ ...merge, rows: merge.rows.map(archived) })) } }],
+    startedPrReads: new Map([[JSON.stringify(["linear", "CAI-1"]), [{ prRef, row: archived(prStatus("open")) }]]]) }));
+  assert.deepEqual([built.members?.[0]?.pullRequests?.map(({ state, reviewRound }) => [state, reviewRound]), built.pullRequests.map(({ merge, reviewRound }) => [merge?.state, reviewRound])],
+    [[["closed", undefined]], [["closed-unmerged", undefined]]]);
+});
 
 void test("a started ticket's open pull request is judged against its head, a finished one's against none", () => {
   assert.deepEqual(rounds(reviewInput(reviews(lastRound(2)))), ["Round 2: SHIP", "Round 2: SHIP, current commit unknown"]);
