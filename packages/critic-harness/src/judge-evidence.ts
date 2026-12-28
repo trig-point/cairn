@@ -197,7 +197,7 @@ function evidenceReader(checkout: EvidenceCheckout, revision: string) {
     totalBlobBytes = total;
   }
   /** Fills the caches with as few Git starts as it can; whatever it cannot fill is looked up and read one at a time. */
-  async function prefetch(anchors: readonly NormalizedAnchor[]): Promise<unknown> {
+  async function prefetch(anchors: readonly NormalizedAnchor[]) {
     const paths = new Set<string>();
     for (const { file } of anchors) {
       for (let end = file.indexOf("/"); end !== -1; end = file.indexOf("/", end + 1)) paths.add(file.slice(0, end));
@@ -206,11 +206,9 @@ function evidenceReader(checkout: EvidenceCheckout, revision: string) {
     try {
       await lookupAll(paths);
       await readAll(anchors.flatMap(anchor => anchor.line === null ? [] : [anchor.file]));
-      return undefined;
     } catch (error) {
       checkout.signal.throwIfAborted();
-      // The single reads that follow report each path's own failure.
-      return error;
+      process.stderr.write(`Judge evidence: the batched read failed, so files are read one at a time: ${errorMessage(error)}\n`);
     }
   }
   async function inspect(path: string): Promise<PathEvidence> {

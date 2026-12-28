@@ -136,9 +136,9 @@ async function subscriptionRig(context: TestContext) {
     repo,
     recordedRound: round,
     /** One probe pair and one score, without an evidence checkout. */
-    async score(seat: SeatScript) {
+    async score(seat: SeatScript, startScoring = () => {}) {
       try {
-        return { text: await withSubscriptionFixture(prepare(seat), 1, score => score("prompt")) };
+        return { text: await withSubscriptionFixture({ ...prepare(seat), startScoring }, 1, score => score("prompt")) };
       } catch (error) {
         const { code, message } = error as { code: string; message: string };
         return { code, message };
@@ -150,6 +150,13 @@ async function subscriptionRig(context: TestContext) {
     },
   };
 }
+
+void test("the round's scoring time starts at the first score, after both probes", { skip: process.platform === "win32" }, async context => {
+  const rig = await subscriptionRig(context);
+  const startedAt: string[][] = [];
+  await rig.score({}, () => startedAt.push(rig.launched()));
+  assert.deepEqual(startedAt, [["--version", "auth"]]);
+});
 
 void test("subscription judge scores on Claude Code 2.1.330 and later", { skip: process.platform === "win32" }, async context => {
   const judge = await subscriptionRig(context);

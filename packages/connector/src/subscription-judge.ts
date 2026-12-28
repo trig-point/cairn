@@ -181,7 +181,7 @@ function judgeOn(identity: SubscriptionJudgeAdmission["identity"], account: stri
     ...(account !== undefined && { account }),
     identity,
     withSeat: (id, count, run) => {
-      const window = budget.plan(count);
+      const window = budget.plan(count, true);
       const timer = new JudgePhaseTimer(window.now, `Subscription judge ${id}, ${count} findings`, diagnostic);
       const onPhase = (phase: string) => timer.enter(phase);
       onPhase("paid reserve");

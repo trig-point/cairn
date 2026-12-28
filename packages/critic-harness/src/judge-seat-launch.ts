@@ -14,6 +14,7 @@ export interface SubscriptionWork {
   readonly executeUntil: number;
   readonly drainUntil: number;
   readonly launchUntil: (launchesLeft: number) => number;
+  readonly startScoring?: () => void;
   readonly unverifiedDrain: (path?: string) => void;
   readonly executionFinished?: () => void;
   readonly onProbe?: (reading: { probe: "version" | "auth"; exitCode: number | null; elapsedMs: number }) => void;
@@ -176,6 +177,8 @@ export function runSeatRound<Result>(work: SubscriptionWork, scores: number, sea
     }
 
     const launch: SeatLaunch = async (args, capture, input) => {
+      // Only a score has input.
+      if (input !== undefined) work.startScoring?.();
       const result = await supervisor.run({ command: seat.command, args: [...seat.prefix, ...args], env, cwd: cwdPath,
         readProcessRows: work.readProcessRows, ...(input === undefined ? {} : { input }) }, capture, remaining,
         input === undefined ? "preparation" : "seat", supervisor.signal, checkLaunch);

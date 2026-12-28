@@ -41,6 +41,7 @@ export type PlannedSeatWindow = Readonly<{
   drainUntil: number;
   drainDeadline: () => number;
   launchUntil: (launchesLeft: number) => number;
+  startScoring: () => void;
   schedule: (deadline: number, callback: () => void) => () => void;
 }>;
 
@@ -53,14 +54,16 @@ export class JudgeRoundTooLargeError extends Error {
 
 /**
  * One round's time, split into named phases and shortened as a whole when the connector stops.
- * The end is the ceiling; time the findings don't need goes to the start. Before `plan`, history requests count from the floor.
+ * The end starts at the ceiling; `plan` pulls it in to what the finding count needs, never below the floor. A round whose
+ * start may use spare time is pulled in at its first score instead.
  */
 export class JudgeRoundBudget {
   private readonly clock: JudgeClock;
   private readonly shares: JudgeRoundShares;
   private readonly ceilingMs: number;
+  private readonly ceilingEnd: number;
   private readonly floorEnd: number;
-  private readonly end: number;
+  private end: number;
   private stopAt = Infinity;
   private qualifyUntil: number | undefined;
   private readonly armed = new Set<Armed>();
@@ -71,7 +74,8 @@ export class JudgeRoundBudget {
     this.ceilingMs = capMs;
     const start = clock.now();
     this.floorEnd = start + Math.min(floorMs, capMs);
-    this.end = start + capMs;
+    this.ceilingEnd = start + capMs;
+    this.end = this.ceilingEnd;
   }
 
   private bound(deadline: number): number { return Math.min(deadline, this.stopAt); }
@@ -92,7 +96,8 @@ export class JudgeRoundBudget {
     const settleUntil = this.beforeOf(end, "replyMs", "cancellationMs", "readbackMs");
     const readbackUntil = this.beforeOf(end, "replyMs", "cancellationMs");
     const admitUntil = this.qualifyUntil === undefined
-      ? this.bound(end - this.executeReserveMs() - this.shares.qualificationMs) : this.bound(this.qualifyUntil);
+      ? this.bound(end - this.executeReserveMs() - this.shares.qualificationMs)
+      : this.bound(Math.min(this.qualifyUntil, end - this.executeReserveMs()));
     switch (operation.name) {
       case "judge.complete": case "judge.fail": case "judge.skip": return settleUntil;
       case "judge.runs": case "judge.routing-counts": return readbackUntil;
@@ -128,24 +133,41 @@ export class JudgeRoundBudget {
   }
 
   /** Reserves the round's phases for this many findings, or refuses before anything is claimed. */
-  plan(findings: number): PlannedSeatWindow {
+  plan(findings: number, startUsesSpare = false): PlannedSeatWindow {
     if (this.qualifyUntil !== undefined || !Number.isSafeInteger(findings) || findings < 0) throw new JudgeBudgetExhaustedError();
     const { qualificationMs, scoreMs } = this.shares;
     const needMs = qualificationMs + findings * scoreMs + this.executeReserveMs();
     if (needMs > this.ceilingMs) throw new JudgeRoundTooLargeError(`A round of ${findings} findings needs ${needMs} ms, over the ${this.ceilingMs} ms ceiling`);
-    if (this.clock.now() + needMs > this.bound(this.end)) throw new JudgeBudgetExhaustedError();
-    const launchUntil = (launchesLeft: number) =>
-      this.bound(this.end - this.executeReserveMs() - Math.max(0, Math.min(launchesLeft - 1, findings)) * scoreMs);
-    // More launches than findings are still the start: it runs until the first finding's reserve begins.
-    this.qualifyUntil = launchUntil(findings + 1);
+    const planNow = this.clock.now();
+    if (planNow + needMs > this.bound(this.ceilingEnd)) throw new JudgeBudgetExhaustedError();
+    if (!startUsesSpare) this.end = Math.min(this.ceilingEnd, Math.max(this.floorEnd, planNow + needMs));
+    // More launches than findings are still the start.
+    const launchUntil = (launchesLeft: number) => this.bound(launchesLeft > findings && this.qualifyUntil !== undefined
+      ? this.qualifyUntil : this.end - this.executeReserveMs() - Math.max(0, Math.min(launchesLeft - 1, findings)) * scoreMs);
+    this.qualifyUntil = startUsesSpare ? launchUntil(findings + 1) : planNow + qualificationMs;
+    this.rearmPast(this.end);
     return {
       now: () => this.clock.now(),
       executeUntil: this.executeUntil,
       drainUntil: this.cleanupUntil,
       drainDeadline: () => this.cleanupUntil,
       launchUntil,
+      startScoring: () => { if (startUsesSpare) this.keepForScores(findings); },
       schedule: (deadline, callback) => this.schedule(deadline, callback),
     };
+  }
+
+  /** Spare time was the start's: from the first score the round has only what its findings need. */
+  private keepForScores(findings: number): void {
+    const needMs = findings * this.shares.scoreMs + this.executeReserveMs();
+    const executeWas = this.executeUntil;
+    this.end = Math.min(this.end, Math.max(this.floorEnd, this.clock.now() + needMs));
+    // Only clamping to the new end would let the execute timer eat the cleanup and answer time.
+    for (const armed of [...this.armed]) {
+      this.clock.clearTimeout(armed.handle);
+      if (armed.deadline === executeWas) armed.deadline = this.executeUntil;
+      this.arm(armed);
+    }
   }
 
   schedule(deadline: number, callback: () => void): () => void {

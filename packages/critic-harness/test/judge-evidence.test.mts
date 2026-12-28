@@ -126,6 +126,38 @@ void test("one bad cited path keeps its own answer and leaves every other path's
   assert.deepEqual(expected.map(([file]) => [file, ...answers.filter(check => check.file === file).map(check => check.status)]), expected);
 });
 
+void test("real Git: a folder cited with a file inside it keeps both answers, and a failed batch is named and read singly",
+  { skip: process.platform !== "darwin" && process.platform !== "linux", timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "batched-evidence-")));
+    context.after(() => rmSync(repo, { recursive: true, force: true }));
+    const deadline = Date.now() + readTestTimeout();
+    const git = (args: string[]) => checkoutGit(repo, deadline, args);
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src/a.ts"), "one\n");
+    writeFileSync(join(repo, "src/b.ts"), "two\n");
+    await git(["init", "-q", "--template="]);
+    await git(["add", "-A"]);
+    await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Evidence"]);
+    const head = await git(["rev-parse", "HEAD"]);
+    const written = context.mock.method(process.stderr, "write", () => true);
+    let batches = 0;
+    const reader = checkout((args, limit, input) => {
+      if (args[0] === "cat-file" && ++batches === 1) return Promise.reject(new Error("batch refused"));
+      return runReviewPreparation({ command: "git", args, cwd: repo, limit, ...(input === undefined ? {} : { input }) },
+        context.signal, start => Promise.resolve(start(() => {})));
+    });
+    const result = await collectEvidence([{ id: "finding", anchors: ["src", "src/a.ts", "src/b.ts"].map(file => ({ file, line: 1 })) }], head, reader);
+    const said = written.mock.calls.map(call => String(call.arguments[0])).join("");
+    written.mock.restore();
+    assert.deepEqual(checks(result).map(check => [check.file, check.kind, check.status]), [
+      ["src", "file", "absent"], ["src", "line", "unverifiable"], ["src/a.ts", "file", "present"], ["src/a.ts", "line", "present"],
+      ["src/b.ts", "file", "present"], ["src/b.ts", "line", "present"],
+    ]);
+    assert.equal(checks(result)[0]?.reason, "cited path is not a file");
+    assert.equal(batches, 3);
+    assert.match(said, /read one at a time: batch refused/u);
+  });
+
 void test("refuses malformed anchors and empty findings without reading Git objects", async () => {
   const invalid: EvidenceFinding[] = [{ id: "empty" }, { id: "invalid-line", anchors: [{ file, line: 0 }] },
     ...["../escape", ".git/config", "C:abc", "dir/", "dir//path"].map(path => ({ id: path, anchors: [{ file: path }] }))];
