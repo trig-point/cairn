@@ -734,7 +734,7 @@ void test("working delivery buttons route Enter, secondary click, and slash comm
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
     const mounted = await page.evaluateHandle(async (origin) => {
-      const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+      const harness = await import(`${origin}/test/working-delivery-harness.mts`) as typeof import("./working-delivery-harness.mts");
       const host = document.createElement("div");
       host.style.height = "800px";
       document.body.replaceChildren(host);
