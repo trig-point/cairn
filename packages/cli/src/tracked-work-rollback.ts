@@ -23,14 +23,16 @@ export const SIDE_SUFFIXES = ["-journal", "-wal", "-shm"] as const;
 export const stagedPath = (store: Readonly<{ livePath: string }>): string => `${store.livePath}.restore`;
 export const ORIGINAL_SUFFIX = ".original";
 export const RESTORE_CHANGED_EXIT_CODE = 2;
+const [SQLITE_CORRUPT, SQLITE_NOTADB] = [11, 26];
 
 export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
   board_commits: "The same write keeps each new last commit of an open pull request. A restore puts back the backup's commits, and the next pass adds those that show again.",
   board_entries: "The host writes what the board would do next through saveBoardPass (tracked-work-store.ts) all the time. A restore puts back the backup's entries, and the next pass ends those that no longer hold.",
   board_orders: "The same write keeps the order of each project's ready tickets when it changes. A restore puts back the backup's orders, and the next pass adds the one in force.",
   board_recorded: "The same write keeps from when to when each project was looked at. A restore puts back the backup's times, and the next pass goes on from them or starts a new interval.",
-  keel_notices: "Refresh records when each ticket was first seen outside its plan, and who was told of it, through KeelNotices (tracked-work-keel-notices.ts). A restore puts back the backup's times, so a crew can hear a notice again.",
+  keel_notices: "Refresh records which crew or director was told of each ready ticket and when, through KeelNotices (tracked-work-keel-notices.ts). A restore puts back the backup's times, so a crew can hear a notice again.",
   mirrors: "Each pass keeps here what it wrote to Linear (tracked-work-mirror.ts). A restore puts back the backup's rows, and the next pass reads Linear again and goes on.",
+  notice_hours: "KeelNotices (tracked-work-keel-notices.ts) stores when it last typed a ticket notice to each crew and to the director. A restore puts back the backup's times, so a notice can come again within its hour.",
   observations: "Refresh rewrites evidence through #settle (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts). The cache reset, clearMergeObservations (tracked-work-store.ts), clears re-fetchable merge evidence until the next read.",
   outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",
@@ -90,7 +92,7 @@ function inspect(path: string): Seen {
 }
 
 function checkedVersion(database: DatabaseSync, path: string): number {
-  if (database.prepare("PRAGMA quick_check").all().map((row) => row.quick_check).join() !== "ok") throw new Error(`${path} failed its integrity check.`);
+  if (database.prepare("PRAGMA quick_check").all().map((row) => row.quick_check).join() !== "ok") throw Object.assign(new Error(`${path} failed its integrity check.`), { errcode: SQLITE_CORRUPT });
   return Number(database.prepare("PRAGMA user_version").get()?.user_version);
 }
 
@@ -224,13 +226,13 @@ function sameRows(database: DatabaseSync, table: string, exclusions: Readonly<Re
   return changed === undefined;
 }
 
-function changedDefinition(database: DatabaseSync): string | undefined {
+function changedDefinitions(database: DatabaseSync): string[] {
   const [live, saved] = [tableDefinitions(database, "main"), tableDefinitions(database, "saved")];
-  return [...new Set([...live.keys(), ...saved.keys()])].sort().find((table) => live.get(table) !== saved.get(table));
+  return [...new Set([...live.keys(), ...saved.keys()])].sort().filter((table) => live.get(table) !== saved.get(table));
 }
 
-const changedTable = (database: DatabaseSync, exclusions: Readonly<Record<string, string>> = {}): string | undefined =>
-  [...tableDefinitions(database, "main").keys()].sort().find((table) => !Object.hasOwn(exclusions, table) && !sameRows(database, table, exclusions));
+const changedTables = (database: DatabaseSync, reformed: readonly string[], exclusions: Readonly<Record<string, string>> = {}): string[] =>
+  [...tableDefinitions(database, "main").keys()].sort().filter((table) => !reformed.includes(table) && !Object.hasOwn(exclusions, table) && !sameRows(database, table, exclusions));
 
 function migrateBackup(store: Store, savedPath: string, scratchState: string, backupVersion: number, liveVersion: number): void {
   switch (store.name) {
@@ -259,32 +261,50 @@ function oneLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replaceAll(/[\r\n]+/gu, " ");
 }
 
+/** The changed tables of a store. `rest`: why the others could not be compared, which only a store with a table in another form can say. */
+type Changed = Readonly<{ tables: readonly string[]; rest?: string }>;
+
 /** `leaveOut` changes both copies. */
-function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>, leaveOut?: (copies: DatabaseSync) => void): string | undefined {
+function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>, leaveOut?: (copies: DatabaseSync) => void): Changed {
   live.function("in_order", { deterministic: true }, (record) => record === null ? null : inOrder(JSON.parse(String(record))));
   live.prepare("ATTACH DATABASE ? AS saved").run(existingDatabaseUri(savedPath, leaveOut === undefined ? "ro" : "rw"));
   try {
     if (live.prepare("PRAGMA saved.user_version").get()?.user_version !== liveVersion) throw new Error("Store versions differ.");
-    const reformed = changedDefinition(live);
-    if (reformed !== undefined) return reformed;
-    leaveOut?.(live);
-    return changedTable(live, exclusions);
+    const reformed = changedDefinitions(live);
+    try {
+      leaveOut?.(live);
+      return { tables: [...reformed, ...changedTables(live, reformed, exclusions)] };
+    } catch (error) {
+      if (reformed.length === 0) throw error;
+      return { tables: reformed, rest: oneLine(error) };
+    }
   } finally { live.exec("DETACH DATABASE saved"); }
 }
 
-function compareStore(store: Store, folder: string, scratch: string, copies: Map<string, RestoreCopy>, backedUp: boolean): string | undefined {
+/** SQLite says of the live file itself that it is damaged. A busy file, or a problem with the saved one, is not this. */
+class DamagedStoreError extends Error {}
+
+function liveVersionOf(live: DatabaseSync, path: string): number {
+  try { return checkedVersion(live, path); }
+  catch (error) {
+    if (![SQLITE_CORRUPT, SQLITE_NOTADB].includes(((error as { errcode?: number }).errcode ?? 0) % 256)) throw error;
+    throw new DamagedStoreError(oneLine(error), { cause: error });
+  }
+}
+
+function compareStore(store: Store, folder: string, scratch: string, copies: Map<string, RestoreCopy>, backedUp: boolean): Changed {
   const source = join(folder, store.name);
   if (!liveStoreExists(store.livePath)) {
     if (backedUp) copies.set(store.name, { backup: seen(source) });
-    return undefined;
+    return { tables: [] };
   }
   const livePath = join(scratch, `${store.name}.live`);
   copyLiveDatabase(store.livePath, livePath);
   // Writable: a journal that a killed sidecar left is rolled back in this copy.
   const live = new DatabaseSync(livePath);
   try {
-    const liveVersion = checkedVersion(live, livePath);
-    if (!backedUp) return tableDefinitions(live, "main").keys().next().value;
+    const liveVersion = liveVersionOf(live, store.livePath);
+    if (!backedUp) return { tables: [...tableDefinitions(live, "main").keys()] };
     const scratchState = join(scratch, "saved");
     const savedPath = store.name === "operator-rulings" ? operatorRulingsPath(scratchState) : join(scratch, store.name);
     // Compare the standalone backup file that the restore will install.
@@ -292,34 +312,40 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     const original = seen(savedPath);
     copies.set(store.name, { backup: original, liveVersion });
     // The sidecar may have stopped before opening its unversioned operator stores.
-    if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion) === undefined) return undefined;
+    if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion).tables.length === 0) return { tables: [] };
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
     return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? trackedWorkExclusions(liveVersion) : EXCLUSIONS[store.name],
       store.name === "director-inbox" || store.name === "operator-rulings" || (store.name === "tracked-work" && liveVersion < GROUP_IS_REFRESHED_FROM) ? undefined : (copies) => { LEAVE_OUT[store.name as keyof typeof LEAVE_OUT](copies, folder); });
   } finally { live.close(); }
 }
 
-export function checkUnchanged(stores: readonly Store[], folder: string, output: Output, copies = new Map<string, RestoreCopy>()): number {
+type StoreChange = Store & Readonly<Changed | { problem: string; damaged: boolean }>;
+
+/** Each store that is not as it was saved, or that gives no answer. Compares the next one only when it is asked for. */
+export function* storeChanges(stores: readonly Store[], folder: string, copies = new Map<string, RestoreCopy>()): Generator<StoreChange> {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-restore-"));
   try {
     for (const store of stores) {
       const backedUp = existsSync(join(folder, store.name));
-      let table: string | undefined;
-      try { table = compareStore(store, folder, scratch, copies, backedUp); }
-      catch (error) {
-        output.warn(`Cannot compare the ${store.name} store: ${oneLine(error)}`);
-        return 1;
-      }
-      if (table !== undefined) {
-        output.warn(`Restore blocked by changes in ${store.name}.${table.replaceAll(/[\r\n]/gu, " ")}.`);
-        return RESTORE_CHANGED_EXIT_CODE;
-      }
+      let change: StoreChange | undefined;
+      try {
+        const changed = compareStore(store, folder, scratch, copies, backedUp);
+        if (changed.tables.length > 0) change = { ...store, ...changed, tables: changed.tables.map((table) => table.replaceAll(/[\r\n]/gu, " ")) };
+      } catch (error) { change = { ...store, problem: oneLine(error), damaged: error instanceof DamagedStoreError }; }
+      if (change !== undefined) yield change;
     }
-    return 0;
   } finally {
     try { rmSync(scratch, { force: true, recursive: true, maxRetries: 3, retryDelay: 100 }); }
     catch (error) { process.emitWarning(`Cannot remove restore scratch folder: ${oneLine(error)}`); }
   }
+}
+
+export function checkUnchanged(stores: readonly Store[], folder: string, output: Output, copies = new Map<string, RestoreCopy>()): number {
+  for (const change of storeChanges(stores, folder, copies)) {
+    output.warn("tables" in change ? `Restore blocked by changes in ${change.name}.${change.tables[0]}.` : `Cannot compare the ${change.name} store: ${change.problem}`);
+    return "tables" in change ? RESTORE_CHANGED_EXIT_CODE : 1;
+  }
+  return 0;
 }
 
 export async function restoreStores(

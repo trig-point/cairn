@@ -21,6 +21,7 @@ import { SUPPORTED_AGENT_KINDS, type SupportedAgentKind } from "./agent-kinds.ts
 import { MODEL_BALANCER_IDS } from "./model-balancer-ids.ts";
 import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
+import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
 import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_PATTERN } from "./fleet/launch-route.ts";
 import { AGENT_RESTART_OUTCOMES, DROPPED_FLAG_PATTERN } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
@@ -32,6 +33,7 @@ import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_
 import {
   MAX_PANE_RESIZE_DIMENSION,
   MIN_PANE_RESIZE_DIMENSION,
+  PINNED_SIZE_STATES,
 } from "./pane-geometry.ts";
 
 import { askLabelField, utcMillisecondTimestampField } from "./wire-fields.ts";
@@ -691,6 +693,7 @@ const actionCapabilitiesField = {
       "balancer.gatewayEndpoints",
       "balancer.providerKeys",
       "terminal.run",
+      "terminal.run.read",
     ],
   },
   optional: true,
@@ -783,6 +786,9 @@ const boardSettingField = { kind: "object", fields: {
 const directorInboxReportBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxReportSchema", type: "DirectorReport",
 };
+const directorInboxEntryBody: FieldDefinition = {
+  kind: "schema", module: "../director-inbox.ts", schema: "directorInboxEntryBodySchema", type: "DirectorEntryBody",
+};
 const directorInboxStatusBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxStatusSchema", type: "DirectorStatus",
 };
@@ -793,7 +799,7 @@ const directorInboxEntry: FieldDefinition = {
     sender: directorRefField,
     director: directorRefField,
     postedAt: utcMillisecondTimestampField,
-    body: directorInboxReportBody,
+    body: directorInboxEntryBody,
     acknowledgedAt: { ...utcMillisecondTimestampField, nullable: true },
     askId: { ...askIdField, nullable: true },
     readAt: { ...utcMillisecondTimestampField, optional: true },
@@ -942,7 +948,7 @@ const corpusInboxEntryField = {
 
 // The chat view's page of a provider session, as the agent's connector returned it (browser
 // protocol 24). The item shapes mirror the uplink's transcript.read result.
-const transcriptVendorField = { kind: "enum", values: ["claude", "codex", "gemini"] } as const;
+const transcriptVendorField = { kind: "enum", values: ["claude", "codex", "gemini", "muse"] } as const;
 const transcriptClipField = {
   kind: "object",
   fields: {
@@ -1003,6 +1009,7 @@ const transcriptItemField = {
       text: { kind: "string", nullable: true },
       clip: transcriptClipField,
       abandoned: { kind: "boolean" },
+      noFullOutput: { kind: "boolean", optional: true },
     },
     divider: {
       ...transcriptItemBaseFields,
@@ -1338,6 +1345,35 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "director.role.result" },
       requestId: requestIdField,
       outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "director.pane-size.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.pane-size.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          read: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          keep: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          release: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+        },
+      },
+    },
+  },
+  "director.pane-size.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.pane-size.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      state: { kind: "enum", values: PINNED_SIZE_STATES, optional: true },
       reason: { ...nonEmptyStringField, optional: true },
     },
   },
@@ -1785,7 +1821,10 @@ export const wireMessageTable = {
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */
           "waits-for-task": { task: nonEmptyStringField, ticket: { ...nonEmptyStringField, nullable: true }, title: nonEmptyStringField },
-          "waits-for-event": { event: nonEmptyStringField },
+          /** `heldBy` says where the words are written; absent from an older host, which only read the plan. */
+          "waits-for-event": { event: nonEmptyStringField, heldBy: { kind: "enum", values: ["plan", "ticket"], optional: true } },
+          /** The open Linear blockers, by their keys now. */
+          "waits-for-blocker": { blockers: { kind: "array", maxItems: MAY_START_MAX_BLOCKERS, items: nonEmptyStringField } },
           /** The file to change; a null `ref` is the default branch. */
           "not-in-plan": { repository: nonEmptyStringField, ref: { ...nonEmptyStringField, nullable: true }, file: nonEmptyStringField },
           "no-project": {},
@@ -3064,6 +3103,17 @@ export const wireMessageTable = {
       launchEnvironment: launchEnvironmentField,
       fleetSettings: fleetSettingsField,
       harness: harnessField,
+      // What the machine's newest hello named since the host started; an offline machine keeps it, and after a restart has none.
+      build: { ...nonEmptyStringField, optional: true },
+      // Read when that machine's connector started; an absent kind is not reported.
+      corpusTools: {
+        kind: "object", optional: true,
+        fields: {
+          claude: { kind: "enum", values: ["registered", "missing"], optional: true },
+          codex: { kind: "enum", values: ["registered", "missing"], optional: true },
+          gemini: { kind: "enum", values: ["registered", "missing"], optional: true },
+        },
+      },
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
       // The build that command installs.
@@ -4131,6 +4181,7 @@ export const wireMessageTable = {
       permissionMode: permissionModeField,
       outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
+      switchId: { ...nonEmptyStringField, optional: true },
       startCode: { ...nonEmptyStringField, optional: true },
       droppedFlags: { kind: "array", items: { kind: "string", pattern: DROPPED_FLAG_PATTERN }, optional: true },
     },

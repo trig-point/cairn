@@ -31,7 +31,8 @@ import { memberAdmitLine } from "./install-member.ts";
 import { reviewsNotActiveLine, setupReviewStep } from "./setup-reviews.ts";
 import { runSetupSteps, pinnedNodeStep, type SetupOptions, type SetupStep } from "./setup-runner.ts";
 import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
-import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, SetupInputError, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
+import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
+import { SetupInputError } from "./setup-input-error.ts";
 import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired } from "./setup-handoffs.ts";
 import { SetupCancelled, SetupStepFailed, setupCommandName } from "./setup-types.ts";
 import { cannotReplaceAnswers, replaceableAnswersFile, followInstalledGateways, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
@@ -50,6 +51,7 @@ import { checkWindowsInstallerToken, WINDOWS_TOKEN_UNVERIFIED } from "./windows-
 
 import { setupProbeDirectoryStep, type SetupFinalOptions } from "./setup-final-check.ts";
 import { runSetupCheck } from "./setup-check.ts";
+import { readExpectation } from "./setup-final-types.ts";
 import { printBrowserAddress, type DashboardBrowser } from "./dashboard-browser.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { GATEWAY_LOGIN_COMMAND } from "./model-gateway-record.ts";
@@ -64,7 +66,7 @@ import { hostRecordRefusal, runHostInstall } from "./install-host.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
 
-export const SETUP_USAGE = `  cairn setup [install|connect|agents|check] [--join <host address|join line>] [--answers <file>] [${CONFIRM_SAVED_ANSWERS_FLAG}] [--machine-name <name>] [--claude-gateway-port <port>] [--codex-gateway-port <port>] [--gemini-gateway-port <port>] [--print-join] [--print-admit-line [--save-admit-line]] [--cloudflare-token-file <file>] [--machine <node ID>] [--machine-only] [--add-gateway] [--adopt-connector <label> --adopt-herdr <label>] [--restart-herdr] [--take-over-herdr]`;
+export const SETUP_USAGE = `  cairn setup [install|connect|agents|check] [--join <host address|join line>] [--answers <file>] [${CONFIRM_SAVED_ANSWERS_FLAG}] [--machine-name <name>] [--claude-gateway-port <port>] [--codex-gateway-port <port>] [--gemini-gateway-port <port>] [--print-join] [--print-admit-line [--save-admit-line]] [--cloudflare-token-file <file>] [--machine <node ID> [--expect-kinds <claude,codex,gemini>] [--build <commit>]] [--machine-only] [--add-gateway] [--adopt-connector <label> --adopt-herdr <label>] [--restart-herdr] [--take-over-herdr]`;
 const CONNECT_ON_MEMBER = "connect: Run this on the host.";
 interface SetupCommandOptions {
   bootstrap?: boolean;
@@ -393,7 +395,7 @@ async function requirePrerequisite(part: RunnablePart | undefined, options: Setu
   const missing = part === undefined ? undefined : missingPrerequisite(part, parts);
   requireSetup(missing === undefined, options.bootstrap ? `Rerun ${setupCommandName(options.platform, true)} to finish setup.` : `${part}: Run ${setupCommandName(options.platform)} ${missing} first.`);
 }
-type SetupValues = Readonly<{ [CONFIRM_SAVED_ANSWERS_OPTION]?: boolean; "claude-gateway-port"?: string; "codex-gateway-port"?: string; "gemini-gateway-port"?: string; join?: string; answers?: string; "machine-name"?: string; "print-join"?: boolean; "cloudflare-token-file"?: string; "print-admit-line"?: boolean; "save-admit-line"?: boolean; "machine-only"?: boolean; machine?: string; "add-gateway"?: boolean; "adopt-connector"?: string; "adopt-herdr"?: string; "restart-herdr"?: boolean; "take-over-herdr"?: boolean }>;
+type SetupValues = Readonly<{ [CONFIRM_SAVED_ANSWERS_OPTION]?: boolean; "claude-gateway-port"?: string; "codex-gateway-port"?: string; "gemini-gateway-port"?: string; join?: string; answers?: string; "machine-name"?: string; "print-join"?: boolean; "cloudflare-token-file"?: string; "print-admit-line"?: boolean; "save-admit-line"?: boolean; "machine-only"?: boolean; machine?: string; "expect-kinds"?: string; build?: string; "add-gateway"?: boolean; "adopt-connector"?: string; "adopt-herdr"?: string; "restart-herdr"?: boolean; "take-over-herdr"?: boolean }>;
 /** The admit line for a member whose install already saved its credential, and the private file beside that credential. */
 async function savedAdmitLine(answers: SetupAnswers, options: SetupCommandOptions): Promise<{ line: string; file: string } | undefined> {
   const paths = resolveMemberInstallPaths(options.environment, answers.nodeId);
@@ -451,17 +453,22 @@ async function runWithoutSteps(part: SetupPart | undefined, values: SetupValues,
 function checkWithLock(values: SetupValues, previous: SetupAnswers | undefined, options: SetupCommandOptions,
   prompt: SetupPrompt, signal: AbortSignal, heldLock: NonNullable<SetupOptions["heldLock"]>): Promise<number> {
   requireSetup([values.join, values.answers, values["machine-name"], values["cloudflare-token-file"]].every(value => value === undefined), "check takes only --machine and --machine-only.");
+  const expect = readExpectation(values["expect-kinds"], values.build);
   requireSetup(values["take-over-herdr"] !== true, "To preview a take-over, use cairn install --role member --take-over-herdr --check.");
   return withOutsideCommands(options, () => runSetupCheck({ ...options, machineOnly: values["machine-only"] === true,
-    ...(values.machine === undefined ? {} : { machine: values.machine }), interactive: setupTTY(options), answers: previous, signal, heldLock: heldLock.lock,
+    ...(values.machine === undefined ? {} : { machine: values.machine, expect }), interactive: setupTTY(options), answers: previous, signal, heldLock: heldLock.lock,
     confirm: question => askYesNo(prompt, question, false, signal), stamp: partStamp(options), ...(options.browser === undefined ? {} : { browser: options.browser }),
     ...(options.finalCheck === undefined ? {} : { finalCheck: options.finalCheck }) }), { recordReceipt: false });
+}
+
+function refuseUnnamedExpectation(values: SetupValues): void {
+  requireSetup((values["expect-kinds"] === undefined && values.build === undefined) || values.machine !== undefined, "--expect-kinds and --build go with --machine.");
 }
 
 function parseSetupArguments(argumentsList: readonly string[]) {
     return parseArgs({ args: [...argumentsList], strict: true, allowPositionals: true, options: {
       join: { type: "string" }, answers: { type: "string" }, "machine-name": { type: "string" }, "print-join": { type: "boolean" }, help: { type: "boolean" }, "cloudflare-token-file": { type: "string" },
-      "print-admit-line": { type: "boolean" }, "save-admit-line": { type: "boolean" }, "machine-only": { type: "boolean" }, machine: { type: "string" }, "add-gateway": { type: "boolean" },
+      "print-admit-line": { type: "boolean" }, "save-admit-line": { type: "boolean" }, "machine-only": { type: "boolean" }, machine: { type: "string" }, "expect-kinds": { type: "string" }, build: { type: "string" }, "add-gateway": { type: "boolean" },
       "claude-gateway-port": { type: "string" }, "codex-gateway-port": { type: "string" }, "gemini-gateway-port": { type: "string" },
       "adopt-connector": { type: "string" }, "adopt-herdr": { type: "string" }, "restart-herdr": { type: "boolean" }, "take-over-herdr": { type: "boolean" },
       [CONFIRM_SAVED_ANSWERS_OPTION]: { type: "boolean" },
@@ -490,6 +497,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     requireSetup(values["machine-name"] === undefined || machineNameSchema.safeParse(values["machine-name"]).success, "Invalid machine name.");
     signal.throwIfAborted();
     const selected = selectPart(positionals, values["print-admit-line"] === true, values["machine-only"] === true, values.machine);
+    refuseUnnamedExpectation(values);
     const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
     if (confirmSaved) refuseConfirmConflict(values, selected);
     // `check` and `connect` refuse the flag with their own lines.
@@ -746,7 +754,7 @@ export async function runSetupCommand(argumentsList: readonly string[], options:
     await refuseElevatedSetup(options, parsed.positionals[0]);
     await preflightCorpusHome(options.environment, options.platform);
     const checkOnly = parsed.positionals.length === 1 && parsed.positionals[0] === "check"
-      && Object.keys(parsed.values).every(key => key === "machine-only" || key === "machine");
+      && Object.keys(parsed.values).every(key => ["machine-only", "machine", "expect-kinds", "build"].includes(key));
     const legacySetup = { expected: await checkOlderCorpusInstall(options.environment, undefined, checkOnly ? options.platform : undefined) };
     if (!checkOnly && legacySetup.expected !== undefined) await preflightLegacyCorpus(options, legacySetup);
     exitCode = await withLoggedServiceCommands({ ...options, architecture: process.arch, signal: controller.signal },

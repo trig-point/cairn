@@ -847,6 +847,32 @@ void test("CAI-5415: the page and the summary name each failed read by its ticke
   assert.equal("failedReads" in detail(page([{ item: item("a"), evidence: evidence([linked], [["CAI-2", []]]) }])), false);
 });
 
+void test("a pull request whose workflow runs were not read is listed among the failed reads", () => {
+  const status = (state: "open" | "merged") => row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"), state, draft: false, checks: "failed", headOid: "a".repeat(40),
+    checksUnread: "workflow runs http-403" });
+  const links = (number: number) => row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref(`trig-point/cairn#${number}`, "github") }] });
+  const members = [member("CAI-1", "doing"), member("CAI-2", "todo"), member("CAI-3", "todo", [blockedByLink("X-1")]), member("CAI-4", "doing")];
+  const numbers = new Map(members.map(({ issueRef }, index) => [issueRef.externalId, index + 1]));
+  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: item("a"), evidence: withKeel(members, [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [] })]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [],
+    openTicketReads: (issueRef) => ({ ready: false, links: links(numbers.get(issueRef.externalId)!) }),
+    prStatusOf: ({ externalId }) => status(externalId.endsWith("#4") ? "merged" : "open") });
+  // Listed: the started ticket's and the ready one's. Not listed: a blocked ticket, and a merged pull request.
+  assert.deepEqual(detail(built).failedReads, [1, 2].map((number) => ({ read: "checks", subject: `trig-point/cairn#${number}`, failure: "workflow runs http-403" })));
+  assert.equal(encodeTrackedWorkPage(built).ok, true);
+});
+
+void test("a ready ticket that no tracked project holds has its unread checks listed", () => {
+  const status = row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"), state: "open", draft: false, checks: "failed", headOid: "a".repeat(40),
+    checksUnread: "workflow runs http-403" });
+  const links = row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref("trig-point/cairn#9", "github") }] });
+  const plan = row(keelScope, { ...KEEL_SNAPSHOT, tasks: [{ ...KEEL_SNAPSHOT.tasks[0]!, ticket: "PER-1", checked: false }] });
+  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel([member("CAI-1", "done")], [plan]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [], outsideTickets: () => answeredAt(0, "unstarted"),
+    openTicketReads: (issueRef) => ({ ready: false, links: issueRef.externalId === "uuid-1" ? links : { outcome: "unread" } }), prStatusOf: () => status });
+  assert.deepEqual(detail(built).failedReads, [{ read: "checks", subject: "trig-point/cairn#9", failure: "workflow runs http-403" }]);
+});
+
 void test("CAI-6641: refused PR reads name each owner once and list no failed read, and a real failure beside them stays", () => {
   const prs = ["acme/app#1", "acme/app#2", "acme/web#3", "example-org/app#4", "example-org/app#5"];
   const done = member("CAI-1", "done");

@@ -8,7 +8,8 @@ import { memberHandoffPath } from "./member-handoff-guard.ts";
 import { runMemberHandoff } from "./member-handoff.ts";
 import { retiredMemberValueSpans } from "./member-config-legacy.ts";
 import { socketPath } from "./member-install-record.ts";
-import { requireSetup, SetupInputError, type SetupAnswers } from "./setup-answer-schema.ts";
+import { requireSetup, type SetupAnswers } from "./setup-answer-schema.ts";
+import { SetupInputError } from "./setup-input-error.ts";
 import { entryAt } from "./uninstall-files.ts";
 
 export const ADOPT_HINT = "Existing connector found. Rerun with --adopt-connector <label> --adopt-herdr <label>.";

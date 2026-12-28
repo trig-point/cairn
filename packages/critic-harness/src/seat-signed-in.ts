@@ -221,7 +221,8 @@ export function removeEndedSeatScratch(root: string): void {
   } catch (error) { warn("root", error); }
 }
 
-function snapshotPreparationGate(gate: SeatProcessGate | undefined, deadline: number, retainScratch: (words: string) => void): SeatProcessGate | undefined {
+/** The seat's own deadline on Windows preparations, and word of one whose end is unknown. */
+export function snapshotPreparationGate(gate: SeatProcessGate | undefined, deadline: number, retainScratch: (words: string) => void): SeatProcessGate | undefined {
   const preparation = gate?.windowsPreparation;
   if (!gate || !preparation) return gate;
   const start: SeatProcessGate = action => gate(action, "preparation");

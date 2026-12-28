@@ -52,6 +52,26 @@ void test("uninstall removes the folder of sent images beside the default and a 
   for (const folder of folders) assert.ok(plan.remove.includes(folder), folder);
 });
 
+void test("uninstall removes what a host restore kept beside its own files, and names each one that it kept at a configured place", async () => {
+  const { root } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  const elsewhere = join(root, "elsewhere"), fleetState = join(elsewhere, "fleet.json"), roster = join(elsewhere, "roster.json");
+  const gone = [`${paths.configPath}.changed-1`, `${paths.publisherConfigPath}.changed-1`, join(paths.cairnState, "fleet-revocation.json.changed-2"), join(paths.cairnState, "fleet-revocation.json.operator-asks.changed-1.sent-images", "picture"),
+    `${roster}.changed-1`, `${fleetState}.machine-reports.json.changed-1`, join(`${fleetState}.operator-asks.changed-1.sent-images`, "picture")];
+  const named = [`${fleetState}.changed-1`, `${fleetState}.operator-asks.changed-1`, `${fleetState}.operator-asks.changed-1-wal`, join(elsewhere, "agent-parent-links.json.changed-1")];
+  const theirs = [`${paths.configPath}.changed-by-me`, join(elsewhere, "notes.changed-1")];
+  for (const path of [...gone, ...named, ...theirs]) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "");
+  }
+  const plan = await planState(await stateLayout(paths, environment, process.platform, [], process.execPath, [paths.configPath, paths.publisherConfigPath], false, [], { fleetState, roster }));
+  const removed = (path: string) => plan.remove.some((each) => each === path || path.startsWith(join(each, "/")));
+  for (const path of gone) assert.ok(removed(path), path);
+  for (const path of named) assert.ok(!removed(path) && plan.kept.some((kept) => kept.path === path && kept.removable === true), path);
+  for (const path of theirs) assert.ok(!removed(path) && !plan.kept.some((kept) => kept.path === path), path);
+});
+
 void test("uninstall removes a move's plan and yes with a cut-off write of each, and no look-alike", async () => {
   const { root } = await scratch();
   const environment = { HOME: join(root, "home") };

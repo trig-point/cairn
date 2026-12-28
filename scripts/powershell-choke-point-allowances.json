@@ -662,6 +662,14 @@
       "arguments": "launch",
       "reason": "runReviewPanelCommand: a parameter reaches runPanel"
     },
+    "packages/cli/src/review-panel/risk-question.ts#askRiskQuestion": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "askRiskQuestion: a parameter reaches askHost"
+    },
     "packages/cli/src/review-panel/seat-login.ts#openSeatLogins": {
       "value": [
         ""
@@ -1399,6 +1407,7 @@
       ],
       "result": [
         "",
+        "commandShell.*",
         "endProcesses"
       ],
       "arguments": "launch",
@@ -1411,6 +1420,16 @@
       "result": [],
       "arguments": "launch",
       "reason": "codexMcpRegistrationReader: a parameter reaches codexCommandRunner"
+    },
+    "packages/connector/src/actions/terminal-run.ts#commandShell": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "*"
+      ],
+      "arguments": "data",
+      "reason": "commandShell: hands out a PowerShell value"
     },
     "packages/connector/src/actions/terminal-run.ts#terminalRunLine": {
       "value": [
@@ -1436,6 +1455,7 @@
       ],
       "result": [
         "actionExecutor",
+        "actionExecutor.commandShell.*",
         "actionExecutor.endProcesses"
       ],
       "arguments": "launch",
@@ -1519,6 +1539,7 @@
       ],
       "result": [
         "actionExecutor",
+        "actionExecutor.commandShell.*",
         "actionExecutor.endProcesses"
       ],
       "arguments": "launch",
@@ -1725,6 +1746,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "openReviewGeminiKey: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiRoute": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openReviewGeminiRoute: a parameter reaches a PowerShell launch"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy": {
       "value": [
@@ -2994,6 +3023,7 @@
     "packages/connector/src/index.ts#openReviewClaudeRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewClaudeRoute",
     "packages/connector/src/index.ts#openReviewCodexRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewCodexRoute",
     "packages/connector/src/index.ts#openReviewGeminiKey": "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiKey",
+    "packages/connector/src/index.ts#openReviewGeminiRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiRoute",
     "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
     "packages/connector/src/index.ts#prepareMemberClaudeProfile": "packages/connector/src/claude-profile-launch.ts#prepareMemberClaudeProfile",
     "packages/connector/src/index.ts#prepareMemberClaudeResume": "packages/connector/src/claude-profile-launch.ts#prepareMemberClaudeResume",
@@ -3290,12 +3320,16 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 7,
-      "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
+      "count": 8,
+      "reason": "askRiskQuestion in runReservedPanel; openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
+    },
+    "packages/cli/src/review-panel/risk-question.ts": {
+      "count": 3,
+      "reason": "askHost in askRiskQuestion (2); requestLocalReviewHistory in askHost"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
-      "count": 9,
-      "reason": "askGatewaysMoving in unlessMoving; openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute; unlessMoving in openSeatLogins (4)"
+      "count": 10,
+      "reason": "askGatewaysMoving in unlessMoving; openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute; openReviewGeminiRoute in openSeatLogins; unlessMoving in openSeatLogins (4)"
     },
     "packages/cli/src/review-panel/ship-review.ts": {
       "count": 4,
@@ -3522,16 +3556,16 @@
       "reason": "userEnvironmentValue in windowsUserEnvironment"
     },
     "packages/connector/src/actions/executor.ts": {
-      "count": 18,
-      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endCapturedProcesses; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; terminalRunLine in executeTerminalRun (2)"
+      "count": 20,
+      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); commandShell in constructor; commandShell in executeTerminalOpen; endWindowsProcesses in constructor; endWindowsProcesses in endCapturedProcesses; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; terminalRunLine in executeTerminalRun (2)"
     },
     "packages/connector/src/actions/launch-flags.ts": {
       "count": 2,
       "reason": "codexCommandRunner in codexMcpRegistrationReader (2)"
     },
     "packages/connector/src/actions/terminal-run.ts": {
-      "count": 2,
-      "reason": "a PowerShell string in terminalRunLine; a PowerShell string in terminalRunShellOf"
+      "count": 3,
+      "reason": "a PowerShell string in terminalRunLine; a PowerShell string in terminalRunShellOf; systemPowerShell in commandShell"
     },
     "packages/connector/src/agent-session-clients.ts": {
       "count": 1,
@@ -3630,8 +3664,8 @@
       "reason": "durableReplaceFile in #replace; inspectNativeFile in #privateFile; inspectNativeFile in #qualifyDirectory; withNativeFileHelper in read; withNativeFileHelper in write"
     },
     "packages/connector/src/model-gateway/launch-route.ts": {
-      "count": 3,
-      "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute; powershellPrivacy in openReviewGeminiKey"
+      "count": 4,
+      "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute; powershellPrivacy in openReviewGeminiKey; powershellPrivacy in openReviewGeminiRoute"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts": {
       "count": 5,
@@ -3762,8 +3796,8 @@
       "reason": "endTunnelProcesses in end; hasArguments in sweepTunnelStrays; knownProgram in sweepTunnelStrays; launcherRunsProgram in knownProgram; readCloudflaredProcesses in processes; readTaskJobProcesses in jobs; runScript in endTunnelProcesses; runScript in readCloudflaredProcesses; runsProgram in knownProgram; runToolProcess in endTunnelProcesses (2); runToolProcess in processes; runToolProcess in readCloudflaredProcesses (2)"
     },
     "packages/mcp/src/director-tools.ts": {
-      "count": 2,
-      "reason": "readReviewReport in registerDirectorTools; requestLocalReviewHistory in readReviewReport"
+      "count": 5,
+      "reason": "askReviewHistory in readReviewReport; askReviewHistory in readRiskAnswer; readReviewReport in registerDirectorTools; readRiskAnswer in registerDirectorTools; requestLocalReviewHistory in askReviewHistory"
     },
     "packages/mcp/src/server.ts": {
       "count": 2,

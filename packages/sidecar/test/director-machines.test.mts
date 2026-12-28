@@ -19,6 +19,8 @@ void test("each machine's update line is the one its status and latest run stand
     ["nothing to say", {}, undefined, undefined],
     ["offered", member, undefined, "Update available"],
     ["blocked", { ...member, updateBlocked: "mac-password" }, undefined, "Needs the Mac password"],
+    ["no commands", { ...member, updateBlocked: "no-terminal" }, undefined, "Can't run commands"],
+    ["no commands while away", { ...member, updateBlocked: "no-terminal", unavailable: "offline" }, undefined, "Update available"],
     ["going", member, run({}), "Updating"],
     ["waiting", member, ended, "Updating"],
     ["waiting on a refused machine", { ...member, unavailable: "version-mismatch" }, ended, "Update available"],

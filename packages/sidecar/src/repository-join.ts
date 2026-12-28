@@ -20,22 +20,25 @@ export async function joinLinks(links: readonly Link[], held: readonly Link[], n
     return unjoined?.why === "mismatch" ? [unjoined.address] : [];
   }));
   const asked = new Map<string, Promise<number | undefined>>();
+  const numberOf = (repository: string) => {
+    const key = repository.toLowerCase();
+    return asked.get(key) ?? asked.set(key, ask(repository, names.present(repository))).get(key)!;
+  };
+  const filedUnder = async (address: string): Promise<string> => {
+    const [repository = "", number] = address.split("#");
+    const link = names.linkOf(repository);
+    if (link === undefined) return address;
+    const externalId = `${names.first(repository)}#${number}`;
+    if (repository.toLowerCase() === link.present.toLowerCase() || joined.has(address)) return externalId;
+    const known = refused.has(address) ? null : await numberOf(repository);
+    return known === link.githubId ? externalId : unjoinedExternalId(address, known === undefined ? "waiting" : "mismatch");
+  };
   const filed = new Map<string, Link>();
   for (const { prRef } of links) {
     const address = prRef.externalId;
-    const [repository = "", number] = address.split("#");
-    const link = names.linkOf(repository);
-    let externalId = address;
-    if (link !== undefined) {
-      externalId = `${names.first(repository)}#${number}`;
-      if (repository.toLowerCase() !== link.present.toLowerCase() && !joined.has(address)) {
-        const key = repository.toLowerCase();
-        const known = refused.has(address) ? null
-          : await (asked.get(key) ?? asked.set(key, ask(repository, names.present(repository))).get(key)!);
-        if (known !== link.githubId) externalId = unjoinedExternalId(address, known === undefined ? "waiting" : "mismatch");
-      }
-    }
-    const addresses = [...filed.get(externalId)?.addresses ?? [], ...link === undefined ? [] : [address]];
+    const linked = names.linkOf(address.split("#")[0]!) !== undefined;
+    const externalId = await filedUnder(address);
+    const addresses = [...filed.get(externalId)?.addresses ?? [], ...linked ? [address] : []];
     filed.set(externalId, { prRef: { connectionId: prRef.connectionId, externalId }, ...addresses.length === 0 ? {} : { addresses } });
   }
   return [...filed.values()];

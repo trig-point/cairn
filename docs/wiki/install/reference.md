@@ -631,6 +631,10 @@ If a host update left a Windows host broken, follow [Go back after a Windows hos
 
 Downgrade the members before the host. A newer connector may not connect to an older host.
 
+A release from before the **Checks for** line under **Failed reads in this
+project** may not read a board status that the newer one stored. If Tracked Work
+fails to load after you go back, update the host again.
+
 If the machine you move back runs the Gemini gateway, first run `cairn model-gateway close gemini` on it, before you stop the sidecar or install the older release. It prints `Gemini page is off.` If it fails, go on: going back matters more.
 
 On a member, run the installer and name the older release. It moves back the services, the `cairn` command, and the registrations of the agents in your saved answers.
@@ -678,7 +682,8 @@ are stopped. The folder holds keys: delete it when you no longer need it.
 What you entered after the save stays: GitHub and Linear access, machine names, agent roles, lane templates and
 pictures. If the update changed the form of such a file, the saved one comes back and the restore names it. The
 restore refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rulings, the director's inbox,
-lane starts or the machine list changed after the save. What Cairn itself writes there does not count, and neither
+lane starts, credentials or the machine list changed after the save, or if you set up a corpus since. It names every
+changed table, and each deleted file that would come back. What Cairn itself writes there does not count, and neither
 does opening an answer: it shows as unread again. It also refuses a set from another machine and a damaged one.
 
 The restore names every Cairn program that still runs and changes nothing until you stop it. Then it switches Cairn's
@@ -700,7 +705,16 @@ host's own files are both there. Delete neither, and open an issue in Cairn's Gi
 restore printed. Never attach files from those folders.
 
 A first run that says `Restore blocked by changes in <store>.` has changed nothing. Start Cairn's tasks again to stay on
-the new release. `--replace-changed` does not help there: it only goes on with a restore that stopped.
+the new release. If the new release does not start, run the command that the restore printed, with `--replace-changed`.
+It puts the saved files back and keeps each one that it replaces or removes beside it as `<file>.changed-1`, a damaged
+store and an edited `config.json` too. Only the `cairn` commands, the task launchers and what the host writes again by
+itself have no copy. The pictures of answers from after the save go into the folder `<store>.changed-1.sent-images`, and
+the restore names it. Cairn does not read those copies: enter again what you still need from them. Messages between agents
+are never put back, so none is sent twice. The saved machine list and credentials come back as well, so a machine that
+you removed after the save can connect again until you remove it again.
+
+A store that another program still has open, an empty one, and one that cannot be compared stop the restore with
+`--replace-changed` too. Stop Cairn's tasks and run it again.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside
@@ -716,6 +730,10 @@ before upgrading.
 A release that lets a tracked initiative take in projects already on the board moves the store to version 17,
 and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. What you
 tracked or changed on the board after the backup is lost.
+
+A release that keeps the hour between two ticket notices in the store moves it to version 18, and an older release
+refuses it. Take the backup above before upgrading, and restore it to roll back. What you tracked or changed on the
+board after the backup is lost.
 
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with
@@ -768,7 +786,7 @@ Linux uninstall refuses before changing anything. Without a terminal, the previe
 with `Uninstall requires --yes; no changes made.`
 
 Cairn removes its services, config, setup answers, rollback copies, credentials, keys, logs,
-locks, caches and other state. On Windows, it disables and stops tasks before removing their launchers.
+locks, caches and other state. It keeps the review history, which lies in the cache folder, asks, rulings, tracked work and other agent records, and the GitHub and Linear keys saved in Settings. On Windows, it disables and stops tasks before removing their launchers.
 It removes the bootstrap's Node, tools and launcher after the running uninstall exits.
 
 It removes the PATH entries it added, keeps agent CLI folders, and restores recorded global
