@@ -95,6 +95,14 @@ async function readAskFile(path: string): Promise<AskText> {
   return { ...parsed as AskText, id, options };
 }
 
+type AskTextFlags = { "body-file"?: string | undefined; crew?: string | undefined; title?: string | undefined; option?: string[] | undefined; id?: string | undefined; file?: string | undefined };
+
+async function postText({ "body-file": bodyFile, crew, title, option, id, file }: AskTextFlags): Promise<AskText | undefined> {
+  if (file !== undefined) return readAskFile(file);
+  if (!bodyFile || !crew || !title) return undefined;
+  return { crew, title, options: option ?? [], body: await readBody(bodyFile), id: id ?? randomUUID() };
+}
+
 /** The session's own pane, only once Herdr confirms it: a shared agent server hands out another session's pane. */
 async function inheritedPane(checkPane: PaneCheck, progress: ProgressContext["progress"]): Promise<string | undefined> {
   const caller = callerPane(process.env);
@@ -106,6 +114,18 @@ async function inheritedPane(checkPane: PaneCheck, progress: ProgressContext["pr
   if (refused === undefined) return caller.paneId;
   console.error(`cairn ask: pane not used. ${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
   return undefined;
+}
+
+type UpdateFlags = AskTextFlags & CommandFlags & { "review-round"?: string | undefined; "review-answer"?: string[] | undefined; ticket?: string | undefined; pane?: string | undefined };
+
+async function updateOperation(values: UpdateFlags, positionals: readonly string[]): Promise<LaneOperation | undefined> {
+  const { "body-file": bodyFile, crew, title, option, id, pane } = values;
+  if (values["review-round"] !== undefined || values["review-answer"] !== undefined) throw new Error("Review options require ask post");
+  if (values.ticket !== undefined) throw new Error("--ticket requires ask post");
+  if ((values["command-file"] ?? values.machine ?? values.folder) !== undefined) throw new Error("--command-file requires ask post");
+  const [askId] = positionals;
+  if (!bodyFile || positionals.length !== 1 || !askId || [crew, title, option, id, pane].some(value => value !== undefined)) return undefined;
+  return { action: "update", id: normalizeAskId(askId), body: await readBody(bodyFile) };
 }
 
 async function readOperation(args: readonly string[], checkPane: PaneCheck, progress: ProgressContext["progress"]): Promise<LaneOperation | undefined> {
@@ -126,20 +146,11 @@ async function readOperation(args: readonly string[], checkPane: PaneCheck, prog
     throw new Error("--file goes with ask post, without --crew, --title, --option, --body-file and --id");
   }
   if (!bodyFile && file === undefined) return undefined;
-  if (action === "update") {
-    if (scope !== undefined || reviewAnswers !== undefined) throw new Error("Review options require ask post");
-    if (values.ticket !== undefined) throw new Error("--ticket requires ask post");
-    if ((values["command-file"] ?? values.machine ?? values.folder) !== undefined) throw new Error("--command-file requires ask post");
-    const [askId] = positionals;
-    if (positionals.length !== 1 || !askId || crew !== undefined || title !== undefined || option !== undefined || id !== undefined || values.pane !== undefined) return undefined;
-    return { action, id: normalizeAskId(askId), body: await readBody(bodyFile!) };
-  }
+  if (action === "update") return updateOperation(values, positionals);
   const review = reviewPostFields(scope, reviewAnswers);
   const ticket = ticketField(values.ticket);
-  if (positionals.length !== 0 || (file === undefined && (!crew || !title))) return undefined;
-  const text = file === undefined
-    ? { crew: crew!, title: title!, options: option ?? [], body: await readBody(bodyFile!), id: id ?? randomUUID() }
-    : await readAskFile(file);
+  const text = positionals.length === 0 ? await postText(values) : undefined;
+  if (text === undefined) return undefined;
   const command = await commandField(values, scope !== undefined);
   const pane = values.pane === undefined ? await inheritedPane(checkPane, progress) : values.pane.trim();
   return { action, ...text, id: normalizeAskId(text.id), pane, ...ticket, ...review, ...command };
@@ -217,6 +228,13 @@ function checkStoredCommand(operation: AskOperation, reply: Extract<AskResult, {
   if (stored === undefined) throw new Error(UPGRADE_FOR_COMMAND);
   const { nodeId, folder, text } = operation.command;
   if (stored.nodeId !== nodeId || stored.folder !== folder || stored.text !== text) throw new Error(`The host stored a different command in ask ${operation.id}`);
+}
+
+function reportDelivery(operation: AskOperation, reply: Extract<AskResult, { kind: "detail" | "answer" }>): void {
+  if (operation.action !== "post" || reply.kind !== "detail" || reply.ask.status !== "open") return;
+  console.error(reply.ask.deliveryPane === undefined
+    ? `cairn ask: the answer will not be typed in. Read it with: cairn ask get ${reply.ask.id}`
+    : `cairn ask: the answer may be typed into pane ${reply.ask.deliveryPane}. Check with: cairn ask get ${reply.ask.id}`);
 }
 
 async function checkReceiptDirectory(operation: AskOperation): Promise<void> {
@@ -337,11 +355,7 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
     retryId = undefined;
     checkStoredCommand(request.data.operation, reply);
     console.log(replyLine(request.data.operation.action, reply, deliveryOnly));
-    if (request.data.operation.action === "post" && reply.kind === "detail" && reply.ask.status === "open") {
-      console.error(reply.ask.deliveryPane === undefined
-        ? `cairn ask: the answer will not be typed in. Read it with: cairn ask get ${reply.ask.id}`
-        : `cairn ask: the answer may be typed into pane ${reply.ask.deliveryPane}. Check with: cairn ask get ${reply.ask.id}`);
-    }
+    reportDelivery(request.data.operation, reply);
     const posted = request.data.operation.action === "post" ? request.data.operation.command : undefined;
     if (posted !== undefined && reply.kind === "detail" && reply.folderUnchecked === true) console.error(`cairn ask: folder not checked on ${posted.nodeId}`);
     exitCode = 0;
