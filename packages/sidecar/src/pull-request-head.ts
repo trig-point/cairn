@@ -109,8 +109,9 @@ function linksReader(store: TrackedWorkStore, since: number): (key: string) => s
     const entries = countedFor(store.listItems().map((item) => ({ item, evidence: {
       project: store.listObservations("project", item.projectRef), membership: store.listObservations("membership", item.projectRef),
     } })));
-    const issueOf = ticketIndex(entries as Parameters<typeof ticketIndex>[0]);
-    const newest = newestReads(entries as Parameters<typeof newestReads>[0]);
+    // The index reads only the two lists handed here.
+    const issueOf = ticketIndex(entries as unknown as Parameters<typeof ticketIndex>[0]);
+    const newest = newestReads(entries);
     const unlisted = entries.some(({ evidence }) => newestConfirmed(evidence.membership) === null
       && newestConfirmed(evidence.project)?.outcome !== "absent");
     return (key) => {

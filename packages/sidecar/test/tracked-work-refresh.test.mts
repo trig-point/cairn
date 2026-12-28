@@ -591,7 +591,7 @@ const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...cl
   blockedBy: [] as never[], descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -664,7 +664,8 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const fetchMerge = githubFetch({ calls, states, failing, limited, unauthorized, keel, onSend: () => options.onSend?.(store) });
   const reader = new GitHubMergeReader({
     access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps }, readyOwners: () => Promise.resolve(options.readyOwners ?? []),
-    fetchRequest: (url, init) => typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
+    fetchRequest: (url, init) => ((url as string).includes("/branches/") || (typeof init?.body === "string" && init.body.includes("query RequiredChecks"))) && options.required !== undefined ? options.required(url, init)
+      : typeof init?.body === "string" && init.body.includes("PullRequestStatuses") && options.status !== undefined ? options.status(url, init) : fetchMerge(url, init),
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
@@ -3957,6 +3958,29 @@ void test("one failed description read leaves the other answers and is asked aga
   await run.refresher.stop();
 });
 
+void test("CAI-7434: a pass reads what an open pull request's target branch requires, once an hour", async () => {
+  let asked = 0, branchAsked = 0;
+  const required = { repository: { nameWithOwner: "trig-point/cairn", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
+    required: (url) => {
+      if (!(url as string).includes("/branches/")) { asked++; return Promise.resolve(Response.json({ data: required })); }
+      branchAsked++;
+      return Promise.resolve(Response.json({ protection: { enabled: false } }));
+    } });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.fireDue(2);
+  await run.refresher.idle();
+  await run.pass(3);
+  await run.pass(62);
+  assert.equal(asked, 1);
+  await run.pass(63);
+  assert.deepEqual([asked, branchAsked], [2, 2]);
+  assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
+  assert.deepEqual(run.diagnostics.filter((line) => String(line).includes("required checks")), ["Tracked work: required checks of trig-point/cairn at main: nothing is required."]);
+  await run.refresher.stop();
+});
+
 const RENAMED_LINK = { githubId: 7, present: "new-owner/engine", first: "trig-point/cairn", names: ["trig-point/cairn", "new-owner/engine"] };
 /** A review store that answers each read with the next reply; a read past the last one fails. */
 function linkedReviews(...replies: (readonly (typeof RENAMED_LINK)[])[]) {
@@ -4110,5 +4134,51 @@ void test("an address removed before the ticket was completed again does not vou
   run.store.commitRefresh(begun.ticket, { outcome: "read", readAt: new Date(NOW.getTime() + 2 * MINUTE).toISOString(), sourceChangedAt: null, snapshot: { links: [] } });
   storeReviews(run.store, [RENAMED_LINK]);
   assert.deepEqual(await read(3, [address]), ["trig-point/cairn~waiting#1"]);
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: a renamed repository's required checks are asked under its present name and stored under the linked one", async () => {
+  const urls: string[] = [];
+  const required = { repository: { nameWithOwner: "new-owner/engine", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 },
+    required: (url) => {
+      urls.push(url as string);
+      return Promise.resolve(Response.json((url as string).includes("/branches/") ? { protection: { enabled: false } } : { data: required }));
+    } });
+  storeReviews(run.store, [RENAMED_LINK]);
+  run.states.set("new-owner/engine#1", "open");
+  run.link("done", ["new-owner/engine#1"]);
+  await run.pass(1);
+  assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
+  assert.match(urls.at(-1)!, /\/repos\/new-owner\/engine\/branches\/main$/u);
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: an open pull request of a finished ticket has its target branch read", async () => {
+  const required = { repository: { nameWithOwner: "trig-point/cairn", pr0: { state: "OPEN", baseRefName: "main", baseRef: { rules: { totalCount: 0, nodes: [] } } } } };
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 },
+    required: (url) => Promise.resolve(Response.json((url as string).includes("/branches/") ? { protection: { enabled: false } } : { data: required })) });
+  run.states.set(cairnPr(1), "open");
+  run.link("done", [cairnPr(1)]);
+  await run.pass(1);
+  assert.equal(run.store.requiredChecks("trig-point/cairn", "main").answer, "nothing-required");
+  await run.refresher.stop();
+});
+
+void test("CAI-7434: a hold aborts the connection's required checks read", async () => {
+  const asked = Promise.withResolvers<AbortSignal>();
+  const run = mergeSetup({ intervalMs: MINUTE, caps: { pointsSharePercent: 100 }, status: () => Promise.resolve(statusReply("SUCCESS")),
+    required: (_url, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init!.signal!;
+      signal.addEventListener("abort", () => reject(signal.reason as Error));
+      asked.resolve(signal);
+    }) });
+  run.link("active", [cairnPr(1)], X, "started");
+  const passing = run.pass(1);
+  const signal = await asked.promise;
+  await run.refresher.hold("linear-work");
+  // The request's own time limit would end it too, under another name.
+  assert.equal((signal.reason as Error).name, "AbortError");
+  await passing;
   await run.refresher.stop();
 });

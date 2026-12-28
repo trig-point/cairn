@@ -130,7 +130,10 @@ void test("the ticket is found as the board finds it: counted projects, the newe
 
   const later = project("later");
   const moved = { ...store.member("CAI-20", "id-2", "completed"), previousIdentifiers: ["CAI-2"] };
-  store.commit(later.projectRef, { role: "membership" }, { members: [moved] }, 1, 1);
+  const renamed = { ...store.member("CAI-30", "id-30"), previousIdentifiers: ["CAI-8"] };
+  store.commit(later.projectRef, { role: "membership" }, { members: [moved, renamed] }, 1, 1);
+  // A started ticket is found by the key it had, and its links were never read.
+  assert.equal(await found("CAI-8"), "not-known");
   assert.deepEqual([await found("CAI-2", at(5)), await found("CAI-20", at(5))], ["nobody", "nobody"]);
 
   assert.equal(store.updateInputs(later.itemId, later.version, { abandoned: true }).kind, "updated");

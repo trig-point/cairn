@@ -447,6 +447,10 @@ Muse and Gemini lanes start on the current machine when you leave out `--machine
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
 
+## Design decisions
+
+When you decide how something is built, the agent that hears it records your words with `cairn decision add`; `cairn decision list` shows them, and no agent can change or remove one.
+
 ## Handing in a workflow change
 
 An agent that can't push files under `.github/workflows/` hands their text to Cairn. Nothing is
@@ -491,6 +495,9 @@ made from the latest default branch on GitHub. This happens when the folder you 
 checkout of a GitHub repository and `paths.spawnRoot` is set on that machine. A subfolder stays the
 same subfolder. Resuming a conversation makes no copy.
 
+In the browser, give the key in the **ticket (optional)** field of the start form. When a start has no copy and
+the machine says why, the form shows that line with an **Open agent** button.
+
 `.env` files and installed dependencies are not in the copy. `cairn lane start` prints the copy's
 folder and branch, and the folders of other copies for the same ticket. To start in one of those,
 pass it as `--cwd`.
@@ -519,6 +526,9 @@ shows the model and effort Muse itself recorded.
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
+- On Windows, a Gemini conversation does not resume while an agy runs in its folder: the start reads
+  `May be open in <agent>.` Cairn sees only its own terminals, so close an agy you started in a window
+  of your own before you resume a conversation of that folder.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
 The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
