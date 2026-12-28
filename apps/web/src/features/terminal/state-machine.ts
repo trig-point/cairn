@@ -91,6 +91,8 @@ export interface PaneConnectionConfig {
   readonly reconnect?: boolean;
   /** The host keeps the pane at one size, so this page sends none. */
   readonly fixedSize?: boolean;
+  /** The grid a kept pane is drawn at, which an attach names too. */
+  readonly fixedGrid?: PaneGeometry | undefined;
 }
 
 export type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
@@ -248,7 +250,7 @@ export type PaneMachineEvent =
       readonly resizeTarget?: PaneGeometry;
       readonly ownFit?: PaneGeometry;
     }
-  | { readonly type: "fixed-size-changed"; readonly fixed: boolean }
+  | { readonly type: "fixed-size-changed"; readonly fixed: boolean; readonly grid?: PaneGeometry | undefined }
   | { readonly type: "terminal-creation-failed" };
 
 export type PaneMachineCommand =
@@ -289,7 +291,7 @@ function noChange(
 
 function attachCommand(state: PaneMachineState, requestId: string): PaneMachineCommand {
   // A kept pane is never attached at an older fit of this page.
-  const geometry = state.fixedSize ? { width: PINNED_PANE_SIZE.columns, height: PINNED_PANE_SIZE.rows } : state.geometry;
+  const geometry = state.fixedSize ? state.fixedGrid ?? { width: PINNED_PANE_SIZE.columns, height: PINNED_PANE_SIZE.rows } : state.geometry;
   return {
     type: "attach",
     message: state.occurrenceId === undefined
@@ -1268,24 +1270,27 @@ export function reducePaneMachine(
     : event.type === "retry"
       ? reduceRetry(state)
       : event.type === "fixed-size-changed"
-        ? reduceFixedSize(state, event.fixed)
+        ? reduceFixedSize(state, event.fixed, event.grid)
         : reducePaneMachineEvent(state, event);
   return flushPendingView(forgetPaneSizeOutOfSight(result));
 }
 
 // Turning it off counts as a new view, so the pane gets this page's size again.
-function reduceFixedSize(state: PaneMachineState, fixed: boolean): PaneMachineTransition {
-  if (state.fixedSize === fixed) return noChange(state);
+function reduceFixedSize(state: PaneMachineState, fixed: boolean, grid: PaneGeometry | undefined): PaneMachineTransition {
+  if (state.fixedSize === fixed) {
+    return geometryMatches(state.fixedGrid, grid) || (state.fixedGrid === undefined && grid === undefined)
+      ? noChange(state) : transition({ ...state, fixedGrid: grid });
+  }
   return transition(fixed
-    ? { ...state, fixedSize: true, resizeRecovery: false, resizeReverted: false, latestResizeSend: undefined }
-    : { ...state, fixedSize: false, sentResizeGeometry: undefined, viewPending: true });
+    ? { ...state, fixedSize: true, fixedGrid: grid, resizeRecovery: false, resizeReverted: false, latestResizeSend: undefined }
+    : { ...state, fixedSize: false, fixedGrid: undefined, sentResizeGeometry: undefined, viewPending: true });
 }
 
 /** The pane and its setting change in one event, so a new pane's setting never reaches the old pane. */
 export function paneSizeEvent(state: PaneMachineState, config: PaneConnectionConfig & Readonly<{ fixedSize: boolean }>): PaneMachineEvent {
   return state.nodeId === config.nodeId && state.sessionId === config.sessionId && state.paneId === config.paneId
     && state.occurrenceId === config.occurrenceId
-    ? { type: "fixed-size-changed", fixed: config.fixedSize }
+    ? { type: "fixed-size-changed", fixed: config.fixedSize, grid: config.fixedGrid }
     : { type: "config-changed", config };
 }
 

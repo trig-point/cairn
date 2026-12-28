@@ -12,7 +12,9 @@ import {
   type PaneMachineState,
 } from "../src/features/terminal/state-machine.ts";
 import { LeaseStateStore, type LeaseState } from "../src/features/lease/state.ts";
-import { createPaneSizeSender, fixedSizeNotice, keptGrid } from "../src/features/terminal/fixedSize.ts";
+import { keptGrid } from "../src/features/terminal/fixedSize.ts";
+import { fixedSizeNotice } from "../src/shared/paneSize.ts";
+import { createPaneSizeSender } from "../src/features/transport/pane-size.ts";
 
 const paneConfig: PaneConnectionConfig = { nodeId: "node-1", sessionId: "session-1", paneId: "pane-1" };
 const ownFit = { width: 150, height: 44 } as const;
@@ -342,11 +344,10 @@ void test("a view of a kept pane sends no size, holding the input or with a keyb
 });
 
 void test("a view draws the kept grid, and the machine's own only when the size cannot be kept", () => {
-  const native = { width: 90, height: 30 };
   const kept = { width: 120, height: 40 };
   const states = ["off", "kept", "setting", "cannot-keep", "unavailable", undefined] as const;
-  assert.deepEqual(states.map((state) => keptGrid(state, native)), [undefined, kept, kept, native, undefined, undefined]);
-  assert.deepEqual(keptGrid("cannot-keep", undefined), kept);
+  assert.deepEqual(states.map((state) => keptGrid(state, 90, 30)), [undefined, kept, kept, { width: 90, height: 30 }, undefined, undefined]);
+  assert.deepEqual(keptGrid("cannot-keep", undefined, undefined), kept);
 });
 
 void test("a press the host did not save answers false, by its result or its error", async () => {
@@ -377,4 +378,14 @@ void test("the switch's line says what failed for this agent only, and why it ca
   assert.equal(fixedSizeNotice("cannot-keep", undefined, "a"), "Can't keep the size.");
   assert.equal(fixedSizeNotice("unavailable", undefined, "a"), "Not available on the host");
   assert.equal(fixedSizeNotice("kept", undefined, "a"), undefined);
+});
+
+void test("a kept size that cannot be kept draws and attaches the rows the pane has when only those are known", () => {
+  const grid = keptGrid("cannot-keep", undefined, 55);
+  assert.deepEqual(grid, { width: 120, height: 55 });
+  assert.deepEqual(keptGrid("setting", undefined, 55), { width: 120, height: 40 });
+  const fixed = run(attachedPage(undefined), { type: "fixed-size-changed", fixed: true, grid });
+  const attached = run(fixed.state, { type: "socket-status", status: "reconnecting" }, { type: "socket-status", status: "authenticated" });
+  const attach = attached.commands.find((command) => command.type === "attach");
+  assert.deepEqual(attach?.type === "attach" && "geometry" in attach.message ? attach.message.geometry : undefined, grid);
 });

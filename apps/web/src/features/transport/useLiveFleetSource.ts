@@ -1,4 +1,5 @@
-import { createPaneSizeSender, type SendPaneSize } from "../terminal/fixedSize.ts";
+import { createPaneSizeSender } from "./pane-size.ts";
+import type { SendPaneSize } from "../../shared/paneSize.ts";
 import type { CancelReply } from "../send/index.ts";
 import { SESSION_COMMAND_CAPABILITY, isSessionCommandText } from "@cairn/contract/fleet";
 import type { GlossarySource } from "@cairn/chat-view/glossarySource";

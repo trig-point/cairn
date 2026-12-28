@@ -51,7 +51,7 @@ import {
   ForgetStateStore,
   type ForgetTransportContextValue,
 } from "../features/forget/index.ts";
-import { PaneSizeContext, type SendPaneSize } from "../features/terminal/fixedSize.ts";
+import { PaneSizeContext, type SendPaneSize } from "../shared/paneSize.ts";
 import {
   RenameProvider,
   RenameStateStore,

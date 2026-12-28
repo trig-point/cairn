@@ -4232,7 +4232,6 @@ export const wireMessageTable = {
       outcome: { kind: "enum", values: ["updated", "parent-not-found", "not-orchestrator", "self-parent", "cycle", "agent-starting", "unsupported", "write-failed", "stale-fence", "stale-leg", "stale-daemon-generation", "budget-expired", "budget-too-large", "cancelled"] },
     },
   },
-  // A refusal by the machine and a write it did not confirm travel as error.
   "agent.pane-size.set.result": {
     direction: "server-to-client",
     fields: {
@@ -4241,6 +4240,7 @@ export const wireMessageTable = {
       outcome: { kind: "enum", values: ["done", "unavailable"] },
     },
   },
+  // A refusal by the machine and a write it did not confirm travel as error.
   "agent.ticket.set.result": {
     direction: "server-to-client",
     fields: {

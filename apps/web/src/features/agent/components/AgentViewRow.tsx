@@ -1,6 +1,6 @@
 import { useContext, useState } from "react";
 import type { AgentRow } from "../../../shared/fleet/model.ts";
-import { fixedSizeNotice, keepsSize, PaneSizeContext } from "../../terminal/fixedSize.ts";
+import { fixedSizeNotice, keepsSize, PaneSizeContext } from "../../../shared/paneSize.ts";
 import { Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
 
 export type AgentView = "terminal" | "chat";

@@ -42,7 +42,8 @@ import {
   visiblePaneSendFailure,
   watchdogDetachNotFound,
 } from "./state-machine.ts";
-import { keepsSize, keptGrid, type PaneSizeState } from "./fixedSize.ts";
+import { keptGrid } from "./fixedSize.ts";
+import { keepsSize, type PaneSizeState } from "../../shared/paneSize.ts";
 import type { PaneFrameEpochReason } from "./reducer.ts";
 import {
   browserTerminalFontSizeStore,
@@ -637,6 +638,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const terminalControllerRef = useRef<ReturnType<typeof createPaneTerminalController> | null>(null);
   terminalControllerRef.current ??= createPaneTerminalController({
     fixedSize: keepsSize(options.paneSize),
+    fixedGrid: keptGrid(options.paneSize, options.nativeColumns, options.nativeRows),
     nodeId,
     sessionId,
     paneId,
@@ -731,7 +733,9 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }
   const lastWatcherGeometry = useRef<WatchedPaneGeometry | undefined>(undefined);
   const fixedSize = keepsSize(paneSize);
-  const kept = keptGrid(paneSize, nativeGeometryRef.current);
+  const kept = keptGrid(paneSize, nativeColumns, nativeRows);
+  const keptColumns = kept?.width;
+  const keptRows = kept?.height;
   const resolved = resolveWatcherGeometry(
     leaseKind, recoveredGeometry, settledViewGeometry.current ?? nativeGeometryRef.current,
     nativeRows, watcherTarget, lastWatcherGeometry.current,
@@ -747,6 +751,42 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   watcherPaneRef.current = watcherPane;
   const awaitingWatcherWidthRef = useRef(awaitingWatcherWidth);
   awaitingWatcherWidthRef.current = awaitingWatcherWidth;
+
+  /**
+   * One effect for both, because the lease re-supply has to follow the config change rather than
+   * merely be declared after it, and because the pane identity belongs in this dependency list:
+   * a switch between two sessions the viewer holds reads "yours" at epoch 1 on both sides, since a
+   * first claim is always epoch 1, so a lease-only list would never re-run and the config change
+   * has already cleared the authority.
+   *
+   * A layout effect ahead of the watcher's, so the adapter hears of a new grid only once the pane it
+   * belongs to is the current one.
+   */
+  useLayoutEffect(() => {
+    const currentState = terminalControllerRef.current?.getState();
+    if (currentState === undefined) {
+      return;
+    }
+    const sizeEvent = paneSizeEvent(currentState, {
+      nodeId,
+      sessionId,
+      paneId,
+      fixedSize,
+      fixedGrid: paneGeometry(keptColumns, keptRows),
+      ...(maxReconnectAttempts === undefined ? {} : { maxReconnectAttempts }),
+      ...(reconnect === undefined ? {} : { reconnect }),
+      ...(occurrenceId === undefined ? {} : { occurrenceId }),
+    });
+    handleMachineEvent(sizeEvent);
+    if (sizeEvent.type === "config-changed") {
+      terminalAdapterRef.current?.setSettledGeometry(nativeRowsRef.current);
+    }
+    handleMachineEvent(paneLeaseChangedEvent(
+      leaseKind === undefined || leaseEpoch === undefined
+        ? undefined
+        : { kind: leaseKind, epoch: leaseEpoch, reason: leaseReason },
+    ));
+  }, [fixedSize, keptColumns, keptRows, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
 
   // The fit must see the dropped lease before it can report new dimensions.
   useLayoutEffect(() => {
@@ -1221,38 +1261,6 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, [checkOpenSocket, handleMachineEvent, connectionState, activeAttachRequestId,
     recoverOnWake, sidecarSocket.status, resetWakeProbe, nodeId, sessionId, occurrenceId, paneId,
     url, enabled, machineReady, token, credentialless, reconnect, reconnectDelayMs, maxReconnectAttempts]);
-
-  /**
-   * One effect for both, because the lease re-supply has to follow the config change rather than
-   * merely be declared after it, and because the pane identity belongs in this dependency list:
-   * a switch between two sessions the viewer holds reads "yours" at epoch 1 on both sides, since a
-   * first claim is always epoch 1, so a lease-only list would never re-run and the config change
-   * has already cleared the authority.
-   */
-  useEffect(() => {
-    const currentState = terminalControllerRef.current?.getState();
-    if (currentState === undefined) {
-      return;
-    }
-    const sizeEvent = paneSizeEvent(currentState, {
-      nodeId,
-      sessionId,
-      paneId,
-      fixedSize,
-      ...(maxReconnectAttempts === undefined ? {} : { maxReconnectAttempts }),
-      ...(reconnect === undefined ? {} : { reconnect }),
-      ...(occurrenceId === undefined ? {} : { occurrenceId }),
-    });
-    if (sizeEvent.type === "config-changed") {
-      terminalAdapterRef.current?.setSettledGeometry(nativeRowsRef.current);
-    }
-    handleMachineEvent(sizeEvent);
-    handleMachineEvent(paneLeaseChangedEvent(
-      leaseKind === undefined || leaseEpoch === undefined
-        ? undefined
-        : { kind: leaseKind, epoch: leaseEpoch, reason: leaseReason },
-    ));
-  }, [fixedSize, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
 
   // Opening a pane in a visible page views it. This runs after the config change above, so it names this pane.
   useEffect(() => {

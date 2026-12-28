@@ -60,6 +60,8 @@ export class PinnedSizes {
   /** Missing when the file could not be opened: the host runs, and every view sizes its pane. */
   readonly #database: DatabaseSync | undefined;
   readonly #announced = new Map<string, string>();
+  /** Panes whose agent left, each with the timer that ends their setting. */
+  readonly #awaiting = new Map<string, Readonly<{ cairnAgentId: string; cancel: () => void }>>();
   #released: ((nodeId: string, paneId: string) => void) | undefined;
   #changed: ((nodeId: string, cairnAgentId: string, paneId: string | undefined) => void) | undefined;
   /** The stored settings, with when each agent was last listed. */
@@ -142,14 +144,15 @@ export class PinnedSizes {
   public set(nodeId: string, cairnAgentId: string, on: boolean): void {
     const key = agentKey(nodeId, cairnAgentId);
     if (this.#database === undefined || this.#closed) throw new Error("pinned sizes are unavailable");
-    this.#stop(key);
     if (!on) {
       this.#database.prepare("DELETE FROM pinned_sizes WHERE node_id = ? AND cairn_agent_id = ?").run(nodeId, cairnAgentId);
+      this.#stop(key);
       this.#pinned.delete(key);
       this.#announce(nodeId, cairnAgentId);
       return;
     }
     this.#store(nodeId, cairnAgentId, this.#now());
+    this.#stop(key);
     this.#announce(nodeId, cairnAgentId);
     for (const listed of this.#listed.values()) if (listed.departed !== true && agentKey(listed.nodeId, listed.cairnAgentId) === key) this.#keep(listed);
   }
@@ -168,6 +171,7 @@ export class PinnedSizes {
       : message.cairnAgentIdStatus === "none" ? undefined : before?.cairnAgentId;
     if (before !== undefined && before.cairnAgentId !== cairnAgentId) this.#leave(before);
     if (!cairnAgentId) return;
+    this.#settleAwaiting(nodeId, message);
     const listed: Listed = { nodeId, paneId: message.paneId, occurrenceId: message.occurrenceId, agentId: message.agentId,
       sessionId: message.sessionId ?? null, cairnAgentId, rows: message.nativeRows, columns: message.nativeColumns };
     // An agent that moved is only where it was listed last.
@@ -187,6 +191,17 @@ export class PinnedSizes {
     this.#keep(listed);
   }
 
+  // Only the same agent's ID ends the wait; an unread store starts the minute again.
+  #settleAwaiting(nodeId: string, row: Readonly<{ paneId: string; cairnAgentId?: string | null | undefined; cairnAgentIdStatus?: string | undefined }>): void {
+    const pane = paneKey(nodeId, row.paneId);
+    const waiting = this.#awaiting.get(pane);
+    if (waiting === undefined) return;
+    if (row.cairnAgentIdStatus === "bound" && row.cairnAgentId === waiting.cairnAgentId) {
+      waiting.cancel();
+      this.#awaiting.delete(pane);
+    } else if (row.cairnAgentIdStatus === "store-unreadable") this.#await({ nodeId, paneId: row.paneId, cairnAgentId: waiting.cairnAgentId });
+  }
+
   // A new conversation departs like any agent, so only a closed pane ends the setting at once.
   #depart(nodeId: string, gone: Readonly<{ paneId: string; occurrenceId: string; reason: string }>): void {
     const listed = this.#listed.get(paneKey(nodeId, gone.paneId));
@@ -199,14 +214,26 @@ export class PinnedSizes {
     const key = agentKey(nodeId, listed.cairnAgentId);
     this.#stop(key);
     this.#announced.delete(key);
-    const departed = { ...listed, departed: true };
-    const pane = paneKey(nodeId, gone.paneId);
-    this.#listed.set(pane, departed);
-    (this.#options.timer ?? defaultTimer)(() => {
-      // Any row for the pane since has replaced or removed this entry.
-      if (this.#closed || this.#listed.get(pane) !== departed) return;
+    this.#listed.set(paneKey(nodeId, gone.paneId), { ...listed, departed: true });
+    this.#await(listed);
+  }
+
+  // The stored setting stays, so an ID that is named later brings the size back.
+  #await({ nodeId, paneId, cairnAgentId }: Pick<Listed, "nodeId" | "paneId" | "cairnAgentId">): void {
+    const pane = paneKey(nodeId, paneId);
+    this.#awaiting.get(pane)?.cancel();
+    const waiting = { cairnAgentId, cancel: (): void => undefined };
+    this.#awaiting.set(pane, waiting);
+    waiting.cancel = (this.#options.timer ?? defaultTimer)(() => {
+      if (this.#closed || this.#awaiting.get(pane) !== waiting) return;
+      this.#awaiting.delete(pane);
+      const key = agentKey(nodeId, cairnAgentId);
       this.#listed.delete(pane);
-      if (this.#pinned.has(key)) this.#released?.(nodeId, gone.paneId);
+      this.#stop(key);
+      this.#announced.delete(key);
+      if (!this.#pinned.has(key)) return;
+      this.#changed?.(nodeId, cairnAgentId, paneId);
+      this.#released?.(nodeId, paneId);
     }, PINNED_SIZE_DEPARTED_MS);
   }
 
@@ -214,6 +241,7 @@ export class PinnedSizes {
     if (this.#closed) return;
     this.#closed = true;
     for (const key of [...this.#keeping.keys()]) this.#stop(key);
+    for (const waiting of this.#awaiting.values()) waiting.cancel();
     this.#database?.close();
   }
 
@@ -228,6 +256,8 @@ export class PinnedSizes {
 
   #leave({ nodeId, paneId, cairnAgentId }: Listed): void {
     const key = agentKey(nodeId, cairnAgentId);
+    this.#awaiting.get(paneKey(nodeId, paneId))?.cancel();
+    this.#awaiting.delete(paneKey(nodeId, paneId));
     this.#listed.delete(paneKey(nodeId, paneId));
     this.#stop(key);
     this.#announced.delete(key);
