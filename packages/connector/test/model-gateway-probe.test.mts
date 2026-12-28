@@ -538,7 +538,7 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
   }
 });
 
-void test("Claude Codex and Muse readiness resolves while Gemini ingress startup is pending", options, async context => {
+void test("Claude and Codex readiness resolves while Gemini ingress startup is pending", options, async context => {
   const opening = Promise.withResolvers<void>();
   let geminiSettled = false;
   let coreReady = false;
@@ -565,8 +565,6 @@ void test("Claude Codex and Muse readiness resolves while Gemini ingress startup
     const { geminiReady } = await starting;
     assert.equal((await fleet.gateway.sampleHealth(["claude", "codex"])).claude?.reachable, true);
     assert.equal((await fleet.gateway.sampleHealth(["codex"])).codex?.reachable, true);
-    const muse = await launchArgsWith(table, fleet.gateway, "muse", "w1:p1", WAIT_MS, fleet.gateway.route);
-    assert.equal(muse.accepted, true);
     assert.equal(geminiSettled, false);
     opening.resolve();
     await geminiReady;

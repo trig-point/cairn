@@ -411,7 +411,7 @@ const FILE_READ_REFUSAL_CODES = [
 
 /** Refusals a person can clear, made before any launch write, so the same start can be offered again. */
 export const SIGN_IN_START_REFUSALS = [
-  "claude-never-opened", "gemini-never-opened", "claude-signed-out", "codex-signed-out", "muse-signed-out", "gemini-signed-out",
+  "claude-never-opened", "gemini-never-opened", "claude-signed-out", "codex-signed-out", "gemini-signed-out",
 ] as const;
 
 export const UPLINK_REFUSAL_CODES = [
@@ -466,7 +466,6 @@ export const UPLINK_REFUSAL_CODES = [
   "claude-never-opened",
   "gemini-never-opened",
   "codex-signed-out",
-  "muse-signed-out",
   "gemini-signed-out",
   // A Claude start in the home folder, whose trust Claude Code never saves, refused before Claude launches.
   "claude-home-folder",
@@ -579,6 +578,17 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
 
 export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
+/** Muse runs on Gemini's balancer and key, so it says Gemini's sentences wherever they name no other product. */
+export const MUSE_GATEWAY_REFUSALS = Object.freeze({
+  ...GEMINI_GATEWAY_REFUSALS,
+  "port-not-ready": "Muse gateway port not ready.",
+  "model-not-served": "Muse is not served by the gateway.",
+  "start-refused": "Gateway refused the Muse start.",
+  "route-changed": "Muse gateway route changed",
+  "pane-shell-unsupported": "This pane's shell can't take Muse's settings.",
+  "gemini-marked-platform-unsupported": "Muse gateway needs macOS, Linux or Windows.",
+} as const);
+
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 /** What a Muse check says when it could not tell, instead of claiming that Muse runs. */
 export const MUSE_UNCHECKED_REFUSALS = Object.freeze({
@@ -599,6 +609,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "This paid key does not serve that model.", "The paid key's model list could not be read.",
   "This Codex session ran on a paid key that has no record.", "The Codex session file could not be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
+  ...Object.values(MUSE_GATEWAY_REFUSALS),
   ...Object.values(MUSE_UNCHECKED_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",

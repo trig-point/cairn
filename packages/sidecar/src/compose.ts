@@ -2914,7 +2914,7 @@ function composedSpawnHandler(options: Readonly<{
   const managedRoute = (nodeId: string, kind: string) => {
     if (!isManagedKind(kind)) return undefined;
     const status = uplink?.launchRoutesFor(nodeId)?.[kind]?.route;
-    if (status === "unusable" || (kind === "muse" && status === "configured")) return undefined;
+    if (status === "unusable") return undefined;
     return uplink?.managedRoutesFor(nodeId)?.[kind];
   };
   const remotePort = new RemoteSpawnPort({

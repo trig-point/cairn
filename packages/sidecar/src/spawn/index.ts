@@ -1,6 +1,6 @@
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
-import { GEMINI_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type ManagedRoute } from "@cairn/contract/fleet";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
@@ -661,33 +661,37 @@ function cairnAgentIdentity(
 }
 
 function routeReasonText(kind: string, reason: string): string {
-  return kind === "gemini" && Object.hasOwn(GEMINI_GATEWAY_REFUSALS, reason)
-    ? GEMINI_GATEWAY_REFUSALS[reason as keyof typeof GEMINI_GATEWAY_REFUSALS] : reason;
+  const sentences = kind === "gemini" ? GEMINI_GATEWAY_REFUSALS : kind === "muse" ? MUSE_GATEWAY_REFUSALS : undefined;
+  return sentences !== undefined && Object.hasOwn(sentences, reason) ? sentences[reason as keyof typeof sentences] : reason;
 }
 
 function routeFact(route: StartedAgent["route"]): Pick<StartedAgent, "route"> {
   return route === undefined ? {} : { route };
 }
 
+/** The kinds that run on the Gemini balancer, each with a gateway route of its own. */
+const GATEWAY_LABELS: Readonly<Record<string, string>> = { gemini: "Gemini gateway", muse: "Muse gateway" };
+
 /** A caller that names no route leaves a gateway machine to use its gateway itself. */
-function needsOwnGeminiKey(route: LaunchRoute | undefined, expected: SpawnRequester["expectedRoute"]): boolean {
+function needsOwnGatewayKey(kind: string, route: LaunchRoute | undefined, expected: SpawnRequester["expectedRoute"]): boolean {
   if (route?.route !== "configured") return false;
-  if (expected === undefined) return route.label !== "Gemini gateway";
-  return !isGeminiGatewayRoute(expected.route) || route.label !== expected.route.label;
+  if (expected === undefined) return route.label !== GATEWAY_LABELS[kind];
+  return !isKindGatewayRoute(kind, expected.route) || route.label !== expected.route.label;
 }
 
-function isGeminiGatewayRoute(route: ManagedRoute | undefined): boolean {
-  return route?.label === "Gemini gateway" && route.native === undefined;
+function isKindGatewayRoute(kind: string, route: ManagedRoute | undefined): boolean {
+  return route !== undefined && route.label === GATEWAY_LABELS[kind] && route.native === undefined;
 }
 
 /** The kinds that must use a route of their own. */
 function ownRouteRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined, requester: SpawnRequester): string | undefined {
-  if (message.kind === "muse" && route?.route === "configured") return "Muse requires its own login";
-  return message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute) ? "Gemini requires its own key" : undefined;
+  if (message.kind !== "gemini" && message.kind !== "muse") return undefined;
+  return needsOwnGatewayKey(message.kind, route, requester.expectedRoute)
+    ? `${message.kind === "muse" ? "Muse" : "Gemini"} requires its own key` : undefined;
 }
 
 function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expectedRoute"]): boolean {
-  return expected !== undefined && (kind === "muse" || (kind === "gemini" && !isGeminiGatewayRoute(expected.route)));
+  return expected !== undefined && (kind === "muse" || kind === "gemini") && !isKindGatewayRoute(kind, expected.route);
 }
 
 /** A refusal, or what a paid Codex start takes with it. */
@@ -1040,7 +1044,7 @@ export class SpawnHandler {
   ): Promise<PlacementCandidate | ErrorMessage | string> {
     try {
       const reading = placementPort.read(message.nodeId, message.kind);
-      if (message.kind === "gemini" && (typeof reading === "string" || !isGeminiGatewayRoute(reading.route))) return "gemini-unqualified";
+      if (message.kind === "gemini" && (typeof reading === "string" || !isKindGatewayRoute("gemini", reading.route))) return "gemini-unqualified";
       if (typeof reading === "string") {
         // An unusable route ends a paid start before any preflight, and no other machine's key answers for it.
         const unusable = message.paidKey !== undefined && this.#launchRouteFor?.(message.nodeId, message.kind)?.route === "unusable";
@@ -1065,7 +1069,7 @@ export class SpawnHandler {
     try {
       const current = placementPort.read(message.nodeId, message.kind);
       if (typeof current === "string") return current;
-      if (message.kind === "gemini" && !isGeminiGatewayRoute(current.route)) return "gemini-unqualified";
+      if (message.kind === "gemini" && !isKindGatewayRoute("gemini", current.route)) return "gemini-unqualified";
       if (current.leg !== reading.leg || current.daemonGeneration !== reading.daemonGeneration) return "Connector changed";
       if (current.runtime !== reading.runtime) return "Runtime changed";
       if (message.permissionMode === "bypass" && this.#bypassFor?.(message.nodeId) !== "allowed") return "Bypass unavailable";
@@ -2672,7 +2676,6 @@ function agentCliRefusalLine(code: string | undefined, nodeId: string): string {
     case "claude-never-opened": return `Claude Code was never opened on ${nodeId}; run claude once`;
     case "gemini-never-opened": return `agy was never opened on ${nodeId}; run agy once`;
     case "codex-signed-out": return `Codex is not signed in on ${nodeId}; run codex login`;
-    case "muse-signed-out": return `Muse sign-in required on ${nodeId}`;
     case "gemini-signed-out": return `Gemini is not signed in on ${nodeId}; run agy and sign in`;
     case "claude-cli-missing": return "Claude Code is not installed on this machine";
     case "codex-app-server-start-timeout": return "Codex app-server startup timed out";

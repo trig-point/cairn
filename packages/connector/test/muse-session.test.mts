@@ -177,6 +177,7 @@ void test("session create initializes, starts with the minted id, and the child 
   const startParams = child.requests[2]?.params ?? {};
   assert.equal(startParams.sessionId, SESSION_ID);
   assert.equal(startParams.workspaceRoot, "/spawn/project");
+  assert.equal(startParams.providerId, "meta");
   assert.match(String(startParams.commandId), /^[0-9a-f-]{36}$/u);
   child.exit();
   const opened = await opening;

@@ -288,3 +288,11 @@ void test("a Gemini route's refusal key reads as its sentence", () => {
   assert.equal(view("kinds-unreadable")?.route.value, "Unusable: Gateway agent kinds are unreadable.");
   assert.equal(view("kinds-unreadable")?.refusal, "Gateway agent kinds are unreadable.");
 });
+
+void test("a Muse route reads as the gateway, and its refusal in Muse's words", () => {
+  const view = (muse: { route: "configured"; label: string } | { route: "unusable"; reason: string }): LaunchRouteView | null =>
+    launchRouteView("muse", macFeed(snapshotWith({ launchRoutes: { muse } })));
+
+  assert.equal(view({ route: "configured", label: "Muse gateway" })?.route.value, "Gateway");
+  assert.equal(view({ route: "unusable", reason: "model-not-served" })?.refusal, "Muse is not served by the gateway.");
+});

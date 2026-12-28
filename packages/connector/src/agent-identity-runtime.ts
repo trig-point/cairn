@@ -15,6 +15,7 @@ import {
 import { readSessionSettingsWithin, SESSION_READ_LIMIT_MS, type SessionSettingsReader } from "./session-settings.ts";
 import type { AgentProcessReader } from "./agent-process-reader.ts";
 import { archiveCodexThread, openCodexThread, type CodexThreadServer } from "./codex-thread.ts";
+import type { MuseLaunch } from "./muse-launch-env.ts";
 import { openGeminiSession, openMuseSession, type MuseSessionServer } from "./muse-session.ts";
 import type { GeminiGatewayLaunchRoute } from "./actions/launch-flags.ts";
 import { checkCodexHookTrust } from "./actions/codex-hook-trust.ts";
@@ -112,7 +113,7 @@ export function createAgentIdentities(options: Readonly<{
   startCodexThreadServer: (configArgs: readonly string[], invocation?: Parameters<typeof codexAppServerFromConfig>[0]["invocation"],
     onDiagnostic?: (message: string, error?: unknown) => void) => CodexThreadServer;
   /** Builds a dedicated serve client for each muse session create. */
-  startMuseSessionServer: (cwd: string) => MuseSessionServer;
+  startMuseSessionServer: (cwd: string, muse: MuseLaunch) => MuseSessionServer;
   /** Builds a dedicated ACP client for each gemini session create. */
   startGeminiSessionServer?: (cwd: string, gatewayRoute: GeminiGatewayLaunchRoute | undefined) => Promise<MuseSessionServer>;
   timer: UplinkTimer;
@@ -157,7 +158,10 @@ export function createAgentIdentities(options: Readonly<{
       ),
       openMuseSession: async (request) => await openMuseSession({
         ...request,
-        startServer: () => options.startMuseSessionServer(request.cwd),
+        startServer: () => {
+          if (request.muse === undefined) throw new Error("A Muse session needs the gateway's settings");
+          return options.startMuseSessionServer(request.cwd, request.muse);
+        },
         onDiagnostic: options.onDiagnostic,
       }),
       ...(options.startGeminiSessionServer === undefined ? {} : {

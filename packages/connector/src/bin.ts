@@ -830,7 +830,7 @@ export async function buildConnector(
     probeAgentCliPresence: (kind) => agentCliPresence.probe(kind),
     laneCredentials,
     probeAgentSignedOut: (kind, waitMs) => agentSignedOut(kind, waitMs, { ...probeOptions,
-      observeSignIn: () => kind === "muse" ? undefined : laneCredentials.observeLaunch(kind),
+      observeSignIn: () => laneCredentials.observeLaunch(kind),
       ownSignIn: () => fleetGateway.usesOwnSignIn(), route: routed => routeFor(routed)?.route,
       // The service may lack the shell's ANTHROPIC_API_KEY, so Claude is read only when the panes are known to lack it.
       paneKeyAbsent: keyed => keyed === "claude" ? claudePaneKeyAbsent(process.platform, process.env, paneKey(keyed)) : true }),
@@ -895,7 +895,7 @@ export async function buildConnector(
     sessionLister: createSessionLister({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       codexServer: sharedCodexAppServer,
-      startMuseServer: () => createMuseServeClient(homedir(), onDiagnostic),
+      startMuseServer: (muse) => createMuseServeClient(homedir(), onDiagnostic, muse),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
         onDiagnostic, environment, request.gatewayRoute, { resolveAgy: resolveWindowsAgy }),
     }),
@@ -927,7 +927,7 @@ export async function buildConnector(
       herdrSession,
       startCodexThreadServer: (configArgs, invocation, diagnostic = onDiagnostic) =>
         createCodexAppServer(connectorConfig.transcript, diagnostic, undefined, configArgs, invocation, environment),
-      startMuseSessionServer: (cwd) => createMuseServeClient(cwd, onDiagnostic),
+      startMuseSessionServer: (cwd, muse) => createMuseServeClient(cwd, onDiagnostic, muse),
       startGeminiSessionServer: (cwd, route) => createGeminiAcpClient(cwd, onDiagnostic, environment, route, { resolveAgy: resolveWindowsAgy }),
       timer: {
         setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),

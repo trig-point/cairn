@@ -19,7 +19,6 @@ export const AGENT_CLI_START_REFUSAL_CODES: ReadonlySet<string> = new Set([
   "gemini-never-opened",
   "claude-signed-out",
   "codex-signed-out",
-  "muse-signed-out",
   "gemini-signed-out",
   "claude-home-folder",
   "codex-version-mismatch",

@@ -374,6 +374,8 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
   `--resume`, don't. If a start is unconfirmed, retry the
   same command with the same brief to check that request. Reusing a name after a start has finished
   can start another lane.
+- A Muse lane runs through your gateway and needs no Muse sign-in on the machine. With no gateway,
+  or one that doesn't answer, the start is refused and says why.
 - The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
   Needs you or Unknown.
 
