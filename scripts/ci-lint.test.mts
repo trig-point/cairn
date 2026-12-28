@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import test, { type TestContext } from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { lintEngine, lintSelection, lintUnits, runLintUnits, type LintUnit } from "./ci-lint.mts";
@@ -88,7 +88,6 @@ const [name] = JSON.parse(spec).full;
 const write = () => writeFileSync(output, JSON.stringify({ typed: [], full: [{ filePath: name }] }));
 const until = (path) => new Promise((done) => { const look = () => existsSync(path) ? done() : setImmediate(look); look(); });
 if (name === "killed") process.kill(process.pid, "SIGKILL");
-if (name === "third") writeFileSync("third-started", "");
 if (name === "waits") await new Promise(() => setInterval(() => {}, 1000));
 if (name === "first") { await until("second-ended"); console.log("from first"); write(); }
 if (name === "second") { console.log("from second"); write(); writeFileSync("second-ended", ""); }
@@ -103,10 +102,24 @@ async function withStandIn(names: string[], run: (units: LintUnit[], root: strin
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-await test("a lint child that is killed names its unit and ends the other child", async () => {
+/** Takes the lines that begin so out of the report and returns them. */
+function printedLines(context: TestContext, start: string): string[] {
+  const lines: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  context.mock.method(process.stdout, "write", (chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const text = Buffer.from(chunk).toString();
+    if (!text.startsWith(start)) return (write as (...args: unknown[]) => boolean)(chunk, ...rest);
+    lines.push(text.trim());
+    return true;
+  });
+  return lines;
+}
+
+await test("a lint child that is killed names its unit and ends the other child", async (context) => {
+  const started = printedLines(context, "unit ");
   await withStandIn(["waits", "killed", "third"], async (units, root) => {
     await assert.rejects(runLintUnits(units, root), /ESLint child failed for killed/u);
-    assert.equal(existsSync(join(root, "third-started")), false);
+    assert.deepEqual(started, ["unit waits: started", "unit killed: started"]);
   });
 });
 
@@ -117,14 +130,7 @@ await test("a lint child that writes no result is an error that names its unit",
 });
 
 await test("results and output keep the order of the units when the later child ends first", async (context) => {
-  const printed: string[] = [];
-  const write = process.stdout.write.bind(process.stdout);
-  context.mock.method(process.stdout, "write", (chunk: string | Uint8Array, ...rest: unknown[]) => {
-    const text = Buffer.from(chunk).toString();
-    if (!text.startsWith("from ")) return (write as (...args: unknown[]) => boolean)(chunk, ...rest);
-    printed.push(text.trim());
-    return true;
-  });
+  const printed = printedLines(context, "from ");
   await withStandIn(["first", "second"], async (units, root) => {
     const results = await runLintUnits(units, root);
     assert.deepEqual(results.full.map((result) => result.filePath), ["first", "second"]);
