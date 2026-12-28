@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { RELEASE_BUILD_NOT_REPORTED } from "@cairn/contract/fleet";
 import { test } from "node:test";
-import { type MachineUpdateRun } from "@cairn/contract";
+import type { MachineDisks, MachineUpdateRun } from "@cairn/contract";
 import { directorMachines } from "../src/director-machines.ts";
+import { diskLine, fleetDisks } from "../src/fleet-disks.ts";
+import type { LoadObservation } from "../src/feed/lane-counts.ts";
 import type { AttributedAgentFeedStatusMessage } from "../src/feed/types.ts";
 
 const BUILD = "abc1234def";
@@ -34,10 +36,10 @@ void test("each machine's update line is the one its status and latest run stand
     ["host held back", { hostUpdate: { build: BUILD, updateFirst: ["one"], unchecked: ["two"] } }, undefined, "Update one first, two not checked"],
   ];
   for (const [name, fields, latest, update] of cases) {
-    assert.deepEqual(directorMachines([status("node", fields)], latest === undefined ? [] : [latest], noBuild),
-      [{ name: "desk", connected: true, ...(update === undefined ? {} : { update }) }], name);
+    assert.deepEqual(directorMachines([status("node", fields)], latest === undefined ? [] : [latest], noBuild, []),
+      [{ name: "desk", connected: true, ...(update === undefined ? {} : { update }), disk: "Not read" }], name);
   }
-  assert.equal(directorMachines([], undefined, noBuild), undefined, "runs that cannot be read are not reported as none");
+  assert.equal(directorMachines([], undefined, noBuild, []), undefined, "runs that cannot be read are not reported as none");
 });
 
 void test("each machine has its own build, connection and run, and a shared name carries the node ID", () => {
@@ -46,9 +48,28 @@ void test("each machine has its own build, connection and run, and a shared name
   const saved = new Map([["on", "older"], ["off", "saved"], ["silent", RELEASE_BUILD_NOT_REPORTED]]);
   assert.deepEqual(directorMachines(
     [status("on", live), status("off", { status: "feed-unavailable", harness: { freshness: "stale", report } }), status("silent", { machineName: "laptop" })],
-    [run({ nodeId: "off" })], nodeId => saved.get(nodeId)), [
-    { name: "desk", nodeId: "on", connected: true, build: "live" },
-    { name: "desk", nodeId: "off", connected: false, build: "saved", update: "Updating" },
-    { name: "laptop", connected: true },
+    [run({ nodeId: "off" })], nodeId => saved.get(nodeId), []), [
+    { name: "desk", nodeId: "on", connected: true, build: "live", disk: "Not read" },
+    { name: "desk", nodeId: "off", connected: false, build: "saved", update: "Updating", disk: "Not read" },
+    { name: "laptop", connected: true, disk: "Not read" },
   ]);
+});
+
+void test("each machine's disks are judged by the host's limit, and an old, missing or failed reading is not read", () => {
+  const gigabyte = 1e9;
+  const space = (free: number) => ({ freeBytes: free * gigabyte, totalBytes: 1000 * gigabyte });
+  const load = (receivedAt: number, disks?: MachineDisks): LoadObservation => ({ sessionId: "session", receivedAt, sample: {
+    sequence: 1, cpuBusy: null, cpuCount: null, loadAverage: null, loadAverageUnsupported: false, memory: null, ...(disks === undefined ? {} : { disks }) } });
+  const loads = new Map([
+    ["good", load(900, { state: space(300) })], ["low", load(900, { state: space(12), lanes: space(300) })],
+    ["failed", load(900, { state: null, lanes: space(12) })], ["old reading", load(0, { state: space(300) })], ["old connector", load(900)],
+  ]);
+  const rows = fleetDisks([...loads.keys(), "away"], nodeId => loads.get(nodeId), { limit: { freeGigabytes: 20, freePercent: 1 }, ttlMs: 1_000, nameFor: nodeId => nodeId === "good" ? "desk" : undefined }, 1_000);
+  assert.deepEqual([...loads.keys(), "away"].map(nodeId => diskLine(rows, nodeId)), [
+    "300 GB free of 1000 GB", "12 GB free of 1000 GB, low; Lanes disk: 300 GB free of 1000 GB",
+    "Not read; Lanes disk: 12 GB free of 1000 GB, low", "Not read", "Not read", "Not read"]);
+  assert.deepEqual(rows[0], { nodeId: "good", name: "desk", use: "state", ageMs: 100, expiresInMs: 900,
+    space: { ...space(300), limitBytes: 20 * gigabyte, low: false, recovered: true } });
+  assert.deepEqual(rows.at(-1), { nodeId: "away", name: "away", use: "state", ageMs: 0, expiresInMs: 0 });
+  assert.equal(directorMachines([status("low", {})], [], noBuild, rows)?.[0]?.disk, diskLine(rows, "low"));
 });

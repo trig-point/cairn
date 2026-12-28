@@ -1149,6 +1149,23 @@ const fleetHealthReading = {
 
 const healthEvidenceAge = { kind: "integer", min: 0, max: 2_147_483_647 } as const;
 
+const diskBytes = { kind: "integer", min: 0, max: Number.MAX_SAFE_INTEGER } as const;
+const diskReading = {
+  kind: "object",
+  fields: {
+    nodeId: nodeIdField,
+    name: nonEmptyStringField,
+    use: { kind: "enum", values: ["state", "lanes"] },
+    // Absent means not read.
+    space: { kind: "object", optional: true, fields: {
+      freeBytes: diskBytes, totalBytes: diskBytes, limitBytes: diskBytes,
+      low: { kind: "boolean" }, recovered: { kind: "boolean" },
+    } },
+    ageMs: healthEvidenceAge,
+    expiresInMs: healthEvidenceAge,
+  },
+} as const satisfies import("./wire-fields.ts").FieldDefinition;
+
 const laneCredentialReading = {
   kind: "object",
   fields: {
@@ -1205,6 +1222,7 @@ export const wireMessageTable = {
       readings: { kind: "array", items: fleetHealthReading, minItems: 1 },
       laneCredentials: { kind: "array", optional: true, items: laneCredentialReading },
       reviewCredentials: { kind: "array", optional: true, items: reviewCredentialReading },
+      disks: { kind: "array", optional: true, items: diskReading },
       // Empty means that no failure has lasted two minutes; absent means nothing was checked.
       gatewayKeyFailures: {
         kind: "array",
@@ -2236,7 +2254,7 @@ export const wireMessageTable = {
           "board-setting": { setting: boardSettingField },
           machines: { machines: { kind: "array", items: { kind: "object", fields: {
             name: nonEmptyStringField, nodeId: { ...nonEmptyStringField, optional: true }, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
-            update: { ...nonEmptyStringField, optional: true },
+            update: { ...nonEmptyStringField, optional: true }, disk: nonEmptyStringField,
           } } } },
           error: {
             code: { kind: "enum", values: [

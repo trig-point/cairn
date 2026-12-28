@@ -12,6 +12,7 @@ import { resolveSetupLockPath, resolveHostInstallPaths, resolveSnapshotProducerP
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { treeBytes } from "./host-install-fixture.mts";
 import { absentCorpusSyncServiceManager } from "./support/corpus-sync-service-manager.mts";
+import { PRODUCT_NAMES } from "@cairn/contract/config-values";
 import { tryTakeRunLock } from "@cairn/host-service";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { ALLOWED_TO_REMAIN } from "./support/install-footprint.mts";
@@ -120,7 +121,8 @@ void test("uninstall preview keeps the authoring checkout and deletion boundarie
   const publicKey = (await readFile(`${fixture.paths.keyPath}.pub`, "utf8")).trim();
   const actual = fixture.output.join("\n").replaceAll(fixture.root, "<SCRATCH>").replaceAll(fixture.root.replaceAll("\\", "/"), "<SCRATCH>")
     .replace(/<SCRATCH>[^\s'"]*/gu, (path) => path.replaceAll("\\", "/")).replace(/<SCRATCH>\/home(?=[/'])/gu, "<HOME>").replaceAll(publicKey, "<PUBLIC_KEY>")
-    .replaceAll(`https://${BACKUP_GITHUB_SSH_HOST}`, "<GITHUB>").replaceAll(domain, "<DOMAIN>");
+    .replaceAll(`https://${BACKUP_GITHUB_SSH_HOST}`, "<GITHUB>").replaceAll(domain, "<DOMAIN>")
+    .replace(PRODUCT_NAMES.map((product) => `${product} (browser.<DOMAIN>)`).join(" or "), "<ACCESS_APP_NAMES>");
   const snapshot = readFileSync(new URL("fixtures/uninstall/darwin-preview-fe39ac9e.txt", import.meta.url), "utf8").trimEnd();
   const kept = snapshot.indexOf("\nKept all other Git checkouts");
   assert.ok(kept > 0);
