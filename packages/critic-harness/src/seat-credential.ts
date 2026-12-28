@@ -18,6 +18,9 @@ export const credentialRouteVariables: Readonly<Record<CredentialKind, { readonl
   direct: { base: "CAIRN_REVIEW_GOOGLE_BASE_URL", header: "CAIRN_REVIEW_GOOGLE_HEADER_FILE" },
   openrouter: { base: "CAIRN_REVIEW_OPENROUTER_BASE_URL", header: "CAIRN_REVIEW_OPENROUTER_HEADER_FILE" },
 };
+/** Every variable the panel reads to decide whether a reviewer was set up here; the owner passes each one on. */
+export const reviewSetUpVariables = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "MUSE_AUTH_PATH"] as const;
+export type ReviewSetUpVariable = typeof reviewSetUpVariables[number];
 export const HEADER_NAME = "authorization.header";
 export const RECEIPT_NAME = "route.json";
 const panelHandoffMarginMs = 2 * 60_000;

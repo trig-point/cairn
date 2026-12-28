@@ -8,7 +8,7 @@ import type { OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import type { ResolvedPlan, ResolvedTask } from "./tracked-work-plan-reading.ts";
-import { isOpen, isReviewState, newestConfirmed, issueKeyOf, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { isClosedByArchive, isOpen, isReviewState, newestConfirmed, issueKeyOf, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { BlockerSnapshot, BlockerState } from "./tracked-work-readiness.ts";
 import type { LostAttempt } from "./tracked-work-store.ts";
 
@@ -103,7 +103,7 @@ function missingReason(step: DerivedResult["decidedAtStep"], evidence: ItemEvide
 /** Only a fresh read of the tickets can say that nothing moves, and a finished ticket's open pull request still can. */
 function canJudge(input: StatusInput): boolean {
   const { membership: [membership], merges } = input.evidence;
-  return isFresh(input, membership) && finishedTried(input) && !merges.some(({ rows }) => rows.some(({ confirmed }) => confirmed?.snapshot?.state === "open"));
+  return isFresh(input, membership) && finishedTried(input) && !merges.some(({ rows }) => rows.some(({ confirmed }) => confirmed?.snapshot?.state === "open" && !isClosedByArchive(confirmed.snapshot)));
 }
 
 /**
