@@ -134,14 +134,21 @@ export class LaneCopies {
   }
 
   private async requirePrerequisites(checkout: string, signal: AbortSignal): Promise<void> {
-    const read = (args: readonly string[]) => this.options.git(checkout, args, { signal }).catch((error: unknown) => {
-      if (error instanceof Error && "code" in error && error.code === 1) return undefined;
-      throw error;
-    });
+    const started: Promise<unknown>[] = [];
+    const read = (args: readonly string[]) => {
+      const value = this.options.git(checkout, args, { signal }).catch((error: unknown) => {
+        if (error instanceof Error && "code" in error && error.code === 1) return undefined;
+        throw error;
+      });
+      started.push(value);
+      return value;
+    };
     try {
       await requireLaneGitIdentity(read);
       if (this.options.windows) await requireWindowsGitLongPaths(read);
     } catch (error) {
+      // The checks stop at the first failure; a Git process still running would hold the folder.
+      await Promise.allSettled(started);
       const ours = error instanceof Error && [GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE].some(cause => cause === error.message);
       throw new LaneCopyRefusal(ours ? error.message : "Could not check Git config.", { cause: error });
     }
@@ -259,7 +266,7 @@ export class LaneCopies {
     const { store } = this.options;
     const halfMade = record.phase === "adding";
     try {
-      let takeFolder = async (): Promise<unknown> => undefined;
+      let takeFolder: () => Promise<unknown> = () => Promise.resolve();
       if (!halfMade && !await exists(record.root)) {
         const away = await this.keptWhileAway(record, git);
         if (away !== undefined) return this.keep(record, away);

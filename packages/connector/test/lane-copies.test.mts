@@ -264,10 +264,15 @@ void describe("a lane's own copy", () => {
     store.write({ ...copy, phase: "adding" });
     await assert.rejects(copies().make(request1(main), running(), () => Promise.resolve("A terminal is still open there.")), /cannot be taken away/u);
     assert.ok(existsSync(copy.root));
+    let open = 0;
     const failing = new LaneCopies({ store, spawnRoot: base, windows: false, fetchBase: () => Promise.reject(new Error("unused")),
-      git: (cwd, args, options) => args.includes("user.name")
-        ? Promise.reject(new Error("Command failed: git config\nfatal: bad config")) : copyGit("git", environment)(cwd, args, options) });
+      git: (cwd, args, options) => {
+        if (args.includes("user.name")) return Promise.reject(new Error("Command failed: git config\nfatal: bad config"));
+        open += 1;
+        return copyGit("git", environment)(cwd, args, options).finally(() => { open -= 1; });
+      } });
     await assert.rejects(failing.make(request1(main, "attempt-2"), running(), free), { message: "Could not check Git config." });
+    assert.equal(open, 0);
   });
 
   void test("on Windows ends the whole process tree of a Git step past its limit", async context => {
