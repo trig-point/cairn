@@ -48,6 +48,12 @@ export function createSetupFinalRuntime(context: SetupContext<SetupCheckMachines
     if (report !== undefined) return report;
     throw new Error(`Final check interrupted. Output: ${path}`, { cause });
   };
+  // The helper sees only a closed stdin, so only this side knows that the time limit closed it.
+  const recoverStopped = async (error: unknown, expected: readonly string[]): Promise<SetupPlaneReport> => {
+    const recovered = await recoverFailure(error, expected);
+    if (error instanceof OutsideCommandFailure && error.limitReached && recovered.failure?.code === "interrupted") recovered.failure.code = "time-limit";
+    return recovered;
+  };
   return {
     async plane(signal, only, expect = {}) {
       const { expected, flags } = checkTarget(context, only, expect);
@@ -59,12 +65,7 @@ export function createSetupFinalRuntime(context: SetupContext<SetupCheckMachines
           context.environment, { ...options, cancelViaStdin: true, limitMs: SETUP_FINAL_CHECK_TIMEOUT_MS, maxOutputBytes: 8 * 1024 * 1024, killGraceMs: 35_000,
             onResult: captured => { output = captured; } });
         signal.throwIfAborted();
-      } catch (error) {
-        const recovered = await recoverFailure(error, expected);
-        // The helper sees only a closed stdin, so only this side knows that the time limit closed it.
-        if (error instanceof OutsideCommandFailure && error.limitReached && recovered.failure?.code === "interrupted") recovered.failure.code = "time-limit";
-        return recovered;
-      }
+      } catch (error) { return recoverStopped(error, expected); }
       let saveFailure: unknown;
       try { await save(undefined, new AbortController().signal); }
       catch (error) { saveFailure = error; }
