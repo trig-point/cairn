@@ -5,7 +5,7 @@ import { isInsideRoot } from "@cairn/herdr-client";
 import { quotePowerShell } from "@cairn/host-service";
 import { quoteForPosixShell } from "../environment-probe.ts";
 import type { CopyGit } from "./git.ts";
-import { whatWouldBeLost, type Loss } from "./holds-nothing.ts";
+import { whatWouldBeLost, type Limits, type Loss } from "./holds-nothing.ts";
 import { mergedPullHolding, type FetchPull, type MergedPulls } from "./merge-proof.ts";
 import type { LaneCopy } from "./store.ts";
 
@@ -24,6 +24,8 @@ type Places = Readonly<{ agents: readonly string[]; all: readonly string[]; prov
 
 const COPY_LOOK_MILLISECONDS = 5_000;
 const MERGE_QUESTION_MILLISECONDS = 10_000;
+const FOLDER_WALK_MILLISECONDS = 20_000;
+const REF_DELETE_MILLISECONDS = 5_000;
 const BRANCHES_PER_QUESTION = 50;
 const UNSAVED = "It holds commits that exist nowhere else.";
 const COPIES_AT_A_TIME = 4;
@@ -83,14 +85,18 @@ type Contents = Readonly<{ why: string; branch?: string; unproved?: Unproved }>;
 const readingOnly = (git: CopyGit, signal: AbortSignal): CopyGit =>
   (cwd, args, options) => git(cwd, ["--no-optional-locks", ...args], { ...options, signal });
 
-async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal): Promise<Contents> {
-  if (await missing(copy.root)) return { why: "Its folder is away." };
-  // Without this, Git would answer for a repository above the folder.
-  if (await missing(join(copy.root, ".git"))) return { why: "Its folder is no longer a checkout." };
+async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal, limits: Limits): Promise<Contents> {
   const reading = readingOnly(git, signal);
-  const head = (await reading(copy.root, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+  const found = await limits.read(async () => {
+    if (await missing(copy.root)) return { why: "Its folder is away." };
+    // Without this, Git would answer for a repository above the folder.
+    if (await missing(join(copy.root, ".git"))) return { why: "Its folder is no longer a checkout." };
+    return { head: (await reading(copy.root, ["rev-parse", "--abbrev-ref", "HEAD"])).trim() };
+  });
+  if (found.why !== undefined) return { why: found.why };
+  const { head } = found;
   // A copy whose start failed had no agent, so it is judged as the failed start judged it.
-  const lost = await whatWouldBeLost(reading, copy.root, { commit: copy.commit, branch: copy.branch, halfMade: false, used: copy.kept === undefined, signal });
+  const lost = await whatWouldBeLost(reading, copy.root, { commit: copy.commit, branch: copy.branch, halfMade: false, used: copy.kept === undefined, limits });
   const branch = head === "HEAD" ? {} : { branch: head };
   if (lost.why !== undefined) return { why: lost.why, ...branch };
   const why = lost.unsaved.length > 0 ? UNSAVED : "It holds no work.";
@@ -99,12 +105,21 @@ async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal): Prom
 
 async function lookInto(copy: LaneCopy, git: CopyGit, machine: Machine): Promise<Contents> {
   const ends = readLimit(machine);
+  let walking: AbortSignal | undefined;
+  const limits: Limits = {
+    read: run => within(ends, run),
+    walk: run => {
+      const limit = AbortSignal.any([machine.signal, ...(machine.until === undefined ? [] : [machine.until]), AbortSignal.timeout(FOLDER_WALK_MILLISECONDS)]);
+      walking = limit;
+      return within(limit, () => run(limit));
+    },
+  };
   try {
-    return await within(ends, () => contents(copy, git, ends));
+    return await contents(copy, git, ends, limits);
   } catch (error) {
     machine.signal.throwIfAborted();
     machine.report?.(`A lane copy could not be read: ${copy.root}`, error);
-    if (ends.aborted) return { why: TOO_SLOW };
+    if ((walking ?? ends).aborted) return { why: TOO_SLOW };
     return { why: `Cannot tell what it holds: it could not be read (${(error as NodeJS.ErrnoException).code ?? "unknown error"}).` };
   }
 }
@@ -120,7 +135,9 @@ async function mergeWords({ copy, branches, lost, holds }: Waiting, pulls: Await
     return await within(ends, async () => {
       const reading = readingOnly(git, ends);
       const own = pulls.pulls.filter(pull => branches.includes(pull.branch));
-      const merged = await mergedPullHolding(reading, copy, own, lost.needed, machine.merges!.fetchPull, ends);
+      // The ref goes even when the time for the proof has run out.
+      const dropRef: CopyGit = (cwd, args) => git(cwd, args, { signal: AbortSignal.timeout(REF_DELETE_MILLISECONDS) });
+      const merged = await mergedPullHolding(reading, dropRef, copy, own, lost.needed, machine.merges!.fetchPull, ends);
       if (merged === undefined) return `${holds} No merged pull request holds it.`;
       for (const commit of lost.unsaved) {
         if (!await merged.holds(commit)) return `Merged, but ${UNSAVED.replace("It", "it")}`;

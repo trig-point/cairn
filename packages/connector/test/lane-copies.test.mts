@@ -14,6 +14,7 @@ import { fetchBase, type FetchBase } from "../src/lane-copies/fetch-base.ts";
 import { copyGit, runGit } from "../src/lane-copies/git.ts";
 import { LaneCopies } from "../src/lane-copies/lane-copies.ts";
 import { describeCopies, type Merges } from "../src/lane-copies/list.ts";
+import { mergedPullHolding } from "../src/lane-copies/merge-proof.ts";
 import type { MergedPullRequest } from "@cairn/contract/fleet";
 import { LaneCopyStore, type LaneCopy } from "../src/lane-copies/store.ts";
 
@@ -632,6 +633,33 @@ void describe("what would be lost with a lane's copy", () => {
       Promise.resolve(void git(checkout, "fetch", "-q", remote, `+review:${ref}`))), SAFE);
     assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
     assert.equal(await why([pull({ head: "0".repeat(40) })]), `${NOWHERE} Merge not read.`);
+  });
+
+  void test("forgives an ignored file only below a folder the commit holds nothing in", async context => {
+    const { main, copy, tip, commit, pull, why } = await worked(context);
+    await appendFile(join(main, ".git", "info", "exclude"), "*.env\ndist/*\n");
+    await mkdir(join(copy.root, "dist", "sub"), { recursive: true });
+    await writeFile(join(copy.root, "dist", "out.js"), "x");
+    await writeFile(join(copy.root, "dist", "sub", "out.js"), "x");
+    assert.equal(await why(), SAFE);
+    await mkdir(join(copy.root, "build"));
+    const script = await commit(join("build", "run.sh"));
+    await writeFile(join(copy.root, "build", ".env"), "x");
+    assert.equal(await why([pull({ head: script })]), "It holds changes or files.");
+    assert.notEqual(script, tip);
+  });
+
+  void test("leaves no fetched ref behind, and keeps the error, when the time for the proof runs out", async context => {
+    const { main, copy, pull } = await worked(context);
+    const real = copyGit("git", environment);
+    const ends = new AbortController();
+    const limited: typeof real = (cwd, args, options) => real(cwd, args, { ...options, signal: ends.signal });
+    await assert.rejects(mergedPullHolding(limited, real, copy, [pull({ head: "1".repeat(40) })], [], (checkout, _repository, _number, ref) => {
+      git(checkout, "update-ref", ref, "HEAD");
+      ends.abort();
+      return Promise.reject(new Error("the fetch was cut"));
+    }, ends.signal), /the fetch was cut/u);
+    assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
   });
 
   void test("asks GitHub once for a repository, whatever the number of its copies", async context => {

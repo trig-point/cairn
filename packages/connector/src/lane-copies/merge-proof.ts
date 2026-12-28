@@ -18,7 +18,7 @@ const answered = (read: Promise<unknown>): Promise<boolean> => read.then(() => t
  * The merged pull request that proves this copy's work landed: made after the copy, into its base
  * branch, with every needed commit in its head.
  */
-export async function mergedPullHolding(git: CopyGit, copy: LaneCopy, pulls: readonly MergedPullRequest[],
+export async function mergedPullHolding(git: CopyGit, dropRef: CopyGit, copy: LaneCopy, pulls: readonly MergedPullRequest[],
   needed: readonly string[], fetchPull: FetchPull, signal: AbortSignal): Promise<Proof | undefined> {
   const made = Date.parse(copy.createdAt);
   for (const pull of pulls.filter(each => each.base === copy.base && Date.parse(each.createdAt) > made)) {
@@ -30,7 +30,7 @@ export async function mergedPullHolding(git: CopyGit, copy: LaneCopy, pulls: rea
         // A head that moved since GitHub named it is not the merged one.
         if ((await git(copy.mainCheckout, ["rev-parse", "--verify", ref])).trim() !== pull.head) continue;
       } finally {
-        await git(copy.mainCheckout, ["update-ref", "-d", ref]);
+        await dropRef(copy.mainCheckout, ["update-ref", "-d", ref]);
       }
     }
     const holds = (commit: string) => answered(git(copy.mainCheckout, ["merge-base", "--is-ancestor", commit, pull.head]));
