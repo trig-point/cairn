@@ -882,7 +882,18 @@ The last accepted read of each plan SHALL decide which tickets have a row, also 
 
 - **WHEN** the last round is SHIP with no critical finding open, the head is a later commit and the checks on it passed
 - **THEN** the answer is clear to merge, for that head and that round, also where a finding touches keys
-- **AND** it names as not judged the commits since the review
+- **AND** it names as not judged the commits since the review and that a round may be running
+- **AND** the page and the command read "Clear to merge, later commits not reviewed"
+
+#### Scenario: The reviewed commit is not recorded in full
+
+- **WHEN** the last round is SHIP and its commit is a short ID or a name that is not the head
+- **THEN** the answer is never clear to merge
+
+#### Scenario: A HOLD that touches keys is followed by a later commit
+
+- **WHEN** the last round is HOLD with a finding that touches security, keys, money, concurrency or a data migration, and the head is another commit
+- **THEN** the answer is a new review round
 
 #### Scenario: The checks on the later commit have not passed
 
@@ -891,7 +902,7 @@ The last accepted read of each plan SHALL decide which tickets have a row, also 
 
 #### Scenario: A HOLD is followed by a later commit
 
-- **WHEN** the last round is HOLD with only a low finding open, and the head is another commit
+- **WHEN** the last round is HOLD with only a low finding open that touches none of those areas, and the head is another commit
 - **THEN** the answer is the stop "head not reviewed", with the round's result and its worst finding
 - **AND** it names as not judged whether the new commits only merge main
 

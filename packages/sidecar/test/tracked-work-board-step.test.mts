@@ -4,6 +4,7 @@ import type { ReviewRound } from "@cairn/contract/tracked-work";
 import { BOARD_ACTION_WORDS, BOARD_STEP_WORDS, BOARD_STOP_WORDS } from "@cairn/contract/tracked-work-page";
 import { BOARD_STEPS, BOARD_STOPS, boardStep, endsWithTicket, isStopGone, type BoardInput, type BoardSettings } from "../src/tracked-work-board-step.ts";
 
+const [REVIEWED, REVIEWED_B] = ["a".repeat(40), "b".repeat(40)];
 const NOW = Date.parse("2026-12-24T12:00:00.000Z");
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 const read = <Value,>(value: Value, minutes = 1) => ({ value, readAt: ago(minutes) });
@@ -141,7 +142,7 @@ const RULES: readonly Row[] = [
   ["SHIP, high open", "send-findings-back", { ...pull(round("SHIP", "A", "high")), ...IDLE }],
   ["findings and no lane", "findings-without-lane", pull(round("HOLD", "A", "medium"))],
   ["HOLD with only low open", "hold-without-findings", { ...pull(round("HOLD", "A", "low")), ...IDLE }],
-  ["another commit after passed findings that touch money", "clear-to-merge", pull(round("SHIP", "B", "low", { touches: ["money"] }))],
+  ["another commit after passed findings that touch money", "clear-to-merge", pull(round("SHIP", REVIEWED_B, "low", { touches: ["money"] }))],
   ["never reviewed, and every round needs the operator", "round-needs-operator", pull(null), { operatorFromRound: 1 }],
   ["a draft that shipped", "draft", { ...pull(round("SHIP", "A", "none"), { draft: true }), ...IDLE }],
   ["a draft held on another commit", "draft", { ...pull(round("HOLD", "B", "high"), { draft: true }), ...IDLE }],
@@ -163,18 +164,21 @@ const RULES: readonly Row[] = [
 
 const REPLAY: readonly Row[] = [
   ["HOLD on A, head A, medium open, idle lane", "send-findings-back", { ...pull(round("HOLD", "A", "medium")), ...IDLE }],
-  ["then SHIP on B, medium open, head D after two merges of main", "clear-to-merge", { ...pull(round("SHIP", "B", "medium", { number: 2 }), { head: "D" }), ...IDLE }],
+  ["then SHIP on B, medium open, head D after two merges of main", "clear-to-merge", { ...pull(round("SHIP", REVIEWED_B, "medium", { number: 2 }), { head: "D" }), ...IDLE }],
   ["round 2 is HOLD on A with medium open, head B", "head-not-reviewed", pull(round("HOLD", "A", "medium", { number: 2 }), { head: "B" }), { operatorFromRound: 3 }],
   ["round 2 is HOLD on A with critical open, head B", "round-needs-operator", pull(round("HOLD", "A", "critical", { number: 2 }), { head: "B" }), { operatorFromRound: 3 }],
   ["SHIP on A, nothing open, head A, checks passed", "clear-to-merge", pull(round("SHIP", "A", "none"))],
   ["the same with checks pending", "checks-pending", pull(round("SHIP", "A", "none"), { checks: "pending" })],
-  ["SHIP on A with low open, head B", "clear-to-merge", pull(round("SHIP", "A", "low"), { head: "B" })],
-  ["SHIP on A with medium open, head B, checks passed", "clear-to-merge", pull(round("SHIP", "A", "medium"), { head: "B" })],
-  ["the same with checks pending on B", "checks-pending", pull(round("SHIP", "A", "medium"), { head: "B", checks: "pending" })],
-  ["the same with checks failed on B", "failed-checks-without-lane", pull(round("SHIP", "A", "medium"), { head: "B", checks: "failed" })],
-  ["the same with checks unread on B", "checks-not-read", pull(round("SHIP", "A", "medium"), { head: "B", checks: "unknown" })],
-  ["the same with no checks on B", "no-checks", pull(round("SHIP", "A", "medium"), { head: "B", checks: "none" })],
-  ["SHIP on A, high open that touches keys, head B", "clear-to-merge", pull(round("SHIP", "A", "high", { touches: ["keys"] }), { head: "B" })],
+  ["SHIP on A with low open, head B", "clear-to-merge", pull(round("SHIP", REVIEWED, "low"), { head: "B" })],
+  ["SHIP on A with medium open, head B, checks passed", "clear-to-merge", pull(round("SHIP", REVIEWED, "medium"), { head: "B" })],
+  ["the same with checks pending on B", "checks-pending", pull(round("SHIP", REVIEWED, "medium"), { head: "B", checks: "pending" })],
+  ["the same with checks failed on B", "failed-checks-without-lane", pull(round("SHIP", REVIEWED, "medium"), { head: "B", checks: "failed" })],
+  ["the same with checks unread on B", "checks-not-read", pull(round("SHIP", REVIEWED, "medium"), { head: "B", checks: "unknown" })],
+  ["the same with no checks on B", "no-checks", pull(round("SHIP", REVIEWED, "medium"), { head: "B", checks: "none" })],
+  ["SHIP on A, high open that touches keys, head B", "clear-to-merge", pull(round("SHIP", REVIEWED, "high", { touches: ["keys"] }), { head: "B" })],
+  ["a short commit of the head itself, high open", "head-not-reviewed", pull(round("SHIP", "aaaaaaa", "high"), { head: REVIEWED })],
+  ["HOLD on A with a low finding that touches keys, head B", "start-review-round", pull(round("HOLD", REVIEWED, "low", { touches: ["keys"] }), { head: "B" })],
+  ["SHIP on A with touches not recorded, head B", "review-touches-not-recorded", pull(round("SHIP", REVIEWED, "low", { touches: ["not-recorded"] }), { head: "B" })],
   ["SHIP on A, critical open, head B", "start-review-round", pull(round("SHIP", "A", "critical"), { head: "B" })],
   ["no recorded round", "start-review-round", pull(null)],
   ["a round without severity", "review-worst-not-recorded", pull(round("SHIP", "A", "not-recorded"))],
@@ -221,9 +225,9 @@ void test("a step names its target, the age of its oldest read and what nobody j
   assert.equal(minutesOld({ ...delivery([], "o/r#7"), ...IDLE, questions: read([], 7) }), 7);
   assert.equal(minutesOld({ ...DONE, delivery: read({ open: [], merged: "o/r#7" }, 6) }), 6);
   assert.deepEqual(answer({ plan: read(null) }).notJudged.at(-1), "may-need-no-pull-request");
-  const repaired = answer(pull(round("SHIP", "B", "medium")));
+  const repaired = answer(pull(round("SHIP", REVIEWED_B, "medium")));
   assert.ok(repaired.kind === "step");
-  assert.deepEqual([repaired.step, repaired.target.commit, repaired.notJudged.at(-1)], ["clear-to-merge", "A", "commits-since-review"]);
+  assert.deepEqual([repaired.step, repaired.target.commit, repaired.notJudged.slice(-2)], ["clear-to-merge", "A", ["commits-since-review", "round-running"]]);
   const unreviewed = answer(pull(round("HOLD", "B", "low")));
   assert.ok(unreviewed.kind === "stop");
   assert.deepEqual([unreviewed.facts, unreviewed.notJudged], [{ pullRequest: "o/r#7", round: 1, result: "HOLD", worst: "low", touches: [], commit: "B", head: "A" }, ["merges-main-only"]]);

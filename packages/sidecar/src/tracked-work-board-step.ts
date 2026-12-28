@@ -252,7 +252,8 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     if (gap !== null) return stop(gap, about, { commit });
     if (commit !== head) {
       // Repairs after a passed round get no new round, whatever they touch; only a critical finding keeps it from passing.
-      if (result === "SHIP" && worst !== "critical") return checked(pullRequest, lane, number, ["commits-since-review"]);
+      // A short or named commit may be the head itself, so only a full ID is known to be an earlier one.
+      if (result === "SHIP" && worst !== "critical" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit)) return checked(pullRequest, lane, number, ["commits-since-review", "round-running"]);
       return isSerious(round) ? startRound(pullRequest, number + 1) : stop("head-not-reviewed", about, { commit, head }, ["merges-main-only"]);
     }
     if (needsFix(round)) return sendBack();
