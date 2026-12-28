@@ -2513,6 +2513,22 @@ export const wireMessageTable = {
       senderRef: { ...promptSenderRefField, optional: false },
     },
   },
+  // One message to another agent, by name or to the sender's parent. The host finds the target and decides.
+  "agent.message.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.message.request" },
+      // The message's ID: a repeat answers from what the host saved and types nothing again.
+      requestId: requestIdField,
+      agent: { ...nonEmptyStringField, optional: true },
+      machine: { ...nodeIdField, optional: true },
+      parent: { kind: "boolean", optional: true },
+      question: { kind: "boolean" },
+      text: nonEmptyStringField,
+      senderRef: { ...promptSenderRefField, optional: false },
+    },
+  },
   "lane.copies.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -3741,6 +3757,18 @@ export const wireMessageTable = {
       // "refused" means nothing was typed.
       outcome: { kind: "enum", values: ["done", "refused", "not-confirmed"] },
       reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "agent.message.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.message.result" },
+      requestId: requestIdField,
+      // "refused" means nothing was typed; "pending" means the host delivers it.
+      outcome: { kind: "enum", values: ["delivered", "refused", "pending", "not-confirmed"] },
+      reason: { ...nonEmptyStringField, optional: true },
+      target: { kind: "object", optional: true, fields: { name: nonEmptyStringField, machine: nodeIdField } },
+      unsearched: { kind: "array", optional: true, items: nodeIdField },
     },
   },
   "lane.copies.result": {
