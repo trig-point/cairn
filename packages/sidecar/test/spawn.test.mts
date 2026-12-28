@@ -953,9 +953,47 @@ void test("every way out of a start is recorded, a repeat adds no row, and the s
   starts.close();
   const database = new DatabaseSync(path);
   context.after(() => database.close());
+  // Test contract corrected because: review round one, a start error that leaves the pane open proves no failure.
   assert.deepEqual(database.prepare("SELECT start_id, outcome, ticket, via FROM readiness_starts ORDER BY started_ms, rowid").all().map(row => Object.values(row)), [
-    ["retried", "started", "CAI-1", "command"], ["broken", "failed", "CAI-1", "command"], ["lost", "unconfirmed", "CAI-1", "command"],
+    ["retried", "started", "CAI-1", "command"], ["broken", "unconfirmed", "CAI-1", "command"], ["lost", "unconfirmed", "CAI-1", "command"],
   ]);
+});
+
+void test("after a pane exists a start reads failed or not sent only when that is proven, and a later proof of started wins", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-proof-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, "starts.sqlite");
+  const starts = new ReadinessStartStore({ path, lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  const fakeClock = new FakeSpawnClock();
+  const port = new class extends FakeSpawnPort {
+    public sent = Promise.withResolvers<void>();
+    public override startAgent(...args: Parameters<FakeSpawnPort["startAgent"]>) {
+      args[2].onSent?.("start-1");
+      this.sent.resolve();
+      return super.startAgent(...args);
+    }
+  }();
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, starts,
+    directoryResolver: { resolve: (_node, resolved) => Promise.resolve({ absolutePath: resolved }) },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, onDiagnostic: () => undefined,
+    clock: fakeClock.clock, delay: fakeClock.delay, timer: fakeClock.timer });
+  const start = (name: string) => handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: name, name }, { ownerId: "operator" });
+  port.neverSettlesOnStart = true;
+  const hung = start("timed-out");
+  await port.sent.promise;
+  fakeClock.advance(1000);
+  assert.equal((await hung).type, "error");
+  port.neverSettlesOnStart = false;
+  port.startFailure = new SpawnAdapterFailure("name taken", { code: "agent_name_taken", agentPresent: false });
+  await start("closed-again");
+  port.startFailure = new SpawnAdapterFailure("never left", { dispatch: "not dispatched" });
+  await start("never-sent");
+  starts.drain();
+  const database = new DatabaseSync(path);
+  context.after(() => database.close());
+  const outcomes = () => database.prepare("SELECT request_id, outcome FROM readiness_starts ORDER BY rowid").all().map(row => Object.values(row));
+  assert.deepEqual(outcomes(), [["timed-out", "unconfirmed"], ["closed-again", "failed"], ["never-sent", "not-sent"]]);
+  starts.close();
 });
 
 void test("create-pane failure returns one spawn failure and never starts an agent", async () => {

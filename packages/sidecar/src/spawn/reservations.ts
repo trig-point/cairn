@@ -33,7 +33,7 @@ type OccupancyNodes = ReturnType<typeof readFleetOccupancy>["nodes"];
 type Room = Readonly<{ kind: "spare"; lanes: number }> | Readonly<{ kind: "load" }> | Readonly<{ kind: "unavailable"; refusal: string }>;
 
 type Request = Readonly<{ requestId: string; nodeId: string; name: string; kind: string }>;
-type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; oneShot?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
+type AdmissionCaller = Readonly<{ admissionOwner?: string; admissionPayload?: unknown; ticket?: string; source?: Readonly<{ ticket?: string | undefined }>; oneShot?: boolean; isCurrent?: () => boolean; onboarding?: OnboardingClaim | undefined }>;
 type StartIdentity = Readonly<{ cairnAgentId?: string; resumeSessionId?: string }>;
 type StartEvidence = StartIdentity & Readonly<{ predecessor?: string; receipt?: StartResultReceipt; acknowledged?: true }>;
 export type SpawnReplyFields = Pick<AgentSpawnedMessage, "name" | "harness" | "model" | "effort" | "role" | "parentAgentId" | "parentRef" | "permissionMode">;
@@ -56,6 +56,8 @@ type Row = {
   request: Request;
   /** The lane's ticket, null when the start named none; absent on a row saved before tickets were. */
   ticket?: string | null;
+  /** A web start's ticket, kept only for a later resume: no start check or digest reads it. */
+  namedTicket?: string;
   onboarding?: OnboardingClaim;
   /** The onboarding lane got its brief; absent means that nothing proved it. */
   briefed?: true;
@@ -123,6 +125,10 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
   return typeof repository === "string" && normalizeRepositoryKey(repository) === repository
     && (newestPullRequest === null || typeof newestPullRequest === "number" && Number.isSafeInteger(newestPullRequest) && newestPullRequest > 0);
 }
+
+export type AttemptProof = "started" | "failed" | "not-sent";
+/** "no-write" proves the agent start never reached the pane. */
+const proofOfFailure = ({ kind }: { kind: string }): AttemptProof => kind === "no-write" ? "not-sent" : "failed";
 
 type StartFailure = { kind: "no-write" | "exited" | "pane-gone"; reason: string; dispatch?: string };
 export const PANE_GONE_REASON = "Terminal closed before the start was confirmed";
@@ -522,6 +528,7 @@ export class LaneReservations {
         if (current?.phase === "create") {
           failure = { kind: "no-write", reason: "Start stopped before launch" };
           transition({ phase: "done", ...(managed ? { failure } : {}) });
+          this.#onProof?.(current.id, proofOfFailure(failure));
         }
         if (current?.phase === "start" && proof?.isCurrent?.() === true) {
           this.reconcile(current, proof, undefined, undefined, verified => { failure = verified; });
@@ -577,7 +584,8 @@ export class LaneReservations {
           phase: "held", createdAt: new Date().toISOString(),
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
           ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
-          ...(onboarding === undefined ? {} : { onboarding }) };
+          ...(onboarding === undefined ? {} : { onboarding }),
+          ...(requester.source?.ticket === undefined ? {} : { namedTicket: requester.source.ticket }) };
         this.store(row);
         return reservation;
       },
@@ -802,14 +810,28 @@ export class LaneReservations {
     return attemptIds;
   }
 
-  #onProof: ((attemptId: string, outcome: "started" | "failed") => void) | undefined;
+  #onProof: ((attemptId: string, outcome: AttemptProof) => void) | undefined;
 
   /** Hears when an attempt is confirmed or proved ended, whenever that proof comes. */
-  public onAttemptProof(listener: (attemptId: string, outcome: "started" | "failed") => void): void {
+  public onAttemptProof(listener: (attemptId: string, outcome: AttemptProof) => void): void {
     this.#onProof = listener;
   }
 
-  /** The newest ticket of an attempt on this conversation; null when attempts know it and none named one. */
+  /** What the saved rows prove, for a proof that was heard but never written. */
+  public attemptProofs(): ReadonlyMap<string, AttemptProof> {
+    const proofs = new Map<string, AttemptProof>();
+    for (const row of this.#rows.values()) {
+      if (row.reply !== undefined) proofs.set(row.id, "started");
+      else if (row.failure !== undefined) proofs.set(row.id, proofOfFailure(row.failure));
+      else if (row.paneGone !== undefined && row.phase === "done") proofs.set(row.id, "failed");
+    }
+    return proofs;
+  }
+
+  /**
+   * The newest ticket of an attempt on this conversation; null when an attempt that got an answer knows it and none
+   * named one. An attempt that only asked to resume it does not know it: that resume may have been refused.
+   */
   public newestTicketOfSession(sessionId: string, beforeMs: number): string | null | undefined {
     this.requireStorage();
     let newest: { ticket: string; at: number } | undefined;
@@ -817,24 +839,23 @@ export class LaneReservations {
     for (const row of this.#rows.values()) {
       const at = Date.parse(row.createdAt ?? "");
       if (at >= beforeMs || ![row.start?.resumeSessionId, row.live?.sessionId, row.reply?.sessionId].includes(sessionId)) continue;
-      seen = true;
-      if (typeof row.ticket === "string" && (newest === undefined || at > newest.at)) newest = { ticket: row.ticket, at: Number.isNaN(at) ? 0 : at };
+      if (row.live !== undefined || row.reply !== undefined) seen = true;
+      const ticket = row.ticket ?? row.namedTicket;
+      if (typeof ticket === "string" && (newest === undefined || at > newest.at)) newest = { ticket, at: Number.isNaN(at) ? 0 : at };
     }
     return newest?.ticket ?? (seen ? null : undefined);
   }
 
   private store(row: Row, saveLaunch?: () => void, required = false): void {
     const before = this.#rows.get(keyOf(row));
-    const proof = before?.id !== row.id ? undefined
-      : before.reply === undefined && row.reply !== undefined ? "started" as const
-        : before.failure === undefined && row.failure !== undefined ? "failed" as const : undefined;
+    const confirmed = before?.id === row.id && before.reply === undefined && row.reply !== undefined;
     const save = () => this.database.prepare("INSERT INTO lane_attempts VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET state = excluded.state")
       .run(row.request.requestId, JSON.stringify(row));
     if (saveLaunch === undefined || this.withLaunchStore(required, launches => launches.transaction(() => {
       saveLaunch(); save(); return true;
     })) !== true) this.write(save);
     this.index(row);
-    if (proof !== undefined) this.#onProof?.(row.id, proof);
+    if (confirmed) this.#onProof?.(row.id, "started");
   }
 
   private requireStorage(): void {
@@ -1490,6 +1511,8 @@ export class LaneReservations {
       ...(refusal === undefined ? {} : { refusal }),
       ...(failure?.kind === "pane-gone" ? { paneGone: { at: new Date().toISOString() } }
         : row.placement === undefined || failure === undefined ? {} : { failure }) }, endLaunch);
+    // Said here and not read back from the row: only a managed attempt saves its failure.
+    if (failure !== undefined) this.#onProof?.(row.id, proofOfFailure(failure));
   }
 
   private reconcileOccurrence(row: Row, updated: Row, binding: WorkspaceCreateActionResult,

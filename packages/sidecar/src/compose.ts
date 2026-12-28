@@ -1294,6 +1294,7 @@ async function composeStartedSidecar(
   const starts = new ReadinessStartStore({
     path: `${statePath}.readiness-starts.sqlite`,
     lookup: resumeTicketLookup(sessionTickets, reservations),
+    proofs: reservations === undefined ? undefined : () => reservations.attemptProofs(),
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
   reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });

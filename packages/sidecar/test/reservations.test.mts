@@ -1611,6 +1611,32 @@ void test("an unconfirmed start reads as failed after three minutes, also after 
   } finally { replied.close(); }
 });
 
+void test("a resume finds a web start's ticket, and only an attempt that got an answer knows the conversation", async () => {
+  const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 10 }, loadAllowsStart: () => true }, () => reading(undefined, 0));
+  try {
+    const proofs: unknown[] = [];
+    pool.onAttemptProof((_attemptId, outcome) => proofs.push(outcome));
+    const asked = beginStart(pool, "asked", { resumeSessionId: "refused-session" });
+    assert.equal(pool.newestTicketOfSession("refused-session", Number.MAX_SAFE_INTEGER), undefined);
+    asked.finish(undefined, "Resume refused");
+    const web = pool.claim({ ...request, requestId: "web" }, { ...caller, source: { ticket: "CAI-9" } });
+    assert.ok(web !== undefined && "reserve" in web);
+    const hold = web.reserve();
+    hold.beforeCreate();
+    hold.bind(binding);
+    hold.beforeStart({});
+    assert.deepEqual(pool.openStartsForTicket("CAI-9").starts, []);
+    hold.finish({ type: "agent.spawned", requestId: "web", nodeId, name: "lane", agentId: binding.terminalId,
+      paneId: binding.paneId, sessionId: "web-session", occurrenceId: "occurrence" } as AgentSpawnedMessage);
+    assert.equal(pool.newestTicketOfSession("web-session", Number.MAX_SAFE_INTEGER), "CAI-9");
+    const closed = claim(pool, "closed").reserve();
+    closed.beforeCreate();
+    closed.bind(binding);
+    closed.closed();
+    assert.deepEqual(proofs, ["started", "not-sent"]);
+  } finally { pool.close(); }
+});
+
 void test("a refusal the handler reported reads at once and before any other reason", async () => {
   const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
   try {
@@ -1618,7 +1644,10 @@ void test("a refusal the handler reported reads at once and before any other rea
     hold.finish(undefined, "Agent start timed out");
     assert.equal(listedOf(pool)[0]?.reason, "Agent start timed out");
     assert.equal(pool.charge(nodeId), 1);
+    const proofs: unknown[] = [];
+    pool.onAttemptProof((attemptId, outcome) => proofs.push([attemptId === hold.id, outcome]));
     await pool.recover(() => Promise.resolve(paneGoneProof()));
+    assert.deepEqual([proofs, pool.attemptProofs().get(hold.id)], [[[true, "failed"]], "failed"]);
     assert.deepEqual(listedOf(pool), [{ name: request.name, reason: "Agent start timed out", settled: true }]);
     assert.throws(() => pool.claim(request, caller), { constructor: StartDispatched, message: "Agent start timed out" });
   } finally { pool.close(); }

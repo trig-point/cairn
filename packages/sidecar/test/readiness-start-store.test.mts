@@ -9,7 +9,7 @@ import { READINESS_START_LIMITS, ReadinessStartStore, resumeTicketLookup, type S
 const FACTS: StartFacts = { startId: "start", requestId: "request", attemptId: "attempt", via: "command", requesterNode: "source",
   requesterName: "orch", nodeId: "machine-a", agentName: "lane", agentKind: "claude", resumeSessionId: undefined, ticket: undefined };
 
-async function world(context: TestContext, options: { lookup?: ResumeTicketLookup; limits?: typeof READINESS_START_LIMITS } = {}) {
+async function world(context: TestContext, options: { lookup?: ResumeTicketLookup; limits?: typeof READINESS_START_LIMITS; proofs?: () => ReadonlyMap<string, "started" | "failed"> } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-starts-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
   const path = join(folder, "starts.sqlite");
@@ -17,7 +17,7 @@ async function world(context: TestContext, options: { lookup?: ResumeTicketLooku
   const faults: string[] = [];
   const open = () => new ReadinessStartStore({ path, lookup: options.lookup ?? (() => ({ kind: "none" })), now: () => time += 1,
     // The test drains, so nothing is written behind its back.
-    schedule: () => undefined, onDiagnostic: message => faults.push(message), ...(options.limits === undefined ? {} : { limits: options.limits }) });
+    schedule: () => undefined, onDiagnostic: message => faults.push(message), ...(options.limits === undefined ? {} : { limits: options.limits }), proofs: options.proofs });
   const query = (sql: string) => {
     const database = new DatabaseSync(path);
     try { return database.prepare(sql).all().map(row => ({ ...row })); } finally { database.close(); }
@@ -69,7 +69,12 @@ void test("a later proof settles only the unconfirmed row of its own attempt", a
   store.settled("pending", "started");
   store.settled("lost", "started");
   store.drain();
-  assert.deepEqual(rows("outcome").map(row => row.outcome), ["started", "unconfirmed", "failed"]);
+  // Test contract corrected because: review round one, a proof of started wins over every weaker word.
+  assert.deepEqual(rows("outcome").map(row => row.outcome), ["started", "unconfirmed", "started"]);
+  store.settled("pending", "failed");
+  store.settled("other", "not-sent");
+  store.drain();
+  assert.deepEqual(rows("outcome").map(row => row.outcome), ["started", "not-sent", "started"]);
   store.close();
 });
 
@@ -95,6 +100,19 @@ void test("a start left open by a host that died reads unconfirmed once the next
   next.drain();
   assert.deepEqual(rows("outcome"), [{ outcome: "unconfirmed" }]);
   assert.equal(query("SELECT * FROM host_runs").length, 2);
+  next.close();
+});
+
+void test("a proof that was never written is asked for once by the next host", async context => {
+  let proofs = new Map<string, "started" | "failed">();
+  const { open, rows } = await world(context, { proofs: () => proofs });
+  const first = open();
+  first.accepted(FACTS).ended("unconfirmed");
+  first.close();
+  proofs = new Map([["attempt", "failed"]]);
+  const next = open();
+  next.drain();
+  assert.deepEqual(rows("outcome"), [{ outcome: "failed" }]);
   next.close();
 });
 

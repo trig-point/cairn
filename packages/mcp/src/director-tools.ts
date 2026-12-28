@@ -3,6 +3,7 @@
  * review report ask the host, which checks the caller; that read goes to this machine's connector.
  */
 import {randomUUID} from "node:crypto";
+import {normalizeTicketKey} from "@cairn/contract/tracked-work";
 import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
@@ -755,7 +756,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: readinessStartsRequestSchema.omit({list: true}),
 		annotations: {readOnlyHint: true},
 	}, filter => {
-		const request = encodeTrackedWorkSliceRequest({list: "starts", ...filter});
+		// A key typed in small letters finds its rows, as on the command line.
+		const ticket = filter.ticket === undefined ? undefined : normalizeTicketKey(filter.ticket) ?? filter.ticket;
+		const request = encodeTrackedWorkSliceRequest({list: "starts", ...filter, ...(ticket === undefined ? {} : {ticket})});
 		if (!request.ok) throw new Error("the list request does not fit the contract");
 		const message = {type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value} as const;
 		return readHost(options, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, REPLY_MILLISECONDS, message, reply => {

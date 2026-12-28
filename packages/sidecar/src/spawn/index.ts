@@ -181,6 +181,8 @@ export type SpawnRequester = Readonly<{
   onStartRefused?: (code: string) => void;
   /** Called once a failed start's pane is confirmed closed, so nothing it held remains. */
   onPaneClosed?: (pane: CreatedPane) => void;
+  /** Called when an agent start may have reached the machine; without it, none was sent. */
+  onStartMaybeSent?: () => void;
 }>;
 
 export class SpawnProfileFailure extends Error {
@@ -1187,6 +1189,13 @@ export class SpawnHandler {
     const recorded = this.#starts?.accepted(startFacts(message, spawnRequester, reservation));
     let outcome: StartOutcomeName = "unconfirmed";
     let paneExists = false;
+    let paneClosed = false;
+    let maybeSent = false;
+    const { onPaneClosed } = spawnRequester;
+    spawnRequester = { ...spawnRequester, onStartMaybeSent: () => { maybeSent = true; },
+      onPaneClosed: (pane) => { paneClosed = true; onPaneClosed?.(pane); } };
+    // "failed" and "not sent" need proof; anything less stays unconfirmed until one comes.
+    const unstarted = (): StartOutcomeName => !maybeSent ? "not-sent" : paneClosed ? "failed" : "unconfirmed";
     try {
       let createdPane: CreatedPane;
       try {
@@ -1202,10 +1211,10 @@ export class SpawnHandler {
       }
       paneExists = true;
       const result = await this.startInPane(message, parentResolution, createdPane, spawnRequester, resolvedWorkingDirectory, progress);
-      outcome = result.type === "agent.spawned" ? "started" : result.type === "agent.spawn.pending" ? "unconfirmed" : "failed";
+      outcome = result.type === "agent.spawned" ? "started" : result.type === "agent.spawn.pending" ? "unconfirmed" : unstarted();
       return result;
     } catch (error: unknown) {
-      if (paneExists) outcome = "failed";
+      if (paneExists) outcome = unstarted();
       throw error;
     } finally {
       recorded?.ended(outcome);
@@ -1903,7 +1912,7 @@ export class SpawnHandler {
       if (this.#clock() >= spawnDeadline) {
         throw new SpawnAdapterFailure("Spawn deadline expired before agent start", { dispatch: "not dispatched" });
       }
-      return await this.startAgent(
+      const outcome = await this.startAgent(
         message,
         parentResolution,
         createdPane,
@@ -1912,8 +1921,12 @@ export class SpawnHandler {
         resolvedWorkingDirectory,
         delivery,
       );
+      if (outcome.kind === "started" || outcome.dispatch !== NOT_DISPATCHED) requester.onStartMaybeSent?.();
+      return outcome;
     } catch (error: unknown) {
-      return { kind: "failed", failure: error, dispatch: dispatchForFailure(error, DISPATCH_UNCONFIRMED) };
+      const dispatch = dispatchForFailure(error, DISPATCH_UNCONFIRMED);
+      if (dispatch !== NOT_DISPATCHED) requester.onStartMaybeSent?.();
+      return { kind: "failed", failure: error, dispatch };
     }
   }
 

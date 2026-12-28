@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { READINESS_STARTS_MAX_ROWS, type ReadinessStart, type ReadinessStarts } from "@cairn/contract/tracked-work-page";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
+import type { AttemptProof } from "./spawn/reservations.ts";
 import { writeTransaction } from "./tracked-work-store.ts";
 
 export const READINESS_START_LIMITS = Object.freeze({ rows: 1_000, lookups: 100, busyMs: 50 });
@@ -35,7 +36,7 @@ type Judged = Readonly<{ ticket: string | null; from: "named" | "session" | "att
 type Ref = { id: string; dropped?: true };
 type Job = Readonly<{ kind: "begin"; ref: Ref; facts: StartFacts; atMs: number }> & { judged: Judged | undefined }
   | Readonly<{ kind: "end"; ref: Ref; outcome: StartOutcomeName; atMs: number }>
-  | Readonly<{ kind: "settle"; attemptId: string; outcome: "started" | "failed"; atMs: number }>;
+  | Readonly<{ kind: "settle"; attemptId: string; outcome: AttemptProof; atMs: number }>;
 
 export type StartFilter = Readonly<{ startId?: string | undefined; ticket?: string | undefined; wouldRefuse?: true | undefined }>;
 export type StartsRead = Omit<ReadinessStarts, "readAt" | "leftOut"> & Readonly<{ matching: number }>;
@@ -100,9 +101,15 @@ const unread = (cause: UnreadCause): Judged => ({ ticket: null, from: null, answ
 const withTicket = (ticket: string, from: NonNullable<Judged["from"]>): Judged => ({ ticket, from, answer: "not-read", cause: "not-judged-yet" });
 const NO_TICKET: Judged = { ticket: null, from: null, answer: "no-ticket", cause: null };
 
+// "Started" wins over every weaker word; any other proof only fills an open or unconfirmed row.
+const SETTLE = `UPDATE readiness_starts SET outcome = ?1, ended_ms = ?2 WHERE attempt_id = ?3
+  AND (outcome IS NULL OR outcome = 'unconfirmed' OR (?1 = 'started' AND outcome <> 'started'))`;
+
 type StoreOptions = Readonly<{
   path: string;
   lookup: ResumeTicketLookup;
+  /** What the attempts prove, asked once for the rows a host before this one left unconfirmed. */
+  proofs?: (() => ReadonlyMap<string, AttemptProof>) | undefined;
   now?: () => number;
   schedule?: (drain: () => void) => void;
   limits?: typeof READINESS_START_LIMITS;
@@ -162,7 +169,7 @@ export class ReadinessStartStore {
   }
 
   /** A later proof about one attempt; it changes only a row that is still open or unconfirmed. */
-  public settled(attemptId: string, outcome: "started" | "failed"): void {
+  public settled(attemptId: string, outcome: AttemptProof): void {
     // Over the cap a proof simply goes: its row stays unconfirmed.
     if (this.#closed || this.#jobs.filter(job => job.kind === "settle").length >= this.#limits.rows) return;
     this.#jobs.push({ kind: "settle", attemptId, outcome, atMs: this.#now() });
@@ -230,12 +237,13 @@ export class ReadinessStartStore {
 
   #write(database: DatabaseSync, job: Job, ids: Map<Ref, string>): void {
     if (job.kind === "settle") {
-      database.prepare("UPDATE readiness_starts SET outcome = ?, ended_ms = ? WHERE attempt_id = ? AND (outcome IS NULL OR outcome = 'unconfirmed')")
-        .run(job.outcome, job.atMs, job.attemptId);
+      database.prepare(SETTLE).run(job.outcome, job.atMs, job.attemptId);
       return;
     }
     if (job.kind === "end") {
-      database.prepare("UPDATE readiness_starts SET outcome = ?, ended_ms = ? WHERE start_id = ? AND outcome IS NOT 'started'")
+      // A proof can come while the start still runs, and "unconfirmed" must not take it back.
+      database.prepare(`UPDATE readiness_starts SET outcome = ?1, ended_ms = ?2 WHERE start_id = ?3
+        AND outcome IS NOT 'started' AND (?1 <> 'unconfirmed' OR outcome IS NULL OR outcome = 'unconfirmed')`)
         .run(job.outcome, job.atMs, ids.get(job.ref) ?? job.ref.id);
       return;
     }
@@ -289,11 +297,27 @@ export class ReadinessStartStore {
       if (busy !== undefined) throw new Error("the file is locked");
       this.#reported.delete("opened");
       this.#database = opened;
+      this.#askForProofs(opened);
       return opened;
     } catch (error: unknown) {
       database?.close();
       this.#report("opened", error);
       return undefined;
+    }
+  }
+
+  #askForProofs(database: DatabaseSync): void {
+    try {
+      const proofs = this.#options.proofs?.();
+      if (proofs === undefined) return;
+      const waiting = database.prepare("SELECT attempt_id FROM readiness_starts WHERE outcome = 'unconfirmed' AND attempt_id IS NOT NULL").all();
+      const settle = database.prepare(SETTLE);
+      for (const { attempt_id: attemptId } of waiting) {
+        const proof = proofs.get(String(attemptId));
+        if (proof !== undefined) settle.run(proof, this.#now(), attemptId!);
+      }
+    } catch (error: unknown) {
+      this.#report("written", error);
     }
   }
 
