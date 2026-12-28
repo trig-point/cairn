@@ -32,6 +32,7 @@ const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrat
 /** Listed for every agent, ahead of the director tools. */
 const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change", "pull_request_agent"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
+DIRECTOR_TOOLS.splice(DIRECTOR_TOOLS.indexOf("tracked_work_may_start"), 0, "tracked_work_starts_read");
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
@@ -461,6 +462,15 @@ void test("the board read with the board list answers each named project's next 
 	const failed = await host(context, () => ({type: "error", code: "internal", message: "detail"}));
 	const refused = await (await machine(context, failed.port, {})).call(ask);
 	assert.deepEqual([refused.isError, refused.text.startsWith("[unavailable]")], [true, true]);
+});
+
+void test("the starts read sends a ticket typed in small letters as its key", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const list = {readAt: "2026-12-25T19:00:00.000Z", state: "read", rows: [], leftOut: 0, lost: 0, waiting: 0, recordingSince: []};
+	const reply = {type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)};
+	const sidecar = await host(context, () => reply);
+	const answer = await (await machine(context, sidecar.port, {})).call({name: "tracked_work_starts_read", arguments: {ticket: "cai-7435"}});
+	assert.deepEqual([JSON.parse(answer.text), sidecar.connections[0]?.frames.at(-1)?.request], [list, '{"list":"starts","ticket":"CAI-7435"}']);
 });
 
 void test("a ready tickets read that fails is an error by name, and an unknown project's error lists the names", async context => {

@@ -1920,6 +1920,7 @@ export const agentSpawnSchema = zod.object({
   "numberTakenName": zod.boolean().optional(),
   "setupCheck": zod.boolean().optional(),
   "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
+  "ticket": zod.string().optional(),
 }).strip();
 export const agentSpawnManagedSchema = zod.object({
   "type": zod.literal("agent.spawn.managed"),
@@ -1935,6 +1936,7 @@ export const agentSpawnManagedSchema = zod.object({
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
   "oneShot": zod.boolean().optional(),
   "numberTakenName": zod.boolean().optional(),
+  "ticket": zod.string().optional(),
   "placement": zod.discriminatedUnion("mode", [zod.object({
     "mode": zod.literal("automatic"),
     "version": zod.literal("1"),

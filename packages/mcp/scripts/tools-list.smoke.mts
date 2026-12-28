@@ -61,6 +61,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["tracked_work_may_start", ["key"]],
 	["tracked_work_ready_read", []],
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
+	["tracked_work_starts_read", []],
 	["workflow_change", ["action"]],
 ];
 
@@ -68,6 +69,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 const HIDDEN_FROM_LANES = ["director_crew_set", "agent_command", "agents_not_back_dismiss", "agents_not_back_read", "account_usage_read", "directed_crews_read", "director_pane_size", "director_role_set", "paid_agents_read", "machines_read", "gateway_endpoint_change", "gateway_endpoints_read", "gateway_keys_read", "repository_forget", "repository_renamed", "review_report_read", "review_run_read", "review_risk_read", "startup_asks_read", "tracked_work_add_project", "tracked_work_board_setting_change", "tracked_work_board_setting_read", "tracked_work_may_start", "tracked_work_ready_read", "tracked_work_set_orchestrator"];
 
 const REPORT_PREFIX = "_global/personal/cairn/reports";
+HIDDEN_FROM_LANES.push("tracked_work_starts_read");
 const INDEXED_REPORT = `${REPORT_PREFIX}/2026-09-22-fleet-rollout-report.md`;
 const LEGACY_REPORT = "_global/personal/cairn/2026-09-22-fleet-rollout-report.md";
 const NEW_REPORT = `${REPORT_PREFIX}/2026-09-23-fleet-rollout-report.md`;

@@ -65,6 +65,7 @@ import { MachineReports } from "./machine-reports.ts";
 import { hostUpdate, updateCommands } from "./update-command.ts";
 import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
+import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
@@ -1316,6 +1317,7 @@ async function composeStartedSidecar(
     path: `${statePath}.session-tickets.sqlite`,
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
+  const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics);
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -1563,6 +1565,7 @@ async function composeStartedSidecar(
       fleetDefaultsSource?.close();
       consumer.close();
       turnCheckpoint.close();
+      starts.close();
       sessionTickets.close();
       terminalRecord.close();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
@@ -1761,6 +1764,7 @@ async function composeStartedSidecar(
     clock: options.fenceReadinessClock,
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
+    starts,
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -2139,6 +2143,7 @@ async function composeStartedSidecar(
       ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
+        starts,
         directedCrews: () => asks.readDirectedCrews(),
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
@@ -2340,6 +2345,7 @@ async function composeStartedSidecar(
     fleetDefaultsSource?.close();
     consumer.close();
     turnCheckpoint.close();
+    starts.close();
     sessionTickets.close();
     throw error;
   }
@@ -2355,6 +2361,7 @@ async function composeStartedSidecar(
     recoverLaneReservations();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
+    starts.drain();
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
   provenBuilds?.start();
@@ -2441,6 +2448,7 @@ async function composeStartedSidecar(
           fleetDefaultsSource?.close();
           consumer.close();
           turnCheckpoint.close();
+          starts.close();
           sessionTickets.close();
           pinnedSizes.close();
           await sentImages?.close();
@@ -2982,7 +2990,20 @@ function parentCandidates(consumer: FeedConsumer, readParentRoles: () => Readonl
   });
 }
 
+function composeReadinessStarts(statePath: string, sessionTickets: SessionTicketStore, reservations: LaneReservations | undefined,
+  diagnostics: (message: string) => void): ReadinessStartStore {
+  const starts = new ReadinessStartStore({
+    path: `${statePath}.readiness-starts.sqlite`,
+    lookup: resumeTicketLookup(sessionTickets, reservations),
+    proofs: reservations === undefined ? undefined : () => reservations.attemptProofs(),
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
+  return starts;
+}
+
 function composedSpawnHandler(options: Readonly<{
+  starts: ReadinessStartStore;
   reservations: LaneReservations | undefined;
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
@@ -3040,6 +3061,7 @@ function composedSpawnHandler(options: Readonly<{
     directoryResolver: options.directoryResolver,
   });
   const handler = new SpawnHandler({
+    starts: options.starts,
     ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {
