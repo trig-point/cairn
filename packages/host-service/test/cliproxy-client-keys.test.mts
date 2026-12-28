@@ -205,3 +205,10 @@ void test("a removal reads the list again when the last one holds no key to dele
   assert.deepEqual(calls, ["GET", "PUT", "GET"]);
   assert.equal(fingerprints().includes(fingerprint), false);
 });
+
+void test("generated keys are read back raw by their form, never the placeholder or another key", async () => {
+  const { admin, foreign, placeholder } = proxy();
+  assert.deepEqual(await admin.generated(foreign.slice(0, 8), signal()), [foreign]);
+  assert.deepEqual(await admin.generated(placeholder.slice(0, 8), signal()), []);
+  assert.deepEqual(await admin.generated("cairn-gw-", signal()), []);
+});

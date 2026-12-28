@@ -38,6 +38,15 @@ async function reloaded() {
   }
 }
 
+// Only a take-over asks: the names of the entries that are not Cairn's.
+function others(entries) {
+  if (!INPUT.others) return {};
+  const left = entries.filter((entry) => !certified(entry)
+    && !(typeof entry?.name === "string" && entry.name.startsWith(INPUT.placeholderPrefix)));
+  const names = left.map((entry) => entry?.name).filter((name) => typeof name === "string" && name !== "");
+  return { others: names, unnamed: left.length - names.length };
+}
+
 function listing(entries) {
   return entries.filter(certified).map((entry) => ({ name: entry.name, fingerprint: fingerprintOf(entry.key) }));
 }
@@ -63,7 +72,7 @@ async function run() {
       const loaded = await config.loadConfig();
       const after = entriesOf(loaded);
       const unmarked = Object.hasOwn(loaded ?? {}, POOL_QUOTA_MARKER) ? {} : { poolQuotaUnmarked: true };
-      return JSON.stringify(after) === before ? { entries: listing(after), ...unmarked } : { unavailable: true, ...unmarked };
+      return JSON.stringify(after) === before ? { entries: listing(after), ...others(after), ...unmarked } : { unavailable: true, ...unmarked };
     }
     // TeamClaude writes false into every new config, so only the marker tells a person's later false from that default.
     if (INPUT.op === "pool-quota") {

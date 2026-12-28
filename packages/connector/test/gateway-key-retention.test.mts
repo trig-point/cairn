@@ -19,6 +19,7 @@ import { systemKeyVerdictProbes } from "../src/model-gateway/acceptance.ts";
 import { installedGeminiKeys } from "../src/model-gateway/gemini-keys.ts";
 import type { DockerRunner } from "../src/model-gateway/docker-exec.ts";
 import { BalancerKeyAdmin } from "../src/model-gateway/balancer-keys.ts";
+import { KEYLESS_GATEWAY_REASON, removeAllMachineKeys, type RemoveAllMachineKeysOptions } from "../src/model-gateway/all-machine-keys.ts";
 import { GatewayKeyRecords } from "../src/model-gateway/key-records.ts";
 import { powershellPrivacy } from "../src/model-gateway/windows-privacy.ts";
 import { FakeBalancers, SteppedClock, fingerprintOf, parseInput, settleWith } from "./support/gateway-balancers.mts";
@@ -974,4 +975,113 @@ void test("a Gemini gateway on an earlier pin is managed with that pin's image u
   assert.deepEqual([...new Set(images)], [pin.repoDigest]);
   list.splice(added, 1, { ...pin, keys: false });
   assert.equal((await create().issue("bravo")).kind, "refused");
+});
+
+type Removable = Awaited<ReturnType<typeof setup>>;
+
+function takeOver(fixture: Removable, changes: Partial<RemoveAllMachineKeysOptions> = {}) {
+  const { balancers, configuration } = fixture;
+  const answer = (accepts: boolean) => Promise.resolve(accepts ? "accepted" as const : "rejected" as const);
+  return settleWith(configuration.clock, removeAllMachineKeys({ ...configuration, limitMilliseconds: 600_000, rejectionProbes: {
+    claude: (_port, key) => answer(balancers.teamClaudeAccepts(key)),
+    codex: (_port, key) => answer(!balancers.codexAuth || balancers.codexAccepts(key)),
+  }, ...changes }));
+}
+
+/** Gives one machine a key in both balancers, as an earlier install did. */
+function earlierKey(fixture: Removable, nodeId: string, key = `fixture-earlier-key-${nodeId}`): string {
+  const name = gatewayKeyName(nodeId, fingerprintOf(key));
+  fixture.balancers.teamClaude.push({ name, key });
+  fixture.balancers.codexRows.push({ name, key, active: true });
+  fixture.balancers.codexAuth = true;
+  return name;
+}
+
+void test("a take-over removes every machine's key, this one's too, and leaves and names hand-made keys", options, async context => {
+  const fixture = await setup(context);
+  const own = earlierKey(fixture, "gateway");
+  const other = earlierKey(fixture, "laptop");
+  const rowOnly = gatewayKeyName("gone", fingerprintOf("fixture-codex-only-key"));
+  fixture.balancers.codexRows.push({ name: rowOnly, key: "fixture-codex-only-key", active: true });
+  const mislabelled = "cairn-laptop-000000000000";
+  fixture.balancers.teamClaude.push({ name: "operator-laptop", key: "fixture-hand-made-key-1" }, { name: mislabelled, key: "fixture-hand-made-key-2" });
+  fixture.balancers.codexRows.push({ name: "operator-script", key: "fixture-hand-made-key-3", active: true });
+  const result = await takeOver(fixture);
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.gateways.claude, { state: "cleared", left: ["operator-laptop", mislabelled], unnamedLeft: 0,
+    removed: [{ name: own, proof: "refused" }, { name: other, proof: "refused" }, { name: rowOnly, proof: "absent" }] });
+  assert.deepEqual(result.gateways.codex, { state: "cleared", left: ["operator-script"], unnamedLeft: 0,
+    removed: [{ name: own, proof: "refused" }, { name: other, proof: "refused" }, { name: rowOnly, proof: "absent" }] });
+  assert.deepEqual(fixture.balancers.names(), { claude: ["operator-laptop", mislabelled], codex: ["operator-script"] });
+});
+
+void test("one take-over call goes on past a single pass's time until every key is proven", options, async context => {
+  const fixture = await setup(context);
+  for (let machine = 0; machine < 12; machine++) earlierKey(fixture, `machine${machine}`);
+  const slow = () => {
+    fixture.configuration.clock.advance(4_000);
+    return Promise.resolve("rejected" as const);
+  };
+  const result = await takeOver(fixture, { rejectionProbes: { claude: slow, codex: slow } });
+  assert.equal(result.complete, true);
+  assert.ok(result.gateways.codex?.state === "cleared" && result.gateways.codex.removed.length === 12);
+  assert.ok(fixture.configuration.clock.now() > 90_000, "more than two passes' worth of probing");
+});
+
+void test("a take-over broken off by an unreadable gateway is no success, and the next run finishes it", options, async context => {
+  const fixture = await setup(context);
+  const name = earlierKey(fixture, "laptop");
+  fixture.balancers.teamClaudeDown = true;
+  const broken = await takeOver(fixture);
+  assert.equal(broken.complete, false);
+  assert.deepEqual(broken.gateways.claude, { state: "unreadable", reason: "store-unreadable", keys: [name] });
+  assert.equal(broken.gateways.codex?.state, "cleared");
+  fixture.balancers.teamClaudeDown = false;
+  const finished = await takeOver(fixture);
+  assert.equal(finished.complete, true);
+  assert.deepEqual(finished.gateways.claude, { state: "cleared", left: [], unnamedLeft: 0, removed: [{ name, proof: "refused" }] });
+});
+
+void test("a TeamClaude key still accepted stays unconfirmed, and its copy outlives the deletion for the next run", options, async context => {
+  const fixture = await setup(context);
+  const name = earlierKey(fixture, "laptop");
+  const stale = () => Promise.resolve("accepted" as const);
+  const broken = await takeOver(fixture, { rejectionProbes: { claude: stale, codex: () => Promise.resolve("rejected" as const) } });
+  assert.equal(broken.complete, false);
+  assert.deepEqual(broken.gateways.claude, { state: "unconfirmed", reason: "key-accepted", keys: [name] });
+  assert.deepEqual(fixture.read().keys.map(entry => entry.key), ["fixture-earlier-key-laptop"]);
+  assert.equal((await takeOver(fixture)).complete, true);
+});
+
+void test("codex-lb letting requests in without a key is unconfirmed under its own reason", options, async context => {
+  const fixture = await setup(context);
+  const name = earlierKey(fixture, "laptop");
+  fixture.balancers.codexAuth = false;
+  const result = await takeOver(fixture);
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.gateways.codex, { state: "unconfirmed", reason: KEYLESS_GATEWAY_REASON, keys: [name] });
+  assert.equal(fixture.balancers.codexAuth, false);
+});
+
+void test("a take-over records and removes a generated CLIProxyAPI key nobody recorded, and counts the hand-made one", options, async context => {
+  const fixture = await geminiFixture(context);
+  const generated = "cairn-gw-" + "c".repeat(48);
+  fixture.active.add(generated);
+  fixture.active.add(fixture.foreign);
+  // The install lookup reads a real file, so this call must not have the stepped clock fired under it.
+  const result = await removeAllMachineKeys({ ...fixture.settings, ports: {}, limitMilliseconds: 600_000 });
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.gateways, { gemini: { state: "cleared", left: [], unnamedLeft: 1,
+    removed: [{ name: gatewayKeyName("earlier-install", fingerprintOf(generated)), proof: "refused" }] } });
+  assert.deepEqual([...fixture.active].sort(), [fixture.foreign, fixture.placeholder].sort());
+});
+
+void test("the running connector's own pass neither asks for hand-made keys nor touches them", options, async context => {
+  const fixture = await setup(context);
+  fixture.balancers.teamClaude.push({ name: "operator-laptop", key: "fixture-hand-made-key-1" });
+  const result = await new BalancerKeyAdmin(fixture.configuration).reconcile(["gateway"], "gateway", 41);
+  assert.ok(result.kind === "ok" && !JSON.stringify(result.value).includes("operator-laptop"));
+  assert.ok(fixture.balancers.calls.filter(call => call.argv[0] === "exec")
+    .every(call => parseInput(call.input, call.argv.includes("--user") ? "node" : "python")["others"] === undefined));
+  assert.deepEqual(fixture.balancers.names().claude, ["operator-laptop"]);
 });

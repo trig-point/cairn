@@ -1,0 +1,71 @@
+import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
+import { gatewayKeyName, type GatewayKeyRemoval } from "@cairn/contract/fleet";
+import { systemClock } from "@cairn/model-relay";
+import { BalancerKeyAdmin, type BalancerKeyAdminOptions, type MachineKeySweep } from "./balancer-keys.ts";
+
+export { installedGeminiKeys } from "./gemini-keys.ts";
+
+export type RemovedMachineKey = Readonly<{ name: string; proof: "refused" | "absent" }>;
+export type GatewayKeyRemovalState =
+  | Readonly<{ state: "cleared"; removed: readonly RemovedMachineKey[]; left: readonly string[]; unnamedLeft: number }>
+  | Readonly<{ state: "unreadable" | "unconfirmed"; reason: string; keys: readonly string[] }>;
+export type AllMachineKeysRemoval = Readonly<{ complete: boolean; gateways: Readonly<Partial<Record<ModelBalancerId, GatewayKeyRemovalState>>> }>;
+export type RemoveAllMachineKeysOptions = Omit<BalancerKeyAdminOptions, "clock" | "keyRecords">
+  & Required<Pick<BalancerKeyAdminOptions, "keyRecords">> & Readonly<{ limitMilliseconds: number; clock?: BalancerKeyAdminOptions["clock"] }>;
+
+export const KEYLESS_GATEWAY_REASON = "lets requests in without a key";
+
+/**
+ * Deletes every machine's key in every gateway this machine serves, so the only caller is a take-over
+ * before the connector starts. The key record may be emptied only after `complete: true`, and must be
+ * emptied before the connector starts.
+ */
+export async function removeAllMachineKeys(options: RemoveAllMachineKeysOptions): Promise<AllMachineKeysRemoval> {
+  const { limitMilliseconds, clock, ...settings } = options;
+  const sweep = await new BalancerKeyAdmin({ ...settings, clock: clock ?? systemClock }).removeAllMachineKeys(limitMilliseconds);
+  const gateways: Partial<Record<ModelBalancerId, GatewayKeyRemovalState>> = {};
+  const last = sweep.passes.at(-1);
+  const served = last?.kind === "ok" ? last.value.expected ?? [] : [];
+  for (const balancer of MODEL_BALANCER_IDS) {
+    const state = gatewayState(balancer, sweep, options);
+    if (state !== undefined) gateways[balancer] = state;
+  }
+  const states = Object.values(gateways);
+  return { complete: served.length > 0 && states.length > 0 && states.every((gateway) => gateway.state === "cleared"), gateways };
+}
+
+function gatewayState(balancer: ModelBalancerId, sweep: MachineKeySweep, options: RemoveAllMachineKeysOptions): GatewayKeyRemovalState | undefined {
+  const wanted = balancer === "gemini" ? options.findGemini !== undefined : options.ports[balancer] !== undefined;
+  if (!wanted) return undefined;
+  const removals = new Map<string, GatewayKeyRemoval>();
+  for (const pass of sweep.passes) {
+    if (pass.kind === "ok") for (const removal of pass.value[balancer]?.cleanup ?? []) removals.set(removal.fingerprint, removal);
+  }
+  const named = (chosen: readonly GatewayKeyRemoval[]) => chosen.map((entry) => gatewayKeyName(entry.nodeId, entry.fingerprint));
+  const failed = (state: "unreadable" | "unconfirmed", reason: string, keys = named([...removals.values()])) => ({ state, reason, keys });
+  const last = sweep.passes.at(-1);
+  if (last?.kind !== "ok") return failed("unreadable", last?.code ?? "no time was left");
+  const listing = last.value[balancer];
+  // A gateway the pass reported on without naming the set it expected had an unreadable install record.
+  if (balancer === "gemini" && last.value.expected === undefined) return failed("unreadable", "install-unreadable");
+  if (balancer === "gemini" && !last.value.expected?.includes("gemini")) return undefined;
+  if (balancer === "gemini" && sweep.geminiUnread) return failed("unreadable", "store-unreadable");
+  if (listing?.available !== true) {
+    return failed(listing?.failure === "delete-unconfirmed" ? "unconfirmed" : "unreadable", listing?.failure ?? "no answer");
+  }
+  const handMade = balancer === "gemini" ? undefined : sweep.left[balancer];
+  if (balancer !== "gemini" && handMade === undefined) return failed("unreadable", "store-unreadable");
+  if (handMade?.keyless) return failed("unconfirmed", KEYLESS_GATEWAY_REASON);
+  // A key with a raw copy must be refused by a request. Without one, the list read back is the only proof.
+  const proofOf = (entry: GatewayKeyRemoval) => entry.liveRejected === true ? "refused"
+    : entry.storeAbsent && (entry.reason === "raw-key-unavailable" || entry.reason === "fingerprint-reappeared") ? "absent" : undefined;
+  const unproven = [...removals.values()].filter((entry) => proofOf(entry) === undefined);
+  if (unproven.length > 0) return failed("unconfirmed", unproven[0]!.reason ?? "key-accepted", named(unproven));
+  if (handMade !== undefined && handMade.cairn.length > 0) return failed("unconfirmed", "key-present", [...handMade.cairn]);
+  return {
+    state: "cleared",
+    removed: [...removals.values()].map((entry) => ({ name: gatewayKeyName(entry.nodeId, entry.fingerprint), proof: proofOf(entry)! })),
+    left: handMade?.names ?? [],
+    unnamedLeft: handMade?.unnamed ?? listing.foreign?.length ?? 0,
+  };
+}

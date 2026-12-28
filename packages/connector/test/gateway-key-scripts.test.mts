@@ -369,6 +369,25 @@ void test("codex-lb script: an add of a key already held under its name keeps th
   assert.deepEqual(state.keys.map((row) => [row.id, row.name]), [["id-1", nameOf("alpha", KEY)], ["id-2", "operator"]]);
 });
 
+void test("TeamClaude script: a take-over's list also names the entries that are not Cairn's, without the placeholder", options, async () => {
+  const placeholder = { name: `${GATEWAY_KEY_PLACEHOLDER_PREFIX}000000000000`, key: "fixture-placeholder-key-0001" };
+  const rig = await teamClaudeRig({ port: 3456, clientKeys: [OPERATOR, placeholder, { key: "fixture-unnamed-key-0001" }, { name: WRONG, key: OTHER }] });
+  try {
+    const reply = await rig.run({ op: "list", others: true, placeholderPrefix: GATEWAY_KEY_PLACEHOLDER_PREFIX });
+    assert.deepEqual(JSON.parse(reply.stdout), { entries: [], others: [OPERATOR.name, WRONG], unnamed: 1 });
+    assert.ok(noKeyIn(reply, OTHER, OPERATOR.key, placeholder.key));
+  } finally {
+    await rig.close();
+  }
+});
+
+void test("codex-lb script: a take-over's list also names the other rows and says whether keys are checked", options, async () => {
+  const before: CodexState = { ...emptyCodexState(), keys: [codexRow("id-1", "operator", OTHER), codexRow("id-2", nameOf("alpha", KEY), KEY)] };
+  const { reply } = await codexLbRun(before, { op: "list", others: true });
+  const { others, unnamed, keyless } = reply as Record<string, unknown>;
+  assert.deepEqual({ others, unnamed, keyless }, { others: ["operator"], unnamed: 0, keyless: true });
+});
+
 void test("codex-lb script: an add whose name a row holding another key already has is refused, and nothing is written", options, async () => {
   const before: CodexState = { ...emptyCodexState(), serial: 1, keys: [codexRow("id-1", nameOf("alpha", KEY), OTHER)] };
   const { reply, state } = await codexLbRun(before, { op: "add", name: nameOf("alpha", KEY), key: KEY });
