@@ -59,7 +59,7 @@ type CheckedStart = Readonly<{
   ticket?: string | undefined; resumeSessionId?: string | undefined;
 }>;
 
-/** Asks agent-config whether this start may run, or with a ticket alone whether that ticket is approved. A start without a ticket runs unasked where no checker is installed. */
+/** Runs the operator's own start checks on this start, or with a ticket alone on that ticket. A computer without their folder runs none. */
 export async function checkLane(
   start: CheckedStart, environment: NodeJS.ProcessEnv, signal: AbortSignal | undefined, warn?: (line: string) => void,
 ): Promise<void> {
@@ -70,6 +70,11 @@ export async function checkLane(
   const tooling = resolveAgentConfigToolingDirectory(home);
   const runner = join(tooling, "run.mts");
   const checker = join(tooling, "lane-ticket-check.mts");
+  const folder = await stat(tooling).catch((error: unknown) => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (folder === undefined) return;
   for (const path of [runner, checker]) {
     const file = await stat(path).catch((error: unknown) => {
       const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
