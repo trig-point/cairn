@@ -281,16 +281,10 @@ export class RestartStateStore {
   ): Readonly<{ nodeId: string; sessionId: string }> | undefined {
     let record = this.get(target);
     const saved = row.agentSwitch;
-    // A lost connection drops the answer, so the row is all that tells how the switch went.
     if (record !== undefined && awaitsRow(record) && record.lease !== undefined) {
-      const { sessionId } = record.lease;
-      if (saved !== undefined && (record.forRole !== undefined ? saved.forRole === true : saved.permissionMode === record.permissionMode)) {
-        record = { ...withoutError(record), status: "switching", sessionId, switchId: saved.id };
-        this.set(record);
-      } else if (saved === undefined && row.away !== true && row.sessionId === sessionId && tookEffect(record, row)) {
-        this.set({ ...withoutError(record), status: "restarted", sessionId });
-        return { nodeId: record.nodeId, sessionId };
-      }
+      const found = this.pickUpLost(record, record.lease.sessionId, row);
+      if (found === "restarted") return { nodeId: record.nodeId, sessionId: record.lease.sessionId };
+      record = found;
     }
     if (record?.status !== "switching" || record.sessionId === undefined) {
       return undefined;
@@ -316,6 +310,19 @@ export class RestartStateStore {
     }
     this.set({ ...record, status: "restarted" });
     return { nodeId: record.nodeId, sessionId: record.sessionId };
+  }
+
+  /** A lost connection drops the answer, so the row is all that tells how the switch went. */
+  private pickUpLost(record: RestartRecord, sessionId: string, row: Parameters<RestartStateStore["settleSwitch"]>[1]): RestartRecord | "restarted" {
+    const saved = row.agentSwitch;
+    if (saved !== undefined && (record.forRole !== undefined ? saved.forRole === true : saved.permissionMode === record.permissionMode)) {
+      const found: RestartRecord = { ...withoutError(record), status: "switching", sessionId, switchId: saved.id };
+      this.set(found);
+      return found;
+    }
+    if (saved !== undefined || row.away === true || row.sessionId !== sessionId || !tookEffect(record, row)) return record;
+    this.set({ ...withoutError(record), status: "restarted", sessionId });
+    return "restarted";
   }
 
   public clear(target: Pick<RestartTarget, "nodeId" | "agentId">): void {
