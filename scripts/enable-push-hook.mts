@@ -30,7 +30,7 @@ export function enablePushHook(root: string, report: (line: string) => void): vo
     const chosen = shared || read("--get", "core.hooksPath");
     const file = resolve(root, git("rev-parse", "--git-common-dir"), includeName);
     const ours = !existsSync(file) || readFileSync(file, "utf8").startsWith(includeMark);
-    // Git lists the shared file in its own order, and takes the last value.
+    // Git lists the shared file in its own order and takes the last value.
     const order = read("--local", "--no-includes", "--get-regexp", "^(core\\.hookspath|include\\.path)$").split(/\r?\n/u);
     const at = order.lastIndexOf(`include.path ${includeName}`);
     const included = at >= 0;
