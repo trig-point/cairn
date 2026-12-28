@@ -6,9 +6,9 @@ Cairn can start a Muse lane, but it does not know which conversation the lane ho
 
 - Cairn knows which conversation a Muse pane holds, and uses that for bypass, machine choice, the return after a Herdr restart and the permission switch.
 - The page starts Muse lanes and shows their chat.
-- A Muse lane that Cairn starts runs on the machine's own plan, never on an API key.
+- Muse reuses the code that Gemini, Codex and Claude use. A new part is built only where Muse forces a difference, and the ticket proves that difference.
 
-Muse runs beside Web V1. It runs only through Muse's own program with the machine's own sign-in, never through the gateway.
+Muse runs beside Web V1 and goes through the gateway like Gemini. The gateway part (CAI-7311, CAI-7320, CAI-7321) is in the change `provider-settings`.
 
 ## Capabilities
 

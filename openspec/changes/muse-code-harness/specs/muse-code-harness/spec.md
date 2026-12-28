@@ -1,13 +1,13 @@
 ## ADDED Requirements
 
-### Requirement: Muse runs on the machine's own sign-in
+### Requirement: Muse takes the way of the other kinds
 
-Cairn SHALL run Muse only through Muse's own program with the machine's own sign-in, never through the gateway, and SHALL remove API key variables from that program's environment.
+Cairn SHALL start, place, resume and show a Muse agent through the same code paths as Gemini, Codex and Claude. A path of its own SHALL exist only where Muse forces a proven difference.
 
-#### Scenario: A key is set in the shell
+#### Scenario: Cairn chooses the machine
 
-- **WHEN** a Muse lane starts on a machine whose environment holds `META_API_KEY`
-- **THEN** the Muse program does not receive it
+- **WHEN** a person starts a Muse lane without naming a machine
+- **THEN** Cairn places it the way it places a Gemini lane
 
 ### Requirement: A Muse row follows its conversation
 
