@@ -58,6 +58,13 @@ export async function fakeWindowsMachine(context: TestContext) {
       if (program === "cmd.exe" && args.slice(2, 4).join(" ") === "npm uninstall") {
         console.log("Fixture: " + args.slice(2).join(" "));
         rmSync(installedCodex);
+      } else if (program === "gh" || program === "git") {
+        const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+        const answer = process.env.FIXTURE_GITHUB, folder = options.env.GH_CONFIG_DIR ?? "", quiet = options.env.GIT_TERMINAL_PROMPT === "0" && options.env.GCM_INTERACTIVE === "never" && options.env.GIT_ASKPASS === "";
+        const [code, text] = program === "git" ? answer === "git" || !quiet ? [0, ""] : [128, answer === "git-broken" ? "fatal: bad config" : "fatal: could not read Username: terminal prompts disabled"]
+          : args[0] === "--version" ? [answer === "gh-missing" ? 1 : 0, ""] : [answer === "gh-killed" ? null : answer === "gh-broken" ? 4 : existsSync(join(folder, "hosts.yml")) || answer === "keyring" && folder.includes("AppData") ? 0 : 1, ""];
+        queueMicrotask(() => { child.stdout.end("fixture-token"); child.stderr.end(text); setImmediate(() => child.emit("close", code, code === null ? "SIGTERM" : null)); });
+        return child;
       } else if (program !== "powershell.exe") throw new Error("Unexpected fixture command");
       const source = program === "cmd.exe" ? "npm uninstall" : args.at(-1);
       const codexPath = process.env.LOCALAPPDATA.replaceAll("/", "\\\\") + "\\\\Programs\\\\OpenAI\\\\Codex\\\\bin\\\\codex.exe", signsIn = source.includes("| & '" + codexPath + "' login --with-api-key");

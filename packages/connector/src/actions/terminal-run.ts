@@ -1,6 +1,7 @@
+import { existsSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { TERMINAL_RUN_OUTPUT_BYTES, type TerminalRunReadActionResult } from "@cairn/contract/fleet";
-import { quote } from "@cairn/host-service";
+import { quote, systemPowerShell } from "@cairn/host-service";
 import { quoteForPosixShell } from "../environment-probe.ts";
 
 /** The shells that have a measured line; any other is refused by name. */
@@ -10,6 +11,16 @@ export type TerminalRunShell = "powershell" | "zsh";
 export function shellNameOf(platform: NodeJS.Platform, processName: string): string {
   const base = platform === "win32" ? win32.basename(processName).replace(/\.exe$/iu, "") : posix.basename(processName).replace(/^-/u, "");
   return base.toLowerCase().replace(/[^a-z0-9._-]/gu, "").slice(0, 64) || "unknown";
+}
+
+const ZSH = "/bin/zsh";
+
+/** Starts the shell a command is typed into, as Herdr starts it for a person who uses it. Undefined where it is missing. */
+export function commandShell(platform: NodeJS.Platform, isInstalled: (path: string) => boolean = existsSync): readonly string[] | undefined {
+  // The shared helper throws without SystemRoot, and that must not stop the connector.
+  if (platform === "win32") return process.platform === "win32" && !process.env.SystemRoot ? undefined : [systemPowerShell()];
+  if (!isInstalled(ZSH)) return undefined;
+  return platform === "darwin" ? [ZSH, "-l"] : [ZSH];
 }
 
 export function terminalRunShellOf(platform: NodeJS.Platform, name: string): TerminalRunShell | undefined {

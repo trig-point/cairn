@@ -4,7 +4,7 @@ import { hostStandingProblem, readFaultTaker, readHostStanding } from "@cairn/co
 import { requireSetup, type SetupAnswers } from "./setup-answer-schema.ts";
 import { showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
 import { runSetupPlaneProbe, type SetupFinalOptions } from "./setup-final-check.ts";
-import type { SetupCheckMachines } from "./setup-final-types.ts";
+import type { SetupCheckExpectation, SetupCheckMachines } from "./setup-final-types.ts";
 import { missingPrerequisite, readSetupParts, recordCheckConfirmation, type PartStamp } from "./setup-parts.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -14,6 +14,7 @@ export type SetupCheckOptions = Readonly<{
   machineOnly: boolean;
   /** Checks only this machine, unattended. */
   machine?: string;
+  expect?: SetupCheckExpectation;
   interactive: boolean;
   answers: SetupAnswers | undefined;
   environment: ConfigEnvironment;
@@ -68,7 +69,7 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
     ?? (answers === undefined ? "install" : answers.cloudflare === undefined ? "connect" : undefined);
   requireSetup(missing === undefined && machines !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
   const report = await runSetupPlaneProbe({ answers: machines, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot },
-    { ...options.finalCheck, ...(unattended ? { heartbeat: true } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }), print }, signal);
+    { ...options.finalCheck, ...(unattended ? { heartbeat: true } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }), ...(options.expect === undefined ? {} : { expect: options.expect }), print }, signal);
   signal.throwIfAborted();
   if (report === undefined) return 1;
   if (options.machine !== undefined) print(`check: ${options.machine} passed (${report.machines.flatMap(machine => machine.kinds).join(", ")}).`);
