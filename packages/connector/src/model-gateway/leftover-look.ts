@@ -115,7 +115,7 @@ export class GatewayLeftoverLook {
   /** A change of the operator's record is when a gateway here may have become an old one. */
   public watchRecord(): void {
     const { recordPath } = resolveHostRecordPaths(this.options.environment);
-    const unwatched = (error: unknown) => {
+    const reportUnwatched = (error: unknown) => {
       this.options.onDiagnostic(`model gateway: the host record is not watched for old containers (${error instanceof Error ? error.message : String(error)})`);
     };
     try {
@@ -123,9 +123,9 @@ export class GatewayLeftoverLook {
       this.watcher = watch(dirname(recordPath), { persistent: false }, (_event, name) => {
         if (name === null || name === basename(recordPath)) void this.look();
       });
-      this.watcher.on("error", unwatched);
+      this.watcher.on("error", reportUnwatched);
     } catch (error: unknown) {
-      unwatched(error);
+      reportUnwatched(error);
     }
   }
 

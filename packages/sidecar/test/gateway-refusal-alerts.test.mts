@@ -30,7 +30,7 @@ async function host(context: TestContext) {
   const names = new Map<string, string>();
   /** The machine that closes each machine's gateways; none unless a test names one. */
   const closing = new Map<string, string>();
-  let closedBy = async (nodeId: string) => closing.get(nodeId);
+  let closedBy = (nodeId: string) => Promise.resolve(closing.get(nodeId));
   const fleet = { admission: (nodeId: string) => owners.has(nodeId) ? { owner: owners.get(nodeId)! } : null,
     nameOf: (nodeId: string) => names.get(nodeId) ?? `${nodeId} Mac`, onError: (error: Error) => { errors.push(error); } };
   function start() {

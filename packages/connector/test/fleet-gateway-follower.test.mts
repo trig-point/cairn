@@ -756,16 +756,16 @@ void test("the role report names the recorded containers that run, and says noth
     { resources: [container("teamclaude", "id-paused"), container("codex-lb", "id-exited"), { kind: "volume", name: "data" }] },
     { resources: [container("cliproxyapi")], dockerHost: "ssh://operator@elsewhere" },
   ] }));
-  const states: Record<string, string> = { "id-paused": "paused /teamclaude-moving", "id-exited": "exited /codex-lb" };
+  const states = new Map([["id-paused", "paused /teamclaude-moving"], ["id-exited", "exited /codex-lb"]]);
   const asked: string[] = [];
   const lines: string[] = [];
   let answers = true;
   const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: (line) => { lines.push(line); },
-    serves: () => false, docker: (dockerHost) => async (args) => {
-      if (args[0] !== "container") return { exitCode: answers ? 0 : 1, stdout: "" };
+    serves: () => false, docker: (dockerHost) => (args) => {
+      if (args[0] !== "container") return Promise.resolve({ exitCode: answers ? 0 : 1, stdout: "" });
       asked.push(`${dockerHost ?? "local"} ${args.at(-1)!}`);
-      const state = states[args.at(-1)!];
-      return state === undefined || !answers ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: `${state}\n` };
+      const state = states.get(args.at(-1)!);
+      return Promise.resolve(state === undefined || !answers ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: `${state}\n` });
     } });
   const follower = follow(directory, undefined, { nodeId: "member", runs: () => look.runs() });
   await look.look();
@@ -803,9 +803,9 @@ void test("a machine that doesn't serve looks again until nothing runs, and a se
     let status: "silent" | "running" | "exited" = "silent";
     const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: () => undefined, serves: () => serves,
       clock: { now: () => 0, setTimeout: (callback) => { due = callback; return {}; }, clearTimeout: () => { due = undefined; } },
-      docker: () => async (args) => {
+      docker: () => (args) => {
         if (args[0] === "container") looks += 1;
-        return { exitCode: status === "silent" ? 1 : 0, stdout: `${status} /teamclaude\n` };
+        return Promise.resolve({ exitCode: status === "silent" ? 1 : 0, stdout: `${status} /teamclaude\n` });
       } });
     const step = async () => { const fire = due; due = undefined; fire?.(); await look.settled(); };
     await look.look();

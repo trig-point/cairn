@@ -1427,7 +1427,9 @@ void test("the connector finishes an unfinished move at start, follows the host'
   });
   assert.deepEqual(await parts(), whole("gateway-b", 3));
   connector.start();
-  assert.deepEqual((await uplink.waitFor(hello.promise)).roles, [{ role: "gateways", number: 3, machine: "gateway-b" }]);
+  // `runs` depends on whether the first look at containers has ended, which this case is not about.
+  const roleOf = (roles: unknown) => (roles as Readonly<Record<string, unknown>>[]).map((role) => Object.fromEntries(Object.entries(role).filter(([key]) => key !== "runs")));
+  assert.deepEqual(roleOf((await uplink.waitFor(hello.promise)).roles), [{ role: "gateways", number: 3, machine: "gateway-b" }]);
   assert.equal(((await hello.promise).corpusTools as { codex?: string } | undefined)?.codex, "missing");
   greet!(choice("gateway-a", 4, caA));
   await uplink.until(() => !existsSync(join(stateRoot, "fleet-gateway-change.json")) && readFileSync(join(stateRoot, "fleet-mode.json"), "utf8").includes("gateway-a"));
@@ -1436,7 +1438,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   // Frames are answered in order, so the pong means that greeting was read.
   await uplink.waitFor(answered!());
   timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
-  const [answer] = (await uplink.waitFor(heartbeat.promise)).roles as [{ refused?: unknown }];
+  const [answer] = roleOf((await uplink.waitFor(heartbeat.promise)).roles);
   assert.deepEqual(answer, { role: "gateways", number: 4, machine: "gateway-a", refused: { number: 3, machine: "gateway-b", reason: "older" } });
   // The host's word on a move under way reaches the connector, which says it heard on its next heartbeat.
   const heard = async (moving: object) => {
