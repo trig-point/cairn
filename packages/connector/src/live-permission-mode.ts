@@ -7,6 +7,7 @@ import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
 import { plausibleModel, type SettingsBypass } from "./claude-settings-launch.ts";
 import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./launch-readback.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
+import { codexSessionFile } from "./sessions/tokens.ts";
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
 
@@ -81,11 +82,12 @@ export async function codexRolloutPath(server: CodexAppServerClient, codexHome: 
 type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined };
 
 export class CodexPermissionModeReader {
-  readonly #server: CodexAppServerClient;
+  readonly #server: CodexAppServerClient | undefined;
   readonly #home: string;
   readonly #states = new Map<string, RolloutState>();
 
-  public constructor(server: CodexAppServerClient, codexHome: string) {
+  /** Without a server, a session's file is looked for under the day its ID names. */
+  public constructor(server: CodexAppServerClient | undefined, codexHome: string) {
     this.#server = server;
     this.#home = codexHome;
   }
@@ -145,7 +147,7 @@ export class CodexPermissionModeReader {
   async #stateFor(sessionId: string): Promise<RolloutState | undefined> {
     const cached = this.#states.get(sessionId);
     if (cached !== undefined) return cached;
-    const path = await codexRolloutPath(this.#server, this.#home, sessionId);
+    const path = await (this.#server === undefined ? codexSessionFile(this.#home, sessionId) : codexRolloutPath(this.#server, this.#home, sessionId));
     return path === undefined ? undefined : { path, identity: "", offset: 0, anchor: "", mode: undefined };
   }
 

@@ -343,10 +343,9 @@ function actionWorld(
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
     accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving">;
     platform?: NodeJS.Platform;
-    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
+    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "onEffortKey">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
-    onEffortKey?: ActionExecutorOptions["onEffortKey"];
   }> = {},
 ): ActionWorld {
   const clock = options.clock ?? new FakeClock();
@@ -363,7 +362,6 @@ function actionWorld(
     client,
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
-    onEffortKey: options.onEffortKey,
     claudeResume: options.claudeResume,
     ...options.records,
     ...options.workspaceTrust,
@@ -6905,7 +6903,7 @@ void test("only an effort key that reached its pane is reported", async () => {
   client.enqueue("pane.send_keys", { result: { type: "ok" } });
   client.enqueue("pane.send_keys", { result: { type: "ok" } });
   const sent: string[] = [];
-  const world = actionWorld(client, { onEffortKey: (paneId) => sent.push(paneId) });
+  const world = actionWorld(client, { terminals: { onEffortKey: (paneId) => sent.push(paneId) } });
   world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["enter"] }, "enter"), world.link);
   await flushActionWork();
   world.executor.receive(actionRequest("pane.keys", { paneId: "pane-b", keys: ["shift+down"] }, "effort"), world.link);

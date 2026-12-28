@@ -306,3 +306,27 @@ void test("a Codex turn's model and effort are sent live beside the start flags"
   const stamped = live.apply(list);
   assert.deepEqual(stamped.event === "agent.list" ? stamped.agents[0]?.live_launch : undefined, { model: "gpt-6-luna", effort: "low" });
 });
+
+void test("without a Codex server, a Codex agent's session file is found by its ID", async (context) => {
+  const codexHome = await realpath(await mkdtemp(join(tmpdir(), "live-launch-codex-host-")));
+  context.after(() => rm(codexHome, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  const started = new Date(Number.parseInt(sessionId.replace("-", "").slice(0, 12), 16));
+  const folder = join(codexHome, "sessions", String(started.getFullYear()),
+    String(started.getMonth() + 1).padStart(2, "0"), String(started.getDate()).padStart(2, "0"));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `rollout-test-${sessionId}.jsonl`),
+    `${JSON.stringify({ type: "turn_context", payload: { model: "gpt-6-luna", effort: "high" } })}\n`);
+  const { livePermissionMode } = createPaneReaders({
+    transcript: { codexHome, inlineClipBytes: 1024 }, stateRoot: codexHome, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
+    claudeReader: { readPermissionMode: () => Promise.resolve(undefined) },
+    claudeProcesses: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "term", pane_id: "w1:p1", workspace_id: "w1",
+    agent_status: "idle", agent: "codex", agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: sessionId } }] };
+  livePermissionMode.apply(list);
+  await livePermissionMode.settled();
+  const stamped = livePermissionMode.apply(list);
+  await livePermissionMode.settled();
+  assert.deepEqual(stamped.event === "agent.list" ? stamped.agents[0]?.live_launch : undefined, { model: "gpt-6-luna", effort: "high" });
+});
