@@ -6,7 +6,7 @@ import { ArchitectureMap } from "./ArchitectureMap.tsx";
 import { cairnArchitecture } from "./cairnArchitecture.ts";
 import { fileAtCommit, type ArchitectureSearch } from "./levels.ts";
 import { fileOnMain } from "../../shared/repositoryFiles.ts";
-import { useLayoutSetting, useRepositoryMap, type HostAccess, type ListedRepository } from "./repositoryQueries.ts";
+import { useLayoutSetting, useRepositoryMap, type HostAccess } from "./repositoryQueries.ts";
 
 type MapProps = {
   readonly search: ArchitectureSearch;
@@ -38,7 +38,7 @@ function missingMapLine(status: RepositoryRow["map"] | undefined, refreshing: bo
 /** One repository's stored map, or the line saying why there is none to draw. */
 export function RepositoryMapView({ repository, row, access, onReply, search, onNavigate }: MapProps & {
   readonly repository: string;
-  readonly row: ListedRepository | undefined;
+  readonly row: RepositoryRow | undefined;
   readonly access: HostAccess;
   readonly onReply: () => void;
 }): React.JSX.Element {

@@ -31,7 +31,7 @@ Version 1, as the operator approved it on Dec 25, 2026. Nothing here is built be
   - Reviews and approach checks only: ask the mode when queued work is about to start, also for rounds started on the machine itself (`packages/cli/src/review-panel/command.ts:467`).
   - Light refuses them without waiting for CAI-4216. What runs is finished and shown, so that the operator sees when the machine is free.
 - [ ] 1.5a CAI-7105 Heavy test runs leave a machine alone that is light or off (depends on: 1.3)
-  - First name the program that really starts a heavy test run on a member machine. The push-check reader only lists entries (`packages/connector/src/push-checks.ts:58`).
+  - First name the program that really starts a heavy test run on a member machine. The connector no longer reads the task ledger (CAI-7626).
   - That program asks for the mode before it gives out the slot, and says the reason and the end time.
 - [ ] 1.5b CAI-7106 Our CI runner takes no new job while its machine is light or off (depends on: 1.3)
   - Our CI runner takes no new job while its machine is light or off. The job in progress is finished; a waiting job is not reported as failed.
@@ -126,6 +126,10 @@ Provider and connector helpers can be tested locally using disposable inputs. Ta
 - [ ] 4.14 CAI-4633 The web app shows an agent's live model and effort and words the record reasons (depends on: 4.9, 4.13)
 - [ ] 4.15 CAI-4632 The nightly proves an agent started through Cairn is ready after sign-in and takes a prompt with no screen match (depends on: 4.8, 4.10)
 - [ ] 4.16 CAI-4631 agent-config: remove the hooks that report agent state to herdr once Cairn's reports are live on every fleet machine (depends on: 4.8, 4.10)
+- [ ] 4.17 CAI-4611 Capture what Antigravity CLI really sends through its status line and hooks. Waits: Web V1 is out.
+- [ ] 4.18 CAI-4626 An Antigravity agent started by Cairn reports through its status line, and its reports become its state (depends on: 4.3, 4.17)
+- [ ] 4.19 CAI-4658 Verify Antigravity reporting injection on a private launch (depends on: 4.6)
+- [ ] 4.20 CAI-4659 Verify live Antigravity reports in Fleet (depends on: 4.9, 4.14, 4.18, 4.19)
 
 ## 5. Lane commands
 
@@ -143,6 +147,8 @@ Provider and connector helpers can be tested locally using disposable inputs. Ta
 - [ ] 6.5 CAI-6042 The Fleet rail and pane header show when a lane stays working with no output. Waits: Web V1 is out and the operator picked the stall time.
 - [ ] 6.6 CAI-7191 The start form lists a folder's past Gemini conversations too. Waits: Web V1 is out.
 - [ ] 6.7 CAI-6950 When a fleet machine dies without warning, its agents can be recovered on another machine. Waits: Web V1 is out and the operator asks for it.
+- [ ] 6.8 CAI-2468 Agents started outside Cairn get a Cairn agent ID and keep it across a session change, so they can join fleet groups. Waits: Web V1 is out.
+- [ ] 6.9 CAI-3283 Orchestrators on the Mac and jetragon move into headless herdr sessions. Waits: Web V1 is out and the operator asks for it.
 
 ## Keel
 
@@ -188,6 +194,10 @@ Provider and connector helpers can be tested locally using disposable inputs. Ta
     { "task": "4.14", "ticket": "CAI-4633", "noPr": null, "dependsOn": ["4.9", "4.13"], "complexity": "standard", "gate": "none" },
     { "task": "4.15", "ticket": "CAI-4632", "noPr": null, "dependsOn": ["4.8", "4.10"], "complexity": "standard", "gate": "none" },
     { "task": "4.16", "ticket": "CAI-4631", "noPr": null, "dependsOn": ["4.8", "4.10"], "complexity": "mechanical", "gate": "none" },
+    { "task": "4.17", "ticket": "CAI-4611", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.18", "ticket": "CAI-4626", "noPr": null, "dependsOn": ["4.3", "4.17"], "complexity": "standard", "gate": "none" },
+    { "task": "4.19", "ticket": "CAI-4658", "noPr": null, "dependsOn": ["4.6"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.20", "ticket": "CAI-4659", "noPr": null, "dependsOn": ["4.9", "4.14", "4.18", "4.19"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-4660", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": "CAI-4613", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-4635", "noPr": null, "dependsOn": ["5.2"], "waitsFor": "CAI-4634 is merged.", "complexity": "standard", "gate": "none" },
@@ -198,7 +208,9 @@ Provider and connector helpers can be tested locally using disposable inputs. Ta
     { "task": "6.4", "ticket": "CAI-3563", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "standard", "gate": "none" },
     { "task": "6.5", "ticket": "CAI-6042", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out and the operator picked the stall time.", "complexity": "standard", "gate": "none" },
     { "task": "6.6", "ticket": "CAI-7191", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "standard", "gate": "none" },
-    { "task": "6.7", "ticket": "CAI-6950", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out and the operator asks for it.", "complexity": "judgment", "gate": "none" }
+    { "task": "6.7", "ticket": "CAI-6950", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out and the operator asks for it.", "complexity": "judgment", "gate": "none" },
+    { "task": "6.8", "ticket": "CAI-2468", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is out.", "complexity": "judgment", "gate": "none" },
+    { "task": "6.9", "ticket": "CAI-3283", "noPr": "OPS", "dependsOn": [], "waitsFor": "Web V1 is out and the operator asks for it.", "complexity": "standard", "gate": "none" }
   ]
 }
 ```

@@ -7,11 +7,7 @@ export function projectAgentReportBrowserMessage(message: unknown, version?: num
   if (message.type === "agent.state") {
     const recordReason = "unknownReason" in message
       && RECORD_UNKNOWN_REASONS.some((reason) => reason === message.unknownReason);
-    if (!recordReason && !("modelObservation" in message) && !("effortObservation" in message)) return message;
-    const older = { ...message };
-    if ("modelObservation" in older) delete older.modelObservation;
-    if ("effortObservation" in older) delete older.effortObservation;
-    return recordReason ? { ...older, unknownReason: "not-observed" } : older;
+    return recordReason ? { ...message, unknownReason: "not-observed" } : message;
   }
   if (message.type === "fleet.health.snapshot" && "agentReportDiagnostics" in message) {
     const older: { type: unknown; agentReportDiagnostics?: unknown } = { ...message };

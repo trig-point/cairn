@@ -93,7 +93,18 @@ Cairn Web SHALL have an Architecture page, reached from the main navigation, tha
 #### Scenario: Opening the page
 
 - **WHEN** the operator opens the Architecture page with nothing in the URL
-- **THEN** the page shows the repository list with Cairn first
+- **THEN** the page shows the repositories of the host's record, in the host's order, and no other
+
+#### Scenario: Nothing on record
+
+- **WHEN** the host's record is empty
+- **THEN** the page shows one line saying how a repository gets listed, with no filters and no table
+
+#### Scenario: The list is not read
+
+- **WHEN** the list is still loading or cannot be read
+- **THEN** the page shows one line saying so, and keeps the table, numbers and filters of rows that an earlier read returned
+- **AND** the line for an empty record shows only when the newest read succeeded
 
 #### Scenario: Opening a map
 
@@ -140,7 +151,7 @@ Choosing any box SHALL select it. A details panel SHALL show the selected box, o
 
 ### Requirement: The URL keeps the level and the selection
 
-The repository, the current level and the selected box SHALL be kept in the page URL, so a copied link, a refresh, and back and forward each restore the same view. An unknown box id in the URL SHALL fall back to the system level with nothing selected, and an unknown repository SHALL fall back to Cairn's map.
+The repository, the current level and the selected box SHALL be kept in the page URL, so a copied link, a refresh, and back and forward each restore the same view. An unknown box id in the URL SHALL fall back to the system level with nothing selected, and an unknown repository SHALL show "Repository not listed." and the way back to the list, with no map. Cairn's own name is unknown to a record that does not hold it.
 
 #### Scenario: Refreshing a parts level
 

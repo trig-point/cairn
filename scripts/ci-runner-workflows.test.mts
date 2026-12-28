@@ -8,6 +8,7 @@ import { actionlintArgs, changedTargets, checkRoute, lintPathspec, lintSelection
 import { compatibilitySummary } from "../ci/install-compatibility-result.mts";
 import { evaluateCondition, evaluateExpression, evaluateJob } from "../ci/install-workflow-expressions.mts";
 import { inputRows } from "./install-workflow-inputs.mts";
+import { draftCondition, type MainCiEvent } from "./guardrails/ci-layout.mts";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
@@ -480,19 +481,21 @@ void test("every Vitest config caps its workers with the test concurrency overri
     else process.env.CAIRN_TEST_CONCURRENCY = saved;
   }
 });
-const DRAFT_CONDITION = "github.event_name == 'push' || github.event.pull_request.draft == false";
+// Only ci.yml has a dispatch form; every other workflow with pull_request keeps the push one.
+const mainCiEvent = (workflow: Workflow, name: string): MainCiEvent =>
+  name === "ci.yml" && "workflow_dispatch" in workflow.on ? "workflow_dispatch" : "push";
 const RUNS_ON_DRAFTS = new Set(["ci.yml ci-result"]);
 function assertDraftConditions(workflow: Workflow, name: string): void {
   if (!Object.hasOwn(workflow.on, "pull_request")) return;
   for (const [jobName, job] of Object.entries(workflow.jobs)) {
     if (RUNS_ON_DRAFTS.has(`${name} ${jobName}`)) continue;
     if (name === "ci.yml" && jobName === "coverage") {
-      for (const [event_name, draft] of [["push", false], ["pull_request", true], ["pull_request", false]] as const) {
+      for (const [event_name, draft] of [[mainCiEvent(workflow, name), false], ["pull_request", true], ["pull_request", false]] as const) {
         assert.equal(evaluateJob(job, { github: { event_name, event: { pull_request: { draft } } }, needs: { route: { result: "success" } } }), event_name === "pull_request" && !draft);
       }
       continue;
     }
-    assert.ok(job.if?.includes(DRAFT_CONDITION), `${name} ${jobName} must skip draft pull requests`);
+    assert.ok(job.if?.includes(draftCondition(mainCiEvent(workflow, name))), `${name} ${jobName} must skip draft pull requests`);
   }
 }
 void test("only ci-result can run on drafts", async () => {
@@ -500,22 +503,23 @@ void test("only ci-result can run on drafts", async () => {
   assert.throws(() => assertDraftConditions(fixture(), "fixture"), /must skip draft pull requests/u);
   assert.throws(() => assertDraftConditions(fixture(undefined, "ci-result"), "fixture"), /must skip draft pull requests/u);
   assert.doesNotThrow(() => assertDraftConditions(fixture(undefined, "ci-result"), "ci.yml"));
-  assert.doesNotThrow(() => assertDraftConditions(fixture(DRAFT_CONDITION), "fixture"));
+  assert.doesNotThrow(() => assertDraftConditions(fixture(draftCondition("push")), "fixture"));
   assert.throws(() => assertDraftConditions(fixture(), "fast-ci.yml"), /must skip draft pull requests/u);
   const names = (await readdir(workflowRoot)).filter((name) => /\.ya?ml$/u.test(name));
   assert.ok(names.length > 0, "workflow scan must not be empty");
   for (const name of names) assertDraftConditions((await readWorkflow(name)).workflow, name);
 });
 void test("ci-result fails on a draft pull request before anything else runs", async () => {
-  const job = (await readWorkflow("ci.yml")).workflow.jobs["ci-result"]!;
+  const { workflow } = await readWorkflow("ci.yml");
+  const job = workflow.jobs["ci-result"]!;
   const contexts = {
     draft: { event_name: "pull_request", event: { pull_request: { draft: true } } },
     ready: { event_name: "pull_request", event: { pull_request: { draft: false } } },
-    push: { event_name: "push", event: {} },
+    main: { event_name: mainCiEvent(workflow, "ci.yml"), ref: "refs/heads/main", event: {} },
   };
   for (const [name, github] of Object.entries(contexts)) assert.equal(evaluateJob(job, { github }), true, `ci-result must run on ${name}`);
   const [draftStep, ...rest] = job.steps;
-  assert.deepEqual(Object.fromEntries(Object.entries(contexts).map(([name, github]) => [name, evaluateCondition(draftStep!.if, { github })])), { draft: true, ready: false, push: false });
+  assert.deepEqual(Object.fromEntries(Object.entries(contexts).map(([name, github]) => [name, evaluateCondition(draftStep!.if, { github })])), { draft: true, ready: false, main: false });
   assert.match(draftStep!.run ?? "", /\nexit 1\n?$/u);
   assert.ok(rest.length > 0 && rest.every((step) => step.if === undefined), "later steps must stop after the draft step fails");
 });
