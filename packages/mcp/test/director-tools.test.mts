@@ -410,6 +410,21 @@ void test("a failed read behind a doubt is one line under a named project, and o
 	assert.deepEqual((JSON.parse((await call(ready())).text) as {failedReads?: string[]}).failedReads, line);
 });
 
+void test("each Linear workspace's doubted projects are read for their causes", async context => {
+	const asked: string[] = [];
+	const sidecar = await host(context, frame => {
+		asked.push((JSON.parse(String(frame.request)) as {project: string | null}).project ?? "");
+		const reply = board(null);
+		const summary = JSON.parse(reply.summary) as {rail: {itemId: string; project: {name: string; url: string}; readyWaits: object}[]};
+		const [first, second] = summary.rail;
+		const doubted = (entry: typeof first, itemId: string, workspace: string) => ({...entry!, itemId, project: {...entry!.project, url: `https://linear.app/${workspace}/project/x`}, readyWaits: {...second!.readyWaits, judged: "readiness-not-confirmed"}});
+		return {...reply, summary: JSON.stringify({...summary, rail: [doubted(first, "one", "cai"), doubted(second, "two", "cai"), doubted(first, "three", "cai"), doubted(second, "four", "web")]})};
+	});
+	const {call} = await machine(context, sidecar.port, {});
+	await call(ready());
+	assert.deepEqual(asked.filter(itemId => itemId !== ""), ["one", "two", "four"]);
+});
+
 void test("both answers of the board read carry the number for opening to merge", async context => {
 	const numbers = {openToMerge: {state: "none-merged", measured: 0, total: 0, noOpeningTime: 0, timesNotKnown: 0, noAccess: 0, notRead: 0, incomplete: false, oldestReadAt: "2026-12-25T18:06:00.000Z"},
 		reviewTokens: {state: "too-few", measured: 4, total: 5, repositoryNotKnown: 0, noRound: 1, noCounts: 0, noPool: 0, notRead: 0, runsCounted: 9, runs: 9, unnamedRounds: 0, mergeNoAccess: 0, mergeNotRead: 0, incomplete: false, readAt: "2026-12-25T18:06:00.000Z"}};

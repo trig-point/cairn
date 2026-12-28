@@ -36,7 +36,7 @@ import {
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
 import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, isPlanMissing, keelObservation, keelSnapshot, planReads, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
-import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { entriesByIssue, outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
@@ -422,7 +422,7 @@ class PullReads {
   add(prRef: ExternalRef, row: PullRead, limitMs: number): void {
     const confirmed = row !== undefined && "latest" in row ? row.confirmed : null;
     const snapshot = confirmed?.snapshot ?? null;
-    const open = snapshot?.state === "open";
+    const open = snapshot?.state === "open" && !isClosedByArchive(snapshot);
     // Access is the operator's to give, so waiting for the next read would not complete the number.
     const noAccess = confirmed === null && row !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS;
     if (!noAccess && (snapshot === null || open)) this.cover(row, limitMs);
@@ -446,7 +446,7 @@ class PullReads {
       const known = readsOf(prRef).flatMap((row) => row !== undefined && "latest" in row ? row.confirmed?.snapshot ?? [] : []);
       const key = pullKey(linkedPull(prRef, known[0]));
       if (known.length === 0) ticket.unread.add(key);
-      else if (!known.every(({ state }) => isClosedUnmerged(state))) ticket.pulls.add(key);
+      else if (!known.every((read) => isClosedByArchive(read) || isClosedUnmerged(read.state))) ticket.pulls.add(key);
     }
   }
 
@@ -916,28 +916,48 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
   return planNextStep({ ...order, held });
 }
 
-/** The other plans on the connection that were never read: while one is, a ticket it may name cannot be judged. */
-function unreadPlansElsewhere(own: TrackedItem, items: readonly KeelItem[]): NonNullable<ProjectDetail["failedReads"]> {
-  return items.flatMap(({ item, evidence }) => {
-    if (item.itemId === own.itemId || item.abandonment !== null || item.projectRef.connectionId !== own.projectRef.connectionId) return [];
-    const { unread, ofProject } = planNames(item, evidence);
-    if (unread === null) return [];
+/**
+ * What puts the project's tickets in doubt elsewhere on the connection: a plan never read, a plan that writes a ticket
+ * nobody knows, and the ticket list of a project that holds one of this plan's tickets, when its read is not current.
+ */
+function causesElsewhere({ item: own, resolvedTickets }: Selection, input: PageInput): NonNullable<ProjectDetail["failedReads"]> {
+  const { connectionId } = own.projectRef;
+  const resolverOf = planResolver(input.items, input.outsideTickets);
+  const named = (item: TrackedItem, evidence: ItemEvidence) => {
     const project = newestConfirmed(evidence.project);
-    const name = project?.outcome === "read" ? project.snapshot.name : item.words;
+    return { project, name: project?.outcome === "read" ? project.snapshot.name : item.words };
+  };
+  const plans = input.items.flatMap(({ item, evidence }): NonNullable<ProjectDetail["failedReads"]> => {
+    if (item.abandonment !== null || item.projectRef.connectionId !== connectionId) return [];
+    const { snapshot, unread, ofProject } = planNames(item, evidence);
+    const unknown = snapshot === null ? [] : resolverOf(item)(snapshot, null).unknown;
+    // The project's own unread plan is among its own failed reads.
+    const why = unread !== null ? (item.itemId === own.itemId ? null : unread) : unknown.length === 0 ? null : `unknown ticket ${unknown.join(", ")}`;
+    if (why === null) return [];
+    const { project, name } = named(item, evidence);
     const plan = keelSourceOf(item, project)?.changeId;
     // One that was not tried yet is only not read yet, never broken.
-    return [{ read: ofProject ? "project" as const : "keel" as const, subject: oneLine(plan === undefined ? name : `${name}: ${plan}`), failure: unread === "unread" ? null : oneLine(unread) }];
+    return [{ read: ofProject ? "project" : "keel", subject: oneLine(plan === undefined ? name : `${name}: ${plan}`), failure: why === "unread" ? null : oneLine(why) }];
   });
+  const holding = new Set([...resolvedTickets.values()].flatMap(({ item }) => item.itemId === own.itemId ? [] : [item.itemId]));
+  const lists = input.items.flatMap(({ item, evidence }): NonNullable<ProjectDetail["failedReads"]> => {
+    const [membership] = evidence.membership;
+    if (!holding.has(item.itemId) || isCurrentRead(membership, input.evaluatedAt, input.policyFor(connectionId).staleAfterMs)) return [];
+    const latest = membership !== undefined && "latest" in membership ? membership.latest : undefined;
+    return [{ read: "membership", subject: oneLine(named(item, evidence).name), failure: latest?.outcome === "failed" ? oneLine(latest.failure) : "last answer too old" }];
+  });
+  return [...plans, ...lists];
 }
 
 /** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
-function failedReadsOf({ item, byRef }: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
+function failedReadsOf(selection: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
   const reads = failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts));
-  const unreadPlans = unreadPlansElsewhere(item, input.items);
-  if (reads.length + unreadPlans.length === 0) return {};
+  const { item, byRef } = selection;
+  const causes = causesElsewhere(selection, input);
+  if (reads.length + causes.length === 0) return {};
   const changeId = keelSourceOf(item, newestConfirmed(derived.evidence.project))?.changeId ?? null;
   return {
-    failedReads: [...unreadPlans, ...reads.map(({ role, subject, failure }) => ({
+    failedReads: [...causes, ...reads.map(({ role, subject, failure }) => ({
       read: role,
       subject: role === "keel" ? changeId
         : subject === null ? null
@@ -1388,8 +1408,7 @@ function mergeView(confirmed: StoredObservation<"merge">["confirmed"]): Pick<Pul
   if (confirmed === null) return { merge: null };
   if (confirmed.outcome === "absent") return { merge: { state: "missing" } };
   const { title, archived, ...stored } = confirmed.snapshot;
-  // As `confirmedPrStatus`: it can never merge.
-  const merge = archived && stored.state === "open" ? { ...stored, state: "closed-unmerged" as const } : stored;
+  const merge = isClosedByArchive(confirmed.snapshot) ? { ...stored, state: "closed-unmerged" as const } : stored;
   delete merge.openedAt;
   if ("headOid" in merge) delete merge.headOid;
   return title === undefined ? { merge } : { merge, title };

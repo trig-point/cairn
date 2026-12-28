@@ -91,9 +91,11 @@ function unplannedOrder(readyTickets: OrderInput["readyTickets"], memberOf: Orde
 export function planNextStep(input: NextInput): Pick<ProjectDetail, "nextStep" | "noNextStep"> {
   const { keel, memberOf, held } = input;
   const order = planReadyOrder(input);
-  if (order === null) return NOT_READ;
-  const certain = order.find(({ step }) => step !== null);
+  // One ticket without a stored row puts the whole answer in doubt; what the answer does list as waiting is still certain.
+  const listed = order ?? (input.answer === undefined ? null : planReadyOrder({ ...input, answer: { ...input.answer, judged: "yes" } }));
+  const certain = listed?.find(({ step }) => step !== null);
   if (certain !== undefined) return { nextStep: { ...certain.step!, ...certain.why !== undefined && { why: certain.why } } };
+  if (order === null) return NOT_READ;
   if (order.length > 0) return unreadStep(order[0]!, input);
   if (keel === null) return { nextStep: null };
   const waiting = keel.tasks.find(({ state, ticket }) => {

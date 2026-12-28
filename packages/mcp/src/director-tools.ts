@@ -364,14 +364,15 @@ function ticketsOf(entry: RailEntry, detail: SummaryDetail) {
 }
 
 /**
- * The projects whose unread plan puts the others in doubt. The host names them only in another project's detail, so two
- * doubted projects are read: the second names the first, if that one is a cause.
+ * The reads that put projects in doubt. The host names them only in a project's detail, so two doubted projects of each
+ * Linear workspace are read: the second names the first, if that one is a cause.
  */
 async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link) {
 	const names = rail.map(projectName);
 	const causes = new Set<string>();
 	let notRead = false;
-	for (const {itemId} of rail.filter(entry => entry.readyWaits?.judged === "readiness-not-confirmed").slice(0, 2)) {
+	const workspaces = Map.groupBy(rail.filter(entry => entry.readyWaits?.judged === "readiness-not-confirmed"), entry => entry.project?.url.split("/")[3] ?? "");
+	for (const {itemId} of [...workspaces.values()].flatMap(doubted => doubted.slice(0, 2))) {
 		const read = boardOf(await sendAndWait(connection, boardRequest(itemId), signal));
 		if (typeof read === "string" || read.selection.kind !== "project") {
 			notRead = true;

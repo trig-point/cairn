@@ -3,6 +3,7 @@ import { refKey } from "./tracked-work-keys.ts";
 import { BUDGET_REFUSALS } from "./tracked-work-linear-quota.ts";
 import { dueOnTick, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
+import { isClosedByArchive } from "./tracked-work-state.ts";
 
 /** The limits that stop a link read before it is sent. */
 export const OPEN_LINKS_REFUSALS = BUDGET_REFUSALS;
@@ -54,7 +55,7 @@ export function openLinksFor(store: TrackedWorkStore, issueRef: ExternalRef): St
 export function confirmedPrStatus(row: Observation<"pr-status">) {
   const confirmed = "confirmed" in row && row.confirmed?.outcome === "read" ? row.confirmed : null;
   // An open pull request of an archived repository is not open work. The stored row stays open, so it is read again.
-  return confirmed?.snapshot.archived && confirmed.snapshot.state === "open" ? { ...confirmed, snapshot: { ...confirmed.snapshot, state: "closed" as const } } : confirmed;
+  return confirmed !== null && isClosedByArchive(confirmed.snapshot) ? { ...confirmed, snapshot: { ...confirmed.snapshot, state: "closed" as const } } : confirmed;
 }
 
 export function loadStartedPrReads(store: TrackedWorkStore, projects: readonly ExternalRef[]): StartedPrReads {
