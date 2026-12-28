@@ -151,7 +151,7 @@ void test("a moved or gone branch leaves the view incomplete, and the default br
     { missing: ["The branch is gone."], complete: false, digest: null },
   ]);
   assert.deepEqual(gone.files[0]!.head, { kind: "unreadable" });
-  // Both reads of the branch side name the handed-in commit, never the branch that may move.
+  // Every read of the branch side names the handed-in commit, never the branch that may move.
   assert.deepEqual([machine.state.sent.headGithub, machine.state.sent.headWorkflows, machine.state.sent.headActions],
     [`${HEAD}:.github`, `${HEAD}:.github/workflows`, `${HEAD}:.github/actions`]);
   machine.state.change = { ...change, branch: "main" };
