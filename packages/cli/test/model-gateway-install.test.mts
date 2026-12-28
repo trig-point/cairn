@@ -4988,30 +4988,47 @@ for (const [label, arrange, args, message] of untouched) {
 }
 
 const after = (step: string) => `\n${step}, then run: cairn model-gateway update`;
-const noNetwork: readonly [string, (network: Movable["network"]) => void, string][] = [
+/** The last number is how often the request to the provider may start. */
+const noNetwork: readonly [string, (network: Movable["network"], gateway: Movable) => Partial<GatewayUpdateContext> | void, string, number][] = [
   ["Docker does not answer", (network) => { network.answers = false; },
-    `Docker doesn't answer (Cannot connect to the Docker daemon); nothing changed.${after("Start Docker")}`],
+    `Docker doesn't answer (Cannot connect to the Docker daemon); nothing changed.${after("Start Docker")}`, 0],
   ["a new container does not start", (network) => { network.starts_ = false; },
-    `Docker couldn't start a new container (docker: network bridge not found); nothing changed.${after("Restart Docker")}`],
+    `Docker couldn't start a new container (docker: network bridge not found); nothing changed.${after("Restart Docker")}`, 0],
   ["a new container's port gives nothing", (network) => { network.publishes = false; },
-    `A new container's port gave nothing; nothing changed.${after("Restart Docker")}`],
+    `A new container's port gave nothing; nothing changed.${after("Restart Docker")}`, 0],
   ["a new container can't reach the provider", (network) => { network.reaches = false; },
-    `A new container can't reach api.anthropic.com; nothing changed.${after("Check this machine's internet connection")}`],
-  ["Ctrl+C arrives during the network check", (network) => { network.onReach = () => { process.emit("SIGINT"); }; }, "The update was interrupted."],
+    `A new container can't reach api.anthropic.com; nothing changed.${after("Check the Docker machine's internet connection")}`, 1],
+  // A failed request is what a repeating adapter would start again.
+  ["Ctrl+C arrives during the network check", (network) => {
+    network.reaches = false;
+    network.onReach = () => { if (network.reaches_ === 1) process.emit("SIGINT"); };
+  }, "The update was interrupted.", 1],
+  ["Ctrl+C arrives while the port is awaited", (network, gateway) => {
+    network.publishes = false;
+    const clock = gateway.context.clock!;
+    return { clock: { ...clock, wait: (milliseconds: number, signal: AbortSignal) => {
+      // The next read succeeds, so only the stop can keep the request from starting.
+      network.publishes = true;
+      process.emit("SIGINT");
+      return clock.wait(milliseconds, signal);
+    } } };
+  }, "The update was interrupted.", 0],
 ];
 
-for (const [label, arrange, message] of noNetwork) {
+for (const [label, arrange, message, requests] of noNetwork) {
   void test(`update leaves the running TeamClaude alone when ${label}`, async (t) => {
     const gateway = await movable(t);
-    arrange(gateway.network);
-    assert.equal(await gateway.update(), 1);
+    const changes = arrange(gateway.network, gateway);
+    assert.equal(await gateway.update(changes ?? {}), 1);
     assert.equal(gateway.output.at(-1), message);
     assert.deepEqual(serving(gateway), oldBack(gateway));
     assert.equal(gateway.adapter.draining.size, 0);
     assert.equal(gateway.adapter.calls.some((call) => call.argumentsList[1] === "stop"), false);
     assert.equal((await gateway.saved()).move, undefined);
     assert.equal(gateway.network.probes.size, 0);
-    assert.equal(gateway.network.reaches_ <= 1, true);
+    assert.equal(gateway.network.reaches_, requests);
+    // A probe that was never started is neither removed nor named.
+    if (!gateway.network.answers) assert.equal(gateway.network.removals, 0);
   });
 }
 

@@ -39,6 +39,7 @@ export async function newContainerNetworkProblem({ adapter, cleanup, image, cloc
   const late = `no answer in ${NETWORK_CHECK_MILLISECONDS / 1000} seconds`;
   let detail: string | undefined;
   let exitCode: number | undefined;
+  let tried = false;
   const run = async (argumentsList: readonly string[]) => {
     let failure: string;
     try {
@@ -57,21 +58,23 @@ export async function newContainerNetworkProblem({ adapter, cleanup, image, cloc
   const silentPort = () => refused("A new container's port gave nothing", detail ?? (limit.signal.aborted ? late : undefined), "Restart Docker");
   try {
     if (await run(["info", "--format", "{{.ID}}"]) === undefined) return refused("Docker doesn't answer", detail, "Start Docker");
+    tried = true;
     if (await run(probeArguments(name, `127.0.0.1::${PROBE_PORT}`, "node", image, ["-e", SERVE_SCRIPT, nonce], ["--network", "bridge"])) === undefined) {
       return refused("Docker couldn't start a new container", detail, "Restart Docker");
     }
     if (!isSshDocker(adapter)) {
       const port = Number(/^127\.0\.0\.1:(\d+)$/mu.exec(await run(["port", name, `${PROBE_PORT}/tcp`]) ?? "")?.[1]);
-      const polling = { now: () => clock.now(), wait: (milliseconds: number) => clock.wait(milliseconds, limit.signal) };
+      // A Ctrl+C during a wait must not let the next read go on to the request.
+      const polling = { now: () => clock.now(), wait: async (milliseconds: number) => { await clock.wait(milliseconds, limit.signal); stopped(); } };
       if (!port || !await answersOnLoopback(port, nonce, polling, end, stopped)) return silentPort();
     }
     if (await run(["exec", name, "node", "-e", REACH_SCRIPT]) === undefined) {
-      if (exitCode === UNREACHED && !limit.signal.aborted) return refused(`A new container can't reach ${PROVIDER}`, detail, "Check this machine's internet connection");
+      if (exitCode === UNREACHED && !limit.signal.aborted) return refused(`A new container can't reach ${PROVIDER}`, detail, "Check the Docker machine's internet connection");
       return refused(limit.signal.aborted ? "Docker stopped answering" : "Docker couldn't run the check in the new container", detail, "Restart Docker");
     }
     return undefined;
   } finally {
     cancel();
-    await removeThrowaway(cleanup, ["rm", "--force", "--volumes", name], `container ${name}`, leftovers, clock, NETWORK_CHECK_MILLISECONDS);
+    if (tried) await removeThrowaway(cleanup, ["rm", "--force", "--volumes", name], `container ${name}`, leftovers, clock, NETWORK_CHECK_MILLISECONDS);
   }
 }
