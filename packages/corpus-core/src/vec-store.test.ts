@@ -1,7 +1,7 @@
-import {mkdtempSync, rmSync} from "node:fs";
+import {existsSync, mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {afterEach, beforeEach, describe, expect, it} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {closeVecStore, getCachedVectors, hashChunk, putVectors} from "./vec-store.ts";
 
 let dir: string;
@@ -24,6 +24,16 @@ describe("hashChunk", () => {
 });
 
 describe("vec-store round-trip", () => {
+	it("keeps its default database in the home cache folder whatever XDG_CACHE_HOME says", () => {
+		delete process.env.CAIRN_VEC_DB;
+		vi.stubEnv("HOME", dir);
+		vi.stubEnv("USERPROFILE", dir);
+		vi.stubEnv("XDG_CACHE_HOME", join(dir, "moved"));
+		putVectors([{hash: "h", vec: Float32Array.from([1])}]);
+		expect(existsSync(join(dir, ".cache", "cairn", "aidb-vec.db"))).toBe(true);
+		vi.unstubAllEnvs();
+	});
+
 	it("stores and retrieves float vectors by hash", () => {
 		const a = Float32Array.from([0.1, -0.2, 0.3, 0.4]);
 		const b = Float32Array.from([1, 2, 3, 4]);

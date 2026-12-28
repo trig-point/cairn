@@ -18,7 +18,7 @@ import { argvNamesSession } from "./launch-readback.ts";
 import { LocalResumeRefusal, type LocalResume, withoutClosingSeparator } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
-import { geminiRefusalVerdict } from "./gemini-restart.ts";
+import { geminiCommandLineHolder, geminiRefusalVerdict } from "./gemini-restart.ts";
 import { SwitchStarts, type RestartLists, type SwitchStartOptions } from "./restart-sweep-switch.ts";
 import type { ProcessTableRead } from "./process-table.ts";
 
@@ -31,6 +31,8 @@ export type RestartSweepOptions = Readonly<{
   /** Absent where this machine restarts nothing after Herdr: then only saved switches are started. */
   gate?: Pick<HerdrRestoreGate, "generationChanged" | "verify" | "detail"> | undefined;
   switches?: SwitchStartOptions;
+  /** While true, a saved switch that needs a gateway is not tried. */
+  gatewaysMoving?: (() => boolean) | undefined;
   /** The lock an install takes before it stops Herdr; undefined while one holds it. */
   takeUpgradeLock(): Promise<RunLock | undefined>;
   herdrSession: string;
@@ -50,6 +52,8 @@ export type RestartSweepOptions = Readonly<{
   geminiBack(pane: Readonly<{ paneId: string; terminalId: string }>, info: unknown, sessionId: string): Promise<boolean>;
   /** Whether anyone holds the conversation's lock; undefined where it cannot be told. */
   geminiHeld(sessionId: string): Promise<boolean | undefined>;
+  /** Windows only, where the lock cannot be read: every agy's command line but the connector's own. */
+  agyCommandLines(): Promise<readonly string[] | undefined>;
   /** Every process's command line; undefined where that cannot be read. */
   commandLines(): Promise<readonly string[] | undefined>;
   /** Read on Windows only; each read starts a process. */
@@ -88,7 +92,7 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
 
 /** The reasons for which `cairn lane resume` is not refused by the checks behind them. */
 const BY_HAND: ReadonlySet<RestartReason> = new Set([
-  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you", "not started on Windows",
+  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you",
 ]);
 
 /** What this connection of Herdr has done about one record, in the terminal it was done in. */
@@ -119,6 +123,8 @@ export class RestartSweep {
   private running: Promise<void> | undefined;
   private again = false;
   private inFlight = 0;
+  /** Starts that ask at once share one read. */
+  private agyRead: Promise<readonly string[] | undefined> | undefined;
   /** Held while any start runs. */
   private upgradeLock: RunLock | undefined;
   /** What the list was worked out from when the host link dropped, while Herdr stays the same. */
@@ -550,6 +556,7 @@ export class RestartSweep {
       ready: () => options.ready() && this.inFlight < STARTS_AT_ONCE,
       home: (record, saved, lists) => this.switchHome(record, saved, lists),
       restoreOff: async (generation) => await this.restoreOff(generation),
+      gatewaysMoving: options.gatewaysMoving,
       holds: async (record, paneId) => {
         try {
           const info = await options.processInfo(paneId);
@@ -664,7 +671,6 @@ export class RestartSweep {
   }
 
   private async geminiReason(record: AgentIdentityRecord, pane: ListedPane): Promise<RestartReason | undefined> {
-    if (this.options.platform === "win32") return "not started on Windows";
     // A restored shell remembers a session, so a folder that is wrong says more than the pane does.
     return await this.folderReason(record, pane);
   }
@@ -710,12 +716,11 @@ export class RestartSweep {
     let next: Attempt | undefined;
     try {
       // Read once, just before the start: it may run in a pane Herdr lists no session for, or outside Herdr.
-      const elsewhere = await this.runningElsewhere(record);
+      const elsewhere = record.agentKind === "gemini" ? await this.geminiElsewhere(record) : await this.runningElsewhere(record);
       if (epoch !== this.epoch) return;
       if (shut.length > 0) this.options.log(`restart sweep: pane ${paneId}: ${shut.join(", ")} cannot be entered; starting in ${folder}`);
       if (elsewhere !== false) {
-        const unread = record.agentKind === "gemini" ? "lock unreadable" : undefined;
-        next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId, unread);
+        next = this.heldBack(record, terminalId, elsewhere);
       } else if (!await this.markTried(cairnAgentId, terminalId)) {
         this.options.log(`restart sweep: pane ${paneId}: the attempt could not be recorded`);
         next = this.pause(cairnAgentId, terminalId);
@@ -728,7 +733,7 @@ export class RestartSweep {
         await this.options.resume({ type: "session.resume", kind: resumableKind(record.agentKind) ?? "claude", unasked: true, name: record.lastName!, paneId, terminalId,
           cwd: record.attached!.cwd, sessionId: record.tuple.value, ...(startFolder === undefined ? {} : { startFolder }),
           // The probes before the launch take seconds, in which the conversation can be opened by hand.
-          ...(record.agentKind === "gemini" ? { stillFree: async () => await this.options.geminiHeld(record.tuple.value) === false } : {}) });
+          ...(record.agentKind === "gemini" ? { stillFree: async () => await this.geminiElsewhere(record, "own read") === false } : {}) });
         next = { terminalId, phase: "started" };
       }
     } catch (error) {
@@ -737,10 +742,37 @@ export class RestartSweep {
     if (epoch === this.epoch && next !== undefined) this.attempts.set(cairnAgentId, next);
   }
 
-  /** Undefined where it cannot be told. */
+  /** Only a conversation seen elsewhere is final; every other doubt is read again later. */
+  private heldBack({ cairnAgentId, agentKind }: AgentIdentityRecord, terminalId: string, elsewhere: true | "another agy" | undefined): Attempt {
+    if (elsewhere === true) return { terminalId, phase: "refused", reason: "running elsewhere" };
+    if (elsewhere === "another agy") return this.pause(cairnAgentId, terminalId, "another Gemini agent runs here");
+    const unread = this.options.platform === "win32" ? "agy processes unreadable" : "lock unreadable";
+    return this.pause(cairnAgentId, terminalId, agentKind === "gemini" ? unread : undefined);
+  }
+
+  /** "another agy" is one whose conversation cannot be told; undefined where nothing can be read. */
+  private async geminiElsewhere({ cairnAgentId, tuple }: AgentIdentityRecord, read: "shared" | "own read" = "shared",
+  ): Promise<boolean | "another agy" | undefined> {
+    if (this.options.platform !== "win32") return await this.options.geminiHeld(tuple.value);
+    // An earlier start's read is too old to stand for the moment before the line is typed.
+    const lines = await (read === "own read" ? this.options.agyCommandLines()
+      : this.agyRead ??= this.options.agyCommandLines().finally(() => { this.agyRead = undefined; }));
+    if (lines === undefined) return undefined;
+    let records: readonly AgentIdentityRecord[];
+    try { records = await this.records(); }
+    catch (error) {
+      this.logOnce("restart sweep: agents unread", error);
+      return undefined;
+    }
+    const others = new Set(records
+      .filter((other) => other.cairnAgentId !== cairnAgentId && other.agentKind === "gemini").map((other) => other.tuple.value));
+    const holder = geminiCommandLineHolder(lines, tuple.value, others);
+    return holder === "unknown" ? "another agy" : holder === "this";
+  }
+
+  /** Claude's or Codex's; undefined where it cannot be told. */
   private async runningElsewhere({ agentKind, tuple }: AgentIdentityRecord): Promise<boolean | undefined> {
     if (agentKind === "claude") return (await this.options.liveClaudeSessions())?.has(tuple.value);
-    if (agentKind === "gemini") return await this.options.geminiHeld(tuple.value);
     return (await this.options.commandLines())?.some((line) => {
       const words = line.split(/\s+/u).map((word) => word.replace(/^["']|["']$/gu, ""));
       return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/iu.test(word));

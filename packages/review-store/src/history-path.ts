@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from
 import type { Stats } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { accountCacheFolder } from "@cairn/contract/config";
 
 export interface ReviewHistoryOptions {
   readonly databasePath?: string;
@@ -20,7 +21,7 @@ export function resolveReviewStorePath(
   environment: Readonly<NodeJS.ProcessEnv> = process.env,
   homeDirectory = homedir(),
 ): string {
-  return environment.CAIRN_REVIEW_DB ?? join(homeDirectory, ".cache", "cairn", "reviews.db");
+  return environment.CAIRN_REVIEW_DB ?? join(accountCacheFolder(homeDirectory), "reviews.db");
 }
 
 export class ReviewHistoryError extends Error {

@@ -113,7 +113,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     await github.wait;
     const plans = changes.map((change, index) => {
       const plan = world.plans[change];
-      return [`plan${index}`, { nameWithOwner: "Acme/app", object: plan === undefined ? null : { text: typeof plan === "string" ? plan : tasksFile(plan), isTruncated: false } }];
+      return [`plan${index}`, { nameWithOwner: "Acme/app", revision: { oid: "a".repeat(40) }, object: plan === undefined ? null : { text: typeof plan === "string" ? plan : tasksFile(plan), isTruncated: false } }];
     });
     return Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-23T13:00:00Z" }, ...Object.fromEntries(plans) as object } });
   }) as typeof fetch;
@@ -170,9 +170,9 @@ void test("each state of the ticket, its plan and its earlier tasks gives its ow
     ["an outside event alone", { tickets: { "CAI-1": "completed", "CAI-2": open }, plans: { "board-plan": [one[0]!, { ...one[1]!, waitsFor: "a vendor reply" }] } }, { kind: "waits-for-event", event: "a vendor reply" }],
     ["an earlier ticket that cannot be read", { tickets: { "CAI-2": open }, plans: { "board-plan": one } }, notRead("Earlier ticket CAI-1 could not be read")],
     ["a rejected plan", { tickets: { "CAI-2": open }, plans: { "board-plan": [...one, { task: "1.3", ticket: "CAI-2" }] } }, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-rejected:duplicate-ticket")],
-    ["a missing plan", { tickets: { "CAI-2": open }, plans: {} }, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-not-found")],
+    ["a missing plan names no ticket", { tickets: { "CAI-2": open }, plans: { "other-plan": [] } }, notInPlan],
     ["no plan holds it", { tickets: { "CAI-2": open }, plans: { "board-plan": lone, "other-plan": [] } }, notInPlan],
-    ["no plan holds it, but one was not read", { tickets: { "CAI-2": open }, plans: { "board-plan": lone } }, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-not-found")],
+    ["no plan holds it, but one was not read", { tickets: { "CAI-2": open }, plans: { "board-plan": lone, "other-plan": "# Tasks\n" } }, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-unavailable")],
     ["no plan holds it, but one has no known place", { tickets: { "CAI-2": open }, plans: { "board-plan": lone }, otherLinks: [`${LINK}`] }, notRead("Plan of other: its Keel link is not read or names no plan")],
     ["no plan holds it, but Linear did not give one's link", { tickets: { "CAI-2": open }, plans: { "board-plan": lone }, otherLinks: "refused" }, notRead("Plan of other: its Keel link is not read or names no plan")],
     ["no plan holds it, and another project is gone from Linear", { tickets: { "CAI-2": open }, plans: { "board-plan": lone }, otherLinks: "deleted" }, notInPlan],

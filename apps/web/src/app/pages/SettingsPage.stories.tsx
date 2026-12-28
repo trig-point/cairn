@@ -1,10 +1,13 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 
 import {
   DEFAULT_CHAT_REFRESH_INTERVAL_MS,
   fleetSettingsView,
   type ChatRefreshInterval,
 } from "../../features/settings/index.ts";
+import { WaitingDocumentsNotice } from "../../features/corpus/waiting-documents.tsx";
+import type { PublishApprovalReading } from "../../features/transport/index.ts";
 import { SettingsPageContent } from "./SettingsPage.tsx";
 
 const meta = {
@@ -92,4 +95,40 @@ export const WithFleetSettings: Story = {
       onIntervalChange={() => undefined}
     />
   ),
+};
+
+function renderApproval(reading: PublishApprovalReading, waiting?: string): React.JSX.Element {
+  const control = { activate: () => () => undefined, read: () => reading, subscribe: () => () => undefined,
+    save: () => undefined, refresh: () => undefined };
+  const page = () => (
+    <SettingsPageContent
+      interval={DEFAULT_CHAT_REFRESH_INTERVAL_MS}
+      storageAvailable
+      onIntervalChange={() => undefined}
+      publishApproval={control}
+      waitingDocuments={waiting === undefined ? undefined : <WaitingDocumentsNotice text={waiting} />}
+    />
+  );
+  // The waiting line is a link, which needs a router.
+  const router = createRouter({ routeTree: createRootRoute({ component: page }), history: createMemoryHistory() });
+  return <RouterProvider router={router} />;
+}
+
+const ready = { kind: "ready", rootId: "a".repeat(64) } as const;
+
+export const ApprovalOn: Story = {
+  render: () => renderApproval({ ...ready, approvalRequired: true }),
+};
+
+export const ApprovalOffThreeWaiting: Story = {
+  render: () => renderApproval({ ...ready, approvalRequired: false }, "3 documents still wait in the inbox"),
+};
+
+export const ApprovalOffUnproved: Story = {
+  render: () => renderApproval({ ...ready, approvalRequired: false, unproved: "The rights check did not finish in time" },
+    "3 documents still wait in the inbox"),
+};
+
+export const ApprovalOffListingFailed: Story = {
+  render: () => renderApproval({ ...ready, approvalRequired: false }, "Could not list the inbox"),
 };
