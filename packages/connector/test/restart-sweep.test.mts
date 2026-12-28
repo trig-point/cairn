@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { RESTART_UNFINISHED_REASONS } from "@cairn/contract";
-import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import { parseConnectorFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -2307,6 +2307,19 @@ void test("a saved switch that needs a gateway isn't tried while the gateways mo
   for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
   assert.deepEqual([made.state.started.length, (await made.standing())[0], (await made.stored()).switch?.byPerson], [0, "waiting", true]);
   assert.equal(made.state.lines.some((line) => line.includes("switch")), false);
+  moving = false;
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("a saved gateway Gemini switch waits out a move longer than a start's time", async (context) => {
+  let moving = true;
+  const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) } });
+  const route = { label: GEMINI_GATEWAY_ROUTE_LABEL, revision: "e".repeat(64) } as const;
+  const made = await switchRig(context, goneSwitch({ expectedRoute: route }), { gatewaysMoving: () => moving }, [gemini]);
+  for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.standing())[0]], [0, "waiting"]);
   moving = false;
   await made.list([shellPane()]);
   assert.equal(made.state.started.length, 1);

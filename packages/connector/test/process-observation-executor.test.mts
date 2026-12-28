@@ -1,3 +1,5 @@
+import { GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
+import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import { SessionListRefusal } from "../src/sessions/types.ts";
 import { SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "@cairn/contract";
@@ -267,7 +269,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
-  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true };
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -337,6 +339,8 @@ async function switchEndFixture(context: test.TestContext, options: {
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
     seedTrust: () => Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
     switchGeminiConversation: () => Promise.resolve(sessionId),
+    ...(options.agy?.gateway === true ? { startAttempts: { geminiConversationRoute: () => "gateway", close: () => undefined } as never,
+      switchGeminiRoute: () => new LaunchRouteTable(undefined).managedSelection("gemini")?.route } : {}),
     sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
       : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present" }),
@@ -2371,6 +2375,11 @@ void test("nothing ends where the folder of a Gemini start is not trusted", asyn
   assert.deepEqual(reply.outcome === "refused" && reply.reason,
     { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.geminiTrust });
   assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
+
+void test("the switch of a gateway conversation is saved as a gateway one", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { gateway: true } });
+  assert.equal((await fixture.saved())?.expectedRoute?.label, GEMINI_GATEWAY_ROUTE_LABEL);
 });
 
 void test("a question at agy's last look is named, and nothing is sent", async (context) => {

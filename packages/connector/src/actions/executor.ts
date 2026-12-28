@@ -27,7 +27,7 @@ import { windowsAgyExecutable, type WindowsAgyResolver } from "../gemini-windows
 import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
 import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
 import { noAgyUnderShell, type UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "./unrouted-gemini.ts";
-import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
+import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
@@ -4990,7 +4990,8 @@ export class ActionExecutor {
     if (conversation === "own-login") return undefined;
     const route = conversation === "gateway" ? this.switchGeminiRoute?.() : undefined;
     if (route === undefined) throw new Error(`Gemini conversation route: ${conversation}`);
-    return route;
+    // The table labels it as agy's own login; a switch has to say gateway to wait out a move of the gateways.
+    return { ...route, label: GEMINI_GATEWAY_ROUTE_LABEL };
   }
 
   private async checkSwitchResume(entry: PendingAction, owner: AgentIdentityRecord, saved: SavedSwitch): Promise<void> {
@@ -6022,7 +6023,7 @@ export class ActionExecutor {
   private asksGeminiGateway(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
     folder: string | undefined): boolean {
     if (payload.kind !== "gemini") return false;
-    const requested = payload.expectedRoute?.label === "Gemini gateway";
+    const requested = payload.expectedRoute?.label === GEMINI_GATEWAY_ROUTE_LABEL;
     if (payload.resumeSessionId === undefined) {
       const start = this.newGeminiStart?.();
       if (start === undefined) return requested;
@@ -9830,7 +9831,7 @@ function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {
   if (expected !== undefined && !(savedSwitch ? sameWayIn : sameManagedRoute)(selected, expected)) {
-    if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
+    if (expected.label === GEMINI_GATEWAY_ROUTE_LABEL) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }
 }
