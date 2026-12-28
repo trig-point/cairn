@@ -1,3 +1,5 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
+
 export interface BuildRevisionNoticeProps {
   readonly onDismiss: () => void;
   readonly onReload: () => void;
@@ -14,7 +16,7 @@ export function BuildRevisionNotice({
       role="status"
     >
       <p className="m-0 mr-auto">
-        <strong>A newer build is deployed.</strong> Reload Tidewaiter to get the latest version.
+        <strong>A newer build is deployed.</strong> Reload {PRODUCT_NAME} to get the latest version.
       </p>
       <button
         className="inline-flex min-h-8 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] items-center justify-center border border-accent bg-accent px-3 py-1 font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
