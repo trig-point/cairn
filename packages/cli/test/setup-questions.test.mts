@@ -972,7 +972,7 @@ await test("CAI-4053: real setup with typed answers asks each question once, res
   assert.equal(instructions(second), 1, resumed.transcript());
   assert.deepEqual(api.writes.map(path => path.split("/").at(-1)), ["cfd_tunnel", "dns_records", "dns_records", "apps"], resumed.transcript());
   assert.equal(second.code, 1, resumed.transcript());
-  assert.ok(second.stdout.includes("cloudflare-install-arguments: Checked\nhost-config: Cannot verify the host install."), resumed.transcript());
+  assert.ok(second.stdout.includes("cloudflare-install-arguments: Checked\nThis host now stores review results.\nreview-history: Checked\nhost-config: Cannot verify the host install."), resumed.transcript());
   const calls = api.calls.length;
   const rerun = typedSetup(environment, replies, token);
   context.after(rerun.stop);
@@ -980,7 +980,7 @@ await test("CAI-4053: real setup with typed answers asks each question once, res
   assert.deepEqual(third.asked, [confirm], rerun.transcript());
   assert.equal(api.calls.length, calls, "A rerun after the Cloudflare parts finished must not call Cloudflare");
   assert.equal(third.code, 1, rerun.transcript());
-  assert.ok(third.stdout.includes("cloudflare-install-arguments: Checked\nhost-config: Cannot verify the host install."), rerun.transcript());
+  assert.ok(third.stdout.includes("cloudflare-install-arguments: Checked\nreview-history: Checked\nhost-config: Cannot verify the host install."), rerun.transcript());
   assert.deepEqual(failures, []);
 });
 for (const field of ["hostNodeId", "reviewResearchHost", "corpusRepository"] as const) {

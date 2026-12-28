@@ -124,10 +124,9 @@ and reports **Not delivered**.
   orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
   answer; **No orchestrators open** means the list is complete and empty. Until the
   list changes, it is `sidecar.directorCopyCrews`; after that the setting is not read. The
-  director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
-  for their projects: a day after the crew was told, or at once when no orchestrator can take it.
-  With `sidecar.readyTicketNotices` set to `send`, that notice also names
-  [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets).
+  director gets a copy of each reply for those crews. With `sidecar.readyTicketNotices` set to `send`, it also gets the
+  notice about [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets), only
+  for their projects: a day after the crew was told, or when no orchestrator can take it.
   Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
@@ -294,7 +293,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 ## Keel wave map
 
 `cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
-earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+earlier task, blocker or outside event it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
 
 A click on a project in the list marks it at once. A project you already opened since you came to the
 page shows its last content at once, and `Read <time>` in the header says how old it is until the new
@@ -475,9 +474,24 @@ default branch, and the other differences under the workflow and action folders.
 are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
 host can send.
 
+## A lane's own copy
+
+A new lane with a ticket works in its own copy of the repository: a Git worktree on a new branch,
+made from the latest default branch on GitHub. This happens when the folder you name is in the main
+checkout of a GitHub repository and `paths.spawnRoot` is set on that machine. A subfolder stays the
+same subfolder. Resuming a conversation makes no copy.
+
+`.env` files and installed dependencies are not in the copy. `cairn lane start` prints the copy's
+folder and branch, and the folders of other copies for the same ticket. To start in one of those,
+pass it as `--cwd`.
+
+When no copy can be made, for example because the fetch fails, nothing starts and the answer says
+why. A failed start removes its copy only while the copy holds no work.
+
 ## Spawning and reopening lanes
 
-**Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
+**Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
+shows the model and effort Muse itself recorded.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to

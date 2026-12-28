@@ -201,7 +201,7 @@ export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
 export * from "./launchd-missing.ts";
-export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
+export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 
@@ -259,7 +259,12 @@ export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_A
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
 export {
   codexPasteMarker,
+  promptDeliveryChoices,
+  resolvePromptDelivery,
   stripControlsForPaste,
   type PromptDeliveryAgentKind,
+  type PromptDeliveryChoices,
+  type PromptDeliveryTakenAt,
+  type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
 export { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";

@@ -269,3 +269,13 @@ void test("a freshly opened page's Compact goes out with takeover, holding nothi
   fixture.bridge.callbacks.onClose({} as CloseEvent);
   assert.equal((await result)?.outcome, "unknown");
 });
+
+void test("sendPrompt transmits optional delivery field on session.prompt and records it on SendStateStore", () => {
+  const fixture = bridgeFixture([PROMPT_ATTACHMENTS_CAPABILITY]);
+  const key = { ...leaseKey, targetOccurrenceId: "occurrence-delivery" };
+  assert.equal(fixture.bridge.sendPrompt(key, 4, "queued msg", undefined, "queue"), true);
+  const frame = JSON.parse(fixture.sentPayloads[0] ?? "null") as Record<string, unknown>;
+  assert.equal(frame.delivery, "queue");
+  assert.equal(fixture.sendStore.get(frame.requestId as string)?.delivery, "queue");
+  fixture.bridge.callbacks.onClose({} as CloseEvent);
+});
