@@ -12,7 +12,7 @@ import {
 import { NUMBERS_WINDOW_DAYS, type DirectorWait } from "@cairn/contract/tracked-work-page";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { toolsReconnectedItemId } from "@cairn/connector";
-import { hasJwt, SECRET_PATTERNS } from "@cairn/corpus-core/secret-shapes";
+import { holdsKey } from "./holds-key.ts";
 import { isLiveOperator } from "./access/index.ts";
 import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
@@ -149,10 +149,9 @@ function openDatabase(path: string): DatabaseSync {
   }
 }
 
-const isFromWebPage = (sender: PromptSender): boolean => sender.kind === "operator" && sender.via === "web";
+export { holdsKey };
 
-// The list's own JWT expression can stall on a long hyphenated word; hasJwt is the bounded form.
-export const holdsKey = (text: string): boolean => SECRET_PATTERNS.some(({ kind, re }) => kind !== "JWT" && re.test(text)) || hasJwt(text);
+const isFromWebPage = (sender: PromptSender): boolean => sender.kind === "operator" && sender.via === "web";
 
 /** The three text columns of a new row. A web page row that arrives without words was not confirmed as the operator's. */
 function textColumns({ sender, operatorText }: DeliveryRecord): [text: string | null, source: "sent" | null, missing: string | null] {
