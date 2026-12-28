@@ -28,7 +28,7 @@ export async function registeredEntry(cli: McpAgent, file: string): Promise<unkn
   }
   try { return entryIn(cli, text); }
   catch (error) {
-    // A parse error quotes the file, which holds keys, so only its name goes on.
+    // A parse error quotes the file, which holds keys, so only its name is passed on.
     throw Object.assign(new Error(`cannot read ${file}`), { name: (error as Error).name });
   }
 }

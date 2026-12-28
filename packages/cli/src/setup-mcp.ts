@@ -308,7 +308,7 @@ function registrations(run: Execute, keepSpelling = false) {
     let recordFailure: string | undefined;
     /** Records a registration only once its write is confirmed; it is an entry in the agent's own config, so it is shared (CAI-3300). */
     const recorded = async (context: McpContext): Promise<void> => {
-      // The release before cannot read a receipt line for Gemini; uninstall finds the entry in agy's own file.
+      // The previous release cannot read a receipt line for Gemini; uninstall finds the entry in agy's own file.
       if (agent === "gemini") return;
       try { await recordInstallWrite(mcpSite(context), { kind: "mcp", cli: agent, name: NAME }, "shared"); }
       catch (error) {

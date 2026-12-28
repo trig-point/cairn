@@ -79,7 +79,7 @@ async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnect
   return statuses;
 }
 
-/** The agents whose call of Cairn's tool the check can recognize; agy's row names no server (CAI-7641). */
+/** Agents whose Cairn tool call the check can recognize; agy's row names no server (CAI-7641). */
 const TOOL_CALL_AGENTS: readonly SetupFinalAgent[] = ["claude", "codex"];
 
 function toolMissing({ status, agentCliPresence, corpusTools }: AgentFeedStatusMessage): boolean {
