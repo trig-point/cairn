@@ -26,10 +26,10 @@ function pane(opened: string, next: (key: MenuKey, screen: string) => string): M
   const keys: MenuKey[] = [];
   return {
     keys,
-    read: async () => screen,
-    open: async () => { screen = opened; },
-    press: async (key) => { keys.push(key); screen = next(key, screen); },
-    pause: async () => false,
+    read: () => Promise.resolve(screen),
+    open: () => { screen = opened; return Promise.resolve(); },
+    press: (key) => { keys.push(key); screen = next(key, screen); return Promise.resolve(); },
+    pause: () => Promise.resolve(false),
   };
 }
 
@@ -42,13 +42,13 @@ const claudeRows = (from: number) => (key: MenuKey, screen: string): string => {
 
 const target = (kind: MenuKind, model: string) => modelMenuName(kind, model)!;
 
-test("Claude: walks to the named row and picks it for this session", async () => {
+void test("Claude: walks to the named row and picks it for this session", async () => {
   const fake = pane(CLAUDE, claudeRows(4));
   assert.equal(await switchThroughMenu("claude", target("claude", "claude-opus-5-6"), fake), "switched");
   assert.deepEqual(fake.keys, ["up", "up", "s"]);
 });
 
-test("Claude: a version the menu does not have is refused with the menu closed", async () => {
+void test("Claude: a version the menu does not have is refused with the menu closed", async () => {
   const fake = pane(CLAUDE, claudeRows(4));
   assert.equal(await switchThroughMenu("claude", target("claude", "claude-opus-5-5"), fake), "refused");
   assert.equal(fake.keys.at(-1), "escape");
@@ -56,7 +56,7 @@ test("Claude: a version the menu does not have is refused with the menu closed",
   assert.equal(fake.keys.includes("enter"), false);
 });
 
-test("Claude: an unknown screen after a key gets no further key", async () => {
+void test("Claude: an unknown screen after a key gets no further key", async () => {
   const fake = pane(CLAUDE, () => "Switch model?\n❯ 1. Yes\n  2. No\n");
   assert.equal(await switchThroughMenu("claude", target("claude", "claude-haiku-5-5"), fake), "unknown");
   assert.deepEqual(fake.keys, ["down"]);
@@ -73,20 +73,20 @@ const codex = (levels: string) => (key: MenuKey, screen: string): string => {
 };
 
 for (const [footer, choose] of [["enter default · s session · esc back", "s"], ["enter session · esc back", "enter"]] as const) {
-  test(`Codex: under the footer "${footer}" the key for this session only is ${choose}`, async () => {
+  void test(`Codex: under the footer "${footer}" the key for this session only is ${choose}`, async () => {
     const fake = pane(CODEX, codex(LEVELS.replace("enter session · esc back", footer)));
     assert.equal(await switchThroughMenu("codex", target("codex", "gpt-6.1-terra"), fake), "switched");
     assert.deepEqual(fake.keys, ["up", "up", "up", "enter", choose]);
   });
 }
 
-test("Codex: a footer it does not know gets no choosing key", async () => {
+void test("Codex: a footer it does not know gets no choosing key", async () => {
   const fake = pane(CODEX, codex(LEVELS.replace("enter session · esc back", "enter save · esc back")));
   assert.equal(await switchThroughMenu("codex", target("codex", "gpt-6.1-terra"), fake), "unknown");
   assert.deepEqual(fake.keys, ["up", "up", "up", "enter"]);
 });
 
-test("the default model is the settings file's own key, and none where there is no file", async (context) => {
+void test("the default model is the settings file's own key, and none where there is no file", async (context) => {
   const home = await mkdtemp(join(tmpdir(), "model-switch-"));
   context.after(async () => await rm(home, { recursive: true, force: true }));
   const env = { CLAUDE_CONFIG_DIR: home, CODEX_HOME: home };

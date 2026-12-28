@@ -342,7 +342,6 @@ const agentRoleEntryField = {
   },
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
-const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
 const changingObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
 const reportDiagnosticCount = { kind: "integer", min: 0, max: MAX_AGENT_REPORT_DIAGNOSTIC_COUNT } as const;
 // What the spawn asked for, reported back. Omitted means a sidecar older than CAI-1879; the

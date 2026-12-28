@@ -8,7 +8,7 @@ import { PendingModelSwitches } from "../src/feed/pending-model-switches.ts";
 const reading = (value: string, source: "live" | "at-start") =>
   ({ nodeId: "node-1", sessionId: "session-1", modelObservation: { value, source } }) as AgentStateMessage;
 
-test("the old model reads as changing until an answer reports the picked one", () => {
+void test("the old model reads as changing until an answer reports the picked one", () => {
   const switches = new PendingModelSwitches();
   switches.switched("node-1", "session-1", "claude", "opus");
   assert.equal(switches.apply(reading("claude-sonnet-5-6", "live")).modelObservation?.source, "unconfirmed");

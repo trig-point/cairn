@@ -169,7 +169,7 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     ...(time === undefined ? {} : { clock: time.clock, timer: time.timer }),
     ...(options.resizePane === undefined ? {} : { resizePane: options.resizePane }),
     client: daemon,
-    defaultModel: async () => null,
+    defaultModel: () => Promise.resolve(null),
     ...(options.commandProof === undefined ? {} : { commandProof: options.commandProof }),
     maxBudgetMilliseconds: BUDGET_MILLISECONDS,
     maxOutstandingActions: 4,
