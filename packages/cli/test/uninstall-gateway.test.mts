@@ -664,7 +664,7 @@ void test("a container Cairn only uses is left out of the removal commands, and 
   const gateway = await keptHost(fixture);
   await changeRecord(fixture, (record) => { record.modelGateway = { ...record.modelGateway!,
     resources: record.modelGateway!.resources.map((resource) => resource.name.startsWith("codex-lb") ? { ...resource, created: false } : resource) }; });
-  const earlier = "ghcr.io/karpeleslab/teamclaude:0.0.1";
+  const earlier = "teamclaude:0.0.1";
   await recordReceipt(fixture.context.environment, "darwin", "model-gateway", { kind: "docker", object: "image", name: earlier }, "created");
   const context = { ...uninstallContext(fixture), docker: keepingDocker(gateway, "no") };
   assert.equal(await runUninstallCommand(["--yes", "--keep-gateways"], context), 0, fixture.output.join("\n"));
