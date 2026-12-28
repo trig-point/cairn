@@ -49,7 +49,9 @@ function world(context: TestContext, saved = "reopenable") {
     port: { closePane: (request: { paneId: string }) => { closed.push(request.paneId); return Promise.resolve({ kind: "accepted" }); } } as unknown as Options["port"],
     diagnostics: () => undefined, departureDeadlineMs: 1, timer: callback => { scheduled.push(callback); return () => undefined; },
   });
-  const inbox = () => directorInboxDisposition({ path: join(directory, "inbox.sqlite"), hosted: true, attempts: messages,
+  const inbox = () => directorInboxDisposition({
+    path: join(directory, "inbox.sqlite"),
+    hosted: true, attempts: messages,
     feed: feed as unknown as Inbox["feed"], identities: { alternateRef: () => undefined } as unknown as Inbox["identities"],
     asks: { readDirectorDesignation: () => ({ ref: named }) } as unknown as Inbox["asks"], crewFor: () => undefined, onError: error => { throw error; } });
   const opened = [inbox()];
