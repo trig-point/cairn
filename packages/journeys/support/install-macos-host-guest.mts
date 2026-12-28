@@ -14,7 +14,7 @@ import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { gitHubLoginProblems, LOGIN_CHECKS } from "./no-github-login.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
-import { dayFile, oneComputerAccount, otherAccount, parseParts, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account } from "./one-computer.mts";
+import { DAY_KEY_FILE, dayFile, oneComputerAccount, takeDayKey, takenDayKeys, otherAccount, parseParts, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account } from "./one-computer.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
@@ -550,6 +550,12 @@ async function launchHostGuest(config: GuestConfig, id: Identity, folder: string
   if (!receipts) return startHostGuest(config, id, folder, options);
   await recordMacReadiness(receipts.directory, receipts.machine, phase => startHostGuest(config, id, folder, options, receipts.machine, phase));
 }
+/** The run's secrets go into private files of the guest, never into the task's environment. */
+async function carryKeys(config: GuestConfig, handoffKey: Buffer | undefined): Promise<void> {
+  if (handoffKey) await privateIn(config, work(config, MEMBER_HANDOFF_KEY), handoffKey);
+  const dayKey = takeDayKey();
+  if (dayKey && oneComputerAccount()) await privateIn(config, work(config, DAY_KEY_FILE), dayKey);
+}
 async function startHostGuest(config: GuestConfig, id: Identity, folder: string, { previous, memberMachine, handoffKey, capture }: HostLaunch,
   machine?: InstallMachine, phase: (check: ReadyCheck) => void = () => {}): Promise<void> {
   const { base, guest } = names(config);
@@ -597,7 +603,7 @@ async function startHostGuest(config: GuestConfig, id: Identity, folder: string,
     [work(config, "inputs.json"), JSON.stringify({ answersFile: work(config, "answers.json"), cloudflareTokenFile: work(config, "cloudflare-token"), spawnDirectory: work(config, "spawn"), agent: config.agent === "both" ? undefined : config.agent })]] as const) {
     await privateIn(config, target, contents);
   }
-  if (handoffKey) await privateIn(config, work(config, MEMBER_HANDOFF_KEY), handoffKey);
+  await carryKeys(config, handoffKey);
   await rm(archive);
   await launchPhase(folder, "inputs staged");
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -1121,7 +1127,7 @@ export async function teardown(config: GuestConfig, id: Identity, flush: () => P
       await teardownHostGuest(config, folder, failures, started + receiptElapsed);
     }
   }
-  const sidecar = secrets.get("sidecar token"), values = [secrets.get("cloudflare") ?? "", secrets.get("access") ?? "", ...(sidecar === "absent" ? [] : [sidecar ?? ""])];
+  const sidecar = secrets.get("sidecar token"), values = [secrets.get("cloudflare") ?? "", secrets.get("access") ?? "", ...takenDayKeys(), ...(sidecar === "absent" ? [] : [sidecar ?? ""])];
   await publishEvidence(temp, id, report, values, missing, failures, deployedSignInEnabled() ? () => Promise.resolve(signInTokens ?? []) : undefined);
   if (completed) await appendFile(required("GITHUB_OUTPUT"), `receipt_completed=${id.run}-${id.attempt}\n`);
   if (missing.length > 0) failures.push(`Evidence missing: ${missing.join(", ")}`);
@@ -1349,7 +1355,7 @@ const hostStagePrerequisites = new Map<string, readonly string[]>([
   ["signins", ["install"]], ["access", ["install"]], ["health", ["install"]],
   ["machine-check", ["signins"]], ["journey", ["signins"]], ["reinstall", ["signins"]],
   ["browser", ["signins", "access"]], ["machine-check-reinstall", ["reinstall"]],
-  ["one-computer", ["signins"]], ["member-approval", ["member-join"]],
+  ["one-computer", ["signins", "access"]], ["member-approval", ["member-join"]],
 ]);
 
 export function hostPhaseAllowed(stages: Record<string, number>, phase: string): boolean {
@@ -1537,6 +1543,7 @@ if (isEntry(import.meta.url, "install-macos-host-guest") && process.argv[2] === 
   catch (error) { console.error(error instanceof Error ? error.message : "Mac Install controller failed"); process.exit(1); }
   process.exit(0);
 } else if (isEntry(import.meta.url, "install-macos-host-guest")) {
+  takeDayKey();
   const began = process.hrtime.bigint();
   try {
     if (process.argv[2] === "guest") await guestTask(process.argv[3]!);

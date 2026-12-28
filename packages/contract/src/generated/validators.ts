@@ -94,6 +94,7 @@ import type {
   PaneDetachMessage,
   PaneRecentReadMessage,
   AgentCommandRequestMessage,
+  LaneCopiesRequestMessage,
   AgentRestartsRequestMessage,
   AgentSessionsListMessage,
   TranscriptReadMessage,
@@ -149,6 +150,7 @@ import type {
   PaneDetachedMessage,
   PaneRecentMessage,
   AgentCommandResultMessage,
+  LaneCopiesResultMessage,
   AgentRestartsResultMessage,
   AgentSessionsListedMessage,
   TranscriptPageMessage,
@@ -1958,6 +1960,11 @@ export const agentCommandRequestSchema = zod.object({
     "value": zod.string().min(1),
   }).strip(),
 }).strict();
+export const laneCopiesRequestSchema = zod.object({
+  "type": zod.literal("lane.copies.request"),
+  "requestId": zod.string().min(1),
+  "nodeId": zod.string().min(1).optional(),
+}).strict();
 export const agentRestartsRequestSchema = zod.object({
   "type": zod.literal("agent.restarts.request"),
   "requestId": zod.string().min(1),
@@ -3409,6 +3416,24 @@ export const agentCommandResultSchema = zod.object({
   "outcome": zod.enum(["done", "refused", "not-confirmed"]),
   "reason": zod.string().min(1).optional(),
 }).strip();
+export const laneCopiesResultSchema = zod.object({
+  "type": zod.literal("lane.copies.result"),
+  "requestId": zod.string().min(1),
+  "fleetNotRead": zod.boolean().optional(),
+  "machines": zod.array(zod.object({
+    "nodeId": zod.string().min(1),
+    "state": zod.enum(["listed", "no-answer"]),
+    "reason": zod.string().min(1).optional(),
+    "copies": zod.array(zod.object({
+      "folder": zod.string().min(1),
+      "agent": zod.string().min(1),
+      "ticket": zod.string().min(1),
+      "branch": zod.string().min(1),
+      "why": zod.string().min(1),
+      "push": zod.string().min(1).optional(),
+    }).strip()).optional(),
+  }).strip()),
+}).strip();
 export const agentRestartsResultSchema = zod.object({
   "type": zod.literal("agent.restarts.result"),
   "requestId": zod.string().min(1),
@@ -4337,6 +4362,7 @@ export const wireMessageSchemas = {
   "pane.detach": paneDetachSchema,
   "pane.recent.read": paneRecentReadSchema,
   "agent.command.request": agentCommandRequestSchema,
+  "lane.copies.request": laneCopiesRequestSchema,
   "agent.restarts.request": agentRestartsRequestSchema,
   "agent.sessions.list": agentSessionsListSchema,
   "transcript.read": transcriptReadSchema,
@@ -4392,6 +4418,7 @@ export const wireMessageSchemas = {
   "pane.detached": paneDetachedSchema,
   "pane.recent": paneRecentSchema,
   "agent.command.result": agentCommandResultSchema,
+  "lane.copies.result": laneCopiesResultSchema,
   "agent.restarts.result": agentRestartsResultSchema,
   "agent.sessions.listed": agentSessionsListedSchema,
   "transcript.page": transcriptPageSchema,
@@ -4483,6 +4510,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   paneDetachValidator,
   paneRecentReadSchema,
   agentCommandRequestSchema,
+  laneCopiesRequestSchema,
   agentRestartsRequestSchema,
   agentSessionsListSchema,
   transcriptReadSchema,
@@ -4577,6 +4605,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   paneDetachedValidator,
   paneRecentSchema,
   agentCommandResultSchema,
+  laneCopiesResultSchema,
   agentRestartsResultSchema,
   agentSessionsListedSchema,
   transcriptPageSchema,
@@ -4667,6 +4696,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   paneDetachValidator,
   paneRecentReadSchema,
   agentCommandRequestSchema,
+  laneCopiesRequestSchema,
   agentRestartsRequestSchema,
   agentSessionsListSchema,
   transcriptReadSchema,
@@ -4759,6 +4789,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   paneDetachedValidator,
   paneRecentSchema,
   agentCommandResultSchema,
+  laneCopiesResultSchema,
   agentRestartsResultSchema,
   agentSessionsListedSchema,
   transcriptPageSchema,
@@ -4979,6 +5010,8 @@ type PaneRecentReadMessageConformance = AssertMutuallyAssignable<PaneRecentReadM
 void (true satisfies PaneRecentReadMessageConformance);
 type AgentCommandRequestMessageConformance = AssertMutuallyAssignable<AgentCommandRequestMessage, zod.infer<typeof agentCommandRequestSchema>>;
 void (true satisfies AgentCommandRequestMessageConformance);
+type LaneCopiesRequestMessageConformance = AssertMutuallyAssignable<LaneCopiesRequestMessage, zod.infer<typeof laneCopiesRequestSchema>>;
+void (true satisfies LaneCopiesRequestMessageConformance);
 type AgentRestartsRequestMessageConformance = AssertMutuallyAssignable<AgentRestartsRequestMessage, zod.infer<typeof agentRestartsRequestSchema>>;
 void (true satisfies AgentRestartsRequestMessageConformance);
 type AgentSessionsListMessageConformance = AssertMutuallyAssignable<AgentSessionsListMessage, zod.infer<typeof agentSessionsListSchema>>;
@@ -5089,6 +5122,8 @@ type PaneRecentMessageConformance = AssertMutuallyAssignable<PaneRecentMessage, 
 void (true satisfies PaneRecentMessageConformance);
 type AgentCommandResultMessageConformance = AssertMutuallyAssignable<AgentCommandResultMessage, zod.infer<typeof agentCommandResultSchema>>;
 void (true satisfies AgentCommandResultMessageConformance);
+type LaneCopiesResultMessageConformance = AssertMutuallyAssignable<LaneCopiesResultMessage, zod.infer<typeof laneCopiesResultSchema>>;
+void (true satisfies LaneCopiesResultMessageConformance);
 type AgentRestartsResultMessageConformance = AssertMutuallyAssignable<AgentRestartsResultMessage, zod.infer<typeof agentRestartsResultSchema>>;
 void (true satisfies AgentRestartsResultMessageConformance);
 type AgentSessionsListedMessageConformance = AssertMutuallyAssignable<AgentSessionsListedMessage, zod.infer<typeof agentSessionsListedSchema>>;
