@@ -61,7 +61,7 @@ import {
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
-import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, riskWrongInput, storedReport, type RiskReadInput, type RiskWrongInput} from "@cairn/contract/review-history-tools";
+import {panelRunReadInput, panelRunReadToolInput, repairToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, riskWrongInput, storedReport, type RepairToolInput, type RiskReadInput, type RiskWrongInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {
 	BOARD_RECORD_LIMITS_TEXT,
