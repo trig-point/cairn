@@ -1697,7 +1697,7 @@ void test("a confirmed sighting proves a start that never got a reply", () => {
   } finally { pool.close(); }
 });
 
-void test("a resume finds a web start's ticket, and only an attempt that got an answer knows the conversation", async () => {
+void test("a resume finds a web start's ticket, and only an attempt that got an answer knows the conversation", () => {
   const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 10 }, loadAllowsStart: () => true }, () => reading(undefined, 0));
   try {
     const proofs: unknown[] = [];
