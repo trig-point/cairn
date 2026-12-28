@@ -20,6 +20,7 @@
  */
 import {homedir} from "node:os";
 import {join} from "node:path";
+import {accountCacheFolder} from "@cairn/contract/config";
 
 import {PINNED_DENSE_MODEL, ensureModelFiles} from "./model-source.ts";
 
@@ -64,7 +65,7 @@ let unavailable = false;
 let unavailableReason: string | null = null;
 
 function cacheDir(): string {
-	return process.env.CAIRN_FASTEMBED_CACHE ?? join(homedir(), ".cache", "cairn", "fastembed");
+	return process.env.CAIRN_FASTEMBED_CACHE ?? join(accountCacheFolder(homedir()), "fastembed");
 }
 
 async function getModel(): Promise<{
