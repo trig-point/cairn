@@ -408,7 +408,8 @@ async function sourced(context: TestContext, message = "yes, keep it") {
   const directory = mkdtempSync(join(tmpdir(), "ruling-sources-"));
   let text = message;
   const options = { database: () => undefined, onError: () => undefined,
-    identities: { keptWords: (asked: string) => asked === MESSAGE ? { text, sender: { kind: "operator", via: "web" } as const } : undefined } };
+    identities: { keptWords: (asked: string) => asked === MESSAGE
+      ? { text, source: "sent" as const, recordedAt: 0, sender: { kind: "operator", via: "web" } as const } : undefined } };
   const path = join(directory, "state");
   const store = openOperatorRulings(path, (receipt, words) => checkReceipt(options, receipt, words));
   context.after(() => {
@@ -502,11 +503,9 @@ void test("a repeated request changes neither the entry nor its receipts", async
 void test("a row from an earlier version reads not checked, and a scope change keeps each receipt in its place", async context => {
   const { openOperatorRulings } = await import("../src/operator-rulings.ts");
   const { store, path } = await sourced(context);
-  const scoped = (scope: string, words: string) => ({ ...ruling("old", { scope: [scope] }).confirmed, words });
   const entry = { ...ruling("old", { scope: ["two"] }), earlierScopes: [
-    { confirmed: scoped("zero", "first yes") }, { scope: ["one"], confirmed: scoped("one", "second yes") },
+    { confirmed: ruling("old").confirmed }, { scope: ["one"], confirmed: ruling("old", { scope: ["one"] }).confirmed },
   ] };
-  entry.earlierScopes[0]!.confirmed = ruling("old").confirmed;
   store.mutate({ action: "import", entries: [entry] }, creator);
   const db = new DatabaseSync(path);
   try {
