@@ -456,7 +456,7 @@ void test("end ends the entry, keeps the typed words out of the list and takes t
   assert.match((await ask({ action: "build", paneId: "pane-owner", id, tickets: ["CAI-1"] }, "error")).detail, /has ended/u);
 });
 
-void test("new words that the operator already said are asked about with their receipt", { timeout }, async (context) => {
+void test("the second form of a pivot asks with the new words and their receipt", { timeout }, async (context) => {
   const said = { words: "Muse goes direct", saidAt: "2027-02-01T10:00:00Z", message: "a".repeat(32), machine: "m1",
     tried: undefined, showed: undefined, evidence: undefined, instead: undefined };
   const { askId, question } = await asked(context, said);
