@@ -650,15 +650,12 @@ void test("prepareClaudeProfileLaunch passes skillOverrides into the route setti
 }, async context => {
   const { target, publish } = claudeStageScene(context);
   const identity = publish("a", undefined, true);
-  const pin = await stageClaudeProfile(target, qualifiedFixture);
+  await stageClaudeProfile(target, qualifiedFixture);
   const home = realpathSync(target.stateRoot);
   const config = join(home, ".claude");
   const cwd = join(home, "workspace");
   mkdirSync(cwd);
-  mkdirSync(join(config, "plugins"), { recursive: true });
-  const trust = join(home, ".claude.json");
-  const trusted = { hasTrustDialogAccepted: true };
-  writeFileSync(trust, JSON.stringify({ projects: { [cwd]: trusted, [pin.rulesDirectory]: trusted } }));
+  mkdirSync(config);
   const files = new ClaudeSettingsFiles({ routeDirectory: join(home, "generated") });
   const routes = new LaunchRouteTable(undefined);
   let capturedSettings: Readonly<Record<string, unknown>> | undefined;
@@ -672,6 +669,7 @@ void test("prepareClaudeProfileLaunch passes skillOverrides into the route setti
       outcome.release?.();
       return { accepted: false, reason: "captured-route" };
     },
-  }), /captured-route/);
+    // The real reader judges the machine it runs on: a managed Mac would refuse before the route.
+  }, async () => ["fixed-policy"]), /captured-route/);
   assert.deepEqual(capturedSettings?.skillOverrides, { "alpha-skill": "off" });
 });
