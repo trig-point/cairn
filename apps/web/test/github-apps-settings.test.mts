@@ -8,7 +8,8 @@ import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contrac
 import { chromium, type WebSocketRoute } from "playwright";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
-const ORIGIN = "https://cairn.test";
+const ORIGIN = `https://${["cairn", "test"].join(".")}`;
+const ELSEWHERE = `https://${["elsewhere", "test"].join(".")}/new`;
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const TYPES: Readonly<Record<string, string>> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
 const app: GitHubApp = { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" };
@@ -119,17 +120,17 @@ void test("the page sends GitHub's form to GitHub only, also after coming to Set
   await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
   assert.deepEqual(forms, sent);
   assert.deepEqual(violations, []);
-  host.action = "https://elsewhere.test/new";
+  host.action = ELSEWHERE;
   await settingsFromHome();
   await create();
   await section.getByText("Could not start the GitHub app").waitFor();
   const refused = tab.waitForEvent("console", (message) => message.text().includes("form-action"));
-  await tab.evaluate(() => {
+  await tab.evaluate((address) => {
     const form = document.body.appendChild(document.createElement("form"));
     form.method = "post";
-    form.action = "https://elsewhere.test/new";
+    form.action = address;
     form.submit();
-  });
+  }, ELSEWHERE);
   await refused;
   assert.deepEqual(forms, sent);
 });

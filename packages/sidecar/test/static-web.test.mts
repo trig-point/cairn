@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ConfigResolutionError } from "@cairn/contract/config";
+import { ConfigResolutionError, GITHUB_HOST } from "@cairn/contract/config";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, startTestSidecar } from "./helpers.mts";
 
@@ -60,7 +60,7 @@ void test("a configured web build serves files and routes beside health and WebS
       assert.equal(await head.text(), "");
     });
     await context.test("only static HTML carries the enforcing policy", async () => {
-      const policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://github.com";
+      const policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://" + GITHUB_HOST;
       for (const path of ["/", "/agents/some/nested/route", "/third-party-notices.html"]) {
         for (const method of ["GET", "HEAD"]) {
           const response = await fetch(base + path, { method });

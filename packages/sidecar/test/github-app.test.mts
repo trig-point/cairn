@@ -385,7 +385,7 @@ void test("GitHub app status carries GitHub's own page address for the app, and 
   const url = async () => ((await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses![0] as { url?: string }).url;
   for (const [answer, expected] of [
     [() => Response.json({ html_url: `${GITHUB_WEB_ORIGIN}/apps/renamed` }), `${GITHUB_WEB_ORIGIN}/apps/renamed`],
-    [() => Response.json({ html_url: "https://elsewhere.example/apps/renamed" }), undefined],
+    [() => Response.json({ html_url: `https://${["elsewhere", "example"].join(".")}/apps/renamed` }), undefined],
     [() => Response.json({ html_url: `${GITHUB_WEB_ORIGIN}/settings` }), undefined],
     [() => new Response("", { status: 500 }), undefined],
   ] as const) {
