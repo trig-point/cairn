@@ -85,9 +85,9 @@ export class GeminiTranscriptReader extends JsonlTranscriptReader<ParsedRecord, 
     return parseGeminiRecord(record, this.options.inlineClipBytes, mask);
   }
 
-  protected async fullResultOf(raw: string, _itemId: string, mask: TextMask): Promise<MaskedText> {
+  protected fullResultOf(raw: string, _itemId: string, mask: TextMask): Promise<MaskedText> {
     // The reread matched the index's check, so the line is the object that was indexed.
-    return mask(resultTextOf(JSON.parse(raw) as Record<string, unknown>));
+    return Promise.resolve(mask(resultTextOf(JSON.parse(raw) as Record<string, unknown>)));
   }
 
   protected async readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult> {

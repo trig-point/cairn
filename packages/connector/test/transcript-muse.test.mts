@@ -254,8 +254,8 @@ void test("a Muse output cut in the record pages from its stored file to the las
 
 void test("a cut Muse output is refused, never shown as whole, when its stored file is missing or out of place", { timeout }, async (context) => {
   const places: Record<string, (folder: string, museHome: string) => Promise<string | undefined>> = {
-    "no header": async () => undefined,
-    "missing file": async (folder) => join(folder, "tool-outputs", "one", "call-bash.txt"),
+    "no header": () => Promise.resolve(undefined),
+    "missing file": (folder) => Promise.resolve(join(folder, "tool-outputs", "one", "call-bash.txt")),
     "another session": (folder) => stored(join(folder, "..", "00000000-0000-7000-8000-000000000099", "tool-outputs", "one"), "outside"),
     "spool": (folder) => stored(join(folder, "tool-outputs", ".spool"), "partial"),
     "too shallow": (folder) => stored(join(folder, "tool-outputs"), "shallow"),
