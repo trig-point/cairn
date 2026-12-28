@@ -139,6 +139,24 @@ permission prompts unless someone picks bypass for it. Install or rerun with `--
 to take it off a machine, and with `--allow-bypass` to put it back. A machine with no saved bypass choice stays protected until you rerun it with `--allow-bypass`. A rerun with
 neither flag keeps what the machine has.
 
+## Lane hidden skills
+
+By default, every lane sees all skills installed on its machine. To hide selected skills from
+connector-started coding lanes on a machine, set `connector.laneHiddenSkills` in its config
+(empty by default; standalone `cairn lane direct start` runs keep the full list):
+
+- `skills`: list of skill names to hide for Claude Code and Codex `lane` sessions.
+- `keepInRepositories`: list of GitHub repositories (`owner/repo`) where those skills stay listed.
+
+A lane that starts outside a repository gets the short list. Resuming a recorded session as a
+lane keeps the list it started with, while orchestrators, directors, standalone agents and
+Gemini starts keep the full list (resuming under a non-lane role shows all skills while
+leaving the saved list intact for a later lane resume). Static Claude routes that supply their
+own `--settings` flag, and Claude Code plugin skills (names with a colon), also keep the full
+list because Claude skillOverrides only hides user and project skills on connector-composed
+settings. Remove `connector.laneHiddenSkills` from the config before rolling back to an older
+Cairn release, and restart the connector after editing the config.
+
 ## Admission from a macOS host
 
 The member asks for browser approval by default. Open the host's Cairn web app and approve the
@@ -253,6 +271,9 @@ To add an agent kind, rerun the host install with every kind you want in
 hostname flags. If the gateway is a member, rerun its install with `--model-gateway` next. The
 balancers you already have keep their containers, account volumes and logins. Members don't pick
 up the new kind on their own, so rerun each member's install after that.
+
+The steps for each way of installing are in
+[Include another agent kind in the gateway](day-two.md#include-another-agent-kind-in-the-gateway).
 
 To take a kind out, leave it out at setup's gateway question, or rerun the host install with
 `--overwrite` and the kinds that stay. The installer leaves that kind's balancer container as it is
@@ -444,6 +465,7 @@ cairn model-gateway stop
 It asks, closes every gateway and waits until each one has saved its data. Stop WSL only when it says
 `You can stop WSL now.` It then exits 0. With any other ending it exits 1, says what went wrong and
 starts the closed gateways again.
+During a move of the gateways, `stop` starts nothing again, and `cairn model-gateway start` is refused.
 
 To stop WSL only after a clean stop, run both in one line. This line is only for Docker Engine inside
 WSL. With Docker Desktop the command says only `Gateways stopped.` and exits 0 without saving WSL's

@@ -88,6 +88,10 @@
       "types": "./dist/host-move-view.d.ts",
       "import": "./dist/host-move-view.js"
     },
+    "./workflow-change-view": {
+      "types": "./dist/workflow-change-view.d.ts",
+      "import": "./dist/workflow-change-view.js"
+    },
     "./connect-retry": {
       "types": "./dist/connect-retry.d.ts",
       "import": "./dist/connect-retry.js"

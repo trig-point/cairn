@@ -4,7 +4,7 @@ Most of the proof that a change is ready exists today, and none of it stops a me
 
 The operator wants 1.0.0 to wait for it, and wants it "as small as 'really stops work when a proof is missing' allows".
 
-It has to be worth something for one person with one computer and one Claude login: no gateway, no Codex, no Gemini, no web address, no second machine. More models and machines make it stronger; the first green check doesn't need them.
+It has to be worth something for one person with one computer and one login, whichever it is: Claude, Codex or Gemini. It needs no second company, no web address, no second machine, and no gateway beyond what setup installs. More models and machines make it stronger; the first green check doesn't need them.
 
 ## What Changes
 
@@ -12,18 +12,20 @@ It has to be worth something for one person with one computer and one Claude log
 - The host knows which checks a branch requires and judges each one by name, on its newest run for the exact commit. It can read one pull request fresh when asked.
 - The host asks "may this ticket start?" at every start, from the command line or the web, and at first only records what it would have refused.
 - One answer to "may this merge?", for one commit. It stops for three things: a required check that isn't green or can't be read, code without the review it needs, and a serious finding nobody has answered.
+- A decision of the operator about how a product is built stands in the ledger with their words. Work that goes against it stops from the first day, at a start and in Cairn's merge command, until they have answered. Nobody else can end a decision.
+- Whatever rests on the operator's words names the message they come from. The host finds that message and compares the words, and a stop or a ruling counts only once it has found them.
 - Cairn's own GitHub app sets that answer as a check on the commit of every open pull request. The operator makes the check required, per repository, after a trial. Cairn's own merge command asks once more right before it merges.
 - Only the operator lifts a stop, for one pull request at one commit, with a reason. A setting can give one named agent that right for 1, 3, 7 or 14 days.
-- On one Claude login a review counts with two different Claude models. Cairn says plainly that this is a reduced setup, and what to add, until a second company is set up. Setup leaves the computer ready to review, and Cairn brings the instructions an agent needs.
+- On one login, Claude, Codex or Gemini, a review counts with two different models of that company. Cairn says plainly that this is a reduced setup, and what to add, until a second company is set up. Setup leaves the computer ready to review, and Cairn brings the instructions an agent needs.
 - While the ledger can't be read, no commit gets a new yes, and the merge command stops. GitHub's own merge button still works for a commit that already had one; no check on GitHub can take that back.
 
-After a repaired review one model that isn't the author's reads what changed, and the host keeps one receipt for that commit. The ledger starts to stop work when it has earned it: 200 merges in a row, at most two wrong stops, every planted mistake caught, and the operator's yes.
+After a repaired review one model that isn't the author's reads what changed, and the host keeps one receipt for that commit. The ledger starts to stop work when it has earned it: 200 merges in a row, at most two wrong stops, every planted mistake caught, and the operator's yes. Work against a design decision is the one exception and stops at once.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `readiness-ledger`: the host-written review record, the named checks, the start question, the answer to "may this merge?", its check on GitHub, lifting a stop, and the trial before it stops anything.
+- `readiness-ledger`: the host-written review record, the named checks, the start question, the answer to "may this merge?", its check on GitHub, lifting a stop, the operator's design decisions, the receipt for the operator's words, and the trial before the ledger stops anything else.
 
 ### Modified Capabilities
 

@@ -523,10 +523,10 @@ function liveTopicFacts(text: string): StagingFacts | undefined {
 }
 
 function topicFacts(text: string): StagingFacts | undefined {
-  const match = TOPIC_STATUS.exec(text);
-  const [, staged, bytes, promotesTo] = match ?? [];
+  const status = statusLine(text, TOPIC_STATUS);
+  const [, staged, bytes, promotesTo] = status?.match ?? [];
   const bytesWritten = byteCount(bytes);
-  if (staged === undefined || promotesTo === undefined || bytesWritten === undefined) {
+  if (status === undefined || staged === undefined || promotesTo === undefined || bytesWritten === undefined) {
     return undefined;
   }
   return {
@@ -537,7 +537,7 @@ function topicFacts(text: string): StagingFacts | undefined {
       promotesTo,
       bytesWritten,
       contentSha256,
-      writeResult: null,
+      writeResult: status.topicWarning === undefined ? null : { topicWarning: status.topicWarning },
       updateResult: null,
       handoffResult: null,
     }),

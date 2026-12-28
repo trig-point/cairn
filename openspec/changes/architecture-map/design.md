@@ -80,7 +80,7 @@ It runs in two places:
 - On pull requests, its in-memory cases run with the contract package's tests: one model it accepts and one it rejects for each rule, read through an in-memory file reader.
 - Nightly, the runner checks the real model against the real code on main. The operator chose nightly.
 
-This departs from the AGENTS.md rule that a guard check which cannot run in memory also runs "when its inputs change". The real check's inputs are the model and every file it points at, which is nearly every PR; running it there would fail unrelated PRs whenever a rename anywhere broke a pointer. The operator's nightly choice is the recorded waiver, and the AGENTS.md rule in task 1.2 tells an author who edits the model to run the runner locally.
+This departs from the rule in docs/agent-rules.md that a guard check which cannot run in memory also runs "when its inputs change". The real check's inputs are the model and every file it points at, which is nearly every PR; running it there would fail unrelated PRs whenever a rename anywhere broke a pointer. The operator's nightly choice is the recorded waiver, and the AGENTS.md rule in task 1.2 tells an author who edits the model to run the runner locally.
 
 ### 6. The page reuses the shared diagram renderer
 

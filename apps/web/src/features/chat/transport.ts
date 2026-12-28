@@ -22,6 +22,7 @@ export type TranscriptReadOutcome =
     readonly items: TranscriptPageMessage["items"];
     readonly cursor: string;
     readonly reachedEnd: boolean;
+    readonly waiting?: readonly string[];
   }
   | {
     readonly kind: "refused";
@@ -148,6 +149,7 @@ export class ChatTranscriptStore {
         items: message.items,
         cursor: message.cursor,
         reachedEnd: message.reachedEnd,
+        ...(message.waiting === undefined ? {} : { waiting: message.waiting }),
       });
     }
     return true;
