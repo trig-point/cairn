@@ -926,7 +926,7 @@ function unreadPlansElsewhere(own: TrackedItem, items: readonly KeelItem[]): Non
     const project = newestConfirmed(evidence.project);
     const name = project?.outcome === "read" ? project.snapshot.name : item.words;
     const plan = keelSourceOf(item, project)?.changeId;
-    return [{ read: "keel" as const, subject: (plan === undefined ? name : `${name}: ${plan}`).slice(0, 200), failure: unread }];
+    return [{ read: "keel" as const, subject: oneLine(plan === undefined ? name : `${name}: ${plan}`), failure: oneLine(unread) }];
   });
 }
 

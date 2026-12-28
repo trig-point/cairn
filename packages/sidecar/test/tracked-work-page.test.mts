@@ -1553,9 +1553,9 @@ void test("a newer ticket read's blockedBy updates a blocker's state, and the pa
 });
 
 void test("a project's failed reads name another project's plan that was never read, with its change and failure", () => {
-  const broken = { item: { ...item("b", "now", 1), words: "Other plan", keelSource: KEEL_SOURCE }, evidence: { ...evidence([]), keel: [failed(row(keelScope, KEEL_SNAPSHOT), "forbidden")] } };
+  const broken = { item: { ...item("b", "now", 1), words: "Other\nplan", keelSource: KEEL_SOURCE }, evidence: { ...evidence([]), project: [], keel: [failed(row(keelScope, KEEL_SNAPSHOT), "forbidden\nby policy")] } };
   assert.deepEqual(detail(page([{ item: item("a"), evidence: evidence([]) }, broken])).failedReads,
-    [{ read: "keel", subject: `Tracker: ${KEEL_SOURCE.changeId}`, failure: "forbidden" }]);
+    [{ read: "keel", subject: `Other plan: ${KEEL_SOURCE.changeId}`, failure: "forbidden by policy" }]);
 });
 
 void test("a plan's names are still asked of Linear after its link broke", () => {
