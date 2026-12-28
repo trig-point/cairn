@@ -717,10 +717,7 @@ export class RestartSweep {
       if (epoch !== this.epoch) return;
       if (shut.length > 0) this.options.log(`restart sweep: pane ${paneId}: ${shut.join(", ")} cannot be entered; starting in ${folder}`);
       if (elsewhere !== false) {
-        const unread = record.agentKind !== "gemini" ? undefined
-          : this.options.platform === "win32" ? "agy processes unreadable" : "lock unreadable";
-        next = elsewhere === true ? { terminalId, phase: "refused", reason: "running elsewhere" }
-          : this.pause(cairnAgentId, terminalId, elsewhere === "another agy" ? "another Gemini agent runs here" : unread);
+        next = this.heldBack(record, terminalId, elsewhere);
       } else if (!await this.markTried(cairnAgentId, terminalId)) {
         this.options.log(`restart sweep: pane ${paneId}: the attempt could not be recorded`);
         next = this.pause(cairnAgentId, terminalId);
@@ -740,6 +737,14 @@ export class RestartSweep {
       next = await this.refused(record, terminalId, error);
     }
     if (epoch === this.epoch && next !== undefined) this.attempts.set(cairnAgentId, next);
+  }
+
+  /** Only a conversation seen elsewhere is final; every other doubt is read again later. */
+  private heldBack({ cairnAgentId, agentKind }: AgentIdentityRecord, terminalId: string, elsewhere: true | "another agy" | undefined): Attempt {
+    if (elsewhere === true) return { terminalId, phase: "refused", reason: "running elsewhere" };
+    if (elsewhere === "another agy") return this.pause(cairnAgentId, terminalId, "another Gemini agent runs here");
+    const unread = this.options.platform === "win32" ? "agy processes unreadable" : "lock unreadable";
+    return this.pause(cairnAgentId, terminalId, agentKind === "gemini" ? unread : undefined);
   }
 
   /** "another agy" is one whose conversation cannot be told; undefined where nothing can be read. */
