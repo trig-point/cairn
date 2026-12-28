@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
@@ -51,7 +51,13 @@ export class LaneCopyStore {
 
   /** Every copy that is not removed, oldest first. A machine that has none gets no file from asking. */
   public list(): readonly LaneCopy[] {
-    if (this.database === undefined && !existsSync(this.path)) return [];
+    if (this.database === undefined) {
+      // Only a file that is not there is an empty list; one that cannot be looked at is an error.
+      try { statSync(this.path); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw error;
+      }
+    }
     return this.open().prepare("SELECT state FROM lane_copies").all()
       .map(row => JSON.parse(String(row.state)) as LaneCopy)
       .filter(copy => copy.phase !== "removed")

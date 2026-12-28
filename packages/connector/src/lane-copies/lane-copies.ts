@@ -11,7 +11,7 @@ import { isSameDirectory } from "../trust/shared.ts";
 import type { FetchBase } from "./fetch-base.ts";
 import type { CopyGit } from "./git.ts";
 import { keptForContents, keptForHistory } from "./holds-nothing.ts";
-import { describeCopies, type PaneFolder } from "./list.ts";
+import { describeCopies, type ListLimits, type PaneFolder } from "./list.ts";
 import type { LaneCopy, LaneCopyStore } from "./store.ts";
 
 const COPIES_FOLDER = "cairn-copies";
@@ -235,8 +235,8 @@ export class LaneCopies {
   }
 
   /** Every copy this machine still has, and why each is there. Changes nothing. */
-  public async list(panes: readonly PaneFolder[] | undefined, signal: AbortSignal): Promise<readonly LaneCopyListed[]> {
-    return await describeCopies(this.options.store.list(), this.limited(signal), { panes, signal, windows: this.options.windows });
+  public async list(panes: readonly PaneFolder[] | undefined, signal: AbortSignal, limits: ListLimits = {}): Promise<readonly LaneCopyListed[]> {
+    return await describeCopies(this.options.store.list(), this.limited(signal), { ...limits, panes, signal, windows: this.options.windows });
   }
 
   private keep(record: LaneCopy, kept: string): RemoveCopyResult {

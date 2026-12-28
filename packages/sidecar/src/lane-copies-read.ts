@@ -11,8 +11,8 @@ export type LaneCopiesReadOptions = Readonly<{
   authority: Pick<MachineAuthorityRegistry, "dispatch">;
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[];
   isConnectedFor: (nodeId: string) => boolean;
-  /** Every machine of the fleet, connected or not. */
-  members: () => Iterable<string>;
+  /** Every machine of the fleet, connected or not; nothing where the fleet could not be read. */
+  members: () => Iterable<string> | undefined;
   callDeadlineMs: number;
   clock?: MonotonicClock;
   diagnostics: (error: unknown) => void;
@@ -45,7 +45,12 @@ export function laneCopiesDisposition(options: LaneCopiesReadOptions): RouterDis
       context.send(operatorRequired(requestId));
       return;
     }
-    const members = new Set(options.members());
+    const fleet = options.members();
+    if (fleet === undefined) {
+      context.send({ type: "lane.copies.result", requestId, fleetNotRead: true, machines: [] });
+      return;
+    }
+    const members = new Set(fleet);
     if (nodeId !== undefined && !members.has(nodeId)) {
       context.send({ type: "error", requestId, code: "not-found", message: `Unknown machine ${nodeId}` });
       return;

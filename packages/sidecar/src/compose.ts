@@ -2039,7 +2039,7 @@ async function composeStartedSidecar(
         authority: machineAuthority,
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
-        members: () => [hostNodeId, ...machineRegistry.admittedGenerations().keys()],
+        members: () => fleetStateReadable ? [hostNodeId, ...machineRegistry.admittedGenerations().keys()] : undefined,
         callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
         diagnostics,
       }),

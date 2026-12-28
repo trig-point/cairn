@@ -22,7 +22,7 @@ import type {ToolRegistrar} from "./tool-registrar.ts";
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -51,6 +51,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	unconfirmed: "The host did not confirm, so the change may have been made; the same call is safe to send again.",
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
 	"no-answer": "The host did not answer the request.",
+	"fleet-unread": "The fleet could not be read.",
 	"asks-unavailable": "The host could not read its asks.",
 	"machines-unavailable": "The host could not read its machines.",
 	"change-unconfirmed": "Not confirmed; read the list before trying again.",
@@ -519,7 +520,8 @@ function copiesAnswer(reply: ServerMessage) {
 		if (reply.code === "not-found") return failure("machine-not-found");
 		return failure(reply.code === "internal" ? "no-answer" : "refused");
 	}
-	return reply.type === "lane.copies.result" ? line(JSON.stringify(reply.machines)) : failure("invalid-reply");
+	if (reply.type !== "lane.copies.result") return failure("invalid-reply");
+	return reply.fleetNotRead === true ? failure("fleet-unread") : line(JSON.stringify(reply.machines));
 }
 
 /** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
@@ -775,7 +777,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("lane_copies_read", {
 		roles: ROLES,
 		title: "Read the lanes' own copies of the code",
-		description: "Returns as JSON what cairn lane copies shows: for each machine, listed with its copies, or no-answer with the reason. " +
+		description: "Returns as JSON what cairn lane copies shows: for every machine of the fleet, listed with its copies, or no-answer with the reason. " +
 			"A machine with no answer was not read and may have copies. A copy has its folder, agent, ticket, branch and why it is still there; " +
 			"push, where present, is the command to run on that machine. machine is a machine ID; leave it out to ask every machine.",
 		inputSchema: noArguments.extend({machine: nodeId}),

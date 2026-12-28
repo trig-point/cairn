@@ -2816,6 +2816,7 @@ export type AgentCommandResultMessage = {
 export type LaneCopiesResultMessage = {
   type: "lane.copies.result";
   requestId: string;
+  fleetNotRead?: boolean | undefined;
   machines: Array<{
     nodeId: string;
     state: "listed" | "no-answer";

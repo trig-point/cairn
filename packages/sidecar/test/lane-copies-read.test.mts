@@ -9,7 +9,7 @@ import type { RouterHandlerContext } from "../src/router/router.ts";
 const COPY = { folder: "/spawn/copy", agent: "lane-1", ticket: "ABC-1", branch: "agent/lane-1", why: "Its agent runs." };
 const operator = { accessRequired: true, inputOrigin: "operator", operatorAccess: { email: "operator", assertion: "now", expiresAt: Date.now() + 60_000 } };
 
-async function ask(nodeId?: string, caller: object = operator) {
+async function ask(nodeId?: string, caller: object = operator, fleetRead = true) {
   const dispatched: unknown[] = [];
   const dispatch = ((machine: string, _caller: unknown, action: UplinkActionName, payload: unknown, options: { mutation: boolean }) => {
     dispatched.push({ machine, action, payload, mutation: options.mutation });
@@ -20,7 +20,7 @@ async function ask(nodeId?: string, caller: object = operator) {
     authority: { dispatch },
     capabilitiesFor: (machine) => machine === "old" ? [] : ["lane.copies"],
     isConnectedFor: (machine) => machine !== "away",
-    members: () => ["answers", "silent", "old", "away"],
+    members: () => fleetRead ? ["answers", "silent", "old", "away"] : undefined,
     callDeadlineMs: 1_000,
     diagnostics: (error) => { throw error; },
   });
@@ -49,4 +49,9 @@ void test("the list is refused to a caller who is no operator, and for a machine
   assert.deepEqual([stranger.reply.type, stranger.dispatched], ["error", []]);
   const unknown = await ask("nowhere");
   assert.partialDeepStrictEqual(unknown.reply, { type: "error", code: "not-found" });
+});
+
+void test("a fleet that could not be read is said, never listed as an empty one", async () => {
+  const { reply, dispatched } = await ask(undefined, operator, false);
+  assert.deepEqual([reply, dispatched], [{ type: "lane.copies.result", requestId: "ask-1", fleetNotRead: true, machines: [] }, []]);
 });

@@ -3466,6 +3466,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "lane.copies.result" },
       requestId: requestIdField,
+      // The host could not read which machines the fleet has, so no machine is listed.
+      fleetNotRead: { kind: "boolean", optional: true },
       machines: {
         kind: "array",
         items: {

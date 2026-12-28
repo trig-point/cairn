@@ -2967,6 +2967,7 @@ export const agentCommandResultSchema = zod.object({
 export const laneCopiesResultSchema = zod.object({
   "type": zod.literal("lane.copies.result"),
   "requestId": zod.string().min(1),
+  "fleetNotRead": zod.boolean().optional(),
   "machines": zod.array(zod.object({
     "nodeId": zod.string().min(1),
     "state": zod.enum(["listed", "no-answer"]),

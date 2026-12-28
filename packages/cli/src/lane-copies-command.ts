@@ -6,7 +6,7 @@ import { installProgressClock, installWait } from "./install-progress.ts";
 import { LANE_EXIT, messageOf, type LaneCommandRuntime } from "./lane-target.ts";
 
 export const LANE_COPIES_USAGE = "  cairn lane copies [--machine <node>]\n"
-  + "  Lists the lanes' own copies on every connected machine, or on the named one.\n"
+  + "  Lists the lanes' own copies on every machine of the fleet, or on the named one.\n"
   + "  Exit: 0 every asked machine answered, 1 one did not, 2 usage.";
 
 type Machine = LaneCopiesResultMessage["machines"][number];
@@ -45,6 +45,10 @@ async function ask(machine: string | undefined, runtime: LaneCommandRuntime): Pr
     if (reply.type === "error") {
       runtime.warn(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "cairn: update Cairn on the host"
         : `cairn: copies refused (${reply.code}): ${reply.message}`);
+      return LANE_EXIT.refused;
+    }
+    if (reply.fleetNotRead === true) {
+      runtime.warn("cairn: The fleet could not be read");
       return LANE_EXIT.refused;
     }
     for (const line of reply.machines.flatMap(describeMachine)) runtime.print(line);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -117,33 +117,81 @@ void describe("a lane's own copy", () => {
     store.write({ ...first, phase: "adding" });
     const half = await line([]);
     assert.deepEqual([half.why, half.push], ["Half made: its start did not finish making it.", undefined]);
+    store.write({ ...first, phase: "adding", kept: "Git could not take it away." });
+    assert.equal((await line([])).why, "Half made: its start did not finish making it. Kept: Git could not take it away.");
     store.write({ ...first, kept: "Git could not take it away." });
     assert.match((await line([])).why, / Kept: Git could not take it away\.$/u);
     await rename(first.root, join(base, "gone"));
     assert.match((await line([])).why, /Its folder is away\./u);
   });
 
-  void test("is looked into without locks, not at all while its agent runs, and a slow one costs its own line only", async context => {
+  void test("is looked into without locks and not at all while its agent runs, and a slow one costs its own line only", async context => {
     const { main, copies } = await fixture(context);
-    const running1 = await made(copies(), main);
+    const busy = await made(copies(), main);
     const slow = await made(copies(), main, "attempt-2");
     const quick = await made(copies(), main, "attempt-3");
     const calls: { cwd: string; args: readonly string[] }[] = [];
     const real = copyGit("git", environment);
-    const limits: AbortController[] = [];
-    const listed = await describeCopies([running1, slow, quick], (cwd, args, options) => {
+    const limits = [] as AbortController[];
+    const listed = await describeCopies([busy, slow, quick], (cwd, args, options) => {
       calls.push({ cwd, args });
       if (cwd !== slow.root) return real(cwd, args, options);
       // The slow folder never answers: only its own limit ends the wait.
-      limits[0]!.abort();
+      for (const limit of limits) {
+        limit.abort();
+        if (options?.signal?.aborted === true) break;
+      }
       return new Promise<string>(() => undefined);
-    }, { panes: [{ folders: [running1.root], agent: true }], signal: running(), windows: false,
+    }, { panes: [{ folders: [busy.root], agent: true }], signal: running(), windows: false,
       limit: () => { const limit = new AbortController(); limits.push(limit); return limit.signal; } });
     assert.deepEqual(listed.map(copy => copy.why), ["Its agent runs.",
       "No agent runs there. Cannot tell what it holds: reading it took too long.", "No agent runs there. It holds no work."]);
     assert.equal(listed[0]!.push, undefined);
-    assert.equal(calls.some(call => call.cwd === running1.root), false);
+    assert.equal(calls.some(call => call.cwd === busy.root), false);
     assert.ok(calls.every(call => call.args[0] === "--no-optional-locks"));
+  });
+
+  void test("are read at most four at a time, each limit starting with its own read, and none after the time for all of them", async context => {
+    const { main, copies } = await fixture(context);
+    const one = await made(copies(), main);
+    const all = Array.from({ length: 6 }, () => one);
+    const until = new AbortController();
+    let limits = 0;
+    const started: number[] = [];
+    const reading = describeCopies(all, () => {
+      started.push(limits);
+      // Nothing answers, so only the time for all of them ends the reads.
+      if (started.length === 4) setImmediate(() => { until.abort(); });
+      return new Promise<string>(() => undefined);
+    }, { panes: [], signal: running(), windows: false, until: until.signal, limit: () => { limits += 1; return new AbortController().signal; } });
+    assert.deepEqual((await reading).map(copy => copy.why), all.map(() => "No agent runs there. Cannot tell what it holds: reading it took too long."));
+    assert.deepEqual(started, [4, 4, 4, 4]);
+    assert.equal(limits, 6);
+  });
+
+  void test("says no agent runs only when every terminal's folder is resolved", async context => {
+    const { base, main, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const link = join(base, "link");
+    await symlink(copy.root, link, "junction");
+    const why = async (panes: NonNullable<Parameters<LaneCopies["list"]>[0]>) => (await copies().list(panes, running()))[0]!.why;
+    assert.equal(await why([{ folders: [link], agent: true }]), "Its agent runs.");
+    assert.equal(await why([{ folders: [join(base, "nowhere")], agent: false }]), "Cannot tell whether its agent runs.");
+    assert.equal(await why([{ folders: [], agent: true }]), "Cannot tell whether its agent runs.");
+  });
+
+  void test("offers to push the branch that is checked out in it, and none for a detached commit", async context => {
+    const { main, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const push = async () => (await copies().list([], running()))[0]!.push;
+    git(copy.root, "switch", "-q", "-c", "own-branch");
+    assert.match((await push())!, / push origin own-branch$/u);
+    git(copy.root, "switch", "-q", "--detach");
+    assert.equal(await push(), undefined);
+  });
+
+  void test("is an empty list only for a record that is not there, never for one that cannot be looked at", () => {
+    assert.throws(() => new LaneCopyStore(join(tmpdir(), "cairn\0copies.sqlite")).list(), { code: "ERR_INVALID_ARG_VALUE" });
   });
 
   void test("half made is taken away and made new, unless it holds a file", async context => {

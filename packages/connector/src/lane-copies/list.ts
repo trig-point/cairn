@@ -1,4 +1,4 @@
-import { lstat } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { LaneCopyListed } from "@cairn/contract/fleet";
 import { isInsideRoot } from "@cairn/herdr-client";
@@ -9,30 +9,33 @@ import { keptForContents } from "./holds-nothing.ts";
 import type { LaneCopy } from "./store.ts";
 
 export type PaneFolder = Readonly<{ folders: readonly string[]; agent: boolean }>;
-/** `limit` ends the look into one copy, so a slow folder costs its own line only. */
-type Machine = Readonly<{ panes: readonly PaneFolder[] | undefined; signal: AbortSignal; windows: boolean; limit?: () => AbortSignal }>;
+export type ListLimits = Readonly<{
+  /** Ends every read still going, so the answer leaves before the host stops waiting. */
+  until?: AbortSignal;
+  /** Ends one read, so a slow folder costs its own line only. */
+  limit?: () => AbortSignal;
+  report?: (line: string, error: unknown) => void;
+}>;
+type Machine = ListLimits & Readonly<{ panes: readonly PaneFolder[] | undefined; signal: AbortSignal; windows: boolean }>;
+/** Where the terminals are; `proved` only if each folder was resolved and each agent has one. */
+type Places = Readonly<{ agents: readonly string[]; all: readonly string[]; proved: boolean }>;
 
 const COPY_LOOK_MILLISECONDS = 5_000;
+const COPIES_AT_A_TIME = 4;
 const TOO_SLOW = "Cannot tell what it holds: reading it took too long.";
+const UNTOLD = "Cannot tell whether its agent runs.";
 
 const missing = async (path: string): Promise<boolean> => lstat(path).then(() => false, (error: NodeJS.ErrnoException) => {
   if (error.code === "ENOENT" || error.code === "ENOTDIR") return true;
   throw error;
 });
 
-/** What the folder of a copy without an agent holds, in words for its line. */
-async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal): Promise<string> {
-  if (await missing(copy.root)) return "Its folder is away.";
-  // Without this, Git would answer for a repository above the folder.
-  if (await missing(join(copy.root, ".git"))) return "Its folder is no longer a checkout.";
-  // An agent may still work in the repository, so no read may take a lock or refresh its index.
-  const reading: CopyGit = (cwd, args, options) => git(cwd, ["--no-optional-locks", ...args], { ...options, signal });
-  return await keptForContents(reading, copy.root, copy.commit, copy.branch, false) ?? "It holds no work.";
+function readLimit({ signal, until, limit }: Machine): AbortSignal {
+  return AbortSignal.any([signal, ...(until === undefined ? [] : [until]), limit?.() ?? AbortSignal.timeout(COPY_LOOK_MILLISECONDS)]);
 }
 
-/** A file read on a dead volume takes no signal, so the look is raced against its limit too. */
-async function lookInto(copy: LaneCopy, git: CopyGit, { signal, limit }: Machine): Promise<string> {
-  const ends = AbortSignal.any([signal, limit?.() ?? AbortSignal.timeout(COPY_LOOK_MILLISECONDS)]);
+/** A file read on a dead volume takes no signal, so the read is raced against its limit too. */
+async function within<Result>(ends: AbortSignal, read: () => Promise<Result>): Promise<Result> {
   let release = (): void => undefined;
   const ended = new Promise<never>((_resolve, reject) => {
     const abort = (): void => { reject(ends.reason as Error); };
@@ -41,29 +44,83 @@ async function lookInto(copy: LaneCopy, git: CopyGit, { signal, limit }: Machine
   });
   try {
     ends.throwIfAborted();
-    return await Promise.race([contents(copy, git, ends), ended]);
-  } catch (error) {
-    signal.throwIfAborted();
-    if (ends.aborted) return TOO_SLOW;
-    return `Cannot tell what it holds: it could not be read (${(error as NodeJS.ErrnoException).code ?? "unknown error"}).`;
+    return await Promise.race([read(), ended]);
   } finally { release(); }
 }
 
-async function describe(copy: LaneCopy, git: CopyGit, machine: Machine): Promise<LaneCopyListed> {
-  const { panes, windows } = machine;
-  const listed = { folder: copy.root, agent: copy.lane, ticket: copy.ticket, branch: copy.branch };
-  if (panes === undefined) return { ...listed, why: "Cannot tell whether its agent runs." };
-  const inside = panes.filter(pane => pane.folders.some(folder => isInsideRoot(copy.root, folder)));
-  if (inside.some(pane => pane.agent)) return { ...listed, why: "Its agent runs." };
-  const quote = windows ? quotePowerShell : quoteForPosixShell;
-  const push = `git -C ${quote(copy.mainCheckout)} push origin ${copy.branch}`;
-  if (copy.phase === "adding") return { ...listed, why: "Half made: its start did not finish making it." };
-  const terminal = inside.length > 0 ? " A terminal is still open there." : "";
-  const kept = copy.kept === undefined ? "" : ` Kept: ${copy.kept}`;
-  return { ...listed, why: `No agent runs there. ${await lookInto(copy, git, machine)}${terminal}${kept}`, push };
+/** A link or junction spells a folder differently, so text alone cannot show that no agent is in a copy. */
+async function placesOf(machine: Machine): Promise<Places | undefined> {
+  const { panes, signal, report } = machine;
+  if (panes === undefined) return undefined;
+  let proved = panes.every(pane => !pane.agent || pane.folders.length > 0);
+  const resolved = new Map<string, readonly string[]>(await Promise.all([...new Set(panes.flatMap(pane => pane.folders))].map(async folder => {
+    try {
+      return [folder, [folder, await within(readLimit(machine), () => realpath(folder))]] as const;
+    } catch (error) {
+      signal.throwIfAborted();
+      proved = false;
+      report?.(`A terminal's folder could not be resolved for the list of copies: ${folder}`, error);
+      return [folder, [folder]] as const;
+    }
+  })));
+  const spellings = (of: readonly PaneFolder[]) => of.flatMap(pane => pane.folders.flatMap(folder => resolved.get(folder)!));
+  return { agents: spellings(panes.filter(pane => pane.agent)), all: spellings(panes), proved };
 }
 
-/** All at once, so that the slowest copy sets the time and not their number. */
+type Contents = Readonly<{ why: string; branch?: string }>;
+
+async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal): Promise<Contents> {
+  if (await missing(copy.root)) return { why: "Its folder is away." };
+  // Without this, Git would answer for a repository above the folder.
+  if (await missing(join(copy.root, ".git"))) return { why: "Its folder is no longer a checkout." };
+  // An agent may still work in the repository, so no read may take a lock or refresh its index.
+  const reading: CopyGit = (cwd, args, options) => git(cwd, ["--no-optional-locks", ...args], { ...options, signal });
+  const head = (await reading(copy.root, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+  const why = await keptForContents(reading, copy.root, copy.commit, copy.branch, false) ?? "It holds no work.";
+  return head === "HEAD" ? { why } : { why, branch: head };
+}
+
+async function lookInto(copy: LaneCopy, git: CopyGit, machine: Machine): Promise<Contents> {
+  const ends = readLimit(machine);
+  try {
+    return await within(ends, () => contents(copy, git, ends));
+  } catch (error) {
+    machine.signal.throwIfAborted();
+    machine.report?.(`A lane copy could not be read: ${copy.root}`, error);
+    if (ends.aborted) return { why: TOO_SLOW };
+    return { why: `Cannot tell what it holds: it could not be read (${(error as NodeJS.ErrnoException).code ?? "unknown error"}).` };
+  }
+}
+
+/** An agent may have named its branch, so anything but plain characters is quoted. */
+function pushLine(copy: LaneCopy, branch: string, windows: boolean): string {
+  const quote = windows ? quotePowerShell : quoteForPosixShell;
+  return `git -C ${quote(copy.mainCheckout)} push origin ${/^[\w./-]+$/u.test(branch) ? branch : quote(branch)}`;
+}
+
+async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined, machine: Machine): Promise<LaneCopyListed> {
+  const listed = { folder: copy.root, agent: copy.lane, ticket: copy.ticket, branch: copy.branch };
+  const inside = (folder: string) => isInsideRoot(copy.root, folder);
+  if (places?.agents.some(inside) === true) return { ...listed, why: "Its agent runs." };
+  if (places?.proved !== true) return { ...listed, why: UNTOLD };
+  const kept = copy.kept === undefined ? "" : ` Kept: ${copy.kept}`;
+  if (copy.phase === "adding") return { ...listed, why: `Half made: its start did not finish making it.${kept}` };
+  const terminal = places.all.some(inside) ? " A terminal is still open there." : "";
+  const { why, branch } = await lookInto(copy, git, machine);
+  return { ...listed, why: `No agent runs there. ${why}${terminal}${kept}`,
+    ...(branch === undefined ? {} : { push: pushLine(copy, branch, machine.windows) }) };
+}
+
 export async function describeCopies(copies: readonly LaneCopy[], git: CopyGit, machine: Machine): Promise<readonly LaneCopyListed[]> {
-  return await Promise.all(copies.map(copy => describe(copy, git, machine)));
+  if (copies.length === 0) return [];
+  const places = await placesOf(machine);
+  const listed: LaneCopyListed[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(COPIES_AT_A_TIME, copies.length) }, async () => {
+    while (next < copies.length) {
+      const index = next++;
+      listed[index] = await describe(copies[index]!, git, places, machine);
+    }
+  }));
+  return listed;
 }

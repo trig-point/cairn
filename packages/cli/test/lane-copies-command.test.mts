@@ -40,3 +40,13 @@ void test("an unread machine is named and exits 1, and never reads as one withou
   const silent = await run([], [...read.slice(1), { nodeId: "c", state: "no-answer", reason: "not connected" }]);
   assert.deepEqual([silent.code, silent.printed, silent.warned], [1, ["b: None", "c: Did not answer (not connected)"], ["cairn: not read: c"]]);
 });
+
+void test("a fleet that could not be read exits 1 and prints no machine", async () => {
+  const fake = fakePlane({}, message => message.type === "lane.copies.request"
+    ? [{ type: "lane.copies.result", requestId: message.requestId, fleetNotRead: true, machines: [] }] : []);
+  const printed: string[] = [];
+  const warned: string[] = [];
+  const code = await runLaneCopiesCommand([], { print: line => printed.push(line), warn: line => warned.push(line), environment: {},
+    progress: { write: () => undefined, isTerminal: false }, connect: () => Promise.resolve({ plane: fake.plane, nodeId: HERE }) });
+  assert.deepEqual([code, printed, warned.at(-1)], [1, [], "cairn: The fleet could not be read"]);
+});

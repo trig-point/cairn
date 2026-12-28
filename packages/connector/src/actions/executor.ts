@@ -950,6 +950,10 @@ const RECOGNIZED_SHELL_NAMES = new Set([
   "cmd",
 ]);
 
+/** The list of copies reads its panes within this, and keeps this much of its time to answer. */
+const COPY_PANES_MILLISECONDS = 2_000;
+const COPY_ANSWER_MILLISECONDS = 1_500;
+
 const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   Record<UplinkActionName, ReadonlyMap<string, UplinkRefusalCode>>
 > = {
@@ -4400,7 +4404,8 @@ export class ActionExecutor {
   private async listLaneCopies(entry: PendingAction): Promise<LaneCopiesResult> {
     if (this.laneCopies === undefined) throw new ActionRefusalError("internal", "lane.copies is not served here");
     // Unread panes make each line say it cannot tell, never that the agent ended.
-    const panes = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true }).then(listed => {
+    const paneLimit = entry.deadline.earliest(Deadline.after(COPY_PANES_MILLISECONDS, this.clock));
+    const panes = await this.requestDaemon(entry, "pane.list", {}, "pane_list", paneLimit, { readOnly: true }).then(listed => {
       if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
       return listed.panes.map(value => {
         const pane = requireRecord(value, "pane.list");
@@ -4411,7 +4416,9 @@ export class ActionExecutor {
       this.onDiagnostic("The panes could not be read for the list of copies.", error);
       return undefined;
     });
-    return { copies: await this.laneCopies.list(panes, entry.abort.signal) };
+    const until = AbortSignal.timeout(Math.max(0, Math.floor(entry.deadline.remainingMs()) - COPY_ANSWER_MILLISECONDS));
+    const report = (line: string, error: unknown) => { this.onDiagnostic(line, error); };
+    return { copies: await this.laneCopies.list(panes, entry.abort.signal, { until, report }) };
   }
 
   private requireAdmittedCopy(entry: PendingAction): void {

@@ -514,6 +514,12 @@ void test("the lane copies read asks all machines or the named one and keeps an 
 	}
 });
 
+void test("the lane copies read is an error where the host could not read the fleet", async context => {
+	const sidecar = await host(context, frame => ({type: "lane.copies.result", requestId: frame.requestId, fleetNotRead: true, machines: []}));
+	const {call} = await machine(context, sidecar.port, {});
+	assert.deepEqual(await call({name: "lane_copies_read", arguments: {}}), {text: "[fleet-unread] The fleet could not be read.", isError: true});
+});
+
 void test("a not-back dismissal sends the machine and the agent ID and answers the list that is left", async context => {
 	const sidecar = await host(context, () => restarts(LISTED));
 	const {call} = await machine(context, sidecar.port, {});
