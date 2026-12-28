@@ -1,21 +1,26 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { loadConfig, resolveDispatchRosterPath, resolveFleetStatePath, resolveModelSettingsPaths, type CairnConfig } from "@cairn/contract/config";
+import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveFleetStatePath, resolveModelSettingsPaths, type CairnConfig } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { installedAdmissionDirectory } from "@cairn/critic-harness";
-import { readTaskXml } from "@cairn/host-service";
+import { putTaskXml, readTaskJobProcesses, readTaskXml } from "@cairn/host-service";
 import { resolveReviewStorePath } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { saveHostState, type HostStatePaths, type HostSystem } from "./host-state.ts";
+import { restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "./host-state.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
-import { readReleaseLink, releaseLinkMode, releaseLinkStopped } from "./release-link.ts";
+import { configFile, registeredEntry } from "./mcp-registration-record.ts";
+import { flipReleaseLink, readReleaseLink, releaseLinkMode, releaseLinkStopped, requireReleaseLinkTarget } from "./release-link.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 import { bootstrapPaths } from "./uninstall-layout.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 
-export const HOST_STATE_USAGE = "  cairn host-state save <new absolute folder>";
+export const HOST_STATE_USAGE = [
+  "  cairn host-state save <new absolute folder>",
+  "  cairn host-state restore <saved folder> [--replace-changed]",
+  "  --replace-changed: only after a restore that stopped. It goes on, also over files that were changed since, and keeps each beside the saved one.",
+].join("\n");
 
 type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; repositoryRoot: string; progress?: InstallProgress }>;
 
@@ -23,18 +28,33 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
   const started = process.hrtime.bigint();
   let exitCode = 1;
   try {
-    const [action, folder] = args;
-    if (args.length !== 2 || folder === undefined || action !== "save") {
+    const [action, folder, option] = args, replaceChanged = action === "restore" && option === "--replace-changed";
+    if (args.length !== (replaceChanged ? 3 : 2) || folder === undefined || (action !== "save" && action !== "restore")) {
       context.warn(HOST_STATE_USAGE);
       return exitCode = 64;
     }
+    const host = { system: windowsSystem(context, action), output: context, program: `${context.platform === "win32" ? "& " : ""}"${process.execPath}" "${process.argv[1] ?? "cairn"}"` };
+    const computer = hostname();
+    if (action === "restore") {
+      const machine = { nodeId: liveNodeId(context), computer };
+      return exitCode = await installWait(context, "putting the host's state back", admissionClock, () => restoreHostState({ ...host, machine }, folder, replaceChanged));
+    }
     const config = await loadConfig({ environment: context.environment });
-    const host = { system: windowsSystem(context), output: context, machine: { nodeId: config.daemon.nodeId, computer: hostname() }, paths: hostStatePaths(config, context) };
-    return exitCode = await installWait(context, "saving the host's state", admissionClock, () => saveHostState(host, folder));
+    const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context) };
+    return exitCode = await installWait(context, "saving the host's state", admissionClock, () => saveHostState(saving, folder));
   } catch (error) {
     context.warn(error instanceof Error ? error.message : String(error));
     return exitCode;
   } finally { await emitCommandRun("host-state-command.ts", started, exitCode, context.environment); }
+}
+
+/** The failed update may have left a config that cannot be read. Its text can hold keys, so only the kind of error is said. */
+function liveNodeId({ environment, warn }: Context): string | undefined {
+  try { return (JSON.parse(readFileSync(resolveConfigFilePath(environment), "utf8")) as { daemon?: { nodeId?: string } }).daemon?.nodeId; }
+  catch (error) {
+    warn(`The config cannot be read (${(error as Error).name}). The computer's name is checked instead.`);
+    return undefined;
+  }
 }
 
 function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Context, "environment" | "platform">): HostStatePaths {
@@ -57,7 +77,16 @@ function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Con
   };
 }
 
-function windowsSystem({ environment, platform, repositoryRoot }: Context): HostSystem | undefined {
+export async function registeredAgents(environment: NodeJS.ProcessEnv): ReturnType<HostSystem["registeredAgents"]> {
+  const found: string[] = [], unread: { agent: string; reason: string }[] = [];
+  for (const agent of ["claude", "codex"] as const) {
+    try { if (await registeredEntry(agent, configFile(agent, environment, environment.USERPROFILE ?? homedir())) !== undefined) found.push(agent); }
+    catch (error) { unread.push({ agent, reason: (error as Error).name }); }
+  }
+  return { found, unread };
+}
+
+function windowsSystem({ environment, platform, repositoryRoot, warn }: Context, action: "save" | "restore"): HostSystem | undefined {
   if (platform !== "win32") return undefined;
   const mode = releaseLinkMode({ platform, role: "host", ownRoot: repositoryRoot, localAppData: environment.LOCALAPPDATA });
   if (mode.kind === "refused") throw new Error(mode.reason);
@@ -70,12 +99,29 @@ function windowsSystem({ environment, platform, repositoryRoot }: Context): Host
       if ("step" in reading) throw new Error(`${reading.step}: ${reading.message}`);
       return reading.tasks;
     },
+    async putTasks(tasks, gone, off) {
+      const failure = await putTaskXml(tasks, gone, off);
+      if (failure !== undefined) throw new Error(`${failure.step}: ${failure.message}`);
+    },
+    async running(names) {
+      const readings = await Promise.all(names.map(async (name) => ({ name, reading: await readTaskJobProcesses(name) })));
+      const failed = readings.flatMap(({ reading }) => "failure" in reading ? [reading.failure] : [])[0];
+      if (failed !== undefined) throw new Error(`${failed.step}: ${failed.message}`);
+      return readings.filter(({ reading }) => "job" in reading && reading.job === "present").map(({ name }) => name);
+    },
     variable: windowsUserEnvironment,
     readRelease() {
       const link = releases === undefined ? { kind: "missing" as const } : readReleaseLink(releases);
       if (link.kind === "broken" || link.kind === "not-link") throw new Error("The link to the current release cannot be read.");
-      if (link.kind === "missing" && releases !== undefined && releaseLinkStopped(releases)) throw new Error("A switch to another release stopped halfway. Run the update or the install again first.");
+      // The way back is what repairs such a switch.
+      if (action === "save" && link.kind === "missing" && releases !== undefined && releaseLinkStopped(releases)) throw new Error("A switch to another release stopped halfway. Run the update or the install again first.");
       return link.kind === "link" ? link.target : undefined;
     },
+    releaseProblem(release) {
+      if (releases === undefined) return "There is no releases folder.";
+      try { requireReleaseLinkTarget(releases, release); return undefined; } catch (error) { return (error as Error).message; }
+    },
+    registeredAgents: () => registeredAgents(environment),
+    async switchRelease(release) { if (releases !== undefined) (await flipReleaseLink(releases, release)).warnings.forEach(warn); },
   };
 }

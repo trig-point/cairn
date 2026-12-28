@@ -57,21 +57,8 @@ const directorRefusals: Readonly<Record<DirectorRefusal, Refusal>> = {
 };
 const inKeys = "director IN (SELECT value FROM json_each(?))";
 
-function openInbox(path: string): DatabaseSync {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const descriptor = openSync(path, "a", 0o600);
-  try {
-    if (process.platform !== "win32") fchmodSync(descriptor, 0o600);
-  } finally {
-    closeSync(descriptor);
-  }
-  const db = new DatabaseSync(path, { timeout: busyTimeoutMs });
-  try {
-    if (db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode !== "wal") {
-      throw new Error("Could not enable WAL for the director inbox");
-    }
-    db.exec(`
-      PRAGMA synchronous = FULL;
+export function openInbox(path: string): DatabaseSync {
+  return openWalStore(path, "director inbox", `
       CREATE TABLE IF NOT EXISTS entries (
         sequence INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
@@ -93,7 +80,24 @@ function openInbox(path: string): DatabaseSync {
         alias TEXT NOT NULL,
         PRIMARY KEY (director, alias)
       ) STRICT, WITHOUT ROWID;
-    `);
+  `);
+}
+
+/** A private file in WAL mode with every write flushed before it is confirmed. */
+export function openWalStore(path: string, name: string, schema: string): DatabaseSync {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const descriptor = openSync(path, "a", 0o600);
+  try {
+    if (process.platform !== "win32") fchmodSync(descriptor, 0o600);
+  } finally {
+    closeSync(descriptor);
+  }
+  const db = new DatabaseSync(path, { timeout: busyTimeoutMs });
+  try {
+    if (db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode !== "wal") {
+      throw new Error(`Could not enable WAL for the ${name}`);
+    }
+    db.exec(`PRAGMA synchronous = FULL;${schema}`);
     return db;
   } catch (error) {
     db.close();
@@ -152,7 +156,7 @@ function readUnread(db: DatabaseSync, directorKeys: DirectorKeys, readAt: string
   return { kind: "unread", entries, hasMore };
 }
 
-function inTransaction<Value>(database: DatabaseSync, write: () => Value): Value {
+export function inTransaction<Value>(database: DatabaseSync, write: () => Value): Value {
   database.exec("BEGIN IMMEDIATE");
   try {
     const result = write();

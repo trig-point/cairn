@@ -25,9 +25,9 @@ export type HostStateEntry = Readonly<{
    * What a way back does with a change made after the save.
    * `refuses`: a person's or an agent's words can be in it, so nothing goes back.
    * `stays`: the live one stays; the saved one is used if it is missing, or if the update changed its form.
-   * `goesBack`: why nothing a person entered is lost.
+   * `goesBack`: why nothing a person entered is lost. `hostOnly`: only Cairn's programs write it, so a change says nothing about a person.
    */
-  after: "refuses" | "stays" | Readonly<{ goesBack: string }>;
+  after: "refuses" | "stays" | Readonly<{ goesBack: string; hostOnly?: true }>;
   /** Written into the same file, and only when the update changed its schema: its file identity is pinned. */
   inPlace?: true;
   /** Holds keys: written back for this account only. */
@@ -38,7 +38,7 @@ export type HostStateEntry = Readonly<{
 
 const installer = { goesBack: "Only setup and the update write it." };
 const followed = { goesBack: "Setup and a followed move write it; the next greeting corrects it." };
-const again = { goesBack: "The host writes it again." };
+const again = { goesBack: "The host writes it again.", hostOnly: true } as const;
 const admission = { goesBack: "A new machine also gets a credential, which refuses." };
 const published = { goesBack: "Each installed release writes its own." };
 const tables = { goesBack: "Only when the update changed its tables." };
@@ -49,6 +49,8 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "operator-asks", root: "fleet", path: ".operator-asks", kind: "sqlite", after: "refuses" },
   { name: "operator-rulings", root: "fleet", path: ".operator-rulings", kind: "sqlite", after: "refuses" },
   { name: "director-inbox", root: "fleet", path: ".director-inbox.sqlite", kind: "sqlite", after: "refuses" },
+  // The agent still has the text and can hand it in again, and a hand-in must not stop a way back.
+  { name: "workflow-changes", root: "fleet", path: ".workflow-changes.sqlite", kind: "sqlite", after: "stays" },
   { name: "lane-attempts", root: "fleet", path: ".lane-attempts.sqlite", kind: "sqlite", after: "refuses" },
   { name: "ask-output", root: "fleet", path: ".operator-ask-output", kind: "sqlite", after: "stays" },
   { name: "sender-identity", root: "fleet", path: ".sender-identity.sqlite", kind: "sqlite", after: "stays" },
@@ -115,7 +117,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   }),
   ...leftAlone("Setup's own progress.", { state: ["setup-lock.db*", "setup-parts.json", "setup-known-hosts.json"], config: ["final-check", "macos-screen-recording"] }),
   ...leftAlone("Only setup writes it: the tunnel's key, and the WSL holder with its task.", { state: ["setup-cloudflare"], launcher: ["setup"] }),
-  ...leftAlone("The next install registers its own release there.", { home: [".claude.json", ".codex/config.toml"] }),
+  ...leftAlone("The next install points Cairn's entry there at its own release. A restore names an entry that is gone, because no install adds it again.", { home: [".claude.json", ".codex/config.toml"] }),
   ...leftAlone("It names what other programs hold.", { state: ["mcp-registration.json"], launcher: ["git-credential-helpers.json", "bootstrap-installs.json", "install-receipt.jsonl"] }),
   ...leftAlone("Logs only grow.", { state: ["logs"], config: ["logs"], notify: ["notifications.log*"], launcher: ["logs"] }),
   ...leftAlone("The gateways keep their own sign-ins.", { state: ["model-gateway"], config: ["codex-lb-*.json"] }),
@@ -137,7 +139,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
     state: ["install-lock*", "notification-lock.db*"], account: ["*-lock.db*", "review-admission/launch.lock"], launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],
   }),
-  ...leftAlone("Left by a write that stopped.", { fleet: ["*.tmp", ".next", "*.restore*", "*.original*"], config: ["*.tmp", "*.installing", "*.stale", "*.member-backup"] }),
+  ...leftAlone("Left by a write that stopped.", { state: ["*.tmp"], connector: ["*.tmp"], publisher: ["*.tmp"], fleet: ["*.tmp", ".next", "*.restore*", "*.original*"], config: ["*.tmp", "*.installing", "*.stale", "*.member-backup"] }),
   ...leftAlone("Made at each start.", { connector: ["*.sock", "*-ingress-port", "env-probe.json", "pane-harness-*", "agy-settings*.json", "lane-bin"] }),
   ...leftAlone("Running agents read it.", { connector: ["claude-settings", "gemini-windows"] }),
   ...leftAlone("Nothing reads it any more.", { state: ["gemini-gateway-capabilities.json"] }),
@@ -166,6 +168,9 @@ const plain = (path: string): string => path.replaceAll("\\", "/");
 const matcher = (path: string, end = ""): RegExp =>
   new RegExp(`^${path.split("*").map((part) => part.replace(/[.\\+?^${}()|[\]]/gu, "\\$&")).join("[^/]*")}${end}$`, "iu");
 
+/** The end of a name that a restore gave: what a stop left beside a listed file, and what somebody changed since. */
+export const LEFT_BY_A_RESTORE = "\\.(?:original|restore|changed-\\d+(?:-wal|-shm|-journal)?)";
+
 /** What Cairn's folders hold that is on neither list. `home` is read only when it is given. A folder is opened only on the way to a listed path. */
 export function unlistedHostState(roots: HostStateRoots, read: FolderReader = readFolder): string[] {
   const listed: RegExp[] = [], above = new Set<string>(), found: string[] = [], opened = new Set<string>();
@@ -176,7 +181,7 @@ export function unlistedHostState(roots: HostStateRoots, read: FolderReader = re
     listed.push(matcher(names, end));
     names.split("/").forEach((_name, index, all) => { above.add(all.slice(0, index).join("/")); });
   };
-  for (const { root, path, also = [], kind } of HOST_STATE) for (const each of [path, ...also]) add(root, each, kind === "sqlite" ? "(?:-wal|-shm|-journal)?" : "");
+  for (const { root, path, also = [], kind } of HOST_STATE) for (const each of [path, ...also]) add(root, each, `${kind === "sqlite" ? "(?:-wal|-shm|-journal)?" : ""}(?:${LEFT_BY_A_RESTORE})?`);
   for (const { root, path } of HOST_STATE_LEFT_ALONE) add(root, path);
   const leads = [...above].map((path) => matcher(path));
   const open = (folder: string, prefix = ""): void => {

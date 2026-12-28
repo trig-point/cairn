@@ -112,4 +112,6 @@ void test("reads a serialized stall through the review adapter", () => {
 void test("reads a stopped round's envelope and refuses a blank stop reason", () => {
   assert.deepEqual(adaptReviewEnvelope({ ...envelope, stopReason: "Review budget expired" }, transcripts), accepted);
   assert.equal(adaptReviewEnvelope({ ...envelope, stopReason: " " }, transcripts).ok, false);
+  assert.deepEqual(adaptReviewEnvelope({ ...envelope, filesNotInPatch: ["generated.ts"] }, transcripts), accepted);
+  assert.equal(adaptReviewEnvelope({ ...envelope, filesNotInPatch: [""] }, transcripts).ok, false);
 });

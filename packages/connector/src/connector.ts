@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readHeldConversations, readLockHeld } from "./gemini-lock.ts";
+import { readMuseConversationHeld, readPaneRunsMuse } from "./muse-proof.ts";
 import { readGeminiGatewayMark } from "./gemini-launch-env.ts";
 import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
@@ -431,6 +432,7 @@ export type FleetConnectorOptions = Readonly<{
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
+  gatewaysMoving?: ActionExecutorOptions["gatewaysMoving"];
   providerAccounts?: BalancerAccounts;
   providerEndpoints?: GatewayEndpointsPort;
   providerKeys?: BalancerKeys;
@@ -549,9 +551,10 @@ function heldToSafeLink(accounts: BalancerAccounts, uplinkUrl: string): Balancer
   return accounts.gemini === undefined || isSecretSafeLink(uplinkUrl) ? accounts : { ...accounts, gemini: refusingSignIn(accounts.gemini) };
 }
 
-function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
+function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "gatewayKeys" | "gatewaysMoving" | "providerAccounts" | "providerEndpoints" | "providerKeys"> {
   return {
     ...(options.gatewayKeys === undefined ? {} : { gatewayKeys: options.gatewayKeys }),
+    ...(options.gatewaysMoving === undefined ? {} : { gatewaysMoving: options.gatewaysMoving }),
     ...(options.providerAccounts === undefined ? {} : { providerAccounts: heldToSafeLink(options.providerAccounts, options.uplinkUrl) }),
     ...(options.providerEndpoints === undefined ? {} : { providerEndpoints: options.providerEndpoints }),
     // A key travels only where it cannot be read on the way.
@@ -811,6 +814,7 @@ export class FleetConnector {
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
+          ...this.museProofOptions(),
           reviewRoundCheckpoint: options.reviewRoundCheckpoint,
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
@@ -1920,6 +1924,17 @@ export class FleetConnector {
     const startedAtMs = process.platform === "win32" ? await readWindowsProcessStartedAtMs(pid, bounds.timeoutMs, bounds.signal)
       : await readPosixProcessStartedAtMs({ pid, signal: bounds.signal, timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
     return startedAtMs === undefined ? undefined : { pid, startedAtMs };
+  }
+
+  private museProofOptions(): Pick<ActionExecutorOptions, "museProof"> {
+    if (process.platform !== "darwin") return {};
+    const options = { onDiagnostic: this.onDiagnostic };
+    return { museProof: {
+      held: async (conversation) => await readMuseConversationHeld(conversation, options),
+      paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, async () => this.options.processTable === undefined
+        ? { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 }
+        : await this.readPosixPaneTable(this.options.processTable), options),
+    } };
   }
 
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {

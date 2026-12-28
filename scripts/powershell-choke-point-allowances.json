@@ -316,6 +316,14 @@
       "arguments": "launch",
       "reason": "runCorpusRestoreCommand: a parameter reaches putCorpusInPlace"
     },
+    "packages/cli/src/gateway-move-unpack.ts#unpackGateway": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "unpackGateway: a parameter reaches unpackFile"
+    },
     "packages/cli/src/gateway-role-restart.ts#restartGatewayRoleServices": {
       "value": [
         ""
@@ -354,7 +362,15 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runHostStateCommand: a parameter reaches saveHostState"
+      "reason": "runHostStateCommand: a parameter reaches restoreHostState"
+    },
+    "packages/cli/src/host-state.ts#restoreHostState": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "restoreHostState: a parameter reaches putCommandsBack"
     },
     "packages/cli/src/host-state.ts#saveHostState": {
       "value": [
@@ -2124,6 +2140,14 @@
       "arguments": "launch",
       "reason": "prepares a file-backed PowerShell invocation and returns its owned cleanup"
     },
+    "packages/host-service/src/windows-powershell.ts#putTaskXml": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "registers and removes named scheduled tasks through a PowerShell script"
+    },
     "packages/host-service/src/windows-powershell.ts#readTaskXml": {
       "value": [
         ""
@@ -2582,7 +2606,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "bootstrapSelection: a parameter reaches validateBootstrapCorpus"
+      "reason": "bootstrapSelection: a parameter reaches createAgentCliResolver"
     },
     "scripts/bootstrap-tools.mts#provisionTools": {
       "value": [
@@ -2885,6 +2909,9 @@
     "packages/sidecar/src/credential-vault.ts#linearWebhooksVault": {
       "reason": "linearWebhooksVault starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/credential-vault.ts#readSettingsKeyPresence": {
+      "reason": "readSettingsKeyPresence starts PowerShell inside and hands callers data only"
+    },
     "packages/sidecar/src/sent-images.ts#SentImageStore": {
       "reason": "SentImageStore starts PowerShell inside and hands callers data only"
     },
@@ -2937,6 +2964,7 @@
     "packages/host-service/src/index.ts#nativeUserPathsInvocation": "packages/host-service/src/native-file.ts#nativeUserPathsInvocation",
     "packages/host-service/src/index.ts#preparePowerShellScript": "packages/host-service/src/windows-powershell.ts#preparePowerShellScript",
     "packages/host-service/src/index.ts#protectPrivateDirectory": "packages/host-service/src/private-directory.ts#protectPrivateDirectory",
+    "packages/host-service/src/index.ts#putTaskXml": "packages/host-service/src/windows-powershell.ts#putTaskXml",
     "packages/host-service/src/index.ts#readConsoleMode": "packages/host-service/src/windows-console-mode.ts#readConsoleMode",
     "packages/host-service/src/index.ts#readNativeUserPaths": "packages/host-service/src/native-file.ts#readNativeUserPaths",
     "packages/host-service/src/index.ts#readTaskJobProcesses": "packages/host-service/src/windows-job.ts#readTaskJobProcesses",
@@ -3079,6 +3107,10 @@
       "count": 1,
       "reason": "putCorpusInPlace in runCorpusRestoreCommand"
     },
+    "packages/cli/src/gateway-move-unpack.ts": {
+      "count": 3,
+      "reason": "createWindowsConfigWriteOperations in unpackFile; securePrivateDirectory in unpackFile; unpackFile in unpackGateway"
+    },
     "packages/cli/src/gateway-role-files.ts": {
       "count": 2,
       "reason": "createWindowsConfigWriteOperations in applyGatewayRoleFiles; createWindowsConfigWriteOperations in undoGatewayRoleFiles"
@@ -3100,12 +3132,12 @@
       "reason": "captureLoggedToolProcess in runKeyTool"
     },
     "packages/cli/src/host-state-command.ts": {
-      "count": 5,
-      "reason": "readTaskXml in readTasks; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (2); windowsUserEnvironment in windowsSystem"
+      "count": 9,
+      "reason": "putTaskXml in putTasks; readTaskJobProcesses in running; readTaskXml in readTasks; restoreHostState in runHostStateCommand; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (3); windowsUserEnvironment in windowsSystem"
     },
     "packages/cli/src/host-state.ts": {
-      "count": 1,
-      "reason": "securePrivateDirectory in saveHostState"
+      "count": 10,
+      "reason": "a PowerShell string in finish; a PowerShell string in startLines; createWindowsConfigWriteOperations in stage; finish in restore (2); putBack in restore; putCommandsBack in finish; securePrivateDirectory in saveHostState; stage in putBack; stage in putCommandsBack"
     },
     "packages/cli/src/install-host.ts": {
       "count": 113,
@@ -3240,8 +3272,8 @@
       "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runPowerShell; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver (2); createSetupCommandRunner in uncancelledRunner; runPowerShell in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runPowerShell"
     },
     "packages/cli/src/setup-command.ts": {
-      "count": 60,
-      "reason": "adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; desktopPasteFiles in runSetupInvocation (2); executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedAnswers in refuseStoppedHost; readSavedSetupAnswers in readSavedAnswers; readSetupDocument in refuseStoppedHost; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; refuseStoppedHost in executeSetupCommand; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
+      "count": 64,
+      "reason": "absentAgentsReader in confirmSetupAnswers (2); absentAgentsReader in selectAnswers; adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupCliResolver in absentAgentsReader; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; desktopPasteFiles in runSetupInvocation (2); executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedAnswers in refuseStoppedHost; readSavedSetupAnswers in readSavedAnswers; readSetupDocument in refuseStoppedHost; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; refuseStoppedHost in executeSetupCommand; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
     },
     "packages/cli/src/setup-final-check.ts": {
       "count": 14,
@@ -3732,8 +3764,8 @@
       "reason": "a PowerShell string in powerShell; command in git; command in persistPath; command in prepareCheckout; command in updateProfile; command in windowsPath (3); git in selectCheckout (2); installLauncher in prepareCheckout; persistPath in installLauncher; pruneOldReleases in prepareCheckout; selectCheckout in prepareCheckout; systemPowerShell in command (2); systemPowerShell in listProcesses; systemPowerShell in powerShell; systemPowerShell in windowsPath (3); updateProfile in persistPath; windowsPath in persistPath"
     },
     "scripts/bootstrap-tools.mts": {
-      "count": 18,
-      "reason": "a PowerShell string in windows; bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in provisionTools; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; runResolvedAgentCli in runAgent; systemPowerShell in processListing (2); systemPowerShell in refreshWindowsPath (2); systemPowerShell in windows; validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
+      "count": 21,
+      "reason": "a PowerShell string in windows; bootstrapSelection in bootstrapTools; bootstrapTools in main; createAgentCliResolver in agentCliResolver; createAgentCliResolver in bootstrapTools; createAgentCliResolver in provisionTools; createAgentCliResolver in readAbsent; inspectNativeFile in validateBootstrapCorpus; prepareCheckout in main; provisionTools in bootstrapTools; readWindowsFileDescriptor in validateBootstrapCorpus; runResolvedAgentCli in runAgent; systemPowerShell in processListing (2); systemPowerShell in refreshWindowsPath (2); systemPowerShell in windows; validateBootstrapCorpus in bootstrapSelection (2); validateBootstrapCorpus in bootstrapTools; validateBootstrapCorpus in main"
     },
     "scripts/check-powershell-choke-point.mts": {
       "count": 110,

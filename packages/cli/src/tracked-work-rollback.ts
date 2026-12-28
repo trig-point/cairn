@@ -3,25 +3,26 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
+import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER, upgradeLaneAttempts } from "@cairn/sidecar";
+import { inOrder, LEAVE_OUT } from "./host-writes.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 
 export type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
-type Store = Readonly<{ name: "tracked-work" | "operator-asks" | "operator-rulings"; livePath: string }>;
+type Store = Readonly<{ name: "tracked-work" | "operator-asks" | "operator-rulings" | "director-inbox" | "lane-attempts"; livePath: string }>;
 type Seen = Readonly<{ version: number; sha256: string }>;
 type RestoreCopy = Readonly<{ backup: Seen; liveVersion?: number }>;
 /** The sidecar's rename, which retries on Windows when a scanner briefly holds a file. */
-type Renamer = Readonly<{ renameTemporaryDocument: (from: string, to: string) => Promise<void> }>;
-type Hold =Readonly<{ kind: "held"; release: () => Promise<void> | void }> | Readonly<{ kind: "busy"; holder: string }> | Readonly<{ kind: "failed"; message: string }>;
+export type Renamer = Readonly<{ renameTemporaryDocument: (from: string, to: string) => Promise<void> }>;
+type Hold = Readonly<{ kind: "held"; release: () => Promise<void> | void }> | Readonly<{ kind: "busy"; holder: string }> | Readonly<{ kind: "failed"; message: string }>;
 
 /** The sidecar opens its asks database at this path (compose.ts); the database carries no schema version. */
 const operatorAsksPath = (fleetStatePath: string): string => `${fleetStatePath}.operator-asks`;
 const operatorRulingsPath = (fleetStatePath: string): string => `${fleetStatePath}.operator-rulings`;
 /** SQLite's side files; a leftover one would be replayed onto a restored file on its next open. */
-const SIDE_SUFFIXES = ["-journal", "-wal", "-shm"] as const;
-const stagedPath = (store: Store): string => `${store.livePath}.restore`;
-const ORIGINAL_SUFFIX = ".original";
-const RESTORE_CHANGED_EXIT_CODE = 2;
+export const SIDE_SUFFIXES = ["-journal", "-wal", "-shm"] as const;
+export const stagedPath = (store: Readonly<{ livePath: string }>): string => `${store.livePath}.restore`;
+export const ORIGINAL_SUFFIX = ".original";
+export const RESTORE_CHANGED_EXIT_CODE = 2;
 
 export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
   board_commits: "The same write keeps each new last commit of an open pull request. A restore puts back the backup's commits, and the next pass adds those that show again.",
@@ -29,6 +30,7 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   board_orders: "The same write keeps the order of each project's ready tickets when it changes. A restore puts back the backup's orders, and the next pass adds the one in force.",
   board_recorded: "The same write keeps from when to when each project was looked at. A restore puts back the backup's times, and the next pass goes on from them or starts a new interval.",
   keel_notices: "Refresh records when each ticket was first seen outside its plan, and who was told of it, through KeelNotices (tracked-work-keel-notices.ts). A restore puts back the backup's times, so a crew can hear a notice again.",
+  mirrors: "Each pass keeps here what it wrote to Linear (tracked-work-mirror.ts). A restore puts back the backup's rows, and the next pass reads Linear again and goes on.",
   observations: "Refresh rewrites evidence through #settle (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts). The cache reset, clearMergeObservations (tracked-work-store.ts), clears re-fetchable merge evidence until the next read.",
   outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",
@@ -48,8 +50,29 @@ function trackedWorkExclusions(liveVersion: number): Readonly<Record<string, str
 }
 
 const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
+  "answers.record.owner": "Opening an answer under the machine's new credential records it. The next opening records it again.",
+  "answers.record.readAt": "Opening an answer stamps it. A restore puts back the older state, and the answer shows as unread again.",
+  "answers.unread": "Opening an answer clears it. A restore puts back the older state, and the answer shows as unread again.",
+  "ask_runs.record": "The host writes how a run went. A new run is a new row, which is compared.",
   transport_reports: "The sidecar records browser transport-drop reports by itself (transport-reports.ts). A restore puts back the backup's rows.",
+  "update_runs.record": "The host writes how a machine's update went and which build the machine reports. A new update is a new row, which is compared.",
 });
+
+const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
+  aliases: "Reading the inbox records which names belong to one director. The next read records them again.",
+  "entries.record.readAt": "Each read stamps the open entries. A restore puts back the older time, and the director is reminded again.",
+  "entries.record.wakeProblem": "The host writes by itself why it could not wake the director (director-inbox-wake.ts).",
+});
+
+/** What a start and each list of agents write into a lane's row (reservations.ts). Every other field counts, a new one too. */
+const LANE_ATTEMPTS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
+  ["phase", "binding", "start", "position", "live", "launchOccurrence", "liveAt", "endedAt", "reply", "refusal", "failure", "cause", "paneGone", "fenced", "briefed"]
+    .map((field) => [`lane_attempts.state.${field}`, "The next list of agents settles it again."])));
+
+const EXCLUSIONS: Readonly<Partial<Record<Store["name"], Readonly<Record<string, string>>>>> = {
+  "operator-asks": OPERATOR_ASKS_EXCLUSIONS,
+  "director-inbox": DIRECTOR_INBOX_EXCLUSIONS, "lane-attempts": LANE_ATTEMPTS_EXCLUSIONS,
+};
 
 function storesFor(fleetStatePath: string, includesRulings: boolean): readonly Store[] {
   return [
@@ -141,11 +164,11 @@ export async function backupStores(fleetStatePath: string, folder: string, outpu
   });
 }
 
-function removeLeftover(path: string, output: Output): void {
+export function removeLeftover(path: string, output: Output): void {
   try { rmSync(path, { force: true }); } catch (error) { output.warn(`Could not remove ${path}: ${error instanceof Error ? error.message : String(error)}`); }
 }
 
-/** Moves each live file aside, then the staged copy in; any failure puts every move back. Returns the originals to delete. */
+/** Moves each live file aside, then the staged copy in unless the file goes; any failure puts every move back. Returns the originals to delete. */
 async function swapStagedIn(stores: readonly Store[], renamer: Renamer): Promise<readonly string[]> {
   const moves: { from: string; to: string }[] = [];
   const originals: string[] = [];
@@ -178,17 +201,20 @@ function copyLiveDatabase(from: string, to: string): void {
   }
 }
 
-function tableDefinitions(database: DatabaseSync, schema: "main" | "saved"): Map<string, string> {
+export function tableDefinitions(database: DatabaseSync, schema: "main" | "saved"): Map<string, string> {
   const rows = database.prepare(`SELECT name, sql FROM ${schema}.sqlite_schema WHERE type = 'table' ORDER BY name`).all();
   return new Map(rows.map(({ name, sql }) => [String(name), String(sql)]));
 }
 
+/** An exclusion names a table, a column (`table.column`) or one field of a JSON column (`table.column.field`). */
 function sameRows(database: DatabaseSync, table: string, exclusions: Readonly<Record<string, string>>): boolean {
   const identifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
   const columns = database.prepare("SELECT name FROM pragma_table_xinfo(?, 'main') ORDER BY cid").all(table).map(({ name }) => String(name));
   // Group with binary text comparison and storage types so both row order and duplicates are handled.
   const values = columns.filter((name) => !Object.hasOwn(exclusions, `${table}.${name}`)).flatMap((name) => {
-    const column = identifier(name);
+    const inside = `${table}.${name}.`;
+    const fields = Object.keys(exclusions).filter((key) => key.startsWith(inside)).map((key) => `'$.${key.slice(inside.length)}'`);
+    const column = fields.length === 0 ? identifier(name) : `in_order(json_remove(${[identifier(name), ...fields].join(", ")}))`;
     return [`${column} COLLATE BINARY`, `typeof(${column})`];
   }).join(", ");
   const groups = (schema: "main" | "saved") => `SELECT ${values}, count(*) FROM ${schema}.${identifier(table)} GROUP BY ${values}`;
@@ -198,18 +224,20 @@ function sameRows(database: DatabaseSync, table: string, exclusions: Readonly<Re
   return changed === undefined;
 }
 
-function changedTable(database: DatabaseSync, exclusions: Readonly<Record<string, string>> = {}): string | undefined {
-  const live = tableDefinitions(database, "main");
-  const saved = tableDefinitions(database, "saved");
-  return [...new Set([...live.keys(), ...saved.keys()])].sort()
-    .find((table) => live.get(table) !== saved.get(table)
-      || (!Object.hasOwn(exclusions, table) && !sameRows(database, table, exclusions)));
+function changedDefinition(database: DatabaseSync): string | undefined {
+  const [live, saved] = [tableDefinitions(database, "main"), tableDefinitions(database, "saved")];
+  return [...new Set([...live.keys(), ...saved.keys()])].sort().find((table) => live.get(table) !== saved.get(table));
 }
+
+const changedTable = (database: DatabaseSync, exclusions: Readonly<Record<string, string>> = {}): string | undefined =>
+  [...tableDefinitions(database, "main").keys()].sort().find((table) => !Object.hasOwn(exclusions, table) && !sameRows(database, table, exclusions));
 
 function migrateBackup(store: Store, savedPath: string, scratchState: string, backupVersion: number, liveVersion: number): void {
   switch (store.name) {
     case "operator-asks": openAsks(savedPath).close(); return;
     case "operator-rulings": openOperatorRulings(scratchState).close(); return;
+    case "director-inbox": openInbox(savedPath).close(); return;
+    case "lane-attempts": upgradeLaneAttempts(savedPath); return;
     case "tracked-work": {
       if (backupVersion >= liveVersion) return;
       const migrated = TrackedWorkStore.open(savedPath);
@@ -231,10 +259,15 @@ function oneLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replaceAll(/[\r\n]+/gu, " ");
 }
 
-function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>): string | undefined {
-  live.prepare("ATTACH DATABASE ? AS saved").run(existingDatabaseUri(savedPath, "ro"));
+/** `leaveOut` changes both copies. */
+function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number, exclusions?: Readonly<Record<string, string>>, leaveOut?: (copies: DatabaseSync) => void): string | undefined {
+  live.function("in_order", { deterministic: true }, (record) => record === null ? null : inOrder(JSON.parse(String(record))));
+  live.prepare("ATTACH DATABASE ? AS saved").run(existingDatabaseUri(savedPath, leaveOut === undefined ? "ro" : "rw"));
   try {
     if (live.prepare("PRAGMA saved.user_version").get()?.user_version !== liveVersion) throw new Error("Store versions differ.");
+    const reformed = changedDefinition(live);
+    if (reformed !== undefined) return reformed;
+    leaveOut?.(live);
     return changedTable(live, exclusions);
   } finally { live.exec("DETACH DATABASE saved"); }
 }
@@ -247,7 +280,8 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
   }
   const livePath = join(scratch, `${store.name}.live`);
   copyLiveDatabase(store.livePath, livePath);
-  const live = new DatabaseSync(livePath, { readOnly: true });
+  // Writable: a journal that a killed sidecar left is rolled back in this copy.
+  const live = new DatabaseSync(livePath);
   try {
     const liveVersion = checkedVersion(live, livePath);
     if (!backedUp) return tableDefinitions(live, "main").keys().next().value;
@@ -260,17 +294,16 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     // The sidecar may have stopped before opening its unversioned operator stores.
     if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion) === undefined) return undefined;
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
-    const exclusions = store.name === "tracked-work" ? trackedWorkExclusions(liveVersion)
-      : store.name === "operator-asks" ? OPERATOR_ASKS_EXCLUSIONS : undefined;
-    return compareSaved(live, savedPath, liveVersion, exclusions);
+    return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? trackedWorkExclusions(liveVersion) : EXCLUSIONS[store.name],
+      store.name === "director-inbox" || store.name === "operator-rulings" || (store.name === "tracked-work" && liveVersion < GROUP_IS_REFRESHED_FROM) ? undefined : (copies) => { LEAVE_OUT[store.name as keyof typeof LEAVE_OUT](copies, folder); });
   } finally { live.close(); }
 }
 
-function checkUnchanged(stores: readonly Store[], folder: string, includesRulings: boolean, output: Output, copies: Map<string, RestoreCopy>): number {
+export function checkUnchanged(stores: readonly Store[], folder: string, output: Output, copies = new Map<string, RestoreCopy>()): number {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-restore-"));
   try {
     for (const store of stores) {
-      const backedUp = store.name !== "operator-rulings" || includesRulings;
+      const backedUp = existsSync(join(folder, store.name));
       let table: string | undefined;
       try { table = compareStore(store, folder, scratch, copies, backedUp); }
       catch (error) {
@@ -304,7 +337,7 @@ export async function restoreStores(
   if (!ifUnchanged) for (const store of stores) saved.set(store.name, { backup: seen(join(folder, store.name)) });
   return whileSidecarStopped(fleetStatePath, output, async () => {
     if (ifUnchanged) {
-      const checked = checkUnchanged(storesFor(fleetStatePath, true), folder, includesRulings, output, saved);
+      const checked = checkUnchanged(storesFor(fleetStatePath, true), folder, output, saved);
       if (checked !== 0) return checked;
     }
     const receipts: string[] = [];
