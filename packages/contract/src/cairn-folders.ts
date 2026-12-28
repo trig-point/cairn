@@ -10,6 +10,9 @@ export const WINDOWS_PNPM_SHIM_FOLDER_NAME = ".cairn-corepack-pnpm";
 /** Cairn's own folder inside a Codex home. */
 export const CODEX_PROFILE_FOLDER_NAME = ".cairn-profile";
 export const CORPUS_STAGING_FOLDER_PREFIX = ".cairn-corpus-";
+export const SESSION_MOVE_JOURNAL_FOLDER_NAME = ".cairn-move";
+export const SESSION_CLAIM_LOCK_FOLDER_NAME = ".cairn-claim-locks";
+export const SESSION_MOVE_STAGING_FOLDER_NAME = ".cairn-staging";
 
 /** Cairn's folder inside a config or state home that the caller has already chosen. */
 export function cairnFolder(parentHome: string): string {

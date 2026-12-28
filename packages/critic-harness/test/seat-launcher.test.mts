@@ -3596,6 +3596,12 @@ void test("review admission and Windows scratch folders stay under the home stat
   Object.defineProperty(process, "platform", { ...host, value: "win32" });
   context.after(() => Object.defineProperty(process, "platform", host));
   const home = join(tmpdir(), "home");
+  const stateHome = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = join(tmpdir(), "moved-state");
+  context.after(() => {
+    if (stateHome === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = stateHome;
+  });
   assert.equal(installedAdmissionDirectory(home), join(home, ".local", "state", "cairn", "review-admission"));
   assert.equal(reviewSeatScratchRoot(home), join(home, ".local", "state", "cairn", "review-scratch"));
 });
