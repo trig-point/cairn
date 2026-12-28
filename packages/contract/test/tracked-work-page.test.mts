@@ -62,6 +62,7 @@ void test("the not-read reasons are exactly these words", () => {
   assert.deepEqual(KEEL_NOT_READ_WORDS, {
     "never-read": "not read yet", "project-not-read": "project not read", "no-connection": "connection doesn't read this team",
     "hourly-limit": "Linear's hourly limit reached", failed: "read failed", "too-old": "last answer too old",
+    "named-twice": "two tasks name this ticket",
   });
 });
 

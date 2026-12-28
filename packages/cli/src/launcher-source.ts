@@ -13,6 +13,9 @@ export async function withLauncherLock<Result>(tools: string, publish: () => Pro
   } finally { lock.close(); }
 }
 
+/** Where the bootstrap records the launchers it wrote, inside its tools folder. */
+export function launcherManifestPath(tools: string): string { return join(tools, "launcher.json"); }
+
 export function launcherKey(platform: string, path: string): string { return pathIdentity(path, pathRulesFor(platform)); }
 
 export function launcherHashes(value: unknown): Record<string, string[]> {

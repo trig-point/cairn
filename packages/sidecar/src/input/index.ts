@@ -48,6 +48,7 @@ import {
   supportedAgentKindFor,
   type SupportedAgentKind,
   type InputLineRows,
+  type CancelOutcome,
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
@@ -154,10 +155,14 @@ export const STOP_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
   ["stop-menu-open", "A menu is open"],
 ]);
 
+export type CancelReceipt = Readonly<{ cancel: CancelOutcome; inputLine: InputLineRows }>;
+
 export type InputAdmissionValidator = Readonly<{
   guardedStop?: true;
   /** The rows the operator was shown; marks the pane.keys write as his Clear line. */
   clearLineRows?: readonly string[];
+  /** The waiting sends the operator canceled; marks the pane.keys write as their Cancel. */
+  cancelSendIds?: readonly string[];
   admit(): InputAdmissionVerdict;
   beforeDispatch?(): void;
   expectedTerminalId?: string;
@@ -180,7 +185,7 @@ export interface DaemonInputPort {
     paneId: string,
     keys: readonly string[],
     admission: InputAdmissionValidator,
-  ): Promise<void | string | InputLineRows>;
+  ): Promise<void | string | InputLineRows | CancelReceipt>;
   /**
    * With attachments, resolves only once the machine reports a path for every image. composerGuard
    * asks the machine to type into a Claude pane only over a ready composer with no menu on screen.
@@ -194,7 +199,7 @@ export interface DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
-      requireIdleEmpty?: IdleEmptyPrompt }>,
+      delivery?: SessionPromptMessage["delivery"]; requireIdleEmpty?: IdleEmptyPrompt }>,
   ): Promise<void>;
 }
 
@@ -825,6 +830,9 @@ export function sessionDeliveryRefusal(
   message: SessionInputMessage | SessionPromptMessage,
   deliveryText = message.type === "session.input" ? message.data : message.prompt,
 ): ErrorMessage | undefined {
+  if (message.type === "session.prompt" && message.sessionCommand === true && message.delivery !== undefined) {
+    return createError(message.requestId, "validation-failed", "Session commands cannot set delivery", "delivery");
+  }
   const attachments = message.type === "session.prompt" ? message.attachments : undefined;
   // A terminal keystroke can be a space. Echo confirmation requires non-whitespace text.
   if (!isTerminalKeystroke(message) && normalizePaneText(deliveryText).length === 0 && attachments === undefined) {
@@ -914,6 +922,10 @@ function createError(
 
 /** Stop and Clear line are the operator's own, and each is exactly one key. */
 function refusesMarkedKeys(message: SessionKeysMessage, origin: InputOrigin): boolean {
+  if (message.cancelWaiting !== undefined) {
+    return origin !== "operator" || message.effort === true || message.guardedStop === true || message.clearLine !== undefined
+      || message.data !== "\x1b[A" || message.occurrenceId === undefined;
+  }
   if (message.guardedStop !== true && message.clearLine === undefined) return false;
   if (origin !== "operator" || message.effort === true) return true;
   if (message.clearLine === undefined) return message.data !== "\x1b";
@@ -937,6 +949,10 @@ function refusesAutomation(
 
 function sendsAtOnce({ origin, occurrenceId, sender }: Readonly<{ origin?: InputOrigin | undefined; occurrenceId?: string | undefined; sender?: PromptSender | undefined }>): boolean {
   return (origin === "automation" || sender?.via === "ask") && occurrenceId !== undefined;
+}
+
+function skipsQueueBaseline(message: SessionPromptMessage, origin: InputOrigin, sender: PromptSender | undefined): boolean {
+  return message.delivery === "queue" && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender });
 }
 
 /**
@@ -1230,8 +1246,8 @@ export class SessionInputHandler {
         ? Promise.resolve(outcome.refused)
         : this.#deliverKeys(outcome.deliver, ownerId, sequence, origin, current);
     };
-    // A clear takes the agent's whole order, so no message is typed between its read and its keys.
-    return message.clearLine !== undefined && message.occurrenceId !== undefined
+    // A clear or a cancel takes the agent's whole order, so no message is typed between its read and its keys.
+    return (message.clearLine !== undefined || message.cancelWaiting !== undefined) && message.occurrenceId !== undefined
       ? this.runInAgentOrder(message.nodeId, message.sessionId, message.occurrenceId, deliver)
       : this.#enqueueSessionFrame(sessionChainKey, message.requestId, deliver);
   }
@@ -1459,6 +1475,9 @@ export class SessionInputHandler {
   /** Stop and Clear line leave by their own path; undefined for every other keys write. */
   #deliverMarkedKeys(message: SessionKeysMessage, validator: InputAdmissionValidator, terminalId: string | undefined): Promise<ServerMessage> | undefined {
     if (message.guardedStop === true) return this.#deliverStop(message.requestId, validator);
+    if (message.cancelWaiting !== undefined) {
+      return this.#deliverCancel(message.requestId, message.cancelWaiting.sendIds, { ...validator, ...(terminalId === undefined ? {} : { expectedTerminalId: terminalId }) });
+    }
     if (message.clearLine === undefined) return undefined;
     const held = terminalId === undefined ? validator : { ...validator, expectedTerminalId: terminalId };
     return this.#deliverClearLine(message.requestId, message.clearLine.rows, held);
@@ -1481,12 +1500,26 @@ export class SessionInputHandler {
     }
   }
 
+  async #deliverCancel(requestId: string, sendIds: readonly string[], validator: InputAdmissionValidator): Promise<ServerMessage> {
+    const { nodeId, paneId, sessionId } = validator.inputAdmission;
+    try {
+      const receipt = await this.#port.sendKeys(nodeId, paneId, ["up"], { ...validator, cancelSendIds: sendIds });
+      if (typeof receipt !== "object" || !("cancel" in receipt)) return createError(requestId, "delivery-unconfirmed", "Cancel unconfirmed");
+      return keysAcceptedSchema.parse({ type: "keys.accepted", requestId, nodeId, sessionId, ...receipt });
+    } catch (failure: unknown) {
+      const rejectedAdmission = admissionVerdictFromFailure(failure);
+      if (rejectedAdmission !== undefined) return createAdmissionError(requestId, validator.inputAdmission, rejectedAdmission);
+      const code = routerCodeFromFailure(failure);
+      return createError(requestId, code ?? "internal", provesNothingTyped(failure) && failure instanceof Error ? failure.message : "Cancel unconfirmed");
+    }
+  }
+
   async #deliverClearLine(requestId: string, rows: readonly string[], validator: InputAdmissionValidator): Promise<ServerMessage> {
     const { nodeId, paneId, sessionId } = validator.inputAdmission;
     try {
       const inputLine = await this.#port.sendKeys(nodeId, paneId, ["ctrl+u"], { ...validator, clearLineRows: rows });
       // A receipt with no reading says nothing about the line.
-      if (typeof inputLine !== "object") return createError(requestId, "delivery-unconfirmed", "Clear unconfirmed");
+      if (typeof inputLine !== "object" || "cancel" in inputLine) return createError(requestId, "delivery-unconfirmed", "Clear unconfirmed");
       return keysAcceptedSchema.parse({ type: "keys.accepted", requestId, nodeId, sessionId, inputLine });
     } catch (failure: unknown) {
       const rejectedAdmission = admissionVerdictFromFailure(failure);
@@ -2234,7 +2267,12 @@ export class SessionInputHandler {
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
       const askImages = message.attachments !== undefined && sender?.kind === "operator" && sender.via === "ask";
-      const options = screenCheck(admission, message.requestId, idleEmpty);
+      const baseOptions = screenCheck(admission, message.requestId, idleEmpty);
+      const options = {
+        ...baseOptions,
+        ...(message.delivery === undefined ? {} : { delivery: message.delivery }),
+        ...(askImages ? { requireImageSubmission: true } : {}),
+      };
       try {
         onPromptWriteIssued?.();
         claimKept = true;
@@ -2257,7 +2295,7 @@ export class SessionInputHandler {
             }));
           },
           message.attachments,
-          askImages ? { ...options, requireImageSubmission: true } : options,
+          options,
         );
       } catch (failure: unknown) {
         if (releaseRefusedPrompt(failure, askImages, onPromptNotTyped)) claimKept = false;
@@ -2271,6 +2309,8 @@ export class SessionInputHandler {
         sessionId: message.sessionId,
         epoch: admission.epoch,
       });
+      // Queued sends settle on the returned receipt; firing onPromptDelivered too would send it twice.
+      if (message.delivery === "queue") return receipt;
       onPromptDelivered?.(receipt);
       if (receiptOnly) return receipt;
       const text = promptTextObservation(message, admission.paneId, baselineCount);
@@ -2457,12 +2497,13 @@ export class SessionInputHandler {
 
   async #readSessionBaseline(message: SessionInputMessage | SessionPromptMessage, paneId: string, deliveryText: string,
     origin: InputOrigin, context: SessionPromptContext): Promise<{ count: number | ErrorMessage | undefined; note?: string }> {
-    // The connector's strict read is the only screen check a command takes.
+    // The connector's strict read is the only screen check a command takes; queued sends never wait on start.
+    const { sender } = context;
     if (context.idleEmpty !== undefined) return { count: undefined };
     if (message.type !== "session.prompt") return { count: await this.#readOrdinaryBaseline(message, paneId, deliveryText, "input") };
+    if (skipsQueueBaseline(message, origin, sender)) return { count: undefined };
     // A slash prompt is never matched by text, so only a send-at-once one reads the pane, for the menu check.
     const slash = isSlashPrompt(message.prompt);
-    const { sender } = context;
     if (slash && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) return { count: undefined };
     const { menuOpen, read, ...baseline } = slash
       ? await this.#readOccurrenceBaseline(message, paneId, deliveryText)

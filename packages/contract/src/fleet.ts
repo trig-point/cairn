@@ -45,6 +45,7 @@ export type {
   RawAgentSnapshot,
   RawFeedEvent,
   OpenSwitch,
+  RawLiveLaunch,
   RawObservedLaunch,
   RawCairnAgentIdStatus,
   RawPaneAgentDetected,
@@ -123,6 +124,7 @@ export {
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
+  GATEWAYS_MOVING,
   GEMINI_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,
@@ -311,6 +313,7 @@ export {
   type FleetSettings,
   isFleetRelayUrl,
   isRefusalLastFolder,
+  MAX_CORPUS_REQUESTS_PER_MACHINE,
 } from "./fleet/uplink-wire.ts";
 export { ROLE_FAULT_PATH, parseRoleFaultReply, readRoleFaultTarget, roleFaultTarget, type RoleFaultReply, type RoleFaultReport } from "./fleet/role-fault.ts";
 export {
@@ -370,7 +373,6 @@ export {
   type AgentProfileRequestFrame,
   type AgentProfileResult,
 } from "./fleet/agent-profile-wire.ts";
-export { type PushCheckCount, type PushCheckSample, type PushCheckObservation, type PushCheckUnavailable } from "./fleet/push-checks.ts";
 export { parseMachineLoad, type MachineLoadSample } from "./fleet/machine-load.ts";
 export {
   REVIEW_HISTORY_PROTOCOL_VERSION, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,
@@ -401,3 +403,13 @@ export {
 export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
 export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
+export {
+  PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
+  PROMPT_DELIVERY_PASTE_WAIT_MS,
+  resolvePromptDelivery,
+  stripControlsForPaste,
+  wrapBracketedPaste,
+  type PromptDeliveryAgentKind,
+  type PromptDeliverySpec,
+  type PromptDeliveryWay,
+} from "./fleet/prompt-delivery.ts";

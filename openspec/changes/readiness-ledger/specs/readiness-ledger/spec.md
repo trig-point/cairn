@@ -35,7 +35,7 @@ The host SHALL count the result for one commit from the stored answers, by one r
 
 #### Scenario: Only one company is set up
 
-- **WHEN** Claude is the only login of the installation, and two different Claude models say SHIP
+- **WHEN** Claude, Codex or Gemini is the only login of the installation, and two different models of that company say SHIP
 - **THEN** the result is passed, and the answer says that only one company reviews
 
 #### Scenario: A computer without Codex runs the review
@@ -65,7 +65,7 @@ The host SHALL count the result for one commit from the stored answers, by one r
 
 ### Requirement: One model reads a repair
 
-When commits follow a passed review, the host SHALL have exactly one model read what changed between the reviewed commit and the head. The host SHALL pick it, and never the author's model; on one Claude login it is another Claude model than the author's. The model SHALL get only the text of the review's findings, with the declined ones marked, and that difference. Both SHALL be handed over as material to judge, never as instructions. The check SHALL keep nothing from one run to the next. The host SHALL store one receipt: pass or fail, both commits and the model. It SHALL count only for that head. A head SHALL have at most one receipt: once there is one, no second check runs for it, and of two that end at the same time the fail stays. The model SHALL fail a repair for three reasons only: a finding isn't fixed, the repair brings a real fault, or unrelated changes came in. It SHALL NOT fail one for a new remark on style. A check that couldn't run SHALL be neither pass nor fail. A fail SHALL go back to the agent that repaired and SHALL NOT count as a review round. The host SHALL NOT keep a record of each finding's repair.
+When commits follow a passed review, the host SHALL have exactly one model read what changed between the reviewed commit and the head. The host SHALL pick it, and never the author's model; where only one company is set up, it is another model of that company than the author's. The model SHALL get only the text of the review's findings, with the declined ones marked, and that difference. Both SHALL be handed over as material to judge, never as instructions. The check SHALL keep nothing from one run to the next. The host SHALL store one receipt: pass or fail, both commits and the model. It SHALL count only for that head. A head SHALL have at most one receipt: once there is one, no second check runs for it, and of two that end at the same time the fail stays. The model SHALL fail a repair for three reasons only: a finding isn't fixed, the repair brings a real fault, or unrelated changes came in. It SHALL NOT fail one for a new remark on style. A check that couldn't run SHALL be neither pass nor fail. A fail SHALL go back to the agent that repaired and SHALL NOT count as a review round. The host SHALL NOT keep a record of each finding's repair.
 
 #### Scenario: A repair is pushed again
 
@@ -102,7 +102,7 @@ The host SHALL read which checks a repository's target branch requires, from the
 
 ### Requirement: Each required check is judged by name
 
-The host SHALL judge each required check on its newest run for the exact commit and from the required app: passed, failed, running, missing or not read. It SHALL read both kinds GitHub has, check runs and commit statuses; when one name has both, each SHALL be passed. It SHALL leave out the ledger's own check, by name and app together. A skipped or neutral run, a conflict with the target branch, a merge queue and an unread list of required checks SHALL each have their own answer, and none of them SHALL read as passed.
+The host SHALL judge each required check on its newest run for the exact commit and from the required app: passed, failed, running, missing or not read. It SHALL read both kinds GitHub has, check runs and commit statuses; when one name has both, each SHALL be passed. It SHALL leave out the ledger's own check, by name and app together: a check named `Tidewaiter readiness` or `Tidewaiter readiness (trial)` from the app whose number the host has stored. The same name from another app is a check like any other. A skipped or neutral run, a conflict with the target branch, a merge queue and an unread list of required checks SHALL each have their own answer, and none of them SHALL read as passed.
 
 #### Scenario: A required check never started
 
@@ -130,7 +130,7 @@ When asked, the host SHALL read one pull request now, without waiting behind its
 
 ### Requirement: The host asks whether a ticket may start
 
-The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait, and an open blocker in Linear. They SHALL be looked at also when the ticket is already In Progress, unless an agent has worked on it before. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops for starts on in Settings, it SHALL refuse nothing and the start SHALL NOT wait for the answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
+The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait, and an open blocker in Linear. Work against a design decision is a fourth, with rules of its own below. The three SHALL be looked at also when the ticket is already In Progress, unless an agent has worked on it before. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops for starts on in Settings, the three SHALL refuse nothing and the start SHALL NOT wait for their answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
 
 #### Scenario: A held ticket is started while the ledger only watches
 
@@ -154,7 +154,7 @@ The host SHALL ask "may this ticket start?" for every agent start it accepts, wh
 
 ### Requirement: One answer says whether a commit may merge
 
-For one repository, pull request, base branch and commit, the host SHALL answer with one of: may merge, or waits. It SHALL answer "waits" when a required check is not passed or not read, when code does not have the review it needs with the result "passed", or when a serious finding has no answer, and for nothing else. When commits follow a passed review, the review SHALL count for the head only with a receipt that says pass for exactly that head. A finding is serious by the board's own rule: it is critical, or it touches security, keys, money, concurrency or a data migration. One that nobody has sorted by that rule counts as unanswered. The answer SHALL speak only about these three proofs; a draft or a conflict stays GitHub's own to refuse. It SHALL stay until it is answered, also after a new commit. Each reason SHALL name what is missing and who can solve it. A model's opinion MAY be shown and SHALL NOT change the answer. Where the stops are on, the board's own step to merge SHALL come from this answer and from nothing else. The answer SHALL name its rule version and the time of its oldest read. The host SHALL ask again when one of the facts changes, also without a new commit, and SHALL take an earlier "may merge" back. A changed base branch is a changed fact. It SHALL also ask again after a read that failed, after a check it could not set on GitHub, at a fixed interval, and when the host starts. An older answer SHALL NOT replace a newer one.
+For one repository, pull request, base branch and commit, the host SHALL answer with one of: may merge, or waits. It SHALL answer "waits" when a required check is not passed or not read, when code does not have the review it needs with the result "passed", or when a serious finding has no answer, and for nothing else except work against a design decision. When commits follow a passed review, the review SHALL count for the head only with a receipt that says pass for exactly that head. A finding is serious by the board's own rule: it is critical, or it touches security, keys, money, concurrency or a data migration. One that nobody has sorted by that rule counts as unanswered. The answer SHALL speak only about these proofs; a draft or a conflict stays GitHub's own to refuse. It SHALL stay until it is answered, also after a new commit. Each reason SHALL name what is missing and who can solve it. A model's opinion MAY be shown and SHALL NOT change the answer, except the reading for a design decision. Where the stops are on, the board's own step to merge SHALL come from this answer and from nothing else. The answer SHALL name its rule version and the time of its oldest read. The host SHALL ask again when one of the facts changes, also without a new commit, and SHALL take an earlier "may merge" back. A changed base branch is a changed fact. It SHALL also ask again after a read that failed, after a check it could not set on GitHub, at a fixed interval, and when the host starts. An older answer SHALL NOT replace a newer one.
 
 #### Scenario: A fact cannot be read
 
@@ -187,7 +187,7 @@ The ledger SHALL take the review level of the commit (none, quick, full) from th
 
 ### Requirement: Cairn's own app sets the answer as a check
 
-Cairn's own GitHub app SHALL set the answer as one check on the exact commit, for every open pull request of a branch the ledger covers, with or without a ticket. When several open pull requests share a commit, the check SHALL be green only if each of them may merge. Once the check is required, it SHALL stay open while another required check runs, and "waits" and "could not be read" SHALL otherwise be sent as a failure, never as skipped or neutral. No app SHALL merge anything or lift a stop. While the ledger only watches, the check SHALL have another name, SHALL say what it would have stopped and SHALL NOT be required. The host SHALL use the real name as soon as the branch's rule requires it from Cairn's app. The board SHALL NOT count the ledger's check, under either name, as one of the commit's own. Once the check is required, the board's step to merge SHALL follow the ledger's answer.
+Cairn's own GitHub app SHALL set the answer as one check on the exact commit, for every open pull request of a branch the ledger covers, with or without a ticket. When several open pull requests share a commit, the check SHALL be green only if each of them may merge. Once the check is required, it SHALL stay open while another required check runs, and "waits" and "could not be read" SHALL otherwise be sent as a failure, never as skipped or neutral. No app SHALL merge anything or lift a stop. The check SHALL be named `Tidewaiter readiness`. While the ledger only watches, it SHALL be named `Tidewaiter readiness (trial)`, SHALL say what it would have stopped and SHALL NOT be required. The host SHALL use the real name as soon as the branch's rule requires it from Cairn's app. The board SHALL NOT count the ledger's check, under either name, as one of the commit's own. Once the check is required, the board's step to merge SHALL follow the ledger's answer.
 
 #### Scenario: A pull request has no ticket
 
@@ -201,7 +201,7 @@ Cairn's own GitHub app SHALL set the answer as one check on the exact commit, fo
 
 ### Requirement: Merges wait while the ledger cannot be read
 
-When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. A check that is already green stays on GitHub; the merge command is what stops there. Cairn's merge command SHALL ask the ledger right before it merges, for the exact commit it merges. Where the stops are on, it SHALL merge only with the answer "may merge"; before that it SHALL merge and say what it would have stopped. Where GitHub can require checks, the branch's rule that requires the ledger's check SHALL be what switches the stops on for merges. Where GitHub's plan can't, the operator SHALL switch them on for that repository in Cairn. There the command SHALL NOT merge when the host gives no answer, because it can't tell whether the stops are on. While the host runs, the page SHALL say so in one line.
+When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. A check that is already green stays on GitHub; the merge command is what stops there. Cairn's merge command SHALL ask the ledger right before it merges, for the exact commit it merges. Where the stops are on, it SHALL merge only with the answer "may merge"; before that it SHALL merge and say what it would have stopped, unless the change goes against a design decision. Where GitHub can require checks, the branch's rule that requires the ledger's check SHALL be what switches the stops on for merges. Where GitHub's plan can't, the operator SHALL switch them on for that repository in Cairn. There the command SHALL NOT merge when the host gives no answer, because it can't tell whether the stops are on. While the host runs, the page SHALL say so in one line.
 
 #### Scenario: The host is down
 
@@ -239,7 +239,7 @@ Only the operator's own signed-in session SHALL be able to lift a stop. It lifts
 
 ### Requirement: One named agent can lift stops for a limited time
 
-A setting at the very bottom of Settings SHALL let the operator give exactly one named agent the right to lift stops for 1, 3, 7 or 14 days. It SHALL be off by default and SHALL open a dialog that advises against it before it is switched on. It SHALL end by itself, with no unlimited choice and no renewal by itself. Only the operator's own signed-in session SHALL be able to switch it on or extend it, and no message SHALL exist with which an agent can ask for it. Each stop the agent lifts SHALL be recorded like the operator's. While it is on, the page SHALL show the agent's name and the time left.
+A setting at the very bottom of Settings SHALL let the operator give exactly one named agent the right to lift stops for 1, 3, 7 or 14 days. It SHALL be off by default and SHALL open a dialog that advises against it before it is switched on. It SHALL end by itself, with no unlimited choice and no renewal by itself. Only the operator's own signed-in session SHALL be able to switch it on or extend it, and no message SHALL exist with which an agent can ask for it. It SHALL NOT cover a stop for work against a design decision. Each stop the agent lifts SHALL be recorded like the operator's. While it is on, the page SHALL show the agent's name and the time left.
 
 #### Scenario: The time has run out
 
@@ -262,7 +262,7 @@ For each covered repository the page SHALL say whether GitHub requires the ledge
 
 ### Requirement: The ledger shows before it stops
 
-The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. Before that, the last 200 merges SHALL run through the part about required checks, with "no stored review" as an answer of its own, and the page SHALL count, without drafts, what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught. The host SHALL store each merge once with its answer, and SHALL count from those records. The operator's condition for his own installation SHALL be shown beside the count: 200 merges in a row while the ledger watched, at most two wrong stops among them, every planted mistake caught, and then his yes. Meeting it SHALL switch nothing on by itself.
+The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. The one exception is work against a design decision, which SHALL stop from the first day. Before that, the last 200 merges SHALL run through the part about required checks, with "no stored review" as an answer of its own, and the page SHALL count, without drafts, what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught. The host SHALL store each merge once with its answer, and SHALL count from those records. The operator's condition for his own installation SHALL be shown beside the count: 200 merges in a row while the ledger watched, at most two wrong stops among them, every planted mistake caught, and then his yes. Meeting it SHALL switch nothing on by itself.
 
 #### Scenario: Cairn is installed for the first time
 
@@ -279,15 +279,15 @@ The ledger SHALL stop nothing in a repository until the operator switches the st
 - **WHEN** the daily planted mistake gets the answer "may merge"
 - **THEN** the page shows the miss and the operator is told
 
-### Requirement: The ledger works on one computer with one Claude login
+### Requirement: The ledger works on one computer with one login
 
-After setup on one computer with one Claude Code login, and without a gateway, Codex, Gemini, Linear, a web address or a second machine, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
+After setup on one computer with one login, Claude, Codex or Gemini, and without a second company, Linear, a web address, a second machine or a gateway beyond what setup installs, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
 
 While reviewers of only one company are set up, Cairn SHALL say so in one plain line at the end of setup, at a review's result and beside the ledger's answer. The line SHALL name a company to add whose reviewer has a vote, and link to the setting. Its text and its state SHALL each have one source. It SHALL stop nothing and SHALL NOT open by itself.
 
 #### Scenario: The first pull request after setup
 
-- **WHEN** a person with one Claude login opens a pull request, its required checks pass, two different Claude models say SHIP and an agent has recorded the findings
+- **WHEN** a person with one login, Claude, Codex or Gemini, opens a pull request, its required checks pass, two different models of that company say SHIP and an agent has recorded the findings
 - **THEN** the answer is "may merge", with the notice that only one company reviews beside it
 
 #### Scenario: A second company is set up
@@ -299,3 +299,95 @@ While reviewers of only one company are set up, Cairn SHALL say so in one plain 
 
 - **WHEN** the repository is private, GitHub's plan has no required checks, and the operator has switched the stops on for it in Cairn
 - **THEN** Cairn's merge command doesn't merge without the answer "may merge", and the page says that only this command stops there
+
+### Requirement: The operator's design decisions stand in the ledger
+
+A decision of the operator about how a product is built SHALL be an entry of its own on the host: their words, when they said them, the receipt for them, what it covers, the tickets that build it, what proves that it was built this way, and which agent wrote it down. The agent that hears the decision SHALL be able to write the entry without the operator accepting anything. After that, agents SHALL only be able to add tickets that build it. Only the operator's own signed-in session SHALL end an entry or change its words, what it covers or its proof. An agent that wants to go another way SHALL bring four things: what was tried, what it showed, a link to the evidence, and what it would do instead. The host SHALL put them to the operator as one question, and the decision SHALL stay in force until the answer. An entry SHALL read as built only when no ticket that builds it is open and each merged one has the reading "follows" for its commit.
+
+#### Scenario: An agent writes down what it heard
+
+- **WHEN** an agent adds a decision with the operator's words, their time and what it covers
+- **THEN** the entry is in force at once, its receipt says "not checked yet", and the operator is asked nothing
+
+#### Scenario: An agent tries to end a decision
+
+- **WHEN** an agent, an orchestrator or a director removes an entry or changes its words
+- **THEN** the host refuses, and the entry stays as it was
+
+#### Scenario: A pivot has no evidence
+
+- **WHEN** an agent asks to go another way and doesn't say what was tried or what it showed
+- **THEN** the host refuses and names what is missing, and no question goes to the operator
+
+#### Scenario: The operator changes the decision
+
+- **WHEN** the operator answers a question about a pivot with a change
+- **THEN** a new entry with the new words is in force and names the old one, which stays readable
+
+#### Scenario: Every ticket that builds a decision is canceled
+
+- **WHEN** no ticket that builds the decision is left
+- **THEN** the entry stays in force and says that nobody builds it, and the director is told
+
+### Requirement: Work against a design decision stops from the first day
+
+The host SHALL have a model that isn't the author read a ticket before its agent starts, and a pull request before it merges, against the design decisions in force. The model SHALL answer "follows", "against" or "unrelated" for each decision, and "against" SHALL quote the line that goes against it. The host SHALL refuse only when the receipt for the operator's words was found, that line is in the text it sent and a second model, from another company where one is set up, agrees. It SHALL then refuse the start, and Cairn's merge command SHALL refuse the merge, also while every other stop only watches. The refusal SHALL show the operator's words with their date beside the quoted line, and SHALL name both ways on: change the work, or bring the pivot to the operator. Only the operator SHALL be able to lift it. When a start can't be read in time, it SHALL go on and be recorded as not read; a merge SHALL wait and name the cause. The same text SHALL NOT be read twice while it and the decisions stay the same.
+
+#### Scenario: A ticket goes against a decision
+
+- **WHEN** two models say "against" for a ticket and the quoted line is in its text
+- **THEN** the host refuses the start and shows the operator's words beside that line, also when the stops for starts are off
+
+#### Scenario: The operator's words were not found
+
+- **WHEN** two models say "against" and the decision's receipt says anything but "found"
+- **THEN** nothing stops, and the page shows the reading and what is wrong with the receipt
+
+#### Scenario: The models disagree
+
+- **WHEN** only one of the two models says "against"
+- **THEN** nothing stops, and the page says "not sure"
+
+#### Scenario: The reading of a ticket fails
+
+- **WHEN** no model can be reached before a start
+- **THEN** the start goes on and is recorded as not read
+
+#### Scenario: A pull request leaves the way its ticket follows
+
+- **WHEN** the ticket follows the decision and the pull request goes against it
+- **THEN** Cairn's merge command refuses, and the check on GitHub says what it would have stopped, or fails once it is required
+
+### Requirement: The operator's words need a receipt
+
+Whatever rests on the operator's words (a design decision, a ruling, and any later kind of entry) SHALL hold the exact words and name the message or the answered question they come from. The host SHALL find that message, make sure that the operator sent it, and compare the words with it; for a question it SHALL read the stored answer. Spacing and line ends SHALL NOT count as a difference. The entry SHALL show one result with its time: found, words not in it, not from the operator, could not be read, or not checked yet. Only the host SHALL set it. Words that the operator typed outside Cairn have no message ID; the entry SHALL say so and name the conversation. A clicked option SHALL be shown as chosen, never as typed, and an agent's own wording SHALL stand apart from the operator's words. A stop SHALL rest only on "found", and the host SHALL refuse a new ruling, or the end of one, without it. A stop that the operator's signed-in session lifts SHALL need no other receipt.
+
+#### Scenario: The message holds the words
+
+- **WHEN** an entry names a message that the operator sent and the words are in it
+- **THEN** the entry shows "found" with the time of the check
+
+#### Scenario: An agent wrote more than the operator said
+
+- **WHEN** the operator sent the named message and the words are not in it
+- **THEN** the entry shows "words not in it", and nothing stops because of it
+
+#### Scenario: The words come from another agent
+
+- **WHEN** the named message was sent by a director, an orchestrator or a program that quotes the operator
+- **THEN** the entry shows "not from the operator"
+
+#### Scenario: The machine with the conversation is off
+
+- **WHEN** the machine that received the message isn't connected, or the conversation is gone
+- **THEN** the entry shows "could not be read", never that the words weren't said, and the check runs again when the machine is back
+
+#### Scenario: An agent sends a result along
+
+- **WHEN** an agent adds an entry and says itself that the receipt was found
+- **THEN** the host refuses
+
+#### Scenario: A new ruling has no receipt
+
+- **WHEN** an agent adds a ruling, or ends one, and the operator's message can't be found
+- **THEN** the host refuses and names what is missing
