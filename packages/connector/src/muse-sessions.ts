@@ -96,7 +96,7 @@ export class MuseSessions {
   /** The one place an answer of Herdr's gains the conversation. */
   public answer<Result>(method: string, result: Result): Result {
     const body = result as Record<string, unknown>;
-    if (method === "agent.list" && Array.isArray(body.agents)) return { ...body, agents: body.agents.map((row) => this.stamp(row)) } as Result;
+    if (method === "agent.list" && Array.isArray(body.agents)) return { ...body, agents: (body.agents as unknown[]).map((row) => this.stamp(row)) } as Result;
     if (method === "agent.get" && body.agent !== undefined) return { ...body, agent: this.stamp(body.agent) } as Result;
     if (method === "pane.get" && body.pane !== undefined) return { ...body, pane: this.stamp(body.pane) } as Result;
     return result;
