@@ -6732,7 +6732,9 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${launchArgs.reason}`);
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
-    const defaultFlags = namesDefaultMode(this.localResumes.get(request.requestId)) ? ["--permission-mode", "default"] : [];
+    // Claude's option: agy prints its usage and exits on it.
+    const namesDefault = request.payload.kind === "claude" && namesDefaultMode(this.localResumes.get(request.requestId));
+    const defaultFlags = namesDefault ? ["--permission-mode", "default"] : [];
     const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
