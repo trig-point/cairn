@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { RecurrenceFilters } from "@cairn/contract/review-history-tools";
 import { activeReviewRoundClause, queryReviewDispositions, selectRepo } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
+import { readRepoLinks } from "./repository-links.ts";
 import { findingClusterKey } from "./round/projection.ts";
 import type { HistoryRead } from "./types.ts";
 import type { StoredClusterDisposition } from "./write-disposition.ts";
@@ -301,7 +302,7 @@ export function queryReviewRecurrence(
     )
     .all(...roundParams) as unknown as RecurrenceFindingRow[];
 
-  const displayBySpelling = repoDisplaySpellings(storedRepoCounts(database));
+  const displayBySpelling = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
   const displayRepo = (repo: string) => displayBySpelling.get(repo) ?? repo;
   const findingEntries = recurrenceEntriesFromRows(findingRows).map((entry) => ({...entry, repo: displayRepo(entry.repo)}));
   const acceptedWindowFindingEntries = findingEntries.filter(

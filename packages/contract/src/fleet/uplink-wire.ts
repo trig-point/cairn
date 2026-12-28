@@ -1,3 +1,4 @@
+import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
 import {
   PROMPT_DELIVERY_WAYS,
   type PromptDeliveryWay,
@@ -1273,7 +1274,7 @@ type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 /** `dismiss` names one Cairn agent whose entry is dropped before the list is answered. */
 type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
 /** The values a resume would be sent with, which the session's own later changes may replace. */
-export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
+type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
 export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
 /** Either the model of a new start, or the conversation whose saved model its machine reads. */
 export type AgentPaidModelReadActionPayload = Readonly<{ name: string } & ({ model: string; sessionId?: never } | { sessionId: string; model?: never })>;
@@ -1434,6 +1435,8 @@ type TranscriptToolItem = TranscriptItemBase & Readonly<{
   text: string | null;
   clip: TranscriptClip;
   abandoned: boolean;
+  /** The reader of this conversation serves no full output. */
+  noFullOutput?: true;
 }>;
 
 type TranscriptDividerItem = TranscriptItemBase & Readonly<{
@@ -2032,6 +2035,8 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
+  /** Per kind, whether starts there get Cairn's tool server, as read when the connector started. */
+  corpusTools?: CorpusToolsReport;
   /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
   os?: MachineOs;
   capabilities?: readonly UplinkActionName[];
@@ -3529,6 +3534,7 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
   const payload = asRecord(value, context);
   const step = oneOf(payload, "step", AGENT_SWITCH_STEPS, context);
   const switchId = requiredString(payload, "switchId");
+  if (step === "cancel") return { step, switchId, ...(payload.onlyOpen === true ? { onlyOpen: true } : {}) };
   if (step !== "save") return { step, switchId };
   return {
     step,
@@ -3914,6 +3920,7 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         text,
         clip,
         abandoned: requiredBoolean(item, "abandoned"),
+        ...(item.noFullOutput === true ? { noFullOutput: true as const } : {}),
       };
     }
     case "divider":
@@ -5911,6 +5918,12 @@ function geminiKindField(record: Record<string, unknown>): { geminiKind?: true }
   return record.geminiKind === true ? { geminiKind: true } : {};
 }
 
+// A report this build cannot read is left out, as not reported, so it never refuses the hello.
+function corpusToolsField(record: Record<string, unknown>): { corpusTools?: CorpusToolsReport } {
+  const parsed = corpusToolsReportSchema.safeParse(record.corpusTools);
+  return parsed.success ? { corpusTools: parsed.data } : {};
+}
+
 function startRouteField(result: Record<string, unknown>): Pick<AgentStartActionResult, "route"> {
   const route = result.route;
   if (route === undefined) return {};
@@ -5972,6 +5985,7 @@ function parseHelloFrame(
     ...managedPlacementFlags(record),
     ...startLaunchProofField(record),
     ...geminiKindField(record),
+    ...corpusToolsField(record),
     ...directorRoleField(record),
     ...(record.judgeHistory === "request" || record.judgeHistory === "serve" ? { judgeHistory: record.judgeHistory } : {}),
     ...(record.managedStartAttempts === true ? { managedStartAttempts: true as const } : {}),
