@@ -2920,7 +2920,7 @@ void test("record sends a waiting run before the decisions, repeats a lost answe
   assert.deepEqual(await record("decided-run", "--file", file), { exitCode: 0, output: ['{"status":"recorded"}'], why: "" });
   assert.deepEqual([fixture.unsent(), asked.length], [[], 2]);
   assert.deepEqual(asked[0], asked[1], "the same operation ID");
-  assert.deepEqual(asked[0]!.arguments, { findings: [], declinedHolds: [], runId: "decided-run" });
+  assert.deepEqual(asked.map(operation => operation.arguments), Array(2).fill({ findings: [], declinedHolds: [], runId: "decided-run" }));
   const { operationId } = asked[0] as { operationId: string };
   answers = [said({ status: "already_recorded" })];
   await record("decided-run", "--file", file, "--machine", "other");

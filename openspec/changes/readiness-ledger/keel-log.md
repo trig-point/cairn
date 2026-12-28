@@ -66,3 +66,4 @@
 - 2026-12-28 | 8.11 | added | split | Recording what an agent decided is a pull request of its own, before the instructions that name it.
 - 2026-12-28 | 8.4 | dependency | split | Its instructions name the command of 8.11.
 - 2026-12-28 | 1.6 | dependency | split | The scripts send their decisions through the operation of 8.11.
+- 2026-12-28 | 8.11 | out-of-order | other | 1.2 is merged, but its box was not ticked yet.
