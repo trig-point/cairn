@@ -91,7 +91,7 @@ export function nightlyLegCheckApplies(event: string | undefined, changed: reado
   return event !== "pull_request" || changed.includes(nightlyPath);
 }
 
-/** The two forms of ci.yml: main's CI starts by push, or by workflow_dispatch. Each names "not a pull request" its own way. */
+/** The two forms of ci.yml: main's CI starts by push or by workflow_dispatch. Each names "not a pull request" its own way. */
 export const MAIN_CI_FORMS = {
   push: { triggers: { push: { branches: ["main"] } }, mainCondition: "github.event_name == 'push'" },
   workflow_dispatch: { triggers: { workflow_dispatch: null }, mainCondition: "github.event_name != 'pull_request'" },
