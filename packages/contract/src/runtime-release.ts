@@ -57,10 +57,12 @@ export async function readReleaseDigests(repositoryRoot: string, parallel: boole
   readBytes: (path: string) => Promise<Buffer> = readFile): Promise<ReleaseDigests> {
   const reader = new RuntimeReader(parallel);
   const read = async (closure: RuntimeClosure): Promise<() => string> => {
+    let failure: { error: unknown };
     try {
       const digest = parallel ? await digestClosureParallel(repositoryRoot, closure, reader, readBytes) : digestClosure(repositoryRoot, closure, reader);
       return () => digest;
-    } catch (error) { return () => { throw error; }; }
+    } catch (error) { failure = { error }; }
+    return () => { throw failure.error; };
   };
   try {
     return { sidecar: await read(sidecarClosure), connector: await read(connectorClosure), modelRelay: await read(modelRelayClosure), notification: await read(notificationClosure) };
