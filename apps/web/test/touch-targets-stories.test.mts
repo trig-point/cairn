@@ -52,8 +52,8 @@ const requiredControls: ReadonlyMap<string, readonly (RequiredControl | LayoutCo
     { selector: "button[data-overview-lane]", onlyAt: "desktop-1280x900" },
     { selector: "button[data-overview-head]", onlyAt: "desktop-1280x900" },
   ]],
-  // Both scan sizes draw the app bar, whose Cairn link is the way home from every page.
-  ["app-shell--composed-chrome", [{ role: "link", name: "Cairn home" }]],
+  // Both scan sizes draw the app bar, whose Tidewaiter link is the way home from every page.
+  ["app-shell--composed-chrome", [{ role: "link", name: "Tidewaiter home" }]],
   ["app-buildrevisionnotice--newer-build-available", [{ role: "button", name: "Reload" }]],
   ["chat-chatpanel-touch--link-and-short-output", [{ role: "region", name: "output of exec_command" }]],
   ["chat-chatpanel-touch--standalone-link", [{ role: "link", name: "open the retry steps" }]],

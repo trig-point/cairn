@@ -7,12 +7,16 @@ import {
   createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity,
   protectInstallLock, tryTakeRunLock, windowsUserData, type NativeFileReading, type RunLock,
 } from "@cairn/host-service";
+import { linearVaultRowsSchema } from "@cairn/contract";
+import { githubAccessVaultSchema } from "@cairn/contract/config";
 import { nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 
 /** Rows stored as one JSON string, in the macOS Keychain or a Windows DPAPI file; other platforms have no vault. */
 export type CredentialVault = Readonly<{
   label: string;
   read(): Promise<string | undefined>;
+  /** macOS only. Whether an entry exists, readable or not: git's helper can print nothing for a locked Keychain too. */
+  entryExists?(): Promise<boolean>;
   takeWriteLock(): Promise<RunLock | undefined>;
   write(value: string): Promise<void>;
 }>;
@@ -24,6 +28,7 @@ export type CredentialVaultSpec = Readonly<{ directory: string; fileName: string
 export type CredentialVaultOperations = Readonly<{
   platform: NodeJS.Platform;
   keychain(request: string, operation: "get" | "store" | "erase", value?: string): Promise<string>;
+  keychainEntryExists(host: string, account: string): Promise<boolean>;
   userData(operation: "protect" | "unprotect", value: string): Promise<string>;
   inspectFile(file: string): Promise<NativeFileReading>;
   createPrivateDirectory(directory: string): Promise<void>;
@@ -76,9 +81,26 @@ function keychainCall(request: string, operation: "get" | "store" | "erase", val
   });
 }
 
+/** `errSecItemNotFound` as `security` exits with it. */
+const KEYCHAIN_ENTRY_NOT_FOUND = 44;
+
+/** Reads no secret, so a locked Keychain answers too, without a window. */
+function keychainEntryExists(host: string, account: string): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    execFile("/usr/bin/security", ["find-internet-password", "-s", host, "-a", account], {
+      env: { HOME: userInfo().homedir, PATH: "/usr/bin:/bin" }, cwd: "/", timeout: 5000, windowsHide: true,
+    }, (error) => {
+      if (error === null) resolve(true);
+      else if (error.code === KEYCHAIN_ENTRY_NOT_FOUND) resolve(false);
+      else reject(new Error("Keychain lookup failed"));
+    });
+  });
+}
+
 const nativeOperations: CredentialVaultOperations = {
   platform: process.platform,
   keychain: keychainCall,
+  keychainEntryExists,
   userData: windowsUserData,
   inspectFile: (file) => inspectNativeFile(file, "file"),
   createPrivateDirectory: (directory) => createWindowsConfigWriteOperations().createPrivateDirectory(directory),
@@ -113,7 +135,8 @@ function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, oper
   const directory = join(stateDirectory, spec.directory);
   if (operations.platform === "darwin") {
     const account = createHash("sha256").update(stateDirectory).digest("hex");
-    const request = `protocol=https\nhost=${spec.keychainName}.invalid\nusername=${account}\n`;
+    const host = `${spec.keychainName}.invalid`;
+    const request = `protocol=https\nhost=${host}\nusername=${account}\n`;
     const call = async (operation: "get" | "store" | "erase", value?: string) => {
       try {
         return await operations.keychain(request, operation, value);
@@ -129,6 +152,7 @@ function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, oper
     return {
       label,
       read,
+      entryExists: () => operations.keychainEntryExists(host, account),
       takeWriteLock: () => takeVaultWriteLock(directory, label, operations.platform),
       async write(value) {
         const before = await read();
@@ -214,4 +238,20 @@ export async function readCredentialVault<Rows>(vault: CredentialVault, schema: 
   }
   const rows = schema.safeParse(parsed);
   return rows.success ? { kind: "rows", rows: rows.data } : corrupt;
+}
+
+type KeyPresence = "saved" | "missing" | "unreadable";
+/** Whether the host at this state folder has a GitHub token and a Linear key saved in Settings, without handing one out. */
+export async function readSettingsKeyPresence(stateDirectory: string, operations?: CredentialVaultOperations): Promise<Readonly<{ github: KeyPresence; linear: KeyPresence }>> {
+  const presence = async (vault: CredentialVault | undefined, schema: VaultRowsSchema<readonly unknown[]>): Promise<KeyPresence> => {
+    const reading = vault === undefined ? { kind: "missing" } as const : await readCredentialVault(vault, schema);
+    if (reading.kind === "missing") {
+      const [entry] = await Promise.allSettled([vault?.entryExists?.() ?? false]);
+      return entry.status === "fulfilled" && !entry.value ? "missing" : "unreadable";
+    }
+    return reading.kind !== "rows" ? "unreadable" : reading.rows.length === 0 ? "missing" : "saved";
+  };
+  const [github, linear] = await Promise.all([presence(githubAccessVault(stateDirectory, operations), githubAccessVaultSchema),
+    presence(linearConnectionsVault(stateDirectory, operations), linearVaultRowsSchema)]);
+  return { github, linear };
 }
