@@ -1601,9 +1601,12 @@ void test("an unconfirmed start reads as failed after three minutes, also after 
     context.mock.timers.tick(SPAWN_RELAY_TIMEOUT_MS);
     const reply = { type: "agent.spawned", requestId: "late", nodeId, name: "lane", agentId: binding.terminalId,
       paneId: binding.paneId, sessionId: null, occurrenceId: "occurrence" } as AgentSpawnedMessage;
+    const proofs: unknown[] = [];
+    replied.onAttemptProof((attemptId, outcome) => proofs.push([attemptId === hold.id, outcome]));
     hold.finish(reply);
     const repeated = await repeatedStart(replied);
     assert.deepEqual([repeated.reply, repeated.reason], [reply, undefined]);
+    assert.deepEqual(proofs, [[true, "started"]]);
     assert.equal(listedOf(replied)[0]?.reason, undefined);
   } finally { replied.close(); }
 });

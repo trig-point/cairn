@@ -74,7 +74,7 @@ const BEGIN = `INSERT INTO readiness_starts (start_id, request_id, attempt_id, s
 
 /**
  * The session's newest ticket the host saw, else its newest attempt's. Attempts stand in only for a history that was read.
- * "No ticket" needs a conversation the host knows: of one it never saw it cannot say that.
+ * "No ticket" needs a conversation the host knows, so one it never saw reads not read.
  */
 export function resumeTicketLookup(sessions: Pick<SessionTicketStore, "forSession">,
   attempts: Readonly<{ newestTicketOfSession(sessionId: string, beforeMs: number): string | null | undefined }> | undefined): ResumeTicketLookup {
