@@ -87,10 +87,10 @@ async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal): Prom
   return head === "HEAD" ? { why } : { why, branch: head };
 }
 
-async function lookInto(copy: LaneCopy, git: CopyGit, machine: Machine, read = contents): Promise<Contents> {
+async function lookInto(copy: LaneCopy, git: CopyGit, machine: Machine): Promise<Contents> {
   const ends = readLimit(machine);
   try {
-    return await within(ends, () => read(copy, git, ends));
+    return await within(ends, () => contents(copy, git, ends));
   } catch (error) {
     machine.signal.throwIfAborted();
     machine.report?.(`A lane copy could not be read: ${copy.root}`, error);
@@ -113,7 +113,7 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   const kept = copy.kept === undefined ? "" : ` Kept: ${copy.kept}`;
   if (copy.phase === "adding") {
     // Only a copy whose removal was tried can have been emptied; a start may still be making the others.
-    const left = copy.kept === undefined ? undefined : await lookInto(copy, git, machine, contents);
+    const left = copy.kept === undefined ? undefined : await lookInto(copy, git, machine);
     return { ...listed, why: left?.gone === true ? left.why : `Half made: its start did not finish making it.${kept}` };
   }
   const terminal = places.all.some(inside) ? " A terminal is still open there." : "";
