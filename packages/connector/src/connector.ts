@@ -26,7 +26,7 @@ import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
-import { githubOwnerSchema, type GitHubTokenResult, type MergedPullRequestsResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
+import { githubOwnerSchema, type GitHubTokenResult, type MergedPullRequestsReplyFrame, type MergedPullRequestsResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
@@ -1393,6 +1393,11 @@ export class FleetConnector {
       } catch { finish(unavailable, "not-sent"); }
     }
     return promise;
+  }
+
+  private receiveMergedPullRequestsReply(frame: MergedPullRequestsReplyFrame, link: OwnedSocket): void {
+    const request = this.mergedPullRequestsRequests.get(frame.requestId);
+    if (request?.link === link && link === this.receiptAdmittedLink) request.resolve(frame.result);
   }
 
   public requestMergedPullRequests(repository: string, branches: readonly string[], signal: AbortSignal): Promise<MergedPullRequestsResult> {
@@ -2881,11 +2886,9 @@ export class FleetConnector {
         if (request?.link === originatingLink && originatingLink === this.receiptAdmittedLink) request.resolve(frame.result, frame.result.kind);
         return;
       }
-      case "connector.merged-pulls.reply": {
-        const request = this.mergedPullRequestsRequests.get(frame.requestId);
-        if (request?.link === originatingLink && originatingLink === this.receiptAdmittedLink) request.resolve(frame.result);
+      case "connector.merged-pulls.reply":
+        this.receiveMergedPullRequestsReply(frame, originatingLink);
         return;
-      }
       case "connector.agent-profile.reply":
         this.receiveAgentProfileReply(frame, originatingLink);
         return;
