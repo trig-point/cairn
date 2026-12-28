@@ -92,3 +92,8 @@
 - 2026-12-27 | 12.99 | added | split | An agent away for its switch must keep its lane, which 12.98 left out, ahead of 12.87.
 - 2026-12-27 | 12.87 | dependency | split | It switches on only once the lane survives the switch, which is 12.99.
 - 2026-12-27 | 12.100 | added | bug | a new user was told to add a token in Settings, with no address
+- 2026-12-27 | 13.1, 13.2, 13.3, 13.4, 13.5 | added | operator | Every open ticket of the project gets a row, with what it waits for.
+- 2026-12-27 | 14.1, 14.2, 14.3, 14.4 | added | operator | Every open ticket of the project gets a row, with what it waits for.
+- 2026-12-27 | 15.1, 15.2, 15.3, 15.4, 15.5, 15.6, 15.7 | added | operator | Every open ticket of the project gets a row, with what it waits for.
+- 2026-12-27 | 16.1, 16.2, 16.3 | added | operator | Every open ticket of the project gets a row, with what it waits for.
+- 2026-12-27 | 12.86, 12.88 | stalled | other | The board called them ready, but nobody starts them now; the reason is in waitsFor.

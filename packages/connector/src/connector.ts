@@ -28,7 +28,7 @@ import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame,
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
-import { gatewayHealthBinding } from "./fleet-gateway-follower.ts";
+import { gatewayHealthBinding, type FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import {
   isReviewHistoryPart, reviewHistoryDeliveryFailure, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
   type ReviewHistoryResult,
@@ -443,6 +443,8 @@ export type FleetConnectorOptions = Readonly<{
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
   onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
+  /** Where the host's word on a gateways move goes, and what holds new starts while it stands. */
+  gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "moveHeard" | "starting">;
   /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
   roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
@@ -564,7 +566,7 @@ function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorO
 
 function transcriptOptions(
   options: FleetConnectorOptions,
-): Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes"> {
+): Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes" | "geminiHome"> {
   return {
     transcripts: {
       registry: new TranscriptReaderRegistry(options.transcript?.readers),
@@ -577,6 +579,7 @@ function transcriptOptions(
       }
       return link.socket.bufferedBytes();
     },
+    ...(options.transcript?.geminiHome === undefined ? {} : { geminiHome: options.transcript.geminiHome }),
   };
 }
 
@@ -819,6 +822,7 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          countStart: async (start) => await (options.gatewayMove?.starting(start) ?? start()),
           readGithubWithoutRepository: options.readGithubWithoutRepository,
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
@@ -1151,6 +1155,7 @@ export class FleetConnector {
     return new RestartSweep({
       ...(binding === undefined ? {} : { gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)) }),
       ...(switches === undefined ? {} : { switches }),
+      gatewaysMoving: () => this.gatewaysMoving(),
       takeUpgradeLock: async () => await takeHerdrUpgradeLock(lockRoot),
       herdrSession: identities.port.herdrSession,
       read: async () => await identities.port.read(),
@@ -1241,6 +1246,14 @@ export class FleetConnector {
     return await this.restartSweep?.lastAnswer() ?? { state: "off" };
   }
 
+  private moveHeardField(currentControl: boolean): { gatewaysMovingHeard?: true } {
+    return currentControl && this.options.gatewayMove?.moveHeard() === true ? { gatewaysMovingHeard: true } : {};
+  }
+
+  public gatewaysMoving(): boolean {
+    return this.options.gatewayMove?.gatewaysMoving() === true;
+  }
+
   public resumeReady(): boolean {
     return !this.stopped && this.actionExecutor !== undefined && this.receiptAdmittedLink !== undefined
       && this.receiptAdmittedLink === this.controlLink && this.fence.readyFence !== undefined;
@@ -1272,6 +1285,11 @@ export class FleetConnector {
   }
 
   public async resumeInPane(target: LocalResume): Promise<void | LocalResumeNotice> {
+    const resume = async () => await this.startResume(target);
+    return await (this.options.gatewayMove?.starting(resume) ?? resume());
+  }
+
+  private async startResume(target: LocalResume): Promise<void | LocalResumeNotice> {
     const fence = target.duringUpgrade === true ? this.fence.readyFence : this.fence.highestAcknowledgedFence;
     if (fence === undefined) {
       if (target.duringUpgrade === true) throw new UnwrittenResumeFenceError();
@@ -1671,6 +1689,7 @@ export class FleetConnector {
             ? { corpusHelper: this.options.corpusReader.current() } : {}),
           ...(this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() }),
           ...this.rolesField(true),
+          ...this.moveHeardField(currentControl),
           ...(this.options.fleetSettings === undefined ? {} : { fleetSettings: this.options.fleetSettings.sample() }),
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
@@ -1751,6 +1770,8 @@ export class FleetConnector {
       try {
         const frame = parseSidecarFrame(text, { onFieldDropped: fields => this.onDiagnostic(fields.join(", ")) });
         if (frame.type !== "connector.heartbeat.ack") return;
+        // Whichever heartbeat it echoes: the keepalive takes every one, so this is where the flag arrives.
+        this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
         this.reconcileAgentProfile(link);
         if (matched === true) reviewCapacity?.acknowledge(frame);
         if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);
@@ -2755,6 +2776,7 @@ export class FleetConnector {
 
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
       this.applyFleetModelGateway(frame, originatingLink);
+      this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
       this.startAdmittedFeed(originatingLink);
@@ -2789,9 +2811,6 @@ export class FleetConnector {
       return;
     }
     switch (frame.type) {
-      case "connector.heartbeat.ack":
-        this.reconcileAgentProfile(originatingLink);
-        return;
       case "connector.agent.spawn.reply":
         this.spawnRelay.reply(frame, originatingLink);
         return;
@@ -2820,7 +2839,8 @@ export class FleetConnector {
       this.selfRevoke.reply(frame, originatingLink);
       return;
     }
-    this.closeObservation(frame.observationId);
+    // The keepalive takes every heartbeat echo before this router.
+    if (frame.type !== "connector.heartbeat.ack") this.closeObservation(frame.observationId);
   }
 
   private receiveLaneAttemptsReply(frame: LaneAttemptsReplyFrame, link: OwnedSocket): void {

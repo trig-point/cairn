@@ -927,6 +927,14 @@ void test("plan tickets are asked twenty-five to a request, archived ones answer
   assert.equal([...reads.values()].filter((read) => read.kind === "answered").length, 9);
 });
 
+void test("each plan ticket's answer carries the start of the request that brought it", async () => {
+  const keys = Array.from({ length: 27 }, (_, index) => `PER-${index + 1}`);
+  let time = Date.parse("2026-12-01T00:00:00.000Z");
+  const { tickets } = linear({ issues: [], respond: planTickets(Object.fromEntries(keys.map((key) => [key, planTicket(key)]))) }, { now: () => new Date(time += 1_000) });
+  const { askedAt } = await tickets(keys);
+  assert.ok(askedAt!.get("PER-1")! === askedAt!.get("PER-25") && askedAt!.get("PER-26")! > askedAt!.get("PER-25")!);
+});
+
 void test("descriptions are asked ten to a request and nothing else is, and a missing or unreadable one leaves the others", async () => {
   const ids = Array.from({ length: 11 }, (_, index) => `issue-${index}`);
   const rows: Record<string, object> = Object.fromEntries(ids.map((id) => [id, { description: `text of ${id}` }]));
@@ -1115,4 +1123,16 @@ void test("detail, blocker and outside batches parse leading Waits for and Trigg
     { issueId: "b1", identifier: "CAI-1", category: "started" },
     { issueId: "b2", identifier: "CAI-2", category: "started" },
   ]]);
+});
+
+void test("a stored ticket from before earlier keys were kept is read again", async () => {
+  const first = await linear({ issues: [issue("a")] }).read();
+  const baseline = baselineOf(first);
+  const old = { ...baseline, members: baseline.members.map((member) =>
+    Object.fromEntries(Object.entries(member).filter(([name]) => name !== "previousIdentifiers")) as typeof member) };
+  for (const [stored, reread] of [[baseline, false], [old, true]] as const) {
+    const again = linear({ issues: [issue("a")] });
+    await again.read(stored);
+    assert.equal(again.calls.some(({ name }) => name === "IssueDetails"), reread);
+  }
 });

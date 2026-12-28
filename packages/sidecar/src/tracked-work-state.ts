@@ -15,7 +15,7 @@ import {
   type TrackedState,
   type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
-import { refKey, requestKey } from "./tracked-work-keys.ts";
+import { issueKeyOf, refKey, requestKey, type IssueKey } from "./tracked-work-keys.ts";
 import type { StoredObservation } from "./tracked-work-store.ts";
 
 export { refKey, requestKey };
@@ -287,3 +287,19 @@ function sortByKey<Value>(values: readonly Value[], key: (value: Value) => strin
     .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
     .map(([, value]) => value);
 }
+
+declare const resolved: unique symbol;
+/**
+ * A task's ticket as the plan writes it (`name`, for texts and for asking about a name nobody resolved) and the `issue` it
+ * stands for, which is what readers match by. `key` is for showing and asking; a name without one issue has none.
+ */
+export type ResolvedTask = Omit<StoredSnapshot<"keel">["tasks"][number], "ticket"> & Readonly<{ name: string | null; issue: ExternalRef | null; key: string | null;
+  /** Another task of the plan is the same ticket. `issue` stays, so the plan still names it; no `key`, and no reader matches it. */
+  doubled?: true }>;
+export { issueKeyOf, type IssueKey };
+
+/** Has no `ticket` field, so a reader that decides by the plan's own name does not compile. Only `resolvePlan` makes one. */
+export type ResolvedPlan = Omit<StoredSnapshot<"keel">, "tasks"> & Readonly<{ [resolved]: true; tasks: readonly ResolvedTask[]; unknown: readonly string[] }>;
+
+/** Resolves a plan against the member list its reader matches with. */
+export type ResolvePlan = (snapshot: StoredSnapshot<"keel">, listed: readonly Readonly<{ issueRef: ExternalRef; identifier: string }>[] | null) => ResolvedPlan;

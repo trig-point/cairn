@@ -1,0 +1,6 @@
+{
+  "queuedMessages": "send-immediately",
+  "trustedWorkspaces": [
+    "C:\\temp\\project"
+  ]
+}
