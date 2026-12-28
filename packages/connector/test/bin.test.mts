@@ -1459,9 +1459,9 @@ void test("the connector finishes an unfinished move at start, follows the host'
   echo(true);
   await uplink.waitFor(answered!());
   for (const socket of server.clients) socket.terminate();
-  // The guard above takes a closed connection for a failure; here it is what the case waits for.
-  await new UplinkTestGuard(context.signal).until(() => !connector.hostSaysMoving());
-  assert.equal(connector.gatewaysMoving(), true);
+  // The guard ends a wait at a closed connection, which is what this one waits for.
+  await assert.rejects(uplink.waitFor(Promise.withResolvers<never>().promise), /^Error: connector uplink closed/u);
+  assert.deepEqual([connector.gatewaysMoving(), connector.hostSaysMoving()], [true, false]);
 });
 
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {

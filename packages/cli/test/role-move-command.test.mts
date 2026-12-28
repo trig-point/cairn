@@ -242,7 +242,7 @@ void test("a move that stopped because the new machine is ahead is neither ended
     await writeFile(recordPath, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
   };
   const copies = { host: localRecordCopy("host", environment), old: localRecordCopy("old", home("old")), new: localRecordCopy("new", home("new")) };
-  const parts = (entry: MoveEntry): RoleMoveParts => ({ copies, reference: entry, entry: () => Promise.resolve(entry), prepare: [], startOldAgain: () => { throw new Error("The old side must not start."); }, move: [], start: [],
+  const parts = (entry: MoveEntry): RoleMoveParts => ({ copies, reference: entry, entry: () => Promise.resolve(entry), prepare: [], isOldRunning: () => Promise.resolve(false), startOldAgain: () => { throw new Error("The old side must not start."); }, move: [], start: [],
     isOldGivenUp: () => Promise.resolve(false), forgetPlan: () => Promise.resolve(), report: () => undefined });
   const first = { ...MOVE, at: at(600) }, done = { ...first, number: 3, machine: "old", previousMachine: "new", outcome: "done" } as const;
   // The host's disk was put back to before number 7, which is done on the other machines.
