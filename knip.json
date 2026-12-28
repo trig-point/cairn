@@ -43,7 +43,6 @@
     },
     ".": {
       "entry": [
-        ".githooks/pre-push.mts",
         "ci/install-compatibility-result.mts",
         "ci/install-stage-result.mts",
         "ci/install-watcher.mts",
@@ -61,7 +60,6 @@
         "scripts/check-powershell-choke-point.mts",
         "scripts/check-web-boundary-fixtures.mts",
         "scripts/ci-runner.mts",
-        "scripts/configure-git-hooks.mts",
         "scripts/hide-windows-ci-runner.mts",
         "scripts/run-script-tests.mts",
         "scripts/test-process-guard.mts", // Every package's node --test script preloads it with --import; the Vitest suites do not.
@@ -69,7 +67,6 @@
         "site/page-deploy/*.test.mts"
       ],
       "project": [
-        ".githooks/**/*.mts",
         "ci/install-stage-artifacts.mts",
         "ci/install-repository.mts",
         "ci/install-watch-evidence.mts",
@@ -121,7 +118,6 @@
         "src/index.ts",
         "src/cli.mts",
         "src/ledger-workload.mts",
-        "src/workload-supervisor.mts",
         "test/**/*.test.mts"
       ],
       "project": [
