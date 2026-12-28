@@ -282,7 +282,7 @@ module.exports = {
           // index.html loads this script by its URL, so no import points to it.
           "^apps/web/public/theme-prepaint\\.js$",
           "(^|/)vite\\.config\\.[cm]?[jt]s$",
-          "(^|/)(check-eslint-baseline|check-depcruise-baseline|configure-git-hooks|pre-push|run-script-tests)\\.mts$",
+          "(^|/)(check-eslint-baseline|check-depcruise-baseline|run-script-tests)\\.mts$",
           "(^|/)scripts/__eslint_rule_fixtures__/",
         ],
       },
