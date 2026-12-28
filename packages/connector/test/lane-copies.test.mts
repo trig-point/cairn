@@ -13,6 +13,7 @@ import { startGitHubGitRelay } from "../src/github-git-relay.ts";
 import { fetchBase, type FetchBase } from "../src/lane-copies/fetch-base.ts";
 import { copyGit, runGit } from "../src/lane-copies/git.ts";
 import { LaneCopies } from "../src/lane-copies/lane-copies.ts";
+import { describeCopies } from "../src/lane-copies/list.ts";
 import { LaneCopyStore, type LaneCopy } from "../src/lane-copies/store.ts";
 
 const environment = { ...process.env, GIT_CONFIG_GLOBAL: join(tmpdir(), "cairn-no-such-gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
@@ -91,6 +92,58 @@ void describe("a lane's own copy", () => {
     assert.equal(await kept(root => Promise.resolve(git(root, "commit", "-qm", "two", "--allow-empty")), "committed"), "kept");
     assert.equal(await kept(() => Promise.resolve(), "launched", true), "kept");
     assert.ok(commit);
+  });
+
+  void test("is listed with why it is there, and a push line that works from the main checkout once no agent runs in it", async context => {
+    const { base, main, store, copies } = await fixture(context);
+    assert.deepEqual([await copies().list([], running()), existsSync(join(base, "copies.sqlite"))], [[], false]);
+    const first = await made(copies(), main);
+    const second = await made(copies(), main, "attempt-2");
+    await copies().remove("attempt-2", free, running());
+    assert.deepEqual(store.list().map(copy => copy.root), [first.root]);
+    assert.notEqual(second.root, first.root);
+    const line = async (panes: Parameters<LaneCopies["list"]>[0]) => (await copies().list(panes, running()))[0]!;
+    const ended = await line([]);
+    assert.deepEqual([ended.folder, ended.agent, ended.ticket, ended.branch, ended.why],
+      [first.root, "lane-abc-12", "ABC-12", first.branch, "No agent runs there. It holds no work."]);
+    const quoted = process.platform === "win32" ? `'${main}'` : `'${main.replaceAll("'", "'\\''")}'`;
+    assert.equal(ended.push, `git -C ${quoted} push origin ${first.branch}`);
+    assert.equal((await line([{ folders: [join(first.root, "sub")], agent: false }])).why,
+      "No agent runs there. It holds no work. A terminal is still open there.");
+    git(first.root, "commit", "-qm", "two", "--allow-empty");
+    assert.equal((await line([])).why, "No agent runs there. It holds changes or files.");
+    const unread = await line(undefined);
+    assert.deepEqual([unread.why, unread.push], ["Cannot tell whether its agent runs.", undefined]);
+    store.write({ ...first, phase: "adding" });
+    const half = await line([]);
+    assert.deepEqual([half.why, half.push], ["Half made: its start did not finish making it.", undefined]);
+    store.write({ ...first, kept: "Git could not take it away." });
+    assert.match((await line([])).why, / Kept: Git could not take it away\.$/u);
+    await rename(first.root, join(base, "gone"));
+    assert.match((await line([])).why, /Its folder is away\./u);
+  });
+
+  void test("is looked into without locks, not at all while its agent runs, and a slow one costs its own line only", async context => {
+    const { main, copies } = await fixture(context);
+    const running1 = await made(copies(), main);
+    const slow = await made(copies(), main, "attempt-2");
+    const quick = await made(copies(), main, "attempt-3");
+    const calls: { cwd: string; args: readonly string[] }[] = [];
+    const real = copyGit("git", environment);
+    const limits: AbortController[] = [];
+    const listed = await describeCopies([running1, slow, quick], (cwd, args, options) => {
+      calls.push({ cwd, args });
+      if (cwd !== slow.root) return real(cwd, args, options);
+      // The slow folder never answers: only its own limit ends the wait.
+      limits[0]!.abort();
+      return new Promise<string>(() => undefined);
+    }, { panes: [{ folders: [running1.root], agent: true }], signal: running(), windows: false,
+      limit: () => { const limit = new AbortController(); limits.push(limit); return limit.signal; } });
+    assert.deepEqual(listed.map(copy => copy.why), ["Its agent runs.",
+      "No agent runs there. Cannot tell what it holds: reading it took too long.", "No agent runs there. It holds no work."]);
+    assert.equal(listed[0]!.push, undefined);
+    assert.equal(calls.some(call => call.cwd === running1.root), false);
+    assert.ok(calls.every(call => call.args[0] === "--no-optional-locks"));
   });
 
   void test("half made is taken away and made new, unless it holds a file", async context => {

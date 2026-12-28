@@ -2248,6 +2248,15 @@ export const wireMessageTable = {
       senderRef: { ...promptSenderRefField, optional: false },
     },
   },
+  "lane.copies.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane.copies.request" },
+      requestId: requestIdField,
+      nodeId: { ...nodeIdField, optional: true },
+    },
+  },
   "agent.restarts.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -3421,6 +3430,39 @@ export const wireMessageTable = {
       // "refused" means nothing was typed.
       outcome: { kind: "enum", values: ["done", "refused", "not-confirmed"] },
       reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "lane.copies.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "lane.copies.result" },
+      requestId: requestIdField,
+      machines: {
+        kind: "array",
+        items: {
+          kind: "object",
+          fields: {
+            nodeId: nodeIdField,
+            state: { kind: "enum", values: ["listed", "no-answer"] },
+            reason: { ...nonEmptyStringField, optional: true },
+            copies: {
+              kind: "array",
+              optional: true,
+              items: {
+                kind: "object",
+                fields: {
+                  folder: nonEmptyStringField,
+                  agent: nonEmptyStringField,
+                  ticket: nonEmptyStringField,
+                  branch: nonEmptyStringField,
+                  why: nonEmptyStringField,
+                  push: { ...nonEmptyStringField, optional: true },
+                },
+              },
+            },
+          },
+        },
+      },
     },
   },
   "agent.restarts.result": {

@@ -106,6 +106,7 @@ const NOT_OFFERED_HERE: readonly string[] = [
   "balancer.gatewayEndpoints",
   "balancer.providerKeys",
   "lane.copy",
+  "lane.copies",
   ...CANONICAL_ONLY_ACTIONS,
   ...PROCESS_TABLE_ACTIONS,
   ...TRANSCRIPT_ACTIONS,
@@ -403,6 +404,28 @@ void test("a machine without restart resume answers that its restart list is off
     assert.equal(await waitUntil(() => replies().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
     assert.partialDeepStrictEqual(replies()[0], { action: "agent.restarts", outcome: "ok", result: { state: "off" } });
   } finally { await connector.stop(); }
+});
+
+void test("the list of copies gets each pane's folders and whether an agent is in it, and nothing when the panes cannot be read", async () => {
+  for (const readable of [true, false]) {
+    const socket = fakeSocket();
+    const given: unknown[] = [];
+    const laneCopies = { list: (panes: unknown) => { given.push(panes); return Promise.resolve([]); } };
+    const connector = connectorOn(socket, [], undefined, { request: () => readable
+      ? Promise.resolve({ type: "pane_list", panes: [{ cwd: "/copy", foreground_cwd: "/copy/sub", agent: "claude" }, { cwd: "/else" }] })
+      : Promise.reject(new Error("no daemon")) }, undefined, undefined, undefined, undefined, undefined, undefined,
+    { laneCopies: laneCopies as unknown as NonNullable<FleetConnectorOptions["laneCopies"]> });
+    try {
+      connector.start();
+      socket.open();
+      socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+      socket.receive(serializeFrame({ type: "connector.action.request", requestId: "copies", nodeId: "node-a", action: "lane.copies", budgetMs: 1000, fence: 0, daemonGeneration: 0, payload: {} }));
+      const replies = () => socket.sent.map((frame) => parseConnectorFrame(frame)).filter((frame) => frame.type === "connector.action.reply");
+      assert.equal(await waitUntil(() => replies().length === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+      assert.partialDeepStrictEqual(replies()[0], { action: "lane.copies", outcome: "ok", result: { copies: [] } });
+      assert.deepEqual(given, [readable ? [{ folders: ["/copy", "/copy/sub"], agent: true }, { folders: ["/else"], agent: false }] : undefined]);
+    } finally { await connector.stop(); }
+  }
 });
 
 void test("an installed executor omits directory.list without a configured root", () => {

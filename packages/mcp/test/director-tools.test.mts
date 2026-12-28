@@ -28,7 +28,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "lane_copies_read", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
 /** Listed for every agent, ahead of the director tools. */
 const EVERY_AGENT_TOOL = "workflow_change";
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
@@ -498,6 +498,19 @@ void test("the not-back read sends the machine only when one is named, sends no 
 		const {requestId, ...request} = sidecar.connections[0]?.frames.at(-1) ?? {};
 		assert.equal(typeof requestId, "string");
 		assert.deepEqual(request, {type: "agent.restarts.request", ...(machineName === undefined ? {} : {nodeId: machineName})});
+	}
+});
+
+void test("the lane copies read asks all machines or the named one and keeps an unread machine apart from an empty one", async context => {
+	const machines = [{nodeId: "alpha", state: "listed", copies: []}, {nodeId: "beta", state: "no-answer", reason: "not connected"}];
+	for (const machineName of [undefined, "beta"]) {
+		const sidecar = await host(context, frame => ({type: "lane.copies.result", requestId: frame.requestId, machines}));
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call({name: "lane_copies_read", arguments: machineName === undefined ? {} : {machine: machineName}}),
+			{text: JSON.stringify(machines), isError: false});
+		const {requestId, ...request} = sidecar.connections[0]?.frames.at(-1) ?? {};
+		assert.equal(typeof requestId, "string");
+		assert.deepEqual(request, {type: "lane.copies.request", ...(machineName === undefined ? {} : {nodeId: machineName})});
 	}
 });
 

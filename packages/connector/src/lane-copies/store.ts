@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
@@ -46,6 +47,15 @@ export class LaneCopyStore {
   public read(attemptId: string): LaneCopy | undefined {
     const row = this.open().prepare("SELECT state FROM lane_copies WHERE attempt = ?").get(attemptId);
     return row === undefined ? undefined : JSON.parse(String(row.state)) as LaneCopy;
+  }
+
+  /** Every copy that is not removed, oldest first. A machine that has none gets no file from asking. */
+  public list(): readonly LaneCopy[] {
+    if (this.database === undefined && !existsSync(this.path)) return [];
+    return this.open().prepare("SELECT state FROM lane_copies").all()
+      .map(row => JSON.parse(String(row.state)) as LaneCopy)
+      .filter(copy => copy.phase !== "removed")
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
   public write(copy: LaneCopy): void {

@@ -185,6 +185,7 @@ import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
+import { laneCopiesDisposition } from "./lane-copies-read.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
 import { createGlossary } from "./glossary/index.ts";
 import { codexGlossaryModel } from "./glossary/codex-model.ts";
@@ -2026,6 +2027,14 @@ async function composeStartedSidecar(
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
       "agent.restarts.request": agentRestartsDisposition({
+        authority: machineAuthority,
+        capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+        isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
+        members: () => [hostNodeId, ...machineRegistry.admittedGenerations().keys()],
+        callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
+        diagnostics,
+      }),
+      "lane.copies.request": laneCopiesDisposition({
         authority: machineAuthority,
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,

@@ -252,6 +252,7 @@ const ACTION_AUTHORITY = {
   "bulk-move.hold": { mutation: true, scope: "spawn", evidence: "none" },
   "agent.start.attempt": { mutation: true, scope: "spawn", evidence: "none" },
   "lane.copy": { mutation: true, scope: "spawn", evidence: "none" },
+  "lane.copies": { mutation: false, scope: "read", evidence: "none" },
   "workspace.create": { mutation: true, scope: "spawn", evidence: "workspace" },
   "agent.start": { mutation: true, scope: "spawn", evidence: "none" },
   "pane.input": { mutation: true, scope: "lease", evidence: "none" },

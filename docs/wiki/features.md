@@ -484,6 +484,30 @@ stays listed until it is seen again, its pane is closed or it is dismissed. A ma
 until an install with this behaviour has run on it. The director session reads the same list
 with the `agents_not_back_read` tool and drops an entry with `agents_not_back_dismiss`.
 
+## Lanes' own copies of the code
+
+A copy is a separate Git worktree that Cairn makes for one lane, on its own `agent/` branch, so the lane
+never edits your main checkout. It lies under `paths.spawnRoot` on that machine, in
+`cairn-copies/<owner>/<repository>/`.
+
+`cairn lane copies` lists the copies on every connected machine, or on one with `--machine <node>`. Each
+copy shows its folder, agent, ticket, branch and why it is still there:
+
+- `Its agent runs.`
+- `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
+- `Half made: its start did not finish making it.`
+- `Cannot tell`, when the machine could not read the terminals or the folder in time.
+
+`Kept:` gives the reason from the last time Cairn tried to take the copy away and left it.
+
+Where no agent runs, `Push it with:` shows the command that pushes the copy's branch. Run it on that
+machine: it pushes from the main checkout, because Cairn refuses your own push inside a copy. It sends
+commits only, not uncommitted files.
+
+A machine that reads `Did not answer` was not read and may have copies; the command then exits 1.
+`None` means that the machine answered and has none. The director session reads the same list with the
+`lane_copies_read` tool.
+
 ## Corpus and agent documents
 
 **Corpus** (`/corpus`) browses the documents in the host's corpus folder. Its **inbox** link opens

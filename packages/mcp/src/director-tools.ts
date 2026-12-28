@@ -6,7 +6,7 @@ import {randomUUID} from "node:crypto";
 import {isAbsolute} from "node:path";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, LANE_COPIES_REQUEST_MILLISECONDS, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage, type WorkflowChangeRequestMessage, workflowChangeToolInputSchema, type WorkflowChangeToolInput} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
@@ -501,6 +501,15 @@ function askNotBack(options: DirectorToolOptions, nodeId: string | undefined, di
 		reply => notBackAnswer(reply, lost, changes), lost);
 }
 
+function copiesAnswer(reply: ServerMessage) {
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		if (reply.code === "not-found") return failure("machine-not-found");
+		return failure(reply.code === "internal" ? "no-answer" : "refused");
+	}
+	return reply.type === "lane.copies.result" ? line(JSON.stringify(reply.machines)) : failure("invalid-reply");
+}
+
 /** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
 async function readMayStart(options: DirectorToolOptions, key: string) {
 	const answerWith = (read: MayStartAnswer) => line(JSON.stringify({key, ...read}));
@@ -751,6 +760,16 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap(), switchId: agentRestartsRequestSchema.shape.switchId}),
 		annotations: {destructiveHint: true},
 	}, ({machine, agentId, switchId}) => askNotBack(options, machine, switchId === undefined ? agentId : undefined, switchId));
+	registrar.registerTool("lane_copies_read", {
+		roles: ROLES,
+		title: "Read the lanes' own copies of the code",
+		description: "Returns as JSON what cairn lane copies shows: for each machine, listed with its copies, or no-answer with the reason. " +
+			"A machine with no answer was not read and may have copies. A copy has its folder, agent, ticket, branch and why it is still there; " +
+			"push, where present, is the command to run on that machine. machine is a machine ID; leave it out to ask every machine.",
+		inputSchema: noArguments.extend({machine: nodeId}),
+		annotations: {readOnlyHint: true},
+	}, ({machine}) => readHost(options, MAX_RESTARTS_REPLY_BYTES, LANE_COPIES_REQUEST_MILLISECONDS,
+		{type: "lane.copies.request", requestId: randomUUID(), ...(machine === undefined ? {} : {nodeId: machine})}, copiesAnswer, "no-answer"));
 	registrar.registerTool("review_report_read", {
 		roles: ROLES,
 		title: "Read the daily review report",
