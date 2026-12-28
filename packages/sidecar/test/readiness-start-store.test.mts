@@ -60,7 +60,7 @@ void test("a retry after not sent goes on in its row, and the same ID for anothe
   store.close();
 });
 
-void test("a later proof settles only the unconfirmed row of its own attempt", async context => {
+void test("a later proof changes only its own attempt's row, and only to a stronger word", async context => {
   const { open, rows } = await world(context);
   const store = open();
   for (const [name, outcome] of [["pending", "unconfirmed"], ["other", "unconfirmed"], ["lost", "failed"]] as const) {
@@ -75,6 +75,38 @@ void test("a later proof settles only the unconfirmed row of its own attempt", a
   store.settled("other", "not-sent");
   store.drain();
   assert.deepEqual(rows("outcome").map(row => row.outcome), ["started", "not-sent", "started"]);
+  store.close();
+});
+
+void test("an outcome is replaced only by a stronger word, from the end of a start and from a proof alike", async context => {
+  const { path, open, rows } = await world(context);
+  const store = open();
+  const olds = [null, "unconfirmed", "not-sent", "failed", "started"] as const;
+  const news = ["unconfirmed", "not-sent", "failed", "started"] as const;
+  const ends = olds.flatMap(old => news.map(next => {
+    const id = `end:${old}:${next}`;
+    return { id, old, next, ref: store.accepted({ ...FACTS, startId: id, attemptId: id }) };
+  }));
+  const proofs = olds.flatMap(old => news.flatMap(next => next === "unconfirmed" ? [] : [{ id: `proof:${old}:${next}`, old, next }]));
+  for (const { id } of proofs) store.accepted({ ...FACTS, startId: id, attemptId: id });
+  store.drain();
+  const database = new DatabaseSync(path);
+  const put = database.prepare("UPDATE readiness_starts SET outcome = ? WHERE start_id = ?");
+  for (const { id, old } of [...ends, ...proofs]) put.run(old, id);
+  database.close();
+  for (const { ref, next } of ends) ref.ended(next);
+  for (const { id, next } of proofs) store.settled(id, next);
+  store.drain();
+  // Old word across, new word down: written out by hand.
+  const kept = {
+    "null": { unconfirmed: "unconfirmed", "not-sent": "not-sent", failed: "failed", started: "started" },
+    "unconfirmed": { unconfirmed: "unconfirmed", "not-sent": "not-sent", failed: "failed", started: "started" },
+    "not-sent": { unconfirmed: "not-sent", "not-sent": "not-sent", failed: "not-sent", started: "started" },
+    "failed": { unconfirmed: "failed", "not-sent": "failed", failed: "failed", started: "started" },
+    "started": { unconfirmed: "started", "not-sent": "started", failed: "started", started: "started" },
+  };
+  const read = new Map(rows("start_id, outcome").map(row => [row.start_id, row.outcome]));
+  for (const { id, old, next } of [...ends, ...proofs]) assert.equal(read.get(id), kept[`${old}`][next], id);
   store.close();
 });
 

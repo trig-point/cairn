@@ -12,6 +12,7 @@ import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEven
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
+import { resumeTicketLookup } from "../src/readiness-start-store.ts";
 import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, PANE_GONE_REASON, ReservationRefused, StartIdUsed, StartDispatched, UNCONFIRMED_REASON, type LaneReservation, type LiveFleetInventory, type OnboardingClaim, type RecoveredAttempt } from "../src/spawn/reservations.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { fenceHarness, HARNESS_NODE_ID } from "./fleet-fence-harness.mts";
@@ -1609,6 +1610,62 @@ void test("an unconfirmed start reads as failed after three minutes, also after 
     assert.deepEqual(proofs, [[true, "started"]]);
     assert.equal(listedOf(replied)[0]?.reason, undefined);
   } finally { replied.close(); }
+});
+
+void test("only an attempt that got an answer or was seen knows a conversation, and silence never reads as no ticket", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-who-knows-"));
+  const path = join(directory, "attempts.sqlite");
+  const open = () => LaneReservations.open(path, { ceilings: { [nodeId]: 10 }, loadAllowsStart: () => true }, () => reading(undefined, 0));
+  let pool = open();
+  context.after(async () => { pool.close(); await rm(directory, { recursive: true, force: true }); });
+  const attempt = (session: string, ticket: string | undefined, answered: boolean) => {
+    const claimed = pool.claim({ ...request, requestId: session }, { ...caller, ...(ticket === undefined ? {} : { ticket }) });
+    assert.ok(claimed !== undefined && "reserve" in claimed);
+    const hold = claimed.reserve();
+    hold.beforeCreate();
+    hold.bind(binding);
+    hold.beforeStart({ resumeSessionId: session });
+    if (answered) hold.finish({ type: "agent.spawned", requestId: session, nodeId, name: "lane", agentId: binding.terminalId,
+      paneId: binding.paneId, sessionId: session, occurrenceId: session, parentAgentId: null });
+    else hold.finish(undefined, "Resume refused");
+  };
+  attempt("ticket", "CAI-9", true);
+  attempt("none", undefined, true);
+  attempt("asked", "CAI-8", false);
+  attempt("silent", undefined, true);
+  attempt("old-with-ticket", "CAI-7", true);
+  pool.close();
+  // Rows as a build before this one saved them: no word on a named ticket.
+  const database = new DatabaseSync(path);
+  database.exec("UPDATE lane_attempts SET state = json_remove(state, '$.namedTicket') WHERE json_extract(state, '$.request.requestId') IN ('silent', 'old-with-ticket')");
+  database.close();
+  pool = open();
+  const answer = (session: string, history: "none" | "empty") => {
+    const rows = history === "empty" ? [] : [{ nodeId, agentKind: "codex", sessionId: session, name: null, reading: { kind: "none" as const }, firstSeenMs: 0, lastSeenMs: 0 }];
+    const found = resumeTicketLookup({ forSession: () => ({ kind: "read", rows }) }, pool)(session, Number.MAX_SAFE_INTEGER);
+    return found.kind === "ticket" ? found.key : found.kind === "none" ? "No ticket" : found.cause;
+  };
+  // With the history saying "none", then with no history.
+  assert.deepEqual(["ticket", "none", "silent", "asked", "old-with-ticket", "never"].map(session => [session, answer(session, "none"), answer(session, "empty")]), [
+    ["ticket", "CAI-9", "CAI-9"],
+    ["none", "No ticket", "No ticket"],
+    ["silent", "conversation-unseen", "conversation-unseen"],
+    ["asked", "No ticket", "conversation-unseen"],
+    ["old-with-ticket", "CAI-7", "CAI-7"],
+    ["never", "No ticket", "conversation-unseen"],
+  ]);
+});
+
+void test("a confirmed sighting proves a start that never got a reply", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const hold = beginStart(pool, undefined, { cairnAgentId: agent.cairnAgentId });
+    const proofs: unknown[] = [];
+    pool.onAttemptProof((attemptId, outcome) => proofs.push([attemptId === hold.id, outcome]));
+    observe(pool, 1, true);
+    observe(pool, 2, true);
+    assert.deepEqual([proofs, pool.attemptProofs().get(hold.id)], [[[true, "started"]], "started"]);
+  } finally { pool.close(); }
 });
 
 void test("a resume finds a web start's ticket, and only an attempt that got an answer knows the conversation", async () => {

@@ -60,6 +60,7 @@ const SCHEMA = `CREATE TABLE readiness_starts (
     OR (answer IS 'not-read' AND would_refuse IS NULL))
 ) STRICT;
 CREATE INDEX readiness_starts_time ON readiness_starts (started_ms);
+CREATE INDEX readiness_starts_attempt ON readiness_starts (attempt_id);
 CREATE TABLE host_runs (started_ms INTEGER PRIMARY KEY NOT NULL, lost INTEGER NOT NULL) STRICT;
 PRAGMA user_version = ${SCHEMA_VERSION};`;
 
@@ -75,7 +76,7 @@ const BEGIN = `INSERT INTO readiness_starts (start_id, request_id, attempt_id, s
 
 /**
  * The session's newest ticket the host saw, else its newest attempt's. Attempts stand in only for a history that was read.
- * "No ticket" needs a conversation the host knows, so one it never saw reads not read.
+ * "No ticket" needs something that says so: silence, or a conversation the host never saw, reads not read.
  */
 export function resumeTicketLookup(sessions: Pick<SessionTicketStore, "forSession">,
   attempts: Readonly<{ newestTicketOfSession(sessionId: string, beforeMs: number): string | null | undefined }> | undefined): ResumeTicketLookup {
@@ -88,6 +89,8 @@ export function resumeTicketLookup(sessions: Pick<SessionTicketStore, "forSessio
     }
     try {
       const key = attempts?.newestTicketOfSession(sessionId, beforeMs);
+      // An attempt that knows the conversation but saved no word on its ticket overrules the history's "none".
+      if (key === "silent") return { kind: "not-read", cause: "conversation-unseen" };
       if (typeof key === "string") return { kind: "ticket", key, from: "attempt" };
       if (key === null || seen.some(({ reading }) => reading.kind === "none")) return { kind: "none" };
       return { kind: "not-read", cause: seen.length === 0 ? "conversation-unseen" : "session-history" };
@@ -101,9 +104,12 @@ const unread = (cause: UnreadCause): Judged => ({ ticket: null, from: null, answ
 const withTicket = (ticket: string, from: NonNullable<Judged["from"]>): Judged => ({ ticket, from, answer: "not-read", cause: "not-judged-yet" });
 const NO_TICKET: Judged = { ticket: null, from: null, answer: "no-ticket", cause: null };
 
-// "Started" wins over every weaker word; any other proof only fills an open or unconfirmed row.
-const SETTLE = `UPDATE readiness_starts SET outcome = ?1, ended_ms = ?2 WHERE attempt_id = ?3
-  AND (outcome IS NULL OR outcome = 'unconfirmed' OR (?1 = 'started' AND outcome <> 'started'))`;
+// The one rule for an outcome: open < unconfirmed < not-sent or failed < started, and a word replaces only a weaker one.
+const rank = (word: string) => `CASE coalesce(${word}, '') WHEN '' THEN 0 WHEN 'unconfirmed' THEN 1 WHEN 'started' THEN 3 ELSE 2 END`;
+const outcomeOf = (rows: string) => `UPDATE readiness_starts SET outcome = ?1, ended_ms = ?2 WHERE ${rows} AND ${rank("?1")} > ${rank("outcome")}`;
+const OUTCOME_OF_START = outcomeOf("start_id = ?3");
+const OUTCOME_OF_ATTEMPT = outcomeOf("attempt_id = ?3");
+const OUTCOME_LEFT_OPEN = outcomeOf("outcome IS NULL AND started_ms < ?3");
 
 type StoreOptions = Readonly<{
   path: string;
@@ -168,7 +174,7 @@ export class ReadinessStartStore {
     } };
   }
 
-  /** A later proof about one attempt; it changes only a row that is still open or unconfirmed. */
+  /** A later proof about one attempt. */
   public settled(attemptId: string, outcome: AttemptProof): void {
     // Over the cap a proof simply goes: its row stays unconfirmed.
     if (this.#closed || this.#jobs.filter(job => job.kind === "settle").length >= this.#limits.rows) return;
@@ -237,14 +243,11 @@ export class ReadinessStartStore {
 
   #write(database: DatabaseSync, job: Job, ids: Map<Ref, string>): void {
     if (job.kind === "settle") {
-      database.prepare(SETTLE).run(job.outcome, job.atMs, job.attemptId);
+      database.prepare(OUTCOME_OF_ATTEMPT).run(job.outcome, job.atMs, job.attemptId);
       return;
     }
     if (job.kind === "end") {
-      // A proof can come while the start still runs, and "unconfirmed" must not take it back.
-      database.prepare(`UPDATE readiness_starts SET outcome = ?1, ended_ms = ?2 WHERE start_id = ?3
-        AND outcome IS NOT 'started' AND (?1 <> 'unconfirmed' OR outcome IS NULL OR outcome = 'unconfirmed')`)
-        .run(job.outcome, job.atMs, ids.get(job.ref) ?? job.ref.id);
+      database.prepare(OUTCOME_OF_START).run(job.outcome, job.atMs, ids.get(job.ref) ?? job.ref.id);
       return;
     }
     const { facts, ref } = job;
@@ -288,16 +291,19 @@ export class ReadinessStartStore {
       const version = opened.prepare("PRAGMA user_version").get()?.user_version;
       if (version !== 0 && version !== SCHEMA_VERSION) throw new Error(`version ${String(version)} is not supported`);
       opened.exec("PRAGMA journal_mode = WAL");
+      // Read before the write lock is taken, like every look into another store.
+      const proofs = this.#attemptProofs();
       const busy = writeTransaction(opened, () => {
         if (version === 0) opened.exec(SCHEMA);
         // "Recording since": a host that died shows as a gap before this line.
         opened.prepare("INSERT OR IGNORE INTO host_runs VALUES (?, 0)").run(this.#hostStartedMs);
-        opened.prepare("UPDATE readiness_starts SET outcome = 'unconfirmed' WHERE outcome IS NULL AND started_ms < ?").run(this.#hostStartedMs);
+        opened.prepare(OUTCOME_LEFT_OPEN).run("unconfirmed", null, this.#hostStartedMs);
+        // A proof a host before this one heard but never wrote. One transaction, so the open costs one commit.
+        if (proofs !== undefined) this.#prove(opened, proofs);
       });
       if (busy !== undefined) throw new Error("the file is locked");
       this.#reported.delete("opened");
       this.#database = opened;
-      this.#askForProofs(opened);
       return opened;
     } catch (error: unknown) {
       database?.close();
@@ -306,18 +312,21 @@ export class ReadinessStartStore {
     }
   }
 
-  #askForProofs(database: DatabaseSync): void {
+  #attemptProofs(): ReadonlyMap<string, AttemptProof> | undefined {
     try {
-      const proofs = this.#options.proofs?.();
-      if (proofs === undefined) return;
-      const waiting = database.prepare("SELECT attempt_id FROM readiness_starts WHERE outcome = 'unconfirmed' AND attempt_id IS NOT NULL").all();
-      const settle = database.prepare(SETTLE);
-      for (const { attempt_id: attemptId } of waiting) {
-        const proof = proofs.get(String(attemptId));
-        if (proof !== undefined) settle.run(proof, this.#now(), attemptId!);
-      }
+      return this.#options.proofs?.();
     } catch (error: unknown) {
-      this.#report("written", error);
+      this.#report("read", error);
+      return undefined;
+    }
+  }
+
+  #prove(database: DatabaseSync, proofs: ReadonlyMap<string, AttemptProof>): void {
+    const waiting = database.prepare("SELECT attempt_id FROM readiness_starts WHERE outcome = 'unconfirmed' AND attempt_id IS NOT NULL").all();
+    const prove = database.prepare(OUTCOME_OF_ATTEMPT);
+    for (const { attempt_id: attemptId } of waiting) {
+      const proof = proofs.get(String(attemptId));
+      if (proof !== undefined) prove.run(proof, this.#now(), attemptId!);
     }
   }
 

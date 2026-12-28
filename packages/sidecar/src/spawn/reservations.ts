@@ -56,8 +56,11 @@ type Row = {
   request: Request;
   /** The lane's ticket, null when the start named none; absent on a row saved before tickets were. */
   ticket?: string | null;
-  /** A web start's ticket, kept only for a later resume: no start check or digest reads it. */
-  namedTicket?: string;
+  /**
+   * The ticket the start named, a web start's too, null for none; absent on a row saved before. Kept only for a later
+   * resume: no start check or digest reads it.
+   */
+  namedTicket?: string | null;
   onboarding?: OnboardingClaim;
   /** The onboarding lane got its brief; absent means that nothing proved it. */
   briefed?: true;
@@ -125,6 +128,9 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
   return typeof repository === "string" && normalizeRepositoryKey(repository) === repository
     && (newestPullRequest === null || typeof newestPullRequest === "number" && Number.isSafeInteger(newestPullRequest) && newestPullRequest > 0);
 }
+
+/** Only such an attempt proves a start, knows its conversation and lends its ticket; asking to resume one proves nothing. */
+const answeredOrSeen = (row: Pick<Row, "reply" | "live">) => row.reply !== undefined || row.live?.confirmed === true;
 
 export type AttemptProof = "started" | "failed" | "not-sent";
 /** "no-write" proves the agent start never reached the pane. */
@@ -585,7 +591,7 @@ export class LaneReservations {
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
           ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
           ...(onboarding === undefined ? {} : { onboarding }),
-          ...(requester.source?.ticket === undefined ? {} : { namedTicket: requester.source.ticket }) };
+          namedTicket: requester.ticket ?? requester.source?.ticket ?? null };
         this.store(row);
         return reservation;
       },
@@ -821,7 +827,7 @@ export class LaneReservations {
   public attemptProofs(): ReadonlyMap<string, AttemptProof> {
     const proofs = new Map<string, AttemptProof>();
     for (const row of this.#rows.values()) {
-      if (row.reply !== undefined) proofs.set(row.id, "started");
+      if (answeredOrSeen(row)) proofs.set(row.id, "started");
       else if (row.failure !== undefined) proofs.set(row.id, proofOfFailure(row.failure));
       else if (row.paneGone !== undefined && row.phase === "done") proofs.set(row.id, "failed");
     }
@@ -829,26 +835,30 @@ export class LaneReservations {
   }
 
   /**
-   * The newest ticket of an attempt on this conversation; null when an attempt that got an answer knows it and none
-   * named one. An attempt that only asked to resume it does not know it: that resume may have been refused.
+   * The newest ticket of an attempt that knows this conversation. Else "silent" when such an attempt saved no word on
+   * its ticket, null when they named none, undefined when no attempt knows it.
    */
   public newestTicketOfSession(sessionId: string, beforeMs: number): string | null | undefined {
     this.requireStorage();
     let newest: { ticket: string; at: number } | undefined;
-    let seen = false;
+    let silent = false;
+    let none = false;
     for (const row of this.#rows.values()) {
       const at = Date.parse(row.createdAt ?? "");
-      if (at >= beforeMs || ![row.start?.resumeSessionId, row.live?.sessionId, row.reply?.sessionId].includes(sessionId)) continue;
-      if (row.live !== undefined || row.reply !== undefined) seen = true;
-      const ticket = row.ticket ?? row.namedTicket;
-      if (typeof ticket === "string" && (newest === undefined || at > newest.at)) newest = { ticket, at: Number.isNaN(at) ? 0 : at };
+      if (!answeredOrSeen(row) || at >= beforeMs
+        || ![row.start?.resumeSessionId, row.live?.sessionId, row.reply?.sessionId].includes(sessionId)) continue;
+      const ticket = row.namedTicket ?? row.ticket;
+      if (typeof ticket !== "string") {
+        if (row.namedTicket === null) none = true;
+        else silent = true;
+      } else if (newest === undefined || at > newest.at) newest = { ticket, at: Number.isNaN(at) ? 0 : at };
     }
-    return newest?.ticket ?? (seen ? null : undefined);
+    return newest?.ticket ?? (silent ? "silent" : none ? null : undefined);
   }
 
   private store(row: Row, saveLaunch?: () => void, required = false): void {
     const before = this.#rows.get(keyOf(row));
-    const confirmed = before?.id === row.id && before.reply === undefined && row.reply !== undefined;
+    const confirmed = before?.id === row.id && !answeredOrSeen(before) && answeredOrSeen(row);
     const save = () => this.database.prepare("INSERT INTO lane_attempts VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET state = excluded.state")
       .run(row.request.requestId, JSON.stringify(row));
     if (saveLaunch === undefined || this.withLaunchStore(required, launches => launches.transaction(() => {
