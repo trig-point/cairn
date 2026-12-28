@@ -252,7 +252,7 @@ function applyAll<TRecord extends ParsedJsonlRecord>(index: JsonlSessionIndex<TR
   records.forEach((record, i) => index.apply(record, records[i + 1]?.startOffset ?? endOffset));
 }
 
-export function refusalFor(error: unknown): unknown {
+function refusalFor(error: unknown): unknown {
   if (error instanceof JsonlFileReaderError) {
     return error.code === "cursor-stale" || error.code === "reader-unavailable"
       ? new TranscriptReadRefusal(error.code, error.message)
