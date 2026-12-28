@@ -163,7 +163,8 @@ export class ReadinessStartStore {
 
   /** A later proof about one attempt; it changes only a row that is still open or unconfirmed. */
   public settled(attemptId: string, outcome: "started" | "failed"): void {
-    if (this.#closed) return;
+    // Over the cap a proof simply goes: its row stays unconfirmed.
+    if (this.#closed || this.#jobs.filter(job => job.kind === "settle").length >= this.#limits.rows) return;
     this.#jobs.push({ kind: "settle", attemptId, outcome, atMs: this.#now() });
     this.#schedule();
   }

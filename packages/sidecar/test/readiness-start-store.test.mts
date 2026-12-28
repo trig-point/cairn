@@ -133,6 +133,11 @@ void test("past the caps a lookup is left unread and a row is counted as lost", 
   store.drain();
   assert.deepEqual(rows("unread_causes").map(row => row.unread_causes), ["[]", '[{"kind":"queue-full"}]']);
   assert.deepEqual(query("SELECT lost FROM host_runs"), [{ lost: 1 }]);
+  for (const startId of ["kept", "also-kept"]) store.accepted({ ...FACTS, startId, attemptId: startId }).ended("unconfirmed");
+  store.drain();
+  for (const attemptId of ["none", "also-none", "kept"]) store.settled(attemptId, "started");
+  store.drain();
+  assert.deepEqual(rows("outcome").slice(2).map(row => row.outcome), ["unconfirmed", "unconfirmed"]);
   store.close();
 });
 
