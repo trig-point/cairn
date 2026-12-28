@@ -4,8 +4,8 @@ The operator's first priority (ruling crew-priority-order-v3) is lanes on every 
 
 ## What Changes
 
-- Order every open P-CAI-121 ticket into five sections; a task waits on another only through a real dependency. Wave 1 is the failing matrix cells that need no deploy first (CAI-5711 cross-machine reports dropped while the parent is mid-turn, Claude folder trust in a new folder, the WSL Claude start check) plus the in-flight lane work (CAI-4728, CAI-5596; CAI-5631 has merged). Section 2 holds the Codex hooks review on the M5, fleet releases without the gemini kind, and the follow-ups to wave 1 tasks.
-- Wave 3 re-runs the matrix. Section 4 holds the rest of the project; the tasks there still linked to that run wait on it, because the run decides which of them still matter, and the director freed the others on Dec 10. Wave 5 revisits the report-delivery menu refusal once the prompt-handling tickets are done.
+- Give every open P-CAI-121 ticket a row in `tasks.md`, in the section of the work it belongs to. A section is named for what is there when its work is finished, and a task waits on another only through a real dependency.
+- The first work was the failing matrix cells that needed no deploy: CAI-5711 (cross-machine reports dropped while the parent is mid-turn), Claude folder trust in a new folder, and the WSL Claude start check.
 - Define the matrix cell as the project's done check.
 
 ## Capabilities
