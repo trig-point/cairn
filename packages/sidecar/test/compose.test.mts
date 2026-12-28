@@ -170,9 +170,7 @@ void test("the composed lane count serves unknown to direct loopback GETs only",
   context.after(() => composed?.close());
   await useTemporaryStateHome(context);
   await daemon.ready();
-  const sidecar = composed = await composeSidecar(compositionConfig(socketAddress), {
-    readPushChecks: () => Promise.resolve({ count: 0, unavailable: null }),
-  });
+  const sidecar = composed = await composeSidecar(compositionConfig(socketAddress));
   await daemon.waitForRequest("agent.list");
   const url = `http://127.0.0.1:${sidecar.address.port}/lane-counts?live`;
   const local = await fetch(url);
@@ -187,9 +185,7 @@ void test("the composed lane count serves unknown to direct loopback GETs only",
   assert.equal(report.githubActions.jobs.reason, "not-configured");
   assert.ok(reading?.load?.memory);
   assert.equal(reading.slotOccupancy, null);
-  assert.equal(reading.runningPushChecks, 0);
   assert.deepEqual(reading.reviewCapacity.activePanelCount, { kind: "unknown", reason: "disconnected" });
-  assert.equal(sidecar.readFleetOccupancy().nodes["node-compose"]?.runningPushChecks, 0);
   assert.ok(reading.load.memory.totalBytes >= reading.load.memory.freeBytes);
   assert.equal((await fetch(occupancyUrl, { headers: { "x-forwarded-for": "127.0.0.1" } })).status, 403);
   assert.deepEqual(await local.json(), { machines: [{ machine: "node-compose", liveLanes: null }], total: null });
