@@ -108,7 +108,7 @@ The state is what the balancer last saw. After a balancer restart, new tokens or
 #### Scenario: A valid idle window has no reset
 
 - **WHEN** a window has a valid percentage and its source reports no reset because the window has not started
-- **THEN** Cairn preserves the percentage and displays `Not started` for the reset
+- **THEN** Cairn preserves the percentage and reports no reset time
 - **AND** the idle window is not an error
 
 #### Scenario: Only one window can be verified

@@ -1,4 +1,3 @@
-import type { ModelBalancerId } from "./config-schema.ts";
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
 import { ASK_ID_PATTERN } from "./ask-id.ts";
 import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES } from "./design-decision.ts";
@@ -21,7 +20,7 @@ import { TERMINAL_ID_PATTERN } from "./fleet/terminal-id.ts";
 // reason the epoch began, plus the frame-too-large resync reason.
 import { AGENT_EFFORT_LEVELS, UNRECORDED_LAUNCH_VALUE } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS, type SupportedAgentKind } from "./agent-kinds.ts";
-import { MODEL_BALANCER_IDS } from "./model-balancer-ids.ts";
+import { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
 import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";

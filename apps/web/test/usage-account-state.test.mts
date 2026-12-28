@@ -37,9 +37,8 @@ void test("a Settings row names each account state under the label and nothing f
 });
 
 const observedAt = "2026-11-22T06:00:00.000Z";
-const weekly = { status: "unavailable" } as const;
 const account = (displayLabel: string, accountState: "active" | "refused") => ({
-  provider: "claude" as const, displayLabel, observedAt, accountState, fiveHour: weekly, weekly });
+  provider: "claude" as const, displayLabel, observedAt, accountState });
 
 function settingsMarkup(reading: UsageReading, codexList?: ProviderAccountsResult, client = new QueryClient(), accessSession = true): string {
   if (codexList !== undefined) client.setQueryData(["settings", "provider-accounts", "codex"], codexList);
@@ -88,7 +87,7 @@ void test("Settings offers no CLI or API choice and says once that usage is miss
 
 void test("the Codex row in Settings lists codex-lb's own accounts and numbers the ones that look alike", () => {
   const live = (displayLabel: string | null, handle: string) =>
-    ({ handle, accountState: "active", displayLabel, fiveHour: weekly, weekly }) as const;
+    ({ handle, accountState: "active", displayLabel }) as const;
   const rows = providerRows(settingsMarkup({ kind: "ready", providers: {
     claude: { status: "unconfigured" }, codex: { status: "unconfigured" },
   } }, { status: "available", observedAt, accounts: [live("Work", "aaaa1"), live("Work", "bbbb1"), live(null, "cccc1"), live("Unnamed account dddd", "eeee1"), live(null, "dddd1")] }));
@@ -230,9 +229,8 @@ void test("each Settings setup link points at a heading of its page", () => {
 });
 
 void test("a Settings row keeps each account's state and sign-in, shows no numbers and links its balancer's page", () => {
-  const full = { status: "available", percentUsed: 40, resetAt: "2026-11-22T11:00:00.000Z", measuredAt: observedAt } as const;
   const listed = { status: "available", observedAt, accounts: [
-    { handle: "aaaa1", accountState: "sign-in-required", displayLabel: "Work", fiveHour: full, weekly: full },
+    { handle: "aaaa1", accountState: "sign-in-required", displayLabel: "Work" },
   ] } as const;
   const machine = { machine: "gateway-box" };
   const reading: UsageReading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
@@ -268,8 +266,7 @@ void test("Remove asks first and shows the list read back", { timeout: WEB_TEST_
   context.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  const window = { status: "unavailable" } as const;
-  const row = (handle: string) => ({ handle: handle.repeat(43), accountState: "active", displayLabel: null, fiveHour: window, weekly: window });
+  const row = (handle: string) => ({ handle: handle.repeat(43), accountState: "active", displayLabel: null });
   const stored = [row("a"), row("b")].map((entry, index) => index === 0 ? entry : { ...entry, handle: `aaaa${"b".repeat(39)}` });
   const sent: unknown[] = [];
   await page.route("**/settings/provider-accounts", (route) => {
@@ -309,8 +306,7 @@ void test("saving an unchanged name sends nothing and closes the editor", { time
   context.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  const window = { status: "unavailable" } as const;
-  const stored = [{ handle: "a".repeat(43), accountState: "active", displayLabel: "Work", fiveHour: window, weekly: window }];
+  const stored = [{ handle: "a".repeat(43), accountState: "active", displayLabel: "Work" }];
   const sent: unknown[] = [];
   await page.route("**/settings/provider-accounts", (route) => {
     const request = route.request().postDataJSON() as { op: string };
@@ -339,7 +335,6 @@ void test("Sign in again shows the code until the flow ends", { timeout: WEB_TES
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.clock.install();
-  const window = { status: "unavailable" } as const;
   let state = "sign-in-required";
   let outcome = "pending";
   let lists = 0;
@@ -355,8 +350,8 @@ void test("Sign in again shows the code until the flow ends", { timeout: WEB_TES
     if (request.op === "list") {
       lists += 1;
       return route.fulfill({ json: { status: "available", observedAt,
-        accounts: [{ handle: "a".repeat(43), accountState: state, displayLabel: "Work", fiveHour: window, weekly: window },
-          ...(added ? [{ handle: "b".repeat(43), accountState: "active", displayLabel: "Spare", fiveHour: window, weekly: window }] : [])] } });
+        accounts: [{ handle: "a".repeat(43), accountState: state, displayLabel: "Work" },
+          ...(added ? [{ handle: "b".repeat(43), accountState: "active", displayLabel: "Spare" }] : [])] } });
     }
     if (request.op === "rename") {
       await rename;
@@ -433,7 +428,6 @@ void test("a Claude sign-in takes the pasted code, clears it and gives a new lin
   context.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  const window = { status: "unavailable" } as const;
   const url = (state: string) => `https://claude.ai/oauth/authorize?redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&state=${state}`;
   const link = { status: "link", attemptId: "1".repeat(22) };
   const sent: unknown[] = [];
@@ -441,7 +435,7 @@ void test("a Claude sign-in takes the pasted code, clears it and gives a new lin
   await page.route("**/settings/provider-accounts", (route) => {
     const request = route.request().postDataJSON() as { op: string };
     if (request.op === "list") return route.fulfill({ json: { status: "available", observedAt,
-      accounts: [{ handle: "a".repeat(43), accountState: "sign-in-required", displayLabel: "Work", fiveHour: window, weekly: window }] } });
+      accounts: [{ handle: "a".repeat(43), accountState: "sign-in-required", displayLabel: "Work" }] } });
     sent.push(request);
     if (request.op === "sign-in") return route.fulfill({ json: { ...link, url: url("one"), wrongAccount: false } });
     pasted += 1;
@@ -530,7 +524,6 @@ void test("a Claude account is removed after asking, renamed, and an open sign-i
   context.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  const window = { status: "unavailable" } as const;
   const url = `https://claude.ai/oauth/authorize?redirect_uri=${encodeURIComponent("https://console.anthropic.com/oauth/code/callback")}&state=one`;
   let label = "Work";
   let gone = false;
@@ -538,7 +531,7 @@ void test("a Claude account is removed after asking, renamed, and an open sign-i
   await page.route("**/settings/provider-accounts", (route) => {
     const request = route.request().postDataJSON() as { op: string; label?: string };
     if (request.op === "list") return route.fulfill({ json: { status: "available", observedAt,
-      accounts: gone ? [] : [{ handle: "a".repeat(43), accountState: "sign-in-required", displayLabel: label, fiveHour: window, weekly: window }] } });
+      accounts: gone ? [] : [{ handle: "a".repeat(43), accountState: "sign-in-required", displayLabel: label }] } });
     sent.push(request);
     if (request.op === "sign-in") return route.fulfill({ json: { status: "link", attemptId: "1".repeat(22), url, wrongAccount: false } });
     if (request.op === "rename" && request.label === "Taken") return route.fulfill({ json: { status: "unavailable", reason: "write-refused" } });
@@ -772,8 +765,7 @@ void test("paid keys are listed apart, added by name and key, and removed after 
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const madeUp = ["sk", "ant", "made", "up", "Zq9vKxWm4tRcJd2wXeHs8"].join("-");
   const handle = "h".repeat(43);
-  const unavailableWindow = { status: "unavailable" };
-  const row = { handle, accountState: "active", displayLabel: "paid-work", fiveHour: unavailableWindow, weekly: unavailableWindow, paidKey: { switchedOn: true } };
+  const row = { handle, accountState: "active", displayLabel: "paid-work", paidKey: { switchedOn: true } };
   const sent: object[] = [];
   await page.route("**/settings/provider-accounts", (route) => {
     const request = route.request().postDataJSON() as { op: string };
@@ -875,9 +867,11 @@ void test("the Gemini row shows each Google account state, keeps a key beside it
   context.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  const window = { status: "unavailable" } as const;
-  const row = (letter: string, accountState: string) => ({ handle: letter.repeat(43), accountState, displayLabel: "Google account", fiveHour: window, weekly: window });
-  let accounts: object = { status: "available", observedAt, accounts: [row("a", "active"), row("b", "sign-in-required"), row("c", "refused"), row("d", "unknown")] };
+  const row = (letter: string, accountState: string) => ({ handle: letter.repeat(43), accountState, displayLabel: "Google account" });
+  const paused = (letter: string, until: string | null) => ({ ...row(letter, "active"), pause: { until } });
+  await page.clock.setFixedTime(new Date("2026-11-22T18:00:00.000Z"));
+  let accounts: object = { status: "available", observedAt, accounts: [row("a", "active"), row("b", "sign-in-required"), row("c", "refused"), row("d", "unknown"),
+    paused("e", "2026-11-22T20:10:00.000Z"), paused("f", "2026-11-23T20:10:00.000Z"), paused("g", null)] };
   let fingerprints: string[] = [];
   let gate = Promise.resolve();
   await page.route("**/settings/provider-accounts", async (route) => { await gate; return route.fulfill({ json: accounts }); });
@@ -895,7 +889,8 @@ void test("the Gemini row shows each Google account state, keeps a key beside it
   await mount();
   const rows = page.getByRole("list", { name: "Gemini accounts" }).getByRole("listitem");
   await rows.first().waitFor();
-  assert.deepEqual(await rows.locator("p").allInnerTexts(), ["Running", "Needs sign-in", "Google blocked it", "State unknown"]);
+  assert.deepEqual(await rows.locator("p").allInnerTexts(), ["Running", "Needs sign-in", "Google blocked it", "State unknown",
+    "Paused by its quota until 3:10 PM ET", "Paused by its quota until Nov 23, 3:10 PM ET", "Paused by its quota"]);
   assert.deepEqual(await Promise.all([0, 1, 2, 3].map((index) => rows.nth(index).getByRole("button", { name: "Sign in again" }).count())), [0, 1, 0, 1]);
   assert.equal(await page.getByRole("button", { name: "Rename" }).count(), 0);
   assert.equal(await page.getByLabel("Google API key").count(), 0);
@@ -926,8 +921,7 @@ void test("a Google sign-in sends the pasted address once, reads the list before
   context.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  const window = { status: "unavailable" } as const;
-  const account = { handle: "a".repeat(43), accountState: "active", displayLabel: "Google account", fiveHour: window, weekly: window };
+  const account = { handle: "a".repeat(43), accountState: "active", displayLabel: "Google account" };
   const address = "http://localhost:51121/oauth-callback?state=made-up&code=made-up-Zq9vKx";
   const link = { status: "link", attemptId: "1".repeat(22), wrongAccount: false,
     url: `https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=${encodeURIComponent("http://localhost:51121/oauth-callback")}&state=made-up` };
@@ -1039,7 +1033,6 @@ void test("a Google sign-in sends the pasted address once, reads the list before
 
 /** Signs account a in, removes it, signs b in, then a again: each was once the only row that read "Google account". */
 async function twoGoogleAccountsAfterReturn(page: Page) {
-  const window = { status: "unavailable" } as const;
   const listed = new Map<string, object>();
   const coming = ["a", "b", "a"].map((letter) => letter.repeat(43));
   const removed: string[] = [];
@@ -1056,7 +1049,7 @@ async function twoGoogleAccountsAfterReturn(page: Page) {
       return route.fulfill({ json: { status: "done" } });
     }
     const handle = coming.shift()!;
-    listed.set(handle, { handle, accountState: "active", displayLabel: "Google account", fiveHour: window, weekly: window });
+    listed.set(handle, { handle, accountState: "active", displayLabel: "Google account" });
     return route.fulfill({ json: { status: "done", handle } });
   });
   await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "available", fingerprints: [] } }));

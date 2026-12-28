@@ -1,4 +1,4 @@
-import type { ModelBalancerId } from "./config-schema.ts";
+import type { ModelBalancerId } from "./model-balancer-ids.ts";
 
 /** The loopback ports the gateway machine's balancers publish, which its connector serves streams into. */
 export const TEAMCLAUDE_HOST_PORT = 3456;

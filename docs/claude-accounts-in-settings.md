@@ -12,7 +12,7 @@ Add an account, then start the agent again. An agent you start by hand in a term
 
 ## What you see
 
-The Claude row lists each account with its state and usage.
+The Claude row lists each account with its state. Its **Open TeamClaude** link goes to TeamClaude's own page, which shows usage and opens only on the machine that runs TeamClaude.
 
 With no account to show, the row can also read:
 
