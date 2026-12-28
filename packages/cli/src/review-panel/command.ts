@@ -686,9 +686,10 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       try {
         const gatewayModels = seat.kind === "gateway" ? await listing : undefined;
         const absent = notSetUp.get(seat.id);
-        const seatLogin = absent === undefined ? await logins.for(seat) : { refusal: absent };
+        const seatLogin = absent === undefined ? await logins.for(seat) : {};
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
-        result = context === null
+        result = absent !== undefined ? { timedOut: false, outcome: { status: "unavailable", reason: absent } }
+          : context === null
           ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
           : remaining < 1
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }

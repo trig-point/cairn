@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
 import { createCredentialDirectory, credentialOwnerRoot, neonHostRefusal, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
-  type GeminiGatewayRoute, type ReviewPanelSeat, type SeatProviderRoute } from "@cairn/critic-harness";
+  type GeminiGatewayRoute, type ReviewPanelSeat, type ReviewSetUpVariable, type SeatProviderRoute } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
 
 /** Which login this machine's config picks for the panel's Claude and Codex seats, and the Gemini seat's gateway. */
@@ -53,7 +53,8 @@ function claudeAccountHas(file: string, keys: readonly string[]): boolean {
 }
 
 /** True when anything shows the program was ever set up here: a sign-in, a trace of use or a setting. */
-function cliWasSetUp(program: "codex" | "claude" | "muse", env: NodeJS.ProcessEnv, home: string): boolean {
+function cliWasSetUp(program: "codex" | "claude" | "muse", env: Readonly<Partial<Record<ReviewSetUpVariable, string>>>,
+  home: string): boolean {
   if (program === "codex") {
     // A sign-out removes auth.json and leaves the lock files and the login log behind.
     return env.CODEX_HOME !== undefined || ["auth.json", "auth.lock", "auth.json.lock", "log", "sessions", "archived_sessions", "history.jsonl"]
@@ -77,9 +78,9 @@ function routeNotSetUp(kind: "gateway" | "direct", env: NodeJS.ProcessEnv): stri
 
 /**
  * Why this seat was never set up on this machine, so no vote is expected of it; undefined when it is set up
- * or when that cannot be told. Reads no key and starts no process.
+ * or when that cannot be told. Reads which fields of ~/.claude.json are set, prints none of them and starts no process.
  */
-export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] }>, login: SeatLogin, codexCommand?: string,
+export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "gemini" }>, login: SeatLogin, codexCommand?: string,
   env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | undefined {
   // A Windows host can never run Neon, whatever the config says.
   if (seat.kind === "neon" && neonHostRefusal() !== undefined) return neonHostRefusal();
@@ -87,7 +88,7 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] }>, 
   // A review gateway in the config is set up, even when this run was given none of its settings.
   if (seat.kind === "gateway" && login.reviewGateway) return undefined;
   if (seat.kind === "gateway" || seat.kind === "direct") return routeNotSetUp(seat.kind, env);
-  if (seat.kind === "neon") return login.gemini === undefined ? "This machine's config has no Gemini gateway route" : undefined;
+  if (seat.kind === "neon" || seat.kind === "gemini") return login.gemini === undefined ? "This machine's config has no Gemini gateway route" : undefined;
   const program = seat.kind === "codex" || seat.kind === "muse" ? seat.kind : "claude";
   // A pool seat signs in through the gateway, so the pool setting alone sets it up.
   if (cliWasSetUp(program, env, home) || (login.kind === "pool" && program !== "muse")) return undefined;

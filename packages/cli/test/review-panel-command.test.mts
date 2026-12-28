@@ -2718,9 +2718,9 @@ void test("a reviewer never set up here is named and raises no bar, and with non
   writeFileSync(join(bin, "claude"), poolClaude.replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
   mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
   process.env.PATH = [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
-  const round = async (id: string) => {
+  const round = async (id: string, base = "fixture") => {
     const output: string[] = [];
-    await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture"],
+    await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", base],
       line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
     const envelope = JSON.parse(output[0]!) as PanelEnvelope;
     const absent = envelope.seats.filter(seat => seat.notSetUp);
@@ -2731,6 +2731,8 @@ void test("a reviewer never set up here is named and raises no bar, and with non
   const claude = await round("only-claude");
   assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 2, ["sonnet", "conventions"]]);
   assert.equal(claude.absent, claude.seats - 2);
+  // A round that cannot verify its base still says why each of these seats was never asked.
+  assert.equal((await round("missing-base", "missing")).absent, claude.absent);
   rmSync(join(bin, "claude"));
   rmSync(join(process.env.HOME!, ".claude"), { recursive: true });
   process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
@@ -2744,7 +2746,7 @@ void test("only a reviewer that is plainly not set up is called so", posix, cont
   const own: SeatLogin = { kind: "own" };
   const gemini: SeatLogin = { kind: "own", gemini: {} as NonNullable<CairnConfig["connector"]> };
   const unreadable: SeatLogin = { kind: "unreadable", reason: "fixture" };
-  type Row = { name: string; kind: "codex" | "sonnet" | "muse" | "neon" | "gateway"; absent: boolean; login?: SeatLogin;
+  type Row = { name: string; kind: "codex" | "sonnet" | "muse" | "neon" | "gemini" | "gateway"; absent: boolean; login?: SeatLogin;
     programs?: string[]; files?: Record<string, string>; env?: NodeJS.ProcessEnv; codexCommand?: string; says?: RegExp };
   const pool: SeatLogin = { kind: "pool", connector: {} as NonNullable<CairnConfig["connector"]> };
   const rows: Row[] = [
@@ -2765,6 +2767,12 @@ void test("only a reviewer that is plainly not set up is called so", posix, cont
     { name: "claude's account file cannot be parsed", kind: "sonnet", absent: false, programs: ["claude"], files: { ".claude.json": "{" } },
     { name: "a pool claude needs no login here", kind: "sonnet", absent: false, programs: ["claude"], login: pool },
     { name: "a pool claude is off this PATH", kind: "sonnet", absent: false, login: pool },
+    { name: "claude has a configured folder", kind: "sonnet", absent: false, env: { CLAUDE_CONFIG_DIR: scratch } },
+    { name: "muse has a named auth file", kind: "muse", absent: false, env: { MUSE_AUTH_PATH: join(scratch, "auth") } },
+    { name: "muse has only its data folder", kind: "muse", absent: false, files: { ".local/share/muse/one": "" } },
+    { name: "a Gemini route sets up a gemini seat", kind: "gemini", absent: false, login: gemini },
+    { name: "a proxy address alone", kind: "gateway", absent: false, env: { YO_PROXY_URL: "" } },
+    { name: "a proxy secret alone", kind: "gateway", absent: false, env: { YO_PROXY_SECRET: "fixture" } },
     { name: "muse is not installed", kind: "muse", absent: true },
     { name: "muse is below its floor", kind: "muse", absent: false, programs: ["muse"],
       files: { "bin/.muse-version": "1.0.0\n", ".config/muse/settings.json": "{}" } },

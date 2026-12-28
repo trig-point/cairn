@@ -21,6 +21,7 @@ import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, findPatchRefus
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
 import { MessageChannel } from "node:worker_threads";
+import { reviewSetUpVariables } from "../src/seat-credential.ts";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
 import { createRepoReader } from "../src/seat-repo-reader.ts";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, runSeatCli, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
@@ -2245,6 +2246,20 @@ void test("the owner tells its consumer a route was asked for when it cannot pre
     await owner.exited;
     assert.equal(printed, '["",""]', name);
   }
+});
+
+void test("the owner hands its consumer every variable the set-up check reads", { skip: unsupportedCredentialPlatform }, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-owner-hands-on-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const given = Object.fromEntries(reviewSetUpVariables.map(name => [name, `/fixture/${name}`]));
+  const print = `process.stdout.write(JSON.stringify(Object.fromEntries(${JSON.stringify(reviewSetUpVariables)}.map(name => [name, process.env[name]]))))`;
+  let printed = "";
+  const owner = startToolProcess({ command: process.execPath, cwd: root, signal: context.signal,
+    env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, YO_PROXY_SECRET: "fixture-only", ...given },
+    args: [new URL("../src/credential-owner.mts", import.meta.url).pathname, "--gateway", "--", process.execPath, "-e", print],
+    receive: chunk => { printed += chunk.toString(); }, disconnected: () => {} });
+  await owner.exited;
+  assert.deepEqual(JSON.parse(printed), given);
 });
 
 void test("prepared credential cannot publish into a replacement directory", { skip: unsupportedCredentialPlatform }, context => {

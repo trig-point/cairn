@@ -9,7 +9,7 @@ import {
   type OwnerRoute,
 } from "./credential-owner-files.ts";
 import { readFleetCredential, withFleetCredentialDirectory } from "./fleet-credential-source.ts";
-import { credentialRouteVariables, directoryStamp, HEADER_NAME, JUDGE_HANDOFF_LIFETIME_MS, PANEL_HANDOFF_LIFETIME_MS, type CredentialKind } from "./seat-credential.ts";
+import { credentialRouteVariables, directoryStamp, HEADER_NAME, JUDGE_HANDOFF_LIFETIME_MS, PANEL_HANDOFF_LIFETIME_MS, reviewSetUpVariables, type CredentialKind } from "./seat-credential.ts";
 
 const shutdownSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const windows = process.platform === "win32";
@@ -38,6 +38,7 @@ const windowsEnvironment = {
   LOGONSERVER: "Added by Node on win32",
   PATH: "Added by Node on win32",
   USERDOMAIN: "Added by Node on win32",
+  ...Object.fromEntries(reviewSetUpVariables.map(name => [name, "Tells the panel which reviewers are set up"])),
 };
 
 function windowsConsumerEnvironment(tokens: string[], handoff: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -72,10 +73,9 @@ function yoSecret(environment: NodeJS.ProcessEnv, tokens: string[]): string | un
 }
 
 function consumerEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const { HOME, USER, PATH, TMPDIR, LANG, LC_ALL, TERM, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME, CAIRN_RUN_ID } = environment;
-  const { CRITIC_BILLING, CODEX_HOME, CLAUDE_CONFIG_DIR, MODELS_ENV } = environment;
-  return { HOME, USER, PATH, TMPDIR, LANG, LC_ALL, TERM, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME, CAIRN_RUN_ID,
-    CRITIC_BILLING, CODEX_HOME, CLAUDE_CONFIG_DIR, MODELS_ENV };
+  const { HOME, USER, PATH, TMPDIR, LANG, LC_ALL, TERM, XDG_STATE_HOME, CAIRN_RUN_ID, CRITIC_BILLING, MODELS_ENV } = environment;
+  return { HOME, USER, PATH, TMPDIR, LANG, LC_ALL, TERM, XDG_STATE_HOME, CAIRN_RUN_ID, CRITIC_BILLING, MODELS_ENV,
+    ...Object.fromEntries(reviewSetUpVariables.map(name => [name, environment[name]])) };
 }
 
 function windowsConsumerCommand(command: string, childArgs: string[]): string {
