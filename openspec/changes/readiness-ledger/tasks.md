@@ -18,7 +18,8 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 3. The check at a start
 
-- [ ] 3.1 CAI-7435: the host asks "may this ticket start?" at every start and records what it would have refused (lanes-orch)
+- [ ] 3.1 CAI-7435: the host records every start: the ticket, who started it and where (lanes-orch)
+- [ ] 3.5 CAI-7669: the host asks "may this ticket start?" for each recorded start and stores what it would have refused (lanes-orch)
 - [ ] 3.2 CAI-7438: the web's start form can name a ticket and shows the host's answer (lanes-orch)
 - [ ] 3.3 CAI-7526: the operator's switch for starts in Settings: with it on, the host refuses a start that has to wait and names what is missing (lanes-orch). It is used under the same condition as 5.4
 
@@ -62,10 +63,19 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 9. The operator's design decisions
 
-- [ ] 9.1 CAI-7645: a design decision of the operator is an entry in the ledger, with their words, what it covers and what proves it, and only their answer ends or changes it
-- [ ] 9.2 CAI-7646: a ticket that goes against a design decision can't start until the operator has answered, from the first day. Before it goes live it catches the Muse case of Dec 27 and lets twenty other tickets pass
+- [ ] 9.1 CAI-7645: a design decision of the operator is an entry on the host, written by the agent that hears it, with their words, the receipt for them, what it covers and what proves it
+- [ ] 9.5 CAI-7674: another way than the one decided is a question to the operator, and only their answer changes or ends the entry
+- [ ] 9.2 CAI-7646: a ticket that goes against a design decision can't start until the operator has answered, from the first day. Before it goes live it catches the Muse case of Dec 27 and lets twenty other tickets pass. The director hears when nobody builds a decision any more
 - [x] 9.3 CAI-7647: agent-config's rule: an agent writes a design decision down when it hears it, and going another way is a question to the operator
 - [ ] 9.4 CAI-7648: the same before a merge, in Cairn's merge command and in the ledger's check
+
+## 10. The operator's words need a receipt
+
+- [ ] 10.1 CAI-7675: the host finds the operator's message or answer by its ID, compares the words and stores the result beside the entry. Design decisions use it first
+- [ ] 10.2 agent-config's command for rulings hands the ID of the operator's message to the host
+- [ ] 10.3 The host refuses a new ruling, or the end of one, whose receipt it can't find
+- [ ] 10.4 CAI-7676: in our own fleet, a text that says the operator decided something is stopped unless it names the receipt (agent-setup-orch)
+- [ ] 10.5 CAI-7677, OPS (no PR): every ruling in force is compared with what the operator really wrote, read only, and they decide about each one that says more
 
 ## Keel
 
@@ -84,8 +94,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "2.3", "ticket": "CAI-7440", "noPr": null, "dependsOn": ["1.2", "2.2"], "complexity": "judgment", "gate": "none" },
     { "task": "2.4", "ticket": "CAI-7652", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-7435", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "3.2", "ticket": "CAI-7438", "noPr": null, "dependsOn": ["3.1", "5.4"], "complexity": "standard", "gate": "none" },
-    { "task": "3.3", "ticket": "CAI-7526", "noPr": null, "dependsOn": ["3.1", "6.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.2", "ticket": "CAI-7438", "noPr": null, "dependsOn": ["3.5", "5.4"], "complexity": "standard", "gate": "none", "waitsFor": "the web's start form has a field for the ticket (CAI-7561)" },
+    { "task": "3.3", "ticket": "CAI-7526", "noPr": null, "dependsOn": ["3.5", "6.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.5", "ticket": "CAI-7669", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-7520", "noPr": null, "dependsOn": ["1.5", "2.3", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-7521", "noPr": null, "dependsOn": ["2.4", "4.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the review service says for a change whether it needs no review, a quick one or a full one (CAI-5069)" },
     { "task": "4.3", "ticket": "CAI-7522", "noPr": null, "dependsOn": ["4.1", "8.6"], "complexity": "standard", "gate": "none" },
@@ -97,7 +108,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "5.4", "ticket": "CAI-7531", "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.5", "4.6", "5.2", "7.2", "9.2", "9.4"], "complexity": "judgment", "gate": "none", "waitsFor": "200 watched merges in a row, at most two wrong stops, every planted mistake caught, the operator's yes, no admin login on lane machines (CAI-4804), and the workflow button passed its trial (CAI-7574)" },
     { "task": "5.5", "ticket": "CAI-7536", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-7578", "noPr": "OPS", "dependsOn": ["5.5"], "complexity": "standard", "gate": "none" },
-    { "task": "6.1", "ticket": "CAI-7519", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.1", "ticket": "CAI-7519", "noPr": null, "dependsOn": ["3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": null, "noPr": null, "dependsOn": ["4.6", "5.4", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.3", "ticket": null, "noPr": null, "dependsOn": ["6.2"], "complexity": "standard", "gate": "none" },
     { "task": "7.2", "ticket": "CAI-7525", "noPr": null, "dependsOn": ["4.3", "5.2"], "complexity": "standard", "gate": "none" },
@@ -109,10 +120,16 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "8.6", "ticket": "CAI-7532", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-7550", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "8.10", "ticket": "CAI-7189", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "9.1", "ticket": "CAI-7645", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.2", "ticket": "CAI-7646", "noPr": null, "dependsOn": ["1.5", "9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.1", "ticket": "CAI-7645", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.2", "ticket": "CAI-7646", "noPr": null, "dependsOn": ["1.5", "3.5", "9.5", "10.1"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-7647", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "9.4", "ticket": "CAI-7648", "noPr": null, "dependsOn": ["4.1", "4.4", "9.2"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.4", "ticket": "CAI-7648", "noPr": null, "dependsOn": ["4.1", "4.4", "9.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.5", "ticket": "CAI-7674", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.1", "ticket": "CAI-7675", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.2", "ticket": null, "noPr": null, "dependsOn": ["10.1"], "complexity": "standard", "gate": "none" },
+    { "task": "10.3", "ticket": null, "noPr": null, "dependsOn": ["10.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.4", "ticket": "CAI-7676", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.5", "ticket": "CAI-7677", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

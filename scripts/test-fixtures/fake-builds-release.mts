@@ -26,7 +26,9 @@ export function fakeGitHub(options: { release?: boolean; tag?: boolean; tags?: [
     if (path === "releases/tags/builds") return state.release ? json(release) : json({}, 404);
     if (path === "git/ref/tags/builds") return state.release || options.tag ? json({}) : json({}, 404);
     if (method === "POST" && path === "releases") { state.release = true; return json(release, 201); }
-    if (path === "actions/workflows/ci.yml/runs") return json({ workflow_runs: options.runs ?? [] });
+    // GitHub filters by event when asked, so the fake does too.
+    const event = url.searchParams.get("event");
+    if (path === "actions/workflows/ci.yml/runs") return json({ workflow_runs: (options.runs ?? []).filter(run => event === null || (run as { event?: string }).event === event) });
     if (path === "tags") return paged((options.tags ?? []).map(([name, sha]) => ({ name, commit: { sha } })));
     if (path === "releases/9/assets" && method === "GET") return paged(state.files);
     if (path === "releases/9/assets" && url.host === "localhost:8443") return json(add(url.searchParams.get("name")!, Buffer.from(body as Uint8Array)), 201);

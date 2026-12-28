@@ -476,10 +476,10 @@ void test("a machine held during the wrap-up is asked to cancel, and the row ans
 });
 
 void test("a move that opens during the wrap-up ends nothing, and says why", async () => {
-  let moving: string | undefined;
-  const rig = await prompted({ agent_status: "working" }, { startRefusal: () => moving });
-  moving = "Gateways are moving";
+  const moving = { words: undefined as string | undefined };
+  const rig = await prompted({ agent_status: "working" }, { startRefusal: () => moving.words });
+  moving.words = "Gateways are moving";
   await rest(rig);
-  assert.deepEqual(await rig.outcome, stoppedBy("start-refused", moving));
+  assert.deepEqual(await rig.outcome, stoppedBy("start-refused", moving.words));
   assert.deepEqual(rig.seen.writes, ["prompt", "cancel"]);
 });

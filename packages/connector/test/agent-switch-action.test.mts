@@ -1,5 +1,3 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -764,13 +762,16 @@ void test("the run's own cancel leaves a stopped switch, so the row keeps its St
 
 void test("a Claude that leaves while its start is read is proved gone, and the cancel keeps its switch", async (t) => {
   const { path } = await switchedStore(t, []);
-  const running = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
-  t.after(() => running.kill("SIGKILL"));
+  let alive = true;
+  t.mock.method(process, "kill", () => {
+    if (!alive) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    return true;
+  });
   await saveAgentSwitch(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default", agentKind: "claude",
-    tuple: conversation("session-1"), switch: { ...SAVED, sessionId: "session-1", process: { pid: running.pid!, startedAtMs: 100 } } });
+    tuple: conversation("session-1"), switch: { ...SAVED, sessionId: "session-1", process: { pid: 4242, startedAtMs: 100 } } });
   const reader = new AgentProcessReader({
     readProcessInfo: () => Promise.resolve(undefined),
-    readStartedAtMs: async () => { running.kill("SIGKILL"); await once(running, "exit"); return undefined; },
+    readStartedAtMs: () => { alive = false; return Promise.resolve(undefined); },
   });
   const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
     onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });

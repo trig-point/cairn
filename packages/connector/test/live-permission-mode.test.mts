@@ -295,3 +295,84 @@ void test("an open switch drops the live mode, and the old process's reading doe
   for (const answer of answers) answer(paneInfo("pane", ["agy"]));
   await reader.settled();
 });
+
+void test("a Codex turn's model and effort are sent live beside the start flags", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "live-launch-codex-")));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  await mkdir(join(home, "sessions"));
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const turn = (effort: string): string => `${JSON.stringify({ type: "turn_context", payload: { model: "gpt-6-luna", effort } })}\n`;
+  const reader = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home);
+  const reply = (type: string): string => `${JSON.stringify({ type: "response_item", payload: { type, role: "assistant" } })}\n`;
+  await writeFile(path, turn("max"));
+  await reader.read(sessionId);
+  assert.equal(reader.launch(sessionId), undefined);
+  await appendFile(path, reply("reasoning"));
+  await reader.read(sessionId);
+  // A turn cancelled before the model replied keeps the older value.
+  await appendFile(path, `${turn("high")}${JSON.stringify({ type: "response_item", payload: { type: "message", role: "user" } })}\n`);
+  await reader.read(sessionId);
+  assert.deepEqual(reader.launch(sessionId), { model: "gpt-6-luna", effort: "max" });
+  await appendFile(path, turn("low") + reply("message"));
+  await reader.read(sessionId);
+  assert.deepEqual(reader.launch(sessionId), { model: "gpt-6-luna", effort: "low" });
+  await appendFile(path, `${JSON.stringify({ type: "event_msg", payload: {} })}\n`);
+  await reader.read(sessionId);
+  assert.deepEqual(reader.launch(sessionId), { model: "gpt-6-luna", effort: "low" });
+
+  const live = new LivePermissionModeReader({ readClaude: () => Promise.resolve(undefined), codex: reader, onDiagnostic: () => {} });
+  const list = { event: "agent.list" as const, agents: [{ terminal_id: "term", pane_id: "w1:p1", workspace_id: "w1",
+    agent_status: "idle" as const, agent: "codex", agent_session: { source: "herdr:codex", agent: "codex", kind: "id" as const, value: sessionId } }] };
+  live.apply(list);
+  await live.settled();
+  const stamped = live.apply(list);
+  assert.deepEqual(stamped.event === "agent.list" ? stamped.agents[0]?.live_launch : undefined, { model: "gpt-6-luna", effort: "low" });
+});
+
+void test("a replaced or outrun rollout file forgets the last answer's values", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "live-launch-codex-skip-")));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  await mkdir(join(home, "sessions"));
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const answeredTurn = `${JSON.stringify({ type: "turn_context", payload: { model: "gpt-6-luna", effort: "max" } })}\n`
+    + `${JSON.stringify({ type: "response_item", payload: { type: "custom_tool_call" } })}\n`;
+  const reader = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home);
+  await writeFile(path, answeredTurn);
+  await reader.read(sessionId);
+  assert.equal(reader.launch(sessionId)?.effort, "max");
+  await appendFile(path, `${JSON.stringify({ type: "event_msg", payload: { padding: "x".repeat(1024 * 1024) } })}\n`);
+  await reader.read(sessionId);
+  assert.equal(reader.launch(sessionId), undefined);
+  await appendFile(path, answeredTurn);
+  await reader.read(sessionId);
+  assert.equal(reader.launch(sessionId)?.effort, "max");
+  await writeFile(path, "{}\n");
+  await reader.read(sessionId);
+  assert.equal(reader.launch(sessionId), undefined);
+});
+
+void test("without a Codex server, a Codex agent's session file is found by its ID", async (context) => {
+  const codexHome = await realpath(await mkdtemp(join(tmpdir(), "live-launch-codex-host-")));
+  context.after(() => rm(codexHome, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  const started = new Date(Number.parseInt(sessionId.replace("-", "").slice(0, 12), 16));
+  const folder = join(codexHome, "sessions", String(started.getFullYear()),
+    String(started.getMonth() + 1).padStart(2, "0"), String(started.getDate()).padStart(2, "0"));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `rollout-test-${sessionId}.jsonl`),
+    `${JSON.stringify({ type: "turn_context", payload: { model: "gpt-6-luna", effort: "high" } })}\n${JSON.stringify({ type: "response_item", payload: { type: "reasoning" } })}\n`);
+  const { livePermissionMode } = createPaneReaders({
+    transcript: { codexHome, inlineClipBytes: 1024 }, stateRoot: codexHome, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
+    claudeReader: { readPermissionMode: () => Promise.resolve(undefined) },
+    claudeProcesses: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "term", pane_id: "w1:p1", workspace_id: "w1",
+    agent_status: "idle", agent: "codex", agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: sessionId } }] };
+  livePermissionMode.apply(list);
+  await livePermissionMode.settled();
+  const stamped = livePermissionMode.apply(list);
+  await livePermissionMode.settled();
+  assert.deepEqual(stamped.event === "agent.list" ? stamped.agents[0]?.live_launch : undefined, { model: "gpt-6-luna", effort: "high" });
+});

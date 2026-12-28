@@ -150,3 +150,18 @@ void test("a launch row takes the model a resume really started with, for that p
     assert.deepEqual(launches.lookup(NODE_ID, 1, "term_lane", "agent-id"), { ...sent, model: "gpt-saved", effort: "low" });
   } finally { database.close(); }
 });
+
+void test("the host publishes the last answer's model and effort over the start values, and says which", () => {
+  const store = new LaunchRecordStore();
+  store.record(NODE_ID, PANE_ID, { agentName: AGENT_NAME, harness: "codex", model: "gpt-6-luna", effort: "max" });
+  const published = (live?: RawAgentSnapshot["live_launch"]) => {
+    const message = mapRawAgentSnapshot(snapshot(live === undefined ? {} : { live_launch: live }), "occurrence-1",
+      undefined, undefined, undefined, contextWith(store));
+    return [message?.effort, message?.modelObservation, message?.effortObservation];
+  };
+
+  assert.deepEqual(published(), ["max", { value: "gpt-6-luna", source: "at-start" }, { value: "max", source: "at-start" }]);
+  assert.deepEqual(published({ model: "gpt-6.3-astra", effort: "low" }),
+    ["max", { value: "gpt-6.3-astra", source: "live" }, { value: "low", source: "live" }]);
+  assert.deepEqual(published({ effort: "low", unconfirmed: true })[2], { value: "low", source: "unconfirmed" });
+});
