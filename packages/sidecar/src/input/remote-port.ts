@@ -34,7 +34,7 @@ import type {
   InputTimer,
 } from "./index.ts";
 import { STOP_REFUSAL_NOTICES, admissionErrorCode } from "./index.ts";
-import {
+import { DELIVERY_NOT_PROVEN_TEXT,
   ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT,
   ATTACHMENT_PASTE_FAILED_TEXT,
   ATTACHMENT_REFUSED_TEXT,
@@ -705,7 +705,7 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["prompt-composer-unconfirmed", NO_CLAUDE_COMPOSER_TEXT],
   ["prompt-pane-unread", PANE_UNREAD_TEXT],
   ["prompt-image-proof-unavailable", "Image submission proof unavailable"],
-  ["prompt-delivery-not-proven", "this delivery way is not proven for this agent on this machine"],
+  ["prompt-delivery-not-proven", DELIVERY_NOT_PROVEN_TEXT],
   ["prompt-delivery-setting-changed", "Gemini Queued Messages setting is not Queue or could not be read"],
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);

@@ -118,14 +118,15 @@ export class AgentMessageStore {
 
   /**
    * Returns false, and changes nothing, unless the message stands where the move starts. A `notice` is saved in the
-   * same write, so the sender's one line is neither lost nor repeated.
+   * same write if the sender is owed one, so that line is neither lost nor repeated.
    */
   public move(id: string, name: AgentMessageMove, { reason, notice }: Readonly<{ reason?: string; notice?: NewAgentMessage }> = {}): boolean {
     const { from, to, needsText, dropsText } = AGENT_MESSAGE_MOVES[name];
     return inTransaction(this.#db, () => {
       const moved = this.#db.prepare(`UPDATE messages SET state = ?, reason = ?${dropsText ? ", text = NULL" : ""}
         WHERE id = ? AND state = ?${needsText ? " AND text IS NOT NULL" : ""}`).run(to, reason ?? null, id, from).changes > 0;
-      if (moved && notice !== undefined) {
+      // Read here, not from the caller's copy: the sender may have been told "pending" since.
+      if (moved && notice !== undefined && this.#db.prepare("SELECT pending FROM messages WHERE id = ?").get(id)?.pending === 1) {
         this.#insert(notice, true);
         this.told(id);
       }
@@ -135,6 +136,11 @@ export class AgentMessageStore {
 
   public toldPending(id: string): void {
     this.#db.prepare("UPDATE messages SET pending = 1 WHERE id = ?").run(id);
+  }
+
+  /** A host that stopped lost its answers, so every sender not yet told of an end is owed a line about it. */
+  public answersLost(): void {
+    this.#db.prepare("UPDATE messages SET pending = 1 WHERE told = 0 AND state IN ('held', 'unconfirmed')").run();
   }
 
   /** The sender has the end of it, so a restart owes them nothing. */

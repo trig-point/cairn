@@ -7,6 +7,7 @@ import { AgentMessageStore, type AgentMessageState, type NewAgentMessage, type S
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { OCCUPIED_LINE_RETRY_MS, type SessionInputHandler } from "./input/index.ts";
+import { DELIVERY_NOT_PROVEN_TEXT } from "./input/prompt-attachment-refusal.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
 import type { QueuedReport, ReportAttemptListener, ReportOutcome } from "./router/report-prompts.ts";
 
@@ -17,7 +18,6 @@ export const MESSAGE_DATED_MS = 10 * 60_000;
 /** Longer than anybody repeats an ID. */
 export const MESSAGE_KEPT_MS = 30 * 24 * 60 * 60_000;
 const NOT_CONFIRMED = "it may or may not have been typed";
-const NOT_PROVEN = "this delivery way is not proven";
 
 /** Where a message goes, or came from, as its row keeps it. */
 export type MessageAgent = Readonly<{
@@ -76,6 +76,9 @@ export class AgentMessageDelivery {
   readonly #announced = new Set<string>();
   /** The try running for each target, so one slow agent holds up only its own messages. */
   readonly #tries = new Map<string, Promise<void>>();
+  /** When each target's screen was last looked at, and where it was then. */
+  readonly #looked = new Map<string, Readonly<{ where: string; until: number }>>();
+  #woken = false;
   readonly #unsubscribe: readonly (() => void)[];
   readonly #closing = new AbortController();
   #cancelTick: () => void = () => undefined;
@@ -90,6 +93,7 @@ export class AgentMessageDelivery {
 
   /** Once at the host's start: what was cut off is never typed again. */
   public start(): void {
+    this.#options.store.answersLost();
     this.#endUntold();
     this.#purge();
     this.wake();
@@ -134,9 +138,13 @@ export class AgentMessageDelivery {
   }
 
   public wake(): void {
-    if (this.#closing.signal.aborted) return;
+    if (this.#closing.signal.aborted || this.#woken) return;
+    this.#woken = true;
     // Lease listeners cannot change the registry while it emits.
-    queueMicrotask(() => { this.#pass(); });
+    queueMicrotask(() => {
+      this.#woken = false;
+      this.#pass();
+    });
   }
 
   /** Stops without waiting: a try that is running stays "unconfirmed" for the next start. */
@@ -163,7 +171,7 @@ export class AgentMessageDelivery {
 
   #endUntold(): void {
     for (const message of this.#options.store.untold()) {
-      this.#options.store.move(message.id, "unproven", { reason: NOT_CONFIRMED, ...this.#notice(message, "not confirmed", NOT_CONFIRMED, true) });
+      this.#unproven(message);
       this.#options.store.told(message.id);
     }
   }
@@ -176,6 +184,8 @@ export class AgentMessageDelivery {
       const open = this.#options.store.open();
       for (const message of open) {
         if (message.state !== "held") {
+          // With no try running, one broke off on an error, and its agent's other messages wait behind it.
+          if (!this.#tries.has(message.targetKey)) this.#unproven(message);
           busy.add(message.targetKey);
           continue;
         }
@@ -185,7 +195,11 @@ export class AgentMessageDelivery {
         if (typeof found === "object" && !("gone" in found)) this.#start(message, found);
       }
       this.#cancelTick();
-      if (open.length > 0) this.#cancelTick = this.#timer(() => { this.#pass(); }, OCCUPIED_LINE_RETRY_MS);
+      if (open.length === 0) return;
+      // Timed from the last look, so a busy fleet's wakes never push the next one away.
+      const now = this.#now();
+      const due = [...this.#looked.values()].map(({ until }) => until - now).filter(delay => delay > 0);
+      this.#cancelTick = this.#timer(() => { this.#pass(); }, Math.min(OCCUPIED_LINE_RETRY_MS, ...due));
     } catch (error: unknown) {
       this.#options.diagnostics(error);
     }
@@ -193,7 +207,10 @@ export class AgentMessageDelivery {
 
   #start(message: SavedAgentMessage, found: Found): void {
     let moved = false;
-    const run = this.#try(message, found).then((ended) => { moved = ended; }).catch(this.#options.diagnostics).finally(() => {
+    const run = this.#try(message, found).then((ended) => { moved = ended; }).catch((error: unknown) => {
+      moved = true;
+      this.#options.diagnostics(error);
+    }).finally(() => {
       this.#tries.delete(message.targetKey);
       // The next message of this target can go now. A try that only looked waits for the tick.
       if (moved) this.wake();
@@ -231,15 +248,21 @@ export class AgentMessageDelivery {
     }
     if (reason === undefined && now - message.createdAt >= MESSAGE_LIFE_MS) reason = "it was not delivered within 24 hours";
     if (reason === undefined) return false;
-    if (this.#options.store.move(message.id, "abandon", { reason, ...this.#notice(message, "not delivered", reason, message.toldPending) })) {
+    if (this.#options.store.move(message.id, "abandon", { reason, ...this.#notice(message, "not delivered", reason) })) {
       this.#settle(message, "not-written");
     }
     return true;
   }
 
-  /** The one line a sender gets about a message it can't hear of any other way. A notice has none of its own. */
-  #notice(message: SavedAgentMessage, what: string, reason: string, owed: boolean): Readonly<{ notice?: NewAgentMessage }> {
-    if (!owed || message.notice) return {};
+  #unproven(message: SavedAgentMessage, occurrenceId?: string): void {
+    if (this.#options.store.move(message.id, "unproven", { reason: NOT_CONFIRMED, ...this.#notice(message, "not confirmed", NOT_CONFIRMED) })) {
+      this.#settle(message, "possibly-written", occurrenceId);
+    }
+  }
+
+  /** The one line about a message whose sender can't hear of it any other way; the store saves it if one is owed. */
+  #notice(message: SavedAgentMessage, what: string, reason: string): Readonly<{ notice?: NewAgentMessage }> {
+    if (message.notice) return {};
     const sender = agentOf(message.sender);
     return { notice: {
       id: `${message.id}:notice`, senderKey: "host", written: "notice", question: false, targetKey: `${sender.node}:${sender.sessionId}`,
@@ -257,6 +280,10 @@ export class AgentMessageDelivery {
     const holder = this.#options.holderOf(nodeId, sessionId);
     const operatorView = holder !== undefined && this.#options.holdsOperatorView(holder.ownerId);
     if (holder !== undefined && !operatorView) return false;
+    const where = `${nodeId}:${occurrenceId}:${sessionId}`;
+    const looked = this.#looked.get(message.targetKey);
+    if (looked !== undefined && looked.where === where && this.#now() < looked.until) return false;
+    this.#looked.set(message.targetKey, { where, until: this.#now() + OCCUPIED_LINE_RETRY_MS });
     // Reading takes no lease, so waiting never takes the agent from anybody.
     if (await input.occupiedLine({ nodeId, sessionId, occurrenceId }, { whileWorking: true }) !== undefined) return false;
     const requestId = randomUUID();
@@ -273,14 +300,14 @@ export class AgentMessageDelivery {
       this.#announce(message);
       const sender = agentOf(message.sender);
       let nothingTyped = false;
-      const late = (name: "proven" | "disproven") => {
-        if (this.#closing.signal.aborted || !store.move(message.id, name)) return;
-        this.#settle(message, name === "proven" ? "written" : "not-written", occurrenceId);
+      const late = () => {
+        if (this.#closing.signal.aborted || !store.move(message.id, "proven")) return;
+        this.#settle(message, "written", occurrenceId);
       };
       const answer = await input.handleClientMessage(
         { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: lease.epoch, prompt: this.#dated(message),
           expectsReply: message.question, ...(way === undefined ? { delivery: "queue" as const } : {}) },
-        ownerId, () => { late("proven"); }, undefined, this.#closing.signal, "automation", undefined, undefined,
+        ownerId, late, undefined, this.#closing.signal, "automation", undefined, undefined,
         () => { nothingTyped = true; },
         { receiptOnly: true, expectedTerminalId: found.terminalId, senderLine: { answerNeeded: message.question },
           sender: { kind: sender.role ?? "lane", ...(sender.name === undefined ? {} : { name: sender.name }), machine: sender.node,
@@ -293,12 +320,13 @@ export class AgentMessageDelivery {
         this.#settle(message, "written", occurrenceId);
       } else if (nothingTyped || NOTHING_TYPED.has(answer.code)) {
         // A connector without queued delivery for this agent refuses before typing; it is typed at rest instead.
-        if (!idleOnly && answer.message.includes(NOT_PROVEN)) this.#idleOnly.add(message.id);
+        if (!idleOnly && answer.message.includes(DELIVERY_NOT_PROVEN_TEXT)) this.#idleOnly.add(message.id);
         store.move(message.id, "untyped");
         return false;
-      } else if (store.move(message.id, "unproven", { reason: NOT_CONFIRMED, ...this.#notice(message, "not confirmed", NOT_CONFIRMED, message.toldPending) })) {
-        this.#settle(message, "possibly-written", occurrenceId);
+      } else {
+        this.#unproven(message, occurrenceId);
       }
+      this.#looked.delete(message.targetKey);
       return true;
     } finally {
       leases.release(key, ownerId, lease.epoch, requestId);
