@@ -30,7 +30,9 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
   pause?: GatewayPause;
 }>): ProviderAccountsDispatch {
   const send = async (request: ProviderAccountsRequest, live: () => boolean, held: GatewayWrite | undefined): Promise<ProviderAccountsResult | undefined> => {
-    if (relay === undefined || !relay.balancers.includes(request.balancer)) return unavailable("not-configured");
+    // Two reasons: without a gateway agents use their own sign-in, and a kind a gateway leaves out starts nowhere.
+    if (relay === undefined) return unavailable("not-configured");
+    if (!relay.balancers.includes(request.balancer)) return unavailable("not-in-gateway");
     const { gatewayNodeId } = relay;
     // Only codex-lb's login is read beside its usage, so only its usage machine is held to the gateway.
     if (request.balancer === "codex" && usage?.mode === "explicit" && usage.nodeId !== gatewayNodeId) return unavailable("wrong-machine");

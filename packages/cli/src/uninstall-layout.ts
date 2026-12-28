@@ -2,7 +2,7 @@ import { agyAcpFolder } from "@cairn/host-service";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { LOCAL_SIGN_IN_FILE_NAME, SETUP_PROBE_DIRECTORY } from "@cairn/contract";
+import { GITHUB_APPS_VAULT_DIRECTORY, LOCAL_SIGN_IN_FILE_NAME, SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveProvenBuildsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
@@ -33,7 +33,7 @@ function runLockFiles(statePath: string): string[] {
 /** A gateway move's saved bytes, the old config and its passphrase among them. */
 export const GATEWAY_ROLE_SAVED_FILE = "gateway-role-change.json";
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
-const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
+const STATE_TREES = ["credentials", "keys", GITHUB_APPS_VAULT_DIRECTORY, "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
 const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, LOCAL_SIGN_IN_FILE_NAME, "setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",

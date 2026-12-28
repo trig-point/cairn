@@ -270,6 +270,9 @@ void test("a failed Gemini read is still named while the next one runs", async (
 
 void test("a gateway without a Gemini balancer reads as not installed", async () => {
   const { world, settled } = geminiHost();
-  world.answer = () => Promise.resolve({ status: "unavailable", reason: "not-configured" });
-  assert.deepEqual(await settled(), { status: "not-installed" });
+  for (const reason of ["not-configured", "not-in-gateway"] as const) {
+    world.answer = () => Promise.resolve({ status: "unavailable", reason });
+    world.now += 60_000;
+    assert.deepEqual(await settled(), { status: "not-installed" }, reason);
+  }
 });
