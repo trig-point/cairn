@@ -132,56 +132,63 @@ void test("New conversation stands beside Compact and is on by the same rule", (
   assertHeaderCommandRule("New conversation");
 });
 
+const WORKING_DELIVERY_ROWS = [
+  ["claude", "working", "win32", false, false, ["Queue", "Send now"], "Queue"],
+  ["claude", "working", "darwin", false, false, ["Queue", "Send now"], "Queue"],
+  ["claude", "working", "linux", false, false, ["Send"], "Send"],
+  ["claude", "working", undefined, false, false, ["Send"], "Send"],
+  ["claude", "working", "win32", true, false, ["Send"], "Send"],
+  ["claude", "working", "win32", false, true, ["Send"], "Send"],
+  ["claude", "waiting", "win32", false, false, ["Send"], "Send"],
+  ["codex", "working", "win32", false, false, ["Queue", "Send now"], "Send now"],
+  ["codex", "working", "darwin", false, false, ["Queue", "Send now"], "Send now"],
+  ["codex", "waiting", "win32", false, false, ["Send"], "Send"],
+  ["gemini", "working", "win32", false, false, ["Queue", "Send now"], "Queue"],
+  ["gemini", "working", "darwin", false, false, ["Queue", "Send now"], "Queue"],
+  ["gemini", "waiting", "win32", false, false, ["Send"], "Send"],
+  ["muse", "working", "win32", false, false, ["Send"], "Send"],
+  [undefined, "working", "win32", false, false, ["Send"], "Send"],
+] as const;
+
+function expectedQueueTooltip(agentKind: (typeof WORKING_DELIVERY_ROWS)[number][0]): string {
+  if (agentKind === "claude") return 'title="Queue for next step (Enter)"';
+  if (agentKind === "gemini") return 'title="Queue until turn ends (Enter)"';
+  return 'title="Queue until turn ends"';
+}
+
+function assertWorkingDeliveryRow(story: AgentSurfaceProps, row: (typeof WORKING_DELIVERY_ROWS)[number]): void {
+  const [agentKind, assignment, os, background, preSession, expectedButtons, primaryButton] = row;
+  const label = `${String(agentKind)}/${assignment}/${String(os)}/bg=${String(background)}/pre=${String(preSession)}`;
+  const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
+    ...story,
+    question: null,
+    agent: {
+      ...story.agent,
+      ...(agentKind === undefined ? {} : { agentKind }),
+      assignment,
+      liveness: assignment === "working" ? "live" : "idle",
+      questionId: null,
+      sessionId: preSession ? null : story.agent.sessionId,
+      ...(background ? { background: true as const } : {}),
+    },
+    machineFeed: { ...story.machineFeed, feed: "live", ...(os === undefined ? {} : { os }) },
+  }));
+  const buttonTexts = [...markup.matchAll(/<button[^>]*data-walk="agent-send[^"]*"[^>]*>(.*?)<\/button>/gu)].map((match) => match[1]);
+  assert.deepEqual(buttonTexts, [...expectedButtons], label);
+  if (expectedButtons.length !== 2) return;
+  assert.match(markup, new RegExp(`<button[^>]*data-delivery-default="true"[^>]*>${primaryButton}</button>`, "u"), `${String(agentKind)} default`);
+  assert.match(markup, /class="[^"]*flex-wrap[^"]*"[^>]*><button[^>]*data-walk="agent-send/u, `${String(agentKind)} flex-wrap`);
+  assert.match(markup, /pointer-coarse:min-h-\[44px\][^>]*pointer-coarse:min-w-\[44px\]/u, `${String(agentKind)} touch target`);
+  const nowTitle = agentKind === "codex" ? 'title="Send immediately (Enter)"' : 'title="Send immediately"';
+  const queueTitle = expectedQueueTooltip(agentKind);
+  assert.ok(markup.includes(nowTitle), `${String(agentKind)} now tooltip: ${nowTitle}`);
+  assert.ok(markup.includes(queueTitle), `${String(agentKind)} queue tooltip: ${queueTitle}`);
+}
+
 void test("Send now and Queue appear only while working on a proven system, with per-kind Enter default primary", () => {
   const story = surfaceStories.LeaseYours.args;
-  const rows = [
-    ["claude", "working", "win32", false, false, ["Queue", "Send now"], "Queue"],
-    ["claude", "working", "darwin", false, false, ["Queue", "Send now"], "Queue"],
-    ["claude", "working", "linux", false, false, ["Send"], "Send"],
-    ["claude", "working", undefined, false, false, ["Send"], "Send"],
-    ["claude", "working", "win32", true, false, ["Send"], "Send"],
-    ["claude", "working", "win32", false, true, ["Send"], "Send"],
-    ["claude", "waiting", "win32", false, false, ["Send"], "Send"],
-    ["codex", "working", "win32", false, false, ["Queue", "Send now"], "Send now"],
-    ["codex", "working", "darwin", false, false, ["Queue", "Send now"], "Send now"],
-    ["codex", "waiting", "win32", false, false, ["Send"], "Send"],
-    ["gemini", "working", "win32", false, false, ["Queue", "Send now"], "Queue"],
-    ["gemini", "working", "darwin", false, false, ["Queue", "Send now"], "Queue"],
-    ["gemini", "waiting", "win32", false, false, ["Send"], "Send"],
-    ["muse", "working", "win32", false, false, ["Send"], "Send"],
-    [undefined, "working", "win32", false, false, ["Send"], "Send"],
-  ] as const;
-
-  for (const [agentKind, assignment, os, background, preSession, expectedButtons, primaryButton] of rows) {
-    const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
-      ...story,
-      question: null,
-      agent: {
-        ...story.agent,
-        ...(agentKind === undefined ? {} : { agentKind }),
-        assignment,
-        liveness: assignment === "working" ? "live" : "idle",
-        questionId: null,
-        sessionId: preSession ? null : story.agent.sessionId,
-        ...(background ? { background: true as const } : {}),
-      },
-      machineFeed: { ...story.machineFeed, feed: "live", ...(os === undefined ? {} : { os }) },
-    }));
-    const buttonTexts = [...markup.matchAll(/<button[^>]*data-walk="agent-send[^"]*"[^>]*>(.*?)<\/button>/gu)].map((match) => match[1]);
-    assert.deepEqual(buttonTexts, [...expectedButtons], `${String(agentKind)}/${assignment}/${String(os)}/bg=${String(background)}/pre=${String(preSession)}`);
-    if (expectedButtons.length === 2) {
-      assert.match(markup, new RegExp(`<button[^>]*data-delivery-default="true"[^>]*>${primaryButton}</button>`, "u"), `${String(agentKind)} default`);
-      assert.match(markup, /class="[^"]*flex-wrap[^"]*"[^>]*><button[^>]*data-walk="agent-send/u, `${String(agentKind)} flex-wrap`);
-      assert.match(markup, /pointer-coarse:min-h-\[44px\][^>]*pointer-coarse:min-w-\[44px\]/u, `${String(agentKind)} touch target`);
-      const nowTitle = agentKind === "codex" ? 'title="Send immediately (Enter)"' : 'title="Send immediately"';
-      const queueTitle = agentKind === "claude"
-        ? 'title="Queue for next step (Enter)"'
-        : agentKind === "gemini"
-          ? 'title="Queue until turn ends (Enter)"'
-          : 'title="Queue until turn ends"';
-      assert.ok(markup.includes(nowTitle), `${String(agentKind)} now tooltip: ${nowTitle}`);
-      assert.ok(markup.includes(queueTitle), `${String(agentKind)} queue tooltip: ${queueTitle}`);
-    }
+  for (const row of WORKING_DELIVERY_ROWS) {
+    assertWorkingDeliveryRow(story, row);
   }
 });
 

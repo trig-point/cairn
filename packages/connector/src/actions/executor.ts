@@ -3424,7 +3424,7 @@ export class ActionExecutor {
         const result = await this.executeClaudeImagePrompt(entry, payload, images!.result, occupant, deliveryTarget);
         return guard.transcriptMark === undefined ? result : { ...result, transcriptMark: guard.transcriptMark };
       }
-      if (!verifyText && !hasImages && payload.verifySubmission === true && deliveryTarget === undefined) {
+      if (shouldVerifyPlainDeliveryFallback(verifyText, hasImages, payload.verifySubmission, deliveryTarget)) {
         verifyText = true;
         textBaseline = await this.textPromptBaseline(entry, payload.paneId);
       }
@@ -3436,14 +3436,27 @@ export class ActionExecutor {
     if (guard.firstBriefTarget !== undefined && deliveryTarget === undefined) {
       await this.submitHeldFirstBrief(entry, guard.firstBriefTarget, payload.text, prompted.agent);
     }
+    return await this.finalizeExecutePrompt(entry, payload, images?.result, prompted, verifyText, textBaseline, guard.transcriptMark);
+  }
+
+  private async finalizeExecutePrompt(
+    entry: PendingAction,
+    payload: PromptInputActionPayload,
+    imagesResult: PromptActionResult | undefined,
+    prompted: Readonly<Record<string, unknown>>,
+    verifyText: boolean,
+    textBaseline: Readonly<{ occupant: ClaudeOccupant; turn: string | null }> | undefined,
+    transcriptMark: number | undefined,
+  ): Promise<PromptActionResult> {
     // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
-    const mark = guard.transcriptMark === undefined ? {} : { transcriptMark: guard.transcriptMark };
+    const mark = transcriptMark === undefined ? {} : { transcriptMark };
+    const base = imagesResult ?? { accepted: true };
     if (prompted.submission === "confirmed" || prompted.submission === "held" || prompted.submission === "unconfirmed") {
-      return { ...images?.result ?? { accepted: true }, submission: prompted.submission, ...mark };
+      return { ...base, submission: prompted.submission, ...mark };
     }
     return verifyText
       ? { ...await this.textPromptResult(entry, payload.text, prompted.agent, textBaseline), ...mark }
-      : { ...images?.result ?? { accepted: true }, ...mark };
+      : { ...base, ...mark };
   }
 
   private promptWriteHooks(entry: PendingAction, paneId: string, skipEmptyBoxCheck = false) {
@@ -9847,6 +9860,15 @@ type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: Prom
 function isAgentAtRest(agent: unknown): boolean {
   const status = asOptionalRecord(agent)?.agent_status;
   return status === "idle" || status === "done";
+}
+
+function shouldVerifyPlainDeliveryFallback(
+  verifyText: boolean,
+  hasImages: boolean,
+  verifySubmission: boolean | undefined,
+  deliveryTarget: PromptDeliveryTarget | undefined,
+): boolean {
+  return !verifyText && !hasImages && verifySubmission === true && deliveryTarget === undefined;
 }
 
 function deliveryKindOfAgent(agent: unknown): "claude" | "codex" | "gemini" | undefined {

@@ -1027,6 +1027,28 @@ function PromptDeliveryButtons({
   );
 }
 
+function activeDeliveryChoices(
+  agentWorking: boolean,
+  prompt: string,
+  agentKind: AgentRow["agentKind"],
+  machineOs: MachineFeed["os"],
+  hasImages: boolean,
+): PromptDeliveryChoices | undefined {
+  return agentWorking && !isSlashPrompt(prompt) ? promptDeliveryChoices(agentKind, machineOs, hasImages) : undefined;
+}
+
+function resolveSubmissionDelivery(
+  trimmedPrompt: string,
+  chosenDelivery: PromptDeliveryWay | undefined,
+  choices: PromptDeliveryChoices | undefined,
+): PromptDeliveryWay | undefined {
+  return isSlashPrompt(trimmedPrompt) ? undefined : (chosenDelivery ?? choices?.defaultWay);
+}
+
+function composerSubmissionNotice(delivery: PromptDeliveryWay | undefined, successNotice: string | undefined): string | null {
+  return delivery === "queue" ? "Queued" : successNotice ?? null;
+}
+
 function PromptInput({
   pageRef,
   customCommands,
@@ -1130,8 +1152,7 @@ function PromptInput({
 
   const { hasImages } = images;
   const hasContent = composerCanSend(images, prompt);
-  const slashPrompt = isSlashPrompt(prompt);
-  const deliveryChoices = agentWorking && !slashPrompt ? promptDeliveryChoices(agentKind, machineOs, hasImages) : undefined;
+  const deliveryChoices = activeDeliveryChoices(agentWorking, prompt, agentKind, machineOs, hasImages);
   const submitPrompt = (chosenDelivery?: PromptDeliveryWay): void => {
     if (promptIsDisabled || !hasContent) {
       return;
@@ -1146,7 +1167,7 @@ function PromptInput({
       return;
     }
     const trimmedPrompt = prompt.trim();
-    const delivery = isSlashPrompt(trimmedPrompt) ? undefined : (chosenDelivery ?? deliveryChoices?.defaultWay);
+    const delivery = resolveSubmissionDelivery(trimmedPrompt, chosenDelivery, deliveryChoices);
     const submissionResult = onSubmit?.(trimmedPrompt, encodedBatch(images.attachments), delivery);
     if (typeof submissionResult === "string") {
       setSubmissionNotice(submissionResult);
@@ -1156,7 +1177,7 @@ function PromptInput({
       setSubmissionNotice(onSubmit === undefined ? null : NOT_SENT_NOTICE);
       return;
     }
-    setSubmissionNotice(delivery === "queue" ? "Queued" : successNotice ?? null);
+    setSubmissionNotice(composerSubmissionNotice(delivery, successNotice));
     setSubmittedAt(new Date().toISOString());
     onDraftEdit();
     settleLostPhoto(draft);
