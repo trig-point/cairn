@@ -1,3 +1,4 @@
+import type { AgentEffortLevel } from "./agent-effort.ts";
 import type { AgentPermissionMode } from "./fleet/launch-route.ts";
 import type { ManagedRoute } from "./fleet/spawn-relay.ts";
 
@@ -10,13 +11,19 @@ export const AGENT_SWITCH_STATES = ["waiting", "starting", "stopped", "switched"
 export type AgentSwitchState = (typeof AGENT_SWITCH_STATES)[number];
 
 export const AGENT_SWITCH_REASONS = [
-  "not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread",
+  "not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "other-model",
   "no-home-pane", "start-unconfirmed", "start-refused", "cancelled",
 ] as const;
 export type AgentSwitchReason = (typeof AGENT_SWITCH_REASONS)[number];
 
 /** The `detail` of a waiting switch whose Claude still asks, in its terminal, what to do with its background work. */
 export const SWITCH_ASKS_ABOUT_BACKGROUND_WORK = "Claude asks about background work";
+
+/** `effort: null` says that the model runs without one. */
+export type ModelPair = Readonly<{ model: string; effort: AgentEffortLevel | null }>;
+
+/** A model switch's pair to start with, and the one it left. `from` is absent where that could not be read. */
+export type SwitchLaunch = Readonly<{ to: ModelPair; from?: ModelPair }>;
 
 /** What rows carry. `detail` holds Cairn's own words, never text from a screen or a key. */
 export type AgentSwitch = Readonly<{
@@ -25,6 +32,8 @@ export type AgentSwitch = Readonly<{
   state: AgentSwitchState;
   reason?: AgentSwitchReason;
   detail?: string;
+  /** Present on a model switch alone. */
+  launch?: SwitchLaunch;
 }>;
 
 /** `cancel` of a closed switch dismisses it. */
@@ -35,7 +44,9 @@ export type AgentSwitchActionPayload =
     paneId: string;
     terminalId: string;
     sessionId: string;
-    permissionMode: AgentPermissionMode;
+    /** A permission switch names the mode, a model switch the pair: exactly one of the two. */
+    permissionMode?: AgentPermissionMode;
+    launch?: Readonly<{ to: ModelPair }>;
     expectedRoute?: ManagedRoute;
     paidKey?: string;
   }>
@@ -89,4 +100,11 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   endUnconfirmed: "Could not confirm the agent ended",
   endLate: "End took too long",
   endFailed: "Could not end the agent",
+  backgroundTask: "A background task is running",
+  queued: "A message is queued",
+  sameModel: "Already runs that model",
+  modeUnread: "Cairn can't read this agent's permission mode",
+  modelNotServed: "That model is not served here",
+  modelsUnread: "Model list unread",
+  modelNotPassed: "The start would not pass the model",
 } as const);

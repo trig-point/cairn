@@ -105,7 +105,8 @@ import { createSessionLister } from "./sessions/index.ts";
 import { createSessionTokensReader } from "./sessions/tokens.ts";
 import { CodexTranscriptReader, threadListedThroughDaemon } from "./transcript/codex/mapping.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
-import { createPaneReaders } from "./agent-readings.ts";
+import { agyHome, createPaneReaders } from "./agent-readings.ts";
+import { readGeminiNewestAnswer } from "./gemini-session-launch.ts";
 import { LaunchRouteTable } from "./launch-routes.ts";
 import { prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-profile-launch.ts";
 import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
@@ -879,6 +880,8 @@ export async function buildConnector(
     switchGatewayReady: async (waitMs) => waitMs > 0 && fleetGateway.laneQualification("claude") === "allowed"
       && (await modelGateway?.probe("claude", waitMs))?.reachable === true,
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
+    geminiModels: async () => await launchModelProbe.freshGeminiModels(),
+    geminiAnswer: async (sessionId) => await readGeminiNewestAnswer({ sessionId }, { geminiHome: agyHome() }),
     codexSessionRoute: (sessionId, signal, codexHome, note) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, note ?? onDiagnostic),
     newGeminiStart: () => fleetGateway.newGeminiStart(),

@@ -37,6 +37,10 @@ export type AgentReadings = Readonly<{
   activeRuns: Stamp | undefined;
 }>;
 
+export function agyHome(): string {
+  return join(homedir(), ".gemini", "antigravity-cli");
+}
+
 /** Identities come before the roster merge, which resolves a parent by its bound Cairn agent ID (CAI-2035). */
 export function stampAgentReadings(event: RawFeedEvent, readings: AgentReadings): RawFeedEvent {
   const order = [
@@ -64,7 +68,7 @@ export function createPaneReaders(options: Readonly<{
 }>): Readonly<{ launchReadback: LaunchReadback; livePermissionMode: LivePermissionModeReader; paidPanes: PaidPaneReader }> {
   const { transcript, readProcessInfo, onDiagnostic } = options;
   const claudeHome = resolveClaudeHome(transcript.claudeHome, process.env, homedir()).path;
-  const geminiHome = join(homedir(), ".gemini", "antigravity-cli");
+  const geminiHome = agyHome();
   const museHome = resolveMuseHome();
   const gateway = gatewayRouteDirectories(options.stateRoot);
   const operatorFile = options.agentRoutes?.claude?.settingsFile;

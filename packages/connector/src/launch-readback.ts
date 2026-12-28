@@ -238,7 +238,7 @@ function geminiFlagEffort(argv: readonly string[]): AgentEffortLevel | undefined
   return effort !== undefined && agentKindAcceptsEffort("gemini", effort) ? effort as AgentEffortLevel : undefined;
 }
 
-function geminiLaunch(argv: readonly string[]): ObservedLaunchValues {
+export function geminiLaunch(argv: readonly string[]): ObservedLaunchValues {
   const fromModelFlag = parseGeminiModelAndEffort(flagValues(argv, ["--model"]).at(-1));
   const fromInline = geminiSettingsLaunch(inlineSettings(argv));
   const model = fromModelFlag.model ?? fromInline.model;
@@ -757,7 +757,7 @@ export class LaunchReadback {
     const switched = this.#modelSwitches.get(terminalId);
     if (switched === undefined) return false;
     // A new conversation, another agent or another kind starts without the mark.
-    const replaced = MODEL_SWITCH_WAYS[agentKind] === undefined || (sessionId !== undefined && sessionId !== switched.sessionId);
+    const replaced = MODEL_SWITCH_WAYS[agentKind] !== "menu" || (sessionId !== undefined && sessionId !== switched.sessionId);
     // A Codex session's records are followed by the live mode reader, which says when its newest answer was asked.
     const answered = agentKind === "codex" && (this.#options.readCodexAsked?.(sessionId) ?? 0) > switched.at;
     if (replaced || answered) this.#modelSwitches.delete(terminalId);

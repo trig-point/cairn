@@ -21,6 +21,29 @@ export const AGENT_RESTART_OUTCOMES = [
 
 export type AgentRestartOutcome = (typeof AGENT_RESTART_OUTCOMES)[number];
 
+/** What a click on another model for a running agent came to (CAI-7663). Every outcome but "switching" saved nothing that stays. */
+export const AGENT_MODEL_RESTART_OUTCOMES = [
+  "switching",
+  "working",
+  "draft",
+  "background-task",
+  "queued",
+  "question",
+  "in-progress",
+  "same-pair",
+  "model-not-served",
+  "mode-unread",
+  "screen-unread",
+  "bypass-not-allowed",
+  "no-conversation",
+  "conversation-unreadable",
+  "conversation-saved-twice",
+  "no-name",
+  "unsupported",
+] as const;
+
+export type AgentModelRestartOutcome = (typeof AGENT_MODEL_RESTART_OUTCOMES)[number];
+
 /** The one entry a dropped-flag list carries for every token that is not one of the CLI's own flags. */
 export const OTHER_ARGUMENTS_ENTRY = "other arguments";
 

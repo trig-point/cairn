@@ -611,10 +611,11 @@ function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
 }
 
 /** What a row may show: nothing the machine needs for itself. */
-export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail }: SavedSwitch): AgentSwitch {
+export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail, launch }: SavedSwitch): AgentSwitch {
   // A row offers Cancel while it says "waiting", which ends with the process.
   const state = saved === "waiting" && goneAtMs !== undefined ? "starting" : saved;
-  return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
+  return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }),
+    ...(launch === undefined ? {} : { launch }) };
 }
 
 /** Changes one switch under the store's lock; an undefined result leaves it as it is. */
@@ -638,12 +639,20 @@ export function without<T extends object, K extends keyof T>(value: T, ...keys: 
 /** Where the switched agent was found running. */
 export type SwitchedLaunch = Readonly<{ paneId: string; terminalId: string; process: ProcessIdentity }>;
 
-/** The switch is done: it goes, and the record says the mode the agent now runs in, in one write. */
+/** A confirmed model switch's pair replaces the record's, effort and all. */
+function switchedSettings(settings: SavedLaunchSettings | undefined, launch: SavedSwitch["launch"]) {
+  if (launch === undefined) return settings;
+  const { model, effort } = launch.to;
+  return { ...(settings === undefined ? {} : without(settings, "model", "effort", "effortAuto")), model,
+    ...(effort === null ? {} : { effort }) };
+}
+
+/** The switch is done: it goes, and the record says the mode and model the agent now runs, in one write. */
 export async function completeAgentSwitch(path: string, switchId: string, launched: SwitchedLaunch): Promise<void> {
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     if (found?.[1].switch === undefined) return false;
-    const { permissionMode } = found[1].switch;
+    const { permissionMode, launch } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
     // Only Claude takes its default mode by name, so only its record says that it was chosen.
     const named = record.agentKind === "claude" ? { defaultModeSession: found[1].switch.sessionId } : {};
@@ -652,7 +661,7 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
     const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
     // A record that has moved on keeps its own conversation's mode.
     records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
-      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
+      : { ...record, launchSettings: { ...switchedSettings(record.launchSettings, launch), permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
     return true;
   });
 }

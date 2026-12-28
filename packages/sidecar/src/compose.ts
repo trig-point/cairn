@@ -1766,7 +1766,7 @@ async function composeStartedSidecar(
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
-    ...composeRestartLaunches(reservations, launchTarget),
+    ...composeRestartLaunches(reservations, launchTarget, launchRecords),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
     inAgentOrder: (nodeId, sessionId, occurrenceId, operation) =>
       inputHandler.runInAgentOrder(nodeId, sessionId, occurrenceId, operation),
@@ -2934,9 +2934,13 @@ function composeLaunchRecords(reservations: LaneReservations | undefined, hostNo
   return { launchGeneration, launchRecords, launchTarget, reconcileRegistryLaunches };
 }
 
-function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined):
-  Pick<RestartHandlerOptions, "requireLaunchSlot"> {
+function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined,
+  records: LaunchRecordStore): Pick<RestartHandlerOptions, "requireLaunchSlot" | "forgetLaunchModel"> {
   return {
+    forgetLaunchModel: (nodeId, paneId) => {
+      records.forgetModel(nodeId, paneId);
+      reservations?.forgetLaunchModel(nodeId, paneId);
+    },
     requireLaunchSlot: nodeId => {
       const target = targetFor(nodeId);
       if (target === null || (reservations === undefined && target?.management)) throw new ReservationRefused("Launch storage unavailable");

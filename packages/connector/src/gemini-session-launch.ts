@@ -1,6 +1,7 @@
 import { open, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
+import type { ModelPair } from "@cairn/contract/fleet";
 
 import {
   plausibleModel,
@@ -60,6 +61,20 @@ export function parseGeminiModelAndEffort(value: unknown): SettingsLaunch {
   return { model: direct };
 }
 
+/** A launch's or an answer's values as a pair; undefined where no model was read. */
+export function geminiPair({ model, effort }: Readonly<{ model?: string | undefined; effort?: AgentEffortLevel | undefined }>): ModelPair | undefined {
+  return model === undefined ? undefined : { model, effort: effort ?? null };
+}
+
+/** agy writes some efforts into the model's name, so `gemini-4-neon-high` is `gemini-4-neon` at high. */
+export function sameGeminiPair(one: ModelPair, other: ModelPair): boolean {
+  const spelled = ({ model, effort }: ModelPair) => {
+    const named = parseGeminiModelAndEffort(model);
+    return `${named.model ?? model} ${effort ?? named.effort ?? ""}`;
+  };
+  return spelled(one) === spelled(other);
+}
+
 export function geminiSettingsLaunch(settings: unknown): SettingsLaunch {
   if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return {};
   const record = settings as Record<string, unknown>;
@@ -94,13 +109,32 @@ export async function readGeminiSessionLaunch(
   target: GeminiSessionLaunchTarget,
   options: Readonly<{ geminiHome: string; tailBytes?: number }>,
 ): Promise<SettingsLaunch> {
+  return newestGeminiPlannerLaunch(await sessionTail(target, options));
+}
+
+/** The newest answer's model and when it was given; undefined where either is unread. */
+export async function readGeminiNewestAnswer(
+  target: GeminiSessionLaunchTarget,
+  options: Readonly<{ geminiHome: string; tailBytes?: number }>,
+): Promise<Readonly<{ pair: ModelPair; atMs: number }> | undefined> {
+  const lines = await sessionTail(target, options);
+  const record = newestGeminiPlannerRecord(lines);
+  const pair = record === undefined ? undefined : geminiPair(parseGeminiModelAndEffort(record.model));
+  const atMs = typeof record?.created_at === "string" ? Date.parse(record.created_at) : Number.NaN;
+  return pair === undefined || Number.isNaN(atMs) ? undefined : { pair, atMs };
+}
+
+async function sessionTail(
+  target: GeminiSessionLaunchTarget,
+  options: Readonly<{ geminiHome: string; tailBytes?: number }>,
+): Promise<readonly string[]> {
   const filePath = sessionFilePath(target, options.geminiHome);
-  if (filePath === undefined) return {};
+  if (filePath === undefined) return [];
   let fileHandle: Awaited<ReturnType<typeof open>>;
   try {
     fileHandle = await open(filePath, "r");
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
   try {
@@ -108,14 +142,18 @@ export async function readGeminiSessionLaunch(
     const length = Math.min(size, options.tailBytes ?? DEFAULT_TAIL_BYTES);
     const tail = Buffer.alloc(length);
     await fileHandle.read(tail, 0, length, size - length);
-    return newestGeminiPlannerLaunch(tail.toString("utf8").split("\n"));
+    return tail.toString("utf8").split("\n");
   } finally {
     await fileHandle.close();
   }
 }
 
-/** Walks back from the last line for the newest PLANNER_RESPONSE model record. */
 function newestGeminiPlannerLaunch(lines: readonly string[]): SettingsLaunch {
+  return parseGeminiModelAndEffort(newestGeminiPlannerRecord(lines)?.model);
+}
+
+/** Walks back from the last line for the newest PLANNER_RESPONSE model record. */
+function newestGeminiPlannerRecord(lines: readonly string[]): Record<string, unknown> | undefined {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const line = lines[index] ?? "";
     if (!line.startsWith("{")) continue;
@@ -128,10 +166,9 @@ function newestGeminiPlannerLaunch(lines: readonly string[]): SettingsLaunch {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
     const record = parsed as Record<string, unknown>;
     if (record.type !== "PLANNER_RESPONSE") continue;
-    const launch = parseGeminiModelAndEffort(record.model);
-    if (launch.model !== undefined) return launch;
+    if (parseGeminiModelAndEffort(record.model).model !== undefined) return record;
   }
-  return {};
+  return undefined;
 }
 
 async function readBoundedJson(path: string, required: boolean, options: GeminiSettingsReadOptions): Promise<unknown> {

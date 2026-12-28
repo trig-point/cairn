@@ -215,6 +215,28 @@ export function readGeminiSwitchScreen(screen: string): "ready" | "busy" | "draf
   return hasSpinner || hasQueuedRow || isGeminiTurnFooter(trimmed.findLast((row) => row !== "") ?? "") ? "busy" : "ready";
 }
 
+const GEMINI_STRIP_ROW = /^\s{2,}●\s/u;
+
+export type ModelSwitchRefusal = "working" | "question" | "draft" | "background-task" | "queued" | "screen-unread";
+
+/**
+ * Why an agy agent is not quiet enough to be ended for another model, from its listed status and its screen
+ * (with ANSI). The host and the connector both ask this; a permission switch keeps its own rule.
+ */
+export function modelSwitchRefusal(status: unknown, screen: string): ModelSwitchRefusal | undefined {
+  if (status === "blocked") return "question";
+  const reading = readGeminiSwitchScreen(screen);
+  if (reading === "question" || reading === "draft") return reading;
+  const rows = plainRows(screen);
+  const box = rows === undefined ? undefined : lowestAgentBox(rows, "gemini");
+  const activity = rows === undefined || box === undefined ? undefined : geminiActivity(rows.map((row) => row.trim()), box.topRuleIndex);
+  if (activity?.hasQueuedRow === true) return "queued";
+  if (status !== "idle" && status !== "done" || reading === "busy") return "working";
+  if (rows === undefined || box === undefined || activity === undefined || reading !== "ready") return "screen-unread";
+  const below = rows.slice(box.bottomRuleIndex + 1);
+  return activity.hasTaskRow || below.some((row) => GEMINI_STRIP_ROW.test(row)) ? "background-task" : undefined;
+}
+
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
 
 /** ready only over a composer that holds nothing but Claude's dim suggestion, with no turn on screen. Needs ANSI. */

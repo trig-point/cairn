@@ -2357,8 +2357,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private holdAway(machine: MachineState, agentId: string, record: InternalAgentRecord, open: OpenSwitch): void {
     this.discardQuestionPane(machine, record.paneId);
     this.settlePendingKillDeparture(machine, agentId, record.occurrenceId, "snapshot-absent");
-    const { id, permissionMode, state, reason, detail } = open;
-    const agentSwitch = { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
+    const { id, permissionMode, state, reason, detail, launch } = open;
+    const agentSwitch = { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }),
+      ...(launch === undefined ? {} : { launch }) };
     const shown = (message: AgentStateMessage | undefined) => message === undefined ? undefined : { ...message, agentSwitch, away: true };
     const message = shown(record.message);
     const screenMessage = shown(record.screenMessage);

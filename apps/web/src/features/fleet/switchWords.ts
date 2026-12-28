@@ -37,6 +37,7 @@ function reasonWords(reason: AgentSwitchReason | undefined, detail: string | und
     case "start-refused": return DETAIL_WORDS.get(detail ?? "") ?? "start refused";
     case "other-process": return "open elsewhere";
     case "other-mode": return "running in another mode";
+    case "other-model": return "running another model";
     case "mode-unread": return "mode unread";
     case "cancelled":
     case undefined: return undefined;

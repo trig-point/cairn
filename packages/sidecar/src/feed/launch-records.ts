@@ -40,6 +40,14 @@ export class LaunchRecordStore {
     this.#records.delete(launchKey(nodeId, paneId));
   }
 
+  /** The pane's agent is changing its model: what it runs is read from it from now on. */
+  public forgetModel(nodeId: string, paneId: string): void {
+    const record = this.#records.get(launchKey(nodeId, paneId));
+    if (record === undefined) return;
+    const { model, effort, ...kept } = record;
+    this.#records.set(launchKey(nodeId, paneId), kept);
+  }
+
   /** A machine whose feed died has no roster left, so its records describe nothing. */
   public forgetMachine(nodeId: string): void {
     const prefix = `${nodeId}\u0000`;

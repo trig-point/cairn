@@ -7,7 +7,8 @@ import { shownSwitch, without, type AgentIdentityRecord, type ProcessIdentity, t
 import { listedTuple } from "./agent-identity-binder.ts";
 import type { PromptState } from "./shell-prompt.ts";
 import type { SettingsBypass } from "./claude-settings-launch.ts";
-import { agentProcessId, claudeArgvBypass, geminiArgvBypass, harnessArgv, harnessCwd } from "./launch-readback.ts";
+import { geminiPair, sameGeminiPair } from "./gemini-session-launch.ts";
+import { agentProcessId, claudeArgvBypass, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd } from "./launch-readback.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 
 export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
@@ -264,6 +265,10 @@ export class SwitchStarts {
     if (argv === undefined) return await this.stop(saved, "mode-unread");
     const bypass = record.agentKind === "gemini" ? geminiArgvBypass(argv) : claudeArgvBypass(argv);
     if ((bypass ? "bypass" : "default") !== saved.permissionMode) return await this.close(saved, "other-mode");
+    if (saved.launch !== undefined) {
+      const runs = geminiPair(geminiLaunch(argv));
+      if (runs === undefined || !sameGeminiPair(runs, saved.launch.to)) return await this.close(saved, "other-model");
+    }
     // Ready once Herdr lists it in the pane.
     if (!lists.agents.some((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId)) {
       progress.look = waited;
@@ -310,6 +315,7 @@ export class SwitchStarts {
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(claude && saved.permissionMode === "default" ? { sayDefaultMode: true } : {}),
+        ...(saved.launch === undefined ? {} : { launch: saved.launch.to }),
         ...way,
         // No list proves what is in a terminal now; only this reading, right before each line, does.
         readyLine: async () => {
