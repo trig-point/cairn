@@ -41,7 +41,7 @@ const DISPATCHERS: Readonly<Record<string, readonly (readonly [string, RegExp])[
   "host-state": [["host-state-command.ts", compared("action")]],
   "role-move": [["role-move-command.ts", compared("action")]],
   "bot-round-sweep": [["bot-round-sweep/command.ts", compared(String.raw`args\[0\]`)]],
-  "model-gateway": [["model-gateway-cli.ts", compared(String.raw`argumentList\[1\]`)], ["commands.ts", compared(String.raw`action|args\[0\]`)]],
+  "model-gateway": [["model-gateway-cli.ts", /argumentList\[1\] === "([a-z-]+)"/gu], ["commands.ts", compared(String.raw`action|args\[0\]`)]],
   "model-gateway endpoint": [["cliproxy-endpoint-command.ts", compared("action")]],
   "review-panel": [["cli-main.ts", /args\[0\] === "(ship|calibrate)"/gu], ["review-panel/command.ts", compared(String.raw`args\[0\]`)]],
 };
