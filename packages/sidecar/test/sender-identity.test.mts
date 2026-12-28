@@ -898,7 +898,7 @@ void test("the operator's web page message is kept word for word, and no other m
     { sender: OPERATOR, recordedAt: 7, missing: "key" },
     { sender: OPERATOR, recordedAt: 7, missing: "unconfirmed-sender" },
   ]);
-  const others = [ASK, AUTOMATION, { kind: "lane", name: "neon", machine: "worker-a" } as const];
+  const others = [AUTOMATION, { kind: "lane", name: "neon", machine: "worker-a" } as const];
   let minted = "";
   const record = store.recordDelivery.bind(store);
   store.recordDelivery = delivery => { minted = delivery.deliveryId; return record(delivery); };
@@ -906,6 +906,8 @@ void test("the operator's web page message is kept word for word, and no other m
     await send(`other-${String(index)}`, "not the operator's page", sender);
     assert.deepEqual(store.keptWords(minted), { sender, recordedAt: 7, missing: "not-operator-message" });
   }
+  await send("answer", "Operator answer", ASK);
+  assert.deepEqual(store.keptWords(minted), { sender: ASK, recordedAt: 7, missing: "answer" });
   assert.equal(store.keptWords(SEND_FOUR), undefined);
   const db = new DatabaseSync(join(dir, "sender-identity.sqlite"));
   context.after(() => { db.close(); });

@@ -23,11 +23,13 @@ import type { DeliveryClaim, DeliveryRecord, KeptDelivery, SentImageRow } from "
 import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 import type { UncheckedTranscriptItem } from "./transcript/index.ts";
 
+/** One text for the index and the age delete, because SQLite uses a partial index only for its own condition. */
+const CAN_EXPIRE = "json_extract(sender_json, '$.kind') <> 'operator'";
 export type AgentRoleRef = AgentParentLink["ref"];
 /** The operator's words under one message ID, or why the host has none. */
 export type KeptWords = Readonly<{ sender: PromptSender; recordedAt: number }> & (
   | Readonly<{ text: string; source: "sent" | "filled" }>
-  | Readonly<{ missing: "key" | "unconfirmed-sender" | "before-version" | "not-operator-message" }>);
+  | Readonly<{ missing: "key" | "unconfirmed-sender" | "before-version" | "answer" | "not-operator-message" }>);
 export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
 export type TranscriptPageItem = TranscriptPageMessage["items"][number];
 export type TranscriptPageDirection = TranscriptReadMessage["direction"];
@@ -127,6 +129,7 @@ function openDatabase(path: string): DatabaseSync {
       + "CREATE TABLE IF NOT EXISTS director_starts (node_id TEXT NOT NULL, cairn_agent_id TEXT NOT NULL, director_json TEXT NOT NULL, started_at TEXT NOT NULL, PRIMARY KEY (node_id, cairn_agent_id));"
       + "CREATE TABLE IF NOT EXISTS prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL);"
       + "CREATE INDEX IF NOT EXISTS prompt_deliveries_recorded_at ON prompt_deliveries (recorded_at);"
+      + `CREATE INDEX IF NOT EXISTS prompt_deliveries_expiring ON prompt_deliveries (recorded_at) WHERE ${CAN_EXPIRE};`
       + "CREATE TABLE IF NOT EXISTS agent_commands (request_id TEXT PRIMARY KEY, sender_json TEXT NOT NULL, command TEXT NOT NULL, node_id TEXT NOT NULL, occurrence_id TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, entry_id TEXT, recorded_at INTEGER NOT NULL);"
       + "CREATE TABLE IF NOT EXISTS agent_command_notices (request_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, delivery_id TEXT);"
       + "CREATE TABLE IF NOT EXISTS sent_images (delivery_id TEXT NOT NULL, number INTEGER NOT NULL, type TEXT NOT NULL, size_bytes INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('kept', 'gone', 'not-kept')), PRIMARY KEY (delivery_id, number));",
@@ -152,7 +155,8 @@ const isFromWebPage = (sender: PromptSender): boolean => sender.kind === "operat
 function textColumns({ sender, operatorText }: DeliveryRecord): [text: string | null, source: "sent" | null, missing: string | null] {
   if (!isFromWebPage(sender)) return [null, null, null];
   if (operatorText === undefined) return [null, null, "unconfirmed-sender"];
-  if (SECRET_PATTERNS.some(({ re }) => re.test(operatorText)) || hasJwt(operatorText)) return [null, null, "key"];
+  // The list's own JWT expression can stall on a long hyphenated word; hasJwt is the bounded form.
+  if (SECRET_PATTERNS.some(({ kind, re }) => kind !== "JWT" && re.test(operatorText)) || hasJwt(operatorText)) return [null, null, "key"];
   return [operatorText, "sent", null];
 }
 
@@ -641,7 +645,7 @@ export class SenderIdentityStore {
         // The operator's rows stay for good. Others stay too up to the last image in their session: an agent can
         // merge both prompts into one turn, which is named from its first line on.
         db.prepare("WITH newest AS MATERIALIZED (SELECT node_id, session_id, MAX(prompt_deliveries.rowid) AS last FROM sent_images JOIN prompt_deliveries USING (delivery_id) WHERE state <> 'not-kept' GROUP BY node_id, session_id) "
-          + "DELETE FROM prompt_deliveries WHERE recorded_at < ? AND json_extract(sender_json, '$.kind') <> 'operator' "
+          + `DELETE FROM prompt_deliveries WHERE recorded_at < ? AND ${CAN_EXPIRE} `
           + "AND rowid > COALESCE((SELECT last FROM newest WHERE newest.node_id = prompt_deliveries.node_id AND newest.session_id = prompt_deliveries.session_id), 0)")
           .run(recordedAt - DELIVERY_RETENTION_MS);
       });
@@ -662,6 +666,8 @@ export class SenderIdentityStore {
     const sender = JSON.parse(String(row.sender_json)) as PromptSender;
     const kept = { sender, recordedAt: Number(row.recorded_at) };
     if (typeof row.operator_text === "string") return { ...kept, text: row.operator_text, source: row.text_source as "sent" | "filled" };
+    // An answer's words are stored with its question, not here.
+    if (sender.kind === "operator" && sender.via === "ask") return { ...kept, missing: "answer" };
     if (!isFromWebPage(sender)) return { ...kept, missing: "not-operator-message" };
     return { ...kept, missing: (row.text_missing ?? "before-version") as "key" | "unconfirmed-sender" | "before-version" };
   }
