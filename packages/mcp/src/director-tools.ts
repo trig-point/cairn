@@ -58,7 +58,7 @@ import {
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, usageSummary, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
-import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, riskWrongInput, storedReport, type RiskReadInput, type RiskWrongInput} from "@cairn/contract/review-history-tools";
+import {findingsRecordInput, type FindingsRecord, panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, riskWrongInput, storedReport, type RiskReadInput, type RiskWrongInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {
 	BOARD_RECORD_LIMITS_TEXT,
@@ -646,7 +646,7 @@ const REPORT_FAILURE: Readonly<Record<ReportUnavailable | ReportRefusal | "deliv
 	busy: "The connector is busy with another review request; try again.",
 	"caller-not-admitted": "The review store does not admit this machine.",
 	"wrong-data-host": "This machine names a different review store host.",
-	"operation-denied": "The review store refused the read.",
+	"operation-denied": "The review store refused the request.",
 	"not-configured": "This machine has no review history configured.",
 	"config-error": "This machine's Cairn config could not be loaded.",
 	"unsupported-version": "Cairn is too old on this machine or the host; update it.",
@@ -694,12 +694,28 @@ async function readStoredRuns(options: DirectorToolOptions, input: object) {
 	const asked = panelRunReadInput.safeParse(input);
 	if (!asked.success) return {...line("Give repository and commit, or machine and runId."), isError: true as const};
 	const sent = await askReviewHistory(options, {name: "review_run_read", arguments: asked.data});
-	if (!("reply" in sent)) return sent;
-	const {reply} = sent;
+	return "reply" in sent ? storeWords(sent.reply) : sent;
+}
+
+function storeWords(reply: LocalReviewHistoryResult) {
 	if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") return readFailure(reply);
 	const {isError, content} = reply.result.result;
 	const body = typeof content[0]?.text === "string" ? content[0].text : "";
 	return {...line(body), ...(isError === true && {isError: true as const})};
+}
+
+async function recordFindings(options: DirectorToolOptions, input: FindingsRecord) {
+	const operation = {name: "review_findings_record", arguments: input, operationId: randomUUID()} as const;
+	const sent = await askReviewHistory(options, operation);
+	if (!("reply" in sent)) return sent;
+	const {reply} = sent;
+	const unconfirmed = reply.kind === "delivery-unconfirmed" || (reply.kind === "fleet" && reply.result.outcome === "delivery-unconfirmed");
+	if (!unconfirmed) return storeWords(reply);
+	// The same operation ID, so an answer that got lost on the way is only read again.
+	const again = await askReviewHistory(options, operation);
+	const answered = "reply" in again && again.reply.kind === "fleet" && again.reply.result.outcome === "tool-result";
+	// Without an answer now, the first call may still have been recorded.
+	return storeWords(answered ? again.reply : reply);
 }
 
 /** The route `cairn review-request` takes: this machine's connector, which reaches the machine that holds the store. */
@@ -902,6 +918,16 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"agent or self names an agent for it: a lane only itself, an orchestrator itself and its lanes, the director anybody.",
 		inputSchema: pullRequestAgentToolInputSchema,
 	}, input => pullRequestAgent(options, input));
+	registrar.registerTool("review_findings_record", {
+		roles: EVERY_AGENT,
+		title: "Record what you decided about a review's findings",
+		description: "Records your decisions about one stored review run, the same as cairn review-panel record; the host fills in the rest of the round. " +
+			"runId is the panel's request ID, machine the computer that ran it, this one by default. findings is the whole list, and an empty one also has to be recorded: " +
+			"accepted needs critical and touches (which may be empty), false_positive and hallucination need a reason; foundBy is a reviewer, or me for your own finding. declinedHolds answers a reviewer's HOLD. " +
+			"Send it again to correct; what you leave out is gone, except pr. Where your session has review_run_read, it returns what is recorded, with machine and runId. " +
+			"The answer is the commit's count and, under next, what is still open.",
+		inputSchema: findingsRecordInput,
+	}, input => recordFindings(options, input));
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
 		title: "Add a project or initiative to the Tracked work board",

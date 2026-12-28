@@ -1,6 +1,6 @@
 import type { GeminiAccountReading, GeminiLists } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { googleAccountOrder, googleAccountState } from "./cliproxy-google.ts";
+import { googleAccountOrder, googleAccountPause, googleAccountState } from "./cliproxy-google.ts";
 import { googleIdentities, type GoogleIdentity } from "./cliproxy-google-quota.ts";
 import {
   CLIPROXY_GOOGLE_ACCOUNTS_PATH, cliproxyHttpReadFailure, cliproxyReadFailure, type CliproxyManagement, type CliproxyReadFailure,
@@ -100,15 +100,9 @@ function accountUsage(entry: Record<string, unknown>, now: number): GeminiAccoun
   let state: GeminiAccountReading["state"] = googleAccountState(entry);
   // A missing flag is "unknown", never "fine". A block by Google needs neither.
   if (state !== "refused" && [entry.disabled, entry.requires_sign_in, entry.quota_blocked].some(flag => typeof flag !== "boolean")) state = "unknown";
-  let pausedUntil: string | null = null;
-  if (state === "active" && entry.quota_blocked === true) {
-    const until = typeof entry.next_retry_after === "string" ? Date.parse(entry.next_retry_after) : Number.NaN;
-    if (!(until <= now)) {
-      state = "paused";
-      pausedUntil = Number.isNaN(until) ? null : new Date(until).toISOString();
-    }
-  }
-  return { state, pausedUntil, counts: usageCounts(entry) ?? null };
+  const pause = state === "active" ? googleAccountPause(entry, now) : undefined;
+  if (pause !== undefined) state = "paused";
+  return { state, pausedUntil: pause?.until ?? null, counts: usageCounts(entry) ?? null };
 }
 
 /** Built field by field: the balancer's names, addresses, raw keys and messages stay here. */

@@ -136,6 +136,7 @@ import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
 import { OnboardingStarts, type OnboardingStartsOptions } from "./architecture-onboarding.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
+import { balancerMachines } from "./balancer-machines.ts";
 import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
   AppliedPaneGeometry,
@@ -2205,6 +2206,7 @@ async function composeStartedSidecar(
     },
     acceptingUsage: () => acceptingUsage,
     readUsageSnapshot: () => providerUsage.read(),
+    readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
     readGeminiUsage: createGeminiUsage({
       onDiagnostic: diagnostics,
       gateway: () => {

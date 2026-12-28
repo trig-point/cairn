@@ -8,7 +8,7 @@ import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } fr
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
-import { canonicalReviewSeatId } from "./round/payload.ts";
+import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
 import { countHead } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
@@ -112,8 +112,6 @@ type StoredPayload = {
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
-/** Starts the seat ID of the caller's own review, which is no panel seat. */
-const callerSeat = "caller:";
 const neonSeat = "neon-agy";
 // Terra votes only where its company is alone, so only a round that marks it counts it.
 const markedVoteSeat = "codex-gpt-6.1-terra";

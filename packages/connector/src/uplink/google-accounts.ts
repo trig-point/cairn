@@ -99,7 +99,7 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, now = Date.no
   }
 
   async function accounts({ manage }: Step): Promise<readonly GoogleAccount[]> {
-    return await (await balancerCode()).readGoogleAccounts(manage);
+    return await (await balancerCode()).readGoogleAccounts(manage, undefined, now());
   }
 
   async function holdsKey({ manage }: Step): Promise<boolean> {
@@ -107,9 +107,9 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, now = Date.no
   }
 
   async function list(current: Step): Promise<ProviderAccountsResult> {
-    const rows = (await accounts(current)).map(({ name, state }) => ({
+    const rows = (await accounts(current)).map(({ name, state, pause }) => ({
       handle: handleOf(name), accountState: state, displayLabel: "Google account",
-      fiveHour: { status: "unavailable" as const }, weekly: { status: "unavailable" as const },
+      ...(pause === undefined ? {} : { pause }),
     }));
     return { status: "available", observedAt: new Date(now()).toISOString(), accounts: rows };
   }

@@ -4,21 +4,14 @@ import { MAX_PROVIDER_USAGE_ACCOUNTS } from "./fleet/provider-account-usage.ts";
 
 export const PROVIDER_ACCOUNTS_PATH = "/settings/provider-accounts";
 
-const window = z.discriminatedUnion("status", [
-  z.strictObject({
-    status: z.literal("available"), percentUsed: z.number().min(0).max(100),
-    resetAt: z.iso.datetime().nullable(), measuredAt: z.iso.datetime().nullable(),
-  }),
-  z.strictObject({ status: z.literal("unavailable") }),
-]);
 /** Names one account to the connector that listed it, and carries nothing of the upstream id. */
 const handle = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 const account = z.strictObject({
   handle,
   accountState: z.enum(["active", "sign-in-required", "refused", "off", "unknown"]),
   displayLabel: z.string().max(160).nullable(),
-  fiveHour: window,
-  weekly: window,
+  /** A Google account waiting out its quota; `until` is null when the balancer gives no time. */
+  pause: z.strictObject({ until: z.iso.datetime().nullable() }).optional(),
   /** Present on an API key billed per use, which only a request that names it reaches while switched off. */
   paidKey: z.strictObject({ switchedOn: z.boolean() }).optional(),
 });
