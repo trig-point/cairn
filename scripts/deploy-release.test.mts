@@ -325,7 +325,8 @@ function releaseNotes(pulls: Pull[], graphql?: (request: number) => string | und
     const endpoint = args.at(-1)!;
     if (args[1] === "graphql") {
       requests += 1;
-      return graphql?.(requests) ?? JSON.stringify({ data: { repository: Object.fromEntries(pulls.map(pull => ["p" + pull.number,
+      const asked = pulls.filter(pull => endpoint.includes(`p${pull.number}: pullRequest`));
+      return graphql?.(requests) ?? JSON.stringify({ data: { repository: Object.fromEntries(asked.map(pull => ["p" + pull.number,
         { body: pull.body, changedFiles: pull.changedFiles ?? pull.files.length, files: { nodes: pull.files.map(path => ({ path })) } }])) } });
     }
     if (endpoint.endsWith("releases?per_page=100")) return JSON.stringify([releases]);
@@ -423,4 +424,16 @@ void test("a failed request is tried once more before its pull requests lose the
   assert.match(twice.forUsers, /### Other changes in the product\n\n- Change 140 \(\[#140\]/u);
   assert.equal(twice.requests, 3);
   assert.match(twice.reported.join(), /#140 \(no answer\)\..*HTTP 502/u);
+});
+
+void test("the installer's script without a line stands under Other changes", () => {
+  const { forUsers } = releaseNotes([{ number: 11, title: "Installer", body: "", files: ["scripts/bootstrap-tools.mts"] }]);
+  assert.match(forUsers, /### Other changes in the product\n\n- Installer \(\[#11\]/u);
+});
+
+void test("a comment opener named inside a sentence does not hide a step for the user", () => {
+  const body = "We strip `<!--` now.\nRelease note: action: Restart the host.\n<!--\nRelease note: new: example\n-->";
+  const { forUsers } = releaseNotes([{ number: 12, title: "Comments", body, files: ["packages/cli/src/a.ts"] }]);
+  assert.match(forUsers, /^### What you have to do\n\n- Restart the host\./u);
+  assert.doesNotMatch(forUsers, /example/u);
 });

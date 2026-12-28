@@ -6,8 +6,10 @@ export const INTERNAL_CLOSE = "</details>";
 
 /** A pull request with no `Release note:` line is internal when every file it changes matches one of these. */
 const INTERNAL_PATHS = [
-  /^(?:ci|\.github|scripts|openspec|\.cairn|packages\/journeys)\//u,
-  /^docs\/(?!wiki\/)/u,
+  // The excepted files are the installer that people run and a published guide.
+  /^(?:ci|\.github|openspec|\.cairn|packages\/journeys)\//u,
+  /^scripts\/(?!(?:bootstrap-tools|bootstrap-checkout|archive-names|main-module)\.mts$)/u,
+  /^docs\/(?!wiki\/|install-with-an-agent\.md$)/u,
   /(?:^|\/)(?:test|tests|__tests__|fixtures|__fixtures__|test-fixtures|__config_guard_fixtures__)\//u,
   /\.(?:test|spec)\.[^/]+$/u,
   /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/u,
@@ -25,7 +27,7 @@ function readNoteLines(body: string): { notes: { kind: Kind; text: string }[]; n
   let none = false;
   let wrong = false;
   // The template keeps its examples in a comment.
-  const visible = body.replace(/<!--[\s\S]*?-->/gu, "");
+  const visible = body.replace(/^ {0,3}<!--[\s\S]*?-->/gmu, "");
   for (const line of visible.split(/\r\n|\r|\n/u)) {
     const attempt = /^ {0,3}(?:[-*] +)?(?:\*\*)?release[ -]?notes?(?:\*\*)? *:(?:\*\*)?(.*)$/iu.exec(line);
     if (!attempt) continue;
