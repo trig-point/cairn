@@ -81,7 +81,7 @@ function RenameSurfaces(): React.JSX.Element {
         <RestartProvider value={{ store: new RestartStateStore(), sendRestart: () => false, restartAvailable: () => true }}>
           <div style={{ display: "grid", gap: "1rem", maxWidth: "24rem" }}>
             <div data-story-rail="">
-              {railRowShell(feeds)(agent, <button type="button" className="fleet-rail__row">web-lane</button>)}
+              {railRowShell(feeds, [agent])(agent, <button type="button" className="fleet-rail__row">web-lane</button>)}
             </div>
             <div data-story-heading="">{agentNameHeading(agent, feeds[0])}</div>
             <button type="button">Elsewhere</button>
@@ -115,7 +115,7 @@ function RestartSurface({ row, feed }: Readonly<{ row: AgentRow; feed: MachineFe
       <RenameProvider value={{ store: new RenameStateStore(), sendRename: () => false }}>
         <RestartProvider value={{ store, sendRestart, restartAvailable: () => true }}>
           <div data-story-rail="" style={{ maxWidth: "24rem" }}>
-            {railRowShell([feed])(row, <button type="button" className="fleet-rail__row">{row.name}</button>)}
+            {railRowShell([feed], [row])(row, <button type="button" className="fleet-rail__row">{row.name}</button>)}
           </div>
         </RestartProvider>
       </RenameProvider>
@@ -166,7 +166,7 @@ function RestartOutcome({ outcome, extra }: Readonly<{
       <RenameProvider value={{ store: new RenameStateStore(), sendRename: () => false }}>
         <RestartProvider value={{ store, sendRestart: () => false, restartAvailable: () => true }}>
           <div data-story-rail="" style={{ maxWidth: "24rem" }}>
-            {railRowShell(feeds)(agent, <button type="button" className="fleet-rail__row">{agent.name}</button>)}
+            {railRowShell(feeds, [agent])(agent, <button type="button" className="fleet-rail__row">{agent.name}</button>)}
           </div>
         </RestartProvider>
       </RenameProvider>
@@ -206,7 +206,7 @@ function RestartRowDeparts(): React.JSX.Element {
             <RestartNotices rows={rows} />
             {rows.map((row) => (
               <Fragment key={row.id}>
-                {railRowShell(feeds)(row, <button type="button" className="fleet-rail__row">{row.name}</button>)}
+                {railRowShell(feeds, [row])(row, <button type="button" className="fleet-rail__row">{row.name}</button>)}
               </Fragment>
             ))}
           </div>
