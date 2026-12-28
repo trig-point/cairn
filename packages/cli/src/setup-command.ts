@@ -24,6 +24,7 @@ import { ConfigResolutionError, loadConfig, readMachineName, readReleaseBuild, r
 import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, CONFIRM_SAVED_ANSWERS_FLAG, CONFIRM_SAVED_ANSWERS_OPTION, HERDR_MANUAL_RESUME_EXIT_CODE } from "@cairn/contract/config-values";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { missingPrerequisite, readSetupParts, setupInvocationSteps, SETUP_PARTS, type PartStamp, type PartStep, type RunnablePart, type SetupPart } from "./setup-parts.ts";
+import { keptGatewaysRefusal } from "./kept-gateways.ts";
 import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
@@ -662,6 +663,8 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
       "Change gateway client ports with cairn setup install.");
     await preflightLegacyCorpus(options, legacySetup);
+    const kept = await keptGatewaysRefusal(options.environment);
+    requireSetup(kept === undefined, kept ?? "");
     await requireOpenGateway(answers, options.environment);
     if ((options.steps ?? options.partSteps) === undefined) await withOutsideCommands(options,
       () => checkSetupPrerequisites(answers, options.platform, options.environment, signal, undefined, legacySetup),

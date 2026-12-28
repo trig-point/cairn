@@ -23,6 +23,8 @@ import { installedMember, printMemberRevoke, requestMemberRevoke } from "./membe
 import { keptAndLostLines, personalPaths, writeNote } from "./uninstall-lost.ts";
 import { BALANCER_SIGN_OUT, codexLoginDockers, GATEWAY_KEY_NOTICE, heldCodexLogins, ownAddress, previewGateway, removeGateway } from "./uninstall-gateway.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
+import { decideKeeping, KEEP_OPTION, staying, unreadableGateways, type Keeping } from "./kept-gateways.ts";
+import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import { eraseVaults } from "./uninstall-vaults.ts";
 import { applyState, keptLine, removalGuard, splitAtLock, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { LAUNCHER_IMAGE, afterExitScript, launcherParent } from "./uninstall-after-exit.ts";
@@ -41,7 +43,7 @@ import { createSetupCommandRunner, withLoggedServiceCommands } from "./setup-com
 import { uninstallCommandContext, withUninstallCommandContext } from "./uninstall-command.ts";
 export type { UninstallContext } from "./uninstall-plan.ts";
 
-export const UNINSTALL_USAGE = "  cairn uninstall [--yes] [--remove-agent-clis]";
+export const UNINSTALL_USAGE = "  cairn uninstall [--yes] [--remove-agent-clis] [--keep-gateways]";
 
 function removablePaths(plan: UninstallPlan): string[] {
   return [...plan.cache, ...plan.keys.flatMap((key) => [key, `${key}.pub`]), ...plan.files];
@@ -66,14 +68,14 @@ function previewHeld(state: StatePlan, print: (line: string) => void): void {
 }
 
 /** The plan in use once the removal has begun; until then uninstall has changed nothing. */
-type Removal = { plan?: UninstallPlan };
+type Removal = { plan?: UninstallPlan; keeping?: Keeping };
 
 /**
  * The one place that accounts for codex-lb's saved logins, however a begun removal ended: they go once the volume is gone,
  * and are named while it may be there. False when that failed, which is printed here so the run's own error stays.
  */
-async function settleCodexLogins({ plan }: Removal, context: UninstallContext): Promise<boolean> {
-  if (plan === undefined) return true;
+async function settleCodexLogins({ plan, keeping }: Removal, context: UninstallContext): Promise<boolean> {
+  if (plan === undefined || keeping !== undefined) return true;
   const { saved } = codexLoginPaths(plan.paths.cairnState);
   try {
     if (await entryAt(saved) === undefined || await plan.retained?.protects(saved) === true) return true;
@@ -174,7 +176,8 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
 /** Printed past the preview's de-duplication, so no line of the two lists drops out. */
 async function printKeptAndLost(plan: UninstallPlan, context: UninstallContext, replay: ReplayPlan): Promise<void> {
   if (plan.personal === undefined) return;
-  (await keptAndLostLines(plan.personal, plan.state, replay, gatewaysOf(plan, context), plan.paths.cairnState, context.platform)).forEach(context.print);
+  const keep = { stays: context.keeping?.stays ?? [], option: context.keeping === undefined && plan.record.member === undefined };
+  (await keptAndLostLines(plan.personal, plan.state, replay, gatewaysOf(plan, context), plan.paths.cairnState, context.platform, keep)).forEach(context.print);
 }
 
 async function checkWindowsOwnership(manager: ServiceManager, target: ServiceTarget, definitions: readonly ServiceDefinition[]): Promise<void> {
@@ -328,6 +331,8 @@ async function applyPlan(plan: UninstallPlan, manager: ServiceManager, context: 
       await check(link.path);
       if (!await removeProducerKeyLink(link, print)) plan.problems.push(`producer deploy key changed: ${link.path}`);
     }
+    // After the connector stopped, so its key record no longer changes; before any gateway object or state file goes.
+    await context.keeping?.save();
     const beforeGateway = plan.problems.length;
     await removeBalancers(plan, context, reportedDockerLeftovers);
     // Stop before any file goes, so the rerun that finishes the balancers can still read config and keys.
@@ -366,6 +371,7 @@ async function removeBalancers(plan: UninstallPlan, context: UninstallContext, r
   if (resources.some((resource) => resource.created)) {
     const loaded = await loadReceipt(context.environment, context.platform, plan.record.receiptPath, plan.record.retainedReplayComplete);
     const recorded = new Set(resources.flatMap((resource) => resource.kind === "container" && (resource.containerId !== undefined || !resource.created) ? [resource.name] : []));
+    for (const entry of loaded.receipt?.entries ?? []) if (entry.kind === "docker" && staying(context.keeping, entry.object, entry.name)) recorded.add(entry.name);
     await removeReceiptContainers(loaded, recorded, context.docker, context.print, (line) => plan.problems.push(line));
   }
   for (const { gateway, docker, named } of gateways) {
@@ -446,6 +452,7 @@ async function underInstallLock(initial: UninstallPlan, context: UninstallContex
     if (plan.stateOnly) {
       plan.left.forEach(context.print);
       printKept(plan.state, context);
+      await context.keeping?.save();
       await removeBalancers(plan, context, replay.reportedDockerLeftovers);
       if (plan.problems.length > 0) { plan.problems.forEach(context.print); throw new Error("balancer removal unconfirmed; nothing else removed"); }
       await eraseVaults(plan.state, plan.paths.cairnState, context.platform, context.eraseVaultEntries, context.print);
@@ -540,7 +547,7 @@ function replayContext(context: UninstallContext, removeAgentClis: boolean, inte
       const holder = { environment: context.environment, platform: context.platform, architecture: process.arch };
       return { manager: context.manager ?? createWslHolderManager(holder, createSetupCommandRunner(uninstallCommandContext())), spec: wslHolderSpec(holder) };
     } }),
-    reportedDockerLeftovers: new Set(),
+    reportedDockerLeftovers: new Set(), keeping: context.keeping,
     git: context.git, userPath: context.userPath, userEnvironment: context.userEnvironment, progress: context.progress, phases: context.phases, signal: context.signal,
     ...(context.clock === undefined ? {} : { clock: context.clock }),
     github: context.github, removeAgentClis, ask: interactive ? context.ask : undefined };
@@ -601,7 +608,7 @@ async function heldCacheFiles(plan: UninstallPlan, context: UninstallContext): P
   return held;
 }
 
-const UNINSTALL_FLAGS: ReadonlySet<string> = new Set(["--yes", "--remove-agent-clis"]);
+const UNINSTALL_FLAGS: ReadonlySet<string> = new Set(["--yes", "--remove-agent-clis", KEEP_OPTION]);
 
 // The connector's reader can hold the cache open until its Windows task job exits.
 async function stopWindowsServices(plan: UninstallPlan, manager: ServiceManager, context: UninstallContext): Promise<void> {
@@ -773,11 +780,22 @@ async function settled(context: UninstallContext, run: (removal: Removal, locks:
   const removal: Removal = {}, locks: UninstallLocks = {};
   try {
     const code = await run(removal, locks);
-    return await settleCodexLogins(removal, context) ? code : 1;
+    const settledCode = await settleCodexLogins(removal, context) ? code : 1;
+    removal.keeping?.closing().forEach(context.print);
+    return settledCode;
   } finally {
     try { removal.plan?.cloudflare.forEach(context.print); }
     finally { locks.release?.(); }
   }
+}
+
+/** The Docker engines that hold a gateway of this machine, by its record, or by its state when there is no record. */
+async function gatewayEvidence(record: Awaited<ReturnType<typeof readInstallRecord>>, cairnState: string, plan: UninstallPlan, context: UninstallContext) {
+  const moved = (plan.keptGateways ?? []).map(({ gateway, docker }) => ({ resources: gateway.resources, docker, address: ownAddress(docker) }));
+  const recordless = record.modelGateway === undefined && record.movedGateways === undefined && !plan.recordValid
+    && (await entryAt(teamClaudeCaPath(cairnState)) !== undefined || await entryAt(join(cairnState, "connector", "gateway-keys")) !== undefined);
+  const present = record.modelGateway?.resources ?? (recordless ? [] : undefined);
+  return [{ resources: present, docker: context.docker, address: ownAddress(context.docker) }, ...moved];
 }
 
 async function uninstallWithCommands(argumentsList: readonly string[], context: UninstallContext, removal: Removal, locks: UninstallLocks): Promise<number> {
@@ -792,7 +810,7 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     await requireNoMemberHandoff(context.environment);
     if (confirmed || context.ask !== undefined) locks.release = await takeMacUninstallLocks(context);
     if (locks.release !== undefined) await requireNoMemberHandoff(context.environment);
-    const { loaded, manager, receiptPaths, initial, recordPath } = await installWait(context, "Discovering uninstall artifacts", context.clock ?? admissionClock, async () => {
+    const discovered = await installWait(context, "Discovering uninstall artifacts", context.clock ?? admissionClock, async () => {
       const paths = resolveHostInstallPaths(context.environment, "");
       const record = await readInstallRecord(paths.recordPath, []);
       // Read in full before anything changes; today's uninstall then runs as before, and the replay follows it.
@@ -811,9 +829,16 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
         : createCairnLaunchdManager({ agentsDirectory: context.agentsDirectory ?? `${context.environment.HOME}/Library/LaunchAgents`, runTool }));
       const receiptPaths = (loaded.receipt?.entries ?? []).flatMap((entry) =>
         (entry.kind === "file" || entry.kind === "folder") && entry.ownership === "created" ? [entry.path] : []);
+      const decided = await decideKeeping({ requested: argumentsList.includes(KEEP_OPTION), home: paths.home, cairnState: paths.cairnState, configPath: paths.configPath,
+        platform: context.platform, record, receipt: loaded.receipt?.entries ?? [], docker: context.docker });
+      if ("refusal" in decided) return decided;
+      context = { ...context, keeping: decided.keeping };
       const initial = receiptOnly ? planReceiptOnlyUninstall(context) : await planUninstall(context, manager, receiptPaths);
-      return { loaded, manager, receiptPaths, initial, recordPath: paths.recordPath };
+      return { loaded, manager, receiptPaths, initial, record, paths };
     });
+    if ("refusal" in discovered) { context.print(discovered.refusal); return 1; }
+    const { loaded, manager, receiptPaths, initial, record, paths } = discovered;
+    if (context.keeping !== undefined) removal.keeping = context.keeping;
     const receiptPlan = await planReceipt(loaded, initial, context, replayContext(context, removeAgentClis, false));
     const preview = receiptPlan.planned;
     const refused = await confirmUninstall({ initial, loaded, preview }, context, confirmed, removeAgentClis);
@@ -822,8 +847,11 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
       initial.cloudflare.forEach(context.print);
       await installWait(context, "Checking what stays", context.clock ?? admissionClock, () => printKeptAndLost(initial, context, preview));
     }
+    const unreadable = await unreadableGateways(await gatewayEvidence(record, paths.cairnState, initial, context), paths.recordPath, loaded.path,
+      argumentsList.includes(KEEP_OPTION) ? `cairn uninstall ${KEEP_OPTION}` : "cairn uninstall");
+    if (unreadable.length > 0) { unreadable.forEach(context.print); return 1; }
     await writeNote(initial.personal, initial.state);
-    await removeMemberCodexDefault(recordPath, context.print);
+    await removeMemberCodexDefault(paths.recordPath, context.print);
     const lockedReplay = locks.release === undefined ? undefined : receiptPlan;
     const interactive = !confirmed;
     const nowIdle = initial.receiptOnly ?? (initial.nothingToRemove || initial.namedOnly);

@@ -501,7 +501,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   The volume goes with the container, because it holds the Google keys and the machine keys. Waits for 13.1.
 
-- [ ] 13.3 An uninstall can leave the model gateways standing, with every sign-in in them (CAI-7537)
+- [x] 13.3 An uninstall can leave the model gateways standing, with every sign-in in them (CAI-7537)
 
 - [ ] 13.4 A fresh install takes over the model gateways that an uninstall left standing, without a new sign-in (CAI-7538)
 
