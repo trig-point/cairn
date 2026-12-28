@@ -119,7 +119,6 @@
 - 2026-12-27 | 4.88 | added | missed | The ticket had no row.
 - 2026-12-27 | 4.89 | added | missed | The ticket had no row.
 - 2026-12-27 | 5.9 | added | operator | He wants Muse as a full member of the fleet.
-- 2026-12-27 | 5.10 | added | operator | He wants Muse as a full member of the fleet.
 - 2026-12-27 | 5.11 | added | operator | He wants Muse as a full member of the fleet.
 - 2026-12-27 | 4.60 | removed | other | The ticket was canceled.
 - 2026-12-27 | 5.7 | removed | other | Meta bills Muse by use through a gateway.

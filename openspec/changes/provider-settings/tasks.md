@@ -378,9 +378,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [x] 5.6 SPIKE (no PR): Muse Code runs through an isolated CLIProxyAPI, first without an account, then with a Meta plan sign-in (CAI-7311)
 
-- [ ] 5.9 SPIKE (no PR): a way for Muse agents on the M1 to use the Mac's Muse sign-in, with no weaker keychain and no key file (CAI-7630)
-
-- [ ] 5.10 OPS (no PR): Muse is installed and signed in on the UM870, and a Muse agent answers there (CAI-7631)
+- [ ] 5.9 OPS (no PR): Muse agents answer on the M1 and on the UM870, with each machine's own sign-in (CAI-7630)
 
 - [ ] 5.11 The Usage page and the director's tool show how much of the Muse plan's five hours and week is used (CAI-7632)
 
@@ -821,8 +819,7 @@ Their numbers are not used again.
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
     { "task": "5.5", "ticket": "CAI-4382", "noPr": null, "dependsOn": [], "waitsFor": "A machine's Muse sign-in runs out.", "complexity": "judgment", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-7311", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The operator signs in to Meta.", "complexity": "standard", "gate": "none" },
-    { "task": "5.9", "ticket": "CAI-7630", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.10", "ticket": "CAI-7631", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.9", "ticket": "CAI-7630", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.11", "ticket": "CAI-7632", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "6.2", "ticket": "CAI-4770", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
@@ -841,7 +838,7 @@ Their numbers are not used again.
     { "task": "7.2", "ticket": "CAI-5012", "noPr": null, "dependsOn": ["7.29"], "complexity": "judgment", "gate": null },
     { "task": "7.3", "ticket": "CAI-5014", "noPr": null, "dependsOn": ["7.30"], "complexity": "judgment", "gate": null },
     { "task": "7.4", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22", "7.24", "7.27"], "complexity": "standard", "gate": "none" },
-    { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3", "7.35"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.5", "ticket": "CAI-4482", "noPr": "OPS", "dependsOn": ["7.2", "7.3", "7.35"], "waitsFor": "A live Claude or Codex account needs a new sign-in.", "complexity": "judgment", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-4440", "noPr": null, "dependsOn": ["7.3", "7.48"], "complexity": "judgment", "gate": "none" },
     { "task": "7.7", "ticket": "CAI-4524", "noPr": null, "dependsOn": [], "waitsFor": "CAI-5016 decides which patched TeamClaude behaviours are kept.", "complexity": "judgment", "gate": "none" },
     { "task": "7.8", "ticket": "CAI-4525", "noPr": null, "dependsOn": ["7.7"], "complexity": "judgment", "gate": "none" },
