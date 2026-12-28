@@ -538,10 +538,10 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 	return reportAnswer(await requestLocalReviewHistory(paths, {name: "review_report", arguments: {date}}), data);
 }
 
-function workflowChangeAnswer(reply: ServerMessage, read: readonly string[]) {
+function workflowChangeAnswer(reply: ServerMessage, read: readonly string[], lost: "no-answer" | "unconfirmed") {
 	if (reply.type === "error") {
 		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
-		return failure(reply.code === "internal" ? "unconfirmed" : "refused");
+		return failure(reply.code === "internal" ? lost : "refused");
 	}
 	if (reply.type !== "workflow-change.result") return failure("invalid-reply");
 	const {result} = reply;
@@ -556,9 +556,10 @@ async function workflowChange(options: SessionToolOptions, {action, checkout, br
 	if (options.environment.MCPMUX_ENGINE === "1") {
 		return {...line(`[pane-proof-needed] Run \`cairn workflow-change ${action}\` instead.`), isError: true as const};
 	}
+	const lost = action === "list" ? "no-answer" : "unconfirmed";
 	const ask = (operation: WorkflowChangeRequestMessage["operation"], read: readonly string[] = []) => askAsSession(
 		paneId => ({type: "workflow-change.request", requestId: randomUUID(), paneId, operation}),
-		reply => workflowChangeAnswer(reply, read), action === "list" ? "no-answer" : "unconfirmed", {undoable: false}, options);
+		reply => workflowChangeAnswer(reply, read, lost), lost, {undoable: false}, options);
 	if (action === "list") return ask({action});
 	if (action === "withdraw") return id === undefined ? refusedInput("withdraw needs id") : ask({action, id: id.toLowerCase()});
 	if (checkout === undefined || branch === undefined || title === undefined) return refusedInput("send needs checkout, branch and title");

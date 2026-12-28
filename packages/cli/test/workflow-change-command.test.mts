@@ -140,6 +140,7 @@ void test("send hands in only what a commit would change, and leaves the checkou
   git("reset", "--quiet", "--hard");
 
   git("rm", "--quiet", "--cached", `${workflows}/old.yml`);
+  await sendIsRefused({ environment, root }, /old\.yml: deleted in git but still on disk/u);
   await writeFile(join(root, ".git", "info", "exclude"), "old.yml\n");
   assert.deepEqual(await handedIn(), ["deleted old.yml"]);
   await writeFile(join(root, ".git", "info", "exclude"), "");
@@ -172,7 +173,6 @@ void test("send refuses a checkout that lacks the pushed head, a merge conflict 
   await put(`${workflows}/ci.yml`, "on: release\n");
   git("commit", "--quiet", "-am", "mine");
   assert.throws(() => git("merge", "--quiet", "origin/agent/work"));
-  git("update-ref", "HEAD", "origin/agent/work");
   await refused(/ci\.yml: resolve the merge conflict first/u);
   git("reset", "--quiet", "--hard", "origin/agent/work");
   assert.notEqual(git("rev-parse", "HEAD").trim(), head);
@@ -180,20 +180,25 @@ void test("send refuses a checkout that lacks the pushed head, a merge conflict 
     await rename(join(root, workflows), join(root, "linked"));
     await symlink("../linked", join(root, workflows));
     await refused(/\.github\/workflows: a symlink cannot be handed in/u);
+    await rename(join(root, ".github"), join(root, "linked-top"));
+    await symlink("linked-top", join(root, ".github"));
+    await refused(/\.github: a symlink cannot be handed in/u);
   }
 });
 
 void test("send prints the saved change, and says a lost answer can be sent again", { timeout }, async context => {
   const { root, environment, put } = await checkout(context);
   await put(`${workflows}/ci.yml`, "on: release\n");
-  const id = "11111111-1111-4111-8111-111111111111";
+  const id = "abcdef11-1111-4111-8111-111111111111";
   let lost = false;
-  await member(context, environment, (reply, { requestId }) => lost ? { type: "error", requestId, code: "internal", message: "broke" }
+  const requests = await member(context, environment, (reply, { requestId }) => lost ? { type: "error", requestId, code: "internal", message: "broke" }
     : reply({ kind: "saved", change: { id, version: 2, state: "open", repository: "acme/widgets", branch: "agent/work", title: "Run on tags",
       files: [{ path: `${workflows}/ci.yml`, change: "changed" }], updatedAt: "2026-12-27T00:00:00.000Z" } }));
   const saved = await run(environment, root, ...send);
   assert.equal(saved.code, 0, saved.warned);
   assert.ok(saved.printed.join("\n").includes(`${id} v2 open acme/widgets agent/work`));
+  assert.equal((await run(environment, root, "withdraw", id.toUpperCase())).code, 0);
+  assert.deepEqual(requests.at(-1)?.operation, { action: "withdraw", id });
   lost = true;
   const outcome = await run(environment, root, ...send);
   assert.equal(outcome.code, 1);

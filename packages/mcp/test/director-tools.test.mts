@@ -755,6 +755,12 @@ void test("workflow_change lists the caller's changes for its pane, and a Mac ho
 	}
 	assert.equal(sidecar.connections.length, connected);
 	assert.deepEqual(await call({...send, arguments: {...send.arguments, checkout: "."}}), {text: "[invalid] checkout must be an absolute path", isError: true});
+	const id = "abcdef11-1111-4111-8111-111111111111";
+	const broken = await host(context, () => ({type: "error", code: "internal", message: "broke"}));
+	const lost = await machine(context, broken.port);
+	assert.match((await lost.call(request)).text, /^\[no-answer\]/u);
+	assert.match((await lost.call({name: "workflow_change", arguments: {action: "withdraw", id: id.toUpperCase()}})).text, /^\[unconfirmed\]/u);
+	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "workflow-change.request", operation: {action: "withdraw", id}});
 });
 
 void test("director_crew_set sends the caller's pane and the crew's name, and a Mac host's shared process names the CLI command", async context => {

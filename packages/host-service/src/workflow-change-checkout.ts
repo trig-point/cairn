@@ -89,7 +89,8 @@ function modeProblem({ path, before, after }: Difference): string | undefined {
   const modes = [before, after];
   if (modes.includes(SUBMODULE)) return `${path}: a submodule cannot be handed in`;
   if (modes.includes("120000")) return `${path}: a symlink cannot be handed in`;
-  if (after !== ABSENT && after !== (before === ABSENT ? "100644" : before)) return `${path}: a changed file mode cannot be handed in`;
+  if (before === ABSENT && after !== "100644") return `${path}: an executable file cannot be handed in`;
+  if (before !== ABSENT && after !== ABSENT && after !== before) return `${path}: a changed file mode cannot be handed in`;
   return workflowPathProblem(path);
 }
 
@@ -125,12 +126,17 @@ export async function readWorkflowCheckout({ directory, branch, environment }:
     ?? refuse(`Branch ${branch} is not pushed to origin`);
   await git(root, environment, ["cat-file", "-e", `${head}^{commit}`])
     .catch((error: unknown) => refuse(`The pushed head ${head} is not in this checkout; fetch ${branch} first`, error));
-  await git(root, environment, ["merge-base", "--is-ancestor", head, "HEAD"])
-    .catch((error: unknown) => refuse(`The checkout does not contain the pushed head ${head}; merge origin/${branch} first`, error));
   const folders = [WORKFLOW_CHANGE_FOLDER, ACTIONS_FOLDER].map(folder => folder.slice(0, -1));
-  for (const folder of [".github", folders[0]!]) if (await isSymlink(join(root, folder))) refuse(`${folder}: a symlink cannot be handed in`);
+  // Before the ancestor check, which would answer a conflicted merge of this head with "merge first" again.
   const [conflict] = records(await git(root, environment, ["ls-files", "-z", "--unmerged", "--", folders[0]!]));
   if (conflict !== undefined) refuse(`${conflict.slice(conflict.indexOf("\t") + 1)}: resolve the merge conflict first`);
+  await git(root, environment, ["merge-base", "--is-ancestor", head, "HEAD"])
+    .catch((error: unknown) => refuse(`The checkout does not contain the pushed head ${head}; merge origin/${branch} first`, error));
+  if (await isSymlink(join(root, ".github"))) refuse(".github: a symlink cannot be handed in");
+  // Git would commit the deletion, a later git add would undo it: only the agent knows which one is meant.
+  const untracked = new Set(records(await git(root, environment, ["ls-files", "-z", "--others", "--exclude-standard", "--", folders[0]!])));
+  const kept = records(await git(root, environment, ["ls-tree", "-r", "-z", "--name-only", head, "--", folders[0]!])).find(path => untracked.has(path));
+  if (kept !== undefined) refuse(`${kept}: deleted in git but still on disk; remove the file or git add it first`);
   const files: WorkflowChangeFile[] = [];
   const unpushedActions: string[] = [];
   for (const found of await differences(root, environment, head, folders)) {
