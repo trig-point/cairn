@@ -1263,7 +1263,9 @@ export function reducePaneMachine(
     ? reduceAttachRetry(state)
     : event.type === "retry"
       ? reduceRetry(state)
-      : reducePaneMachineEvent(state, event);
+      : event.type === "fixed-size-changed"
+        ? reduceFixedSize(state, event.fixed)
+        : reducePaneMachineEvent(state, event);
   return flushPendingView(forgetPaneSizeOutOfSight(result));
 }
 
@@ -1324,7 +1326,7 @@ function reduceStreamStalled(state: PaneMachineState, requestId: string | undefi
 
 function reducePaneMachineEvent(
   state: PaneMachineState,
-  event: Exclude<PaneMachineEvent, { readonly type: "attach-retry-ready" | "retry" | "resize-timed-out" }>,
+  event: Exclude<PaneMachineEvent, { readonly type: "attach-retry-ready" | "retry" | "resize-timed-out" | "fixed-size-changed" }>,
 ): PaneMachineTransition {
   if (event.type === "stream-stalled") {
     return reduceStreamStalled(state, event.requestId);
@@ -1368,9 +1370,6 @@ function reducePaneMachineEvent(
     return reduceLayoutHold(state, event);
   }
 
-  if (event.type === "fixed-size-changed") {
-    return reduceFixedSize(state, event.fixed);
-  }
   if (event.type === "view-focus-changed") {
     return reduceViewFocus(state, event.focused);
   }
