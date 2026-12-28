@@ -1,3 +1,4 @@
+import { MUSE_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { createElement, type ComponentType } from "react";
 import test, { before } from "node:test";
@@ -87,12 +88,21 @@ for (const present of ["claude", "codex"]) void test(`spawn offers only the repo
   assert.equal(submitDisabled(renderForm(snapshot, missing)), true);
 });
 
-void test("spawn picker offers raw gemini only on an explicit machine and never under Automatic or with muse", () => {
+void test("spawn picker offers gemini and muse only on an explicit machine, never under Automatic", () => {
   const snapshot = snapshotWith({ agentCliPresence: { codex: "present", muse: "present", gemini: "present" } });
   const explicit = renderForm(snapshot, "gemini", "mac");
   assert.match(explicit, /<option[^>]*value="gemini"[^>]*>gemini<\/option>/u);
-  assert.doesNotMatch(explicit, /value="muse"/u);
-  assert.doesNotMatch(renderForm(snapshot, "gemini", ""), /value="gemini"/u);
+  assert.match(explicit, /<option[^>]*value="muse"[^>]*>muse<\/option>/u);
+  assert.doesNotMatch(renderForm(snapshot, "gemini", ""), /value="(?:gemini|muse)"/u);
+});
+
+void test("muse without a gateway route says why and cannot start", () => {
+  const snapshot = snapshotWith({ agentCliPresence: { muse: "present" }, launchRoutes: { muse: { route: "none" } } });
+  const view = launchRouteView("muse", macFeed(snapshot));
+  assert.equal(view?.routeState, "unusable");
+  assert.equal(view?.refusal, MUSE_GATEWAY_REFUSALS["route-missing"]);
+  assert.deepEqual(lineValues(view), { route: `Unusable: ${MUSE_GATEWAY_REFUSALS["route-missing"]}`, billing: "None", apiKey: undefined });
+  assert.equal(submitDisabled(renderForm(snapshot, "muse")), true);
 });
 
 void test("Automatic machine shows the gemini note only when a live machine reports gemini present", () => {

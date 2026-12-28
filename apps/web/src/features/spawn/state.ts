@@ -31,6 +31,7 @@ import {
 } from "../../shared/fleet/model.ts";
 import { machineSupportsSpawn } from "./capabilities.ts";
 import { kindAcceptsEffort } from "./launchOptions.ts";
+import { bypassKindRefusal } from "./bypass.ts";
 
 /** start-unconfirmed: the machine took the spawn, and the agent never appeared within the wait. */
 export type SpawnStatus = "pending" | "confirm" | "reusable" | "acknowledged" | "start-unconfirmed" | "failed" | "unknown";
@@ -441,7 +442,9 @@ export function updateSpawnDraft(
         || kindAcceptsEffort(nextKind, currentDraft.effort);
       // A model belongs to the kind it was picked for.
       const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
-      return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
+      const next = { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
+      // A ticked box the new type refuses would be shut and still block Start.
+      return bypassKindRefusal(nextKind) === undefined ? next : draftWithoutBypass(next);
     }
     case "ticket":
       return { ...currentDraft, ticket: fieldValue ?? "" };
@@ -589,7 +592,7 @@ export function agentSpawnMessage(
     ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }),
     ...(!isPaidKeyKind(draft.kind) || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
-  if (draft.kind === "gemini" && draft.machine !== "") {
+  if ((draft.kind === "gemini" || draft.kind === "muse") && draft.machine !== "") {
     return { type: "agent.spawn", nodeId: draft.machine, ...shared };
   }
   const placement = { version: "1", startId, ...(confirmation === undefined ? {} : { confirmation }) } as const;
