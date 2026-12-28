@@ -197,36 +197,35 @@ export async function listGeminiSessions(options: ListOptions): Promise<SessionL
 const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
 
 /**
- * How many session files cannot be opened, none of them read. `muse serve` leaves out what it cannot
- * open and says nothing, so an unreadable folder is refused here rather than listed as empty.
+ * Why each unopenable session file could not be opened; none is read. `muse serve` leaves out what it
+ * cannot open and says nothing, so an unreadable folder is refused here rather than listed as empty.
  */
-async function countUnopenedMuseFiles(folder: string, depth: number): Promise<number> {
+async function unopenedMuseFiles(folder: string, depth: number, failures: unknown[] = []): Promise<readonly unknown[]> {
   if (depth === 0) {
     try {
       await (await open(join(folder, "session.jsonl"), "r")).close();
-      return 0;
     } catch (error: unknown) {
-      return isMissing(error) ? 0 : 1;
+      if (!isMissing(error)) failures.push(error);
     }
+    return failures;
   }
   let entries;
   try {
     entries = await readdir(folder, { withFileTypes: true });
   } catch (error: unknown) {
-    if (isMissing(error)) return 0;
+    if (isMissing(error)) return failures;
     throw new SessionListRefusal(MUSE_STORE.unread, { cause: error });
   }
-  let count = 0;
   for (const entry of entries) {
-    if (entry.isDirectory()) count += await countUnopenedMuseFiles(join(folder, entry.name), depth - 1);
+    if (entry.isDirectory()) await unopenedMuseFiles(join(folder, entry.name), depth - 1, failures);
   }
-  return count;
+  return failures;
 }
 
 /** The folder's saved Muse conversations, newest first. */
 export async function listMuseSessions(options: ListOptions & Readonly<{ museHome: string }>): Promise<SessionListResult> {
   // Sessions sit at `sessions/YYYY/MM/DD/<id>`.
-  const unopened = await countUnopenedMuseFiles(join(options.museHome, "sessions"), 4);
+  const unopened = await unopenedMuseFiles(join(options.museHome, "sessions"), 4);
   const listed = await listSavedSessions(MUSE_STORE, options);
-  return { ...listed, unreadable: listed.unreadable + unopened };
+  return { ...listed, unreadable: listed.unreadable + unopened.length };
 }
