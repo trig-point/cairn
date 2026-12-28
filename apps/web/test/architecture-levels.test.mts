@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { drawLevel, type ArchitectureModel, type GroupedArchitectureModel } from "@cairn/contract/architecture";
+import { checkArchitectureModel, drawLevel, type ArchitectureModel, type GroupedArchitectureModel } from "@cairn/contract/architecture";
 import { crumbSearch, layoutLevel, openParts, searchOf, sectionGaps, selectBox, trail, viewOf } from "../src/features/architecture/levels.ts";
 
 const pointers = [{ path: "packages/sidecar/src/server.ts", symbol: "export async function handleUpgrade(" }];
@@ -127,4 +128,17 @@ void test("each section is spaced just far enough from the ones above that no st
   assert.deepEqual(sectionGaps([{ height: 60, spans: cards([0, 10, 20, 30, 40, 50]) }, { height: 60, spans: cards([0, 10, 20, 30, 40, 50]) }], 200), [0, 0]);
   const [, second, third] = sectionGaps([twelve, twelve, { height: 10, spans: cards([0]) }], 200);
   assert.deepEqual([second, third], [90, 90]);
+});
+
+void test("the repository's architecture map passes the check: every text fits its limit and every code pointer resolves", () => {
+  const read = (path: string): string | undefined => {
+    try {
+      return readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+    } catch (error) {
+      if (["ENOENT", "ENOTDIR", "EISDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+      throw error;
+    }
+  };
+  const model: unknown = JSON.parse(read("apps/web/src/features/architecture/cairn-architecture.json")!);
+  assert.deepEqual(checkArchitectureModel(model, read), []);
 });
