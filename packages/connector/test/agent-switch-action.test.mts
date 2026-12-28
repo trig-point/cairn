@@ -818,7 +818,7 @@ void test("the role and the restart's mark cross the wire both ways", () => {
   assert.ok(request.type === "connector.action.request");
   assert.deepEqual(request.payload, payload);
   const shown = { id: "switch-1", permissionMode: "default", state: "waiting", forRole: true } as const;
-  const reply = parseConnectorFrame(serializeFrame({ type: "connector.action.reply", requestId: "save", nodeId: "gateway",
+  const reply = parseConnectorFrame(serializeFrame({ type: "connector.action.reply", requestId: "save",
     action: "agent.switch", outcome: "ok", result: { switch: shown }, fence: 0, daemonGeneration: 1 }));
   assert.ok(reply.type === "connector.action.reply" && reply.outcome === "ok");
   assert.deepEqual(reply.result, { switch: shown });
