@@ -395,7 +395,6 @@ export class LeaseListenerReentrancyError extends Error {
 
 interface LeaseRecord {
   epoch: number;
-  departureEpoch?: number;
   ownerId: string | undefined;
   generation: number;
   expiresAt: string | undefined;
@@ -565,7 +564,6 @@ export class LeaseRegistry {
       requestId,
     );
     this.#commitRelease(preparedRelease.leaseRecord);
-    if (source === "departure") preparedRelease.leaseRecord.departureEpoch = epoch;
     this.#emit([preparedRelease.event]);
     return preparedRelease.wireMessage;
   }
@@ -649,11 +647,6 @@ export class LeaseRegistry {
     epoch: number,
   ): LeaseAuthorization {
     return this.#authorizeAndRefresh(key, ownerId, epoch);
-  }
-
-  public releasedOnDeparture(key: LeaseKey, epoch: number): boolean {
-    const record = this.#findRecord(key);
-    return record?.ownerId === undefined && record?.epoch === epoch && record.departureEpoch === epoch;
   }
 
   public authorizeInput(key: LeaseKey, ownerId: string, epoch: number): LeaseAuthorization {

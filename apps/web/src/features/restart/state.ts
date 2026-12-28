@@ -27,8 +27,6 @@ export interface RestartRecord extends RestartTarget {
   readonly agentKind: SupportedAgentKind | undefined;
   /** Kept for the rail's notice once the agent's own row has gone. */
   readonly agentName: string;
-  /** The agent ran on a paid key, so no line that resumes it by hand: that would bill the subscriptions. */
-  readonly paid?: true;
   readonly status: RestartStatus;
   readonly requestId?: string;
   readonly outcome?: AgentRestartOutcome;
@@ -37,10 +35,6 @@ export interface RestartRecord extends RestartTarget {
   readonly errorCode?: RestartErrorCode;
   readonly errorMessage?: string;
   readonly sessionId?: string;
-  readonly startCode?: string;
-  readonly droppedFlags?: readonly string[];
-  /** Set once the page has claimed the session's lease back after a switch that worked. */
-  readonly leaseReclaimed?: true;
   /** The switch was cancelled, which the row says in its own words. */
   readonly cancelled?: true;
   /** The session lease the switch writes under, captured when it began: a restarting row may read sessionless. */
@@ -57,7 +51,6 @@ export const RESTART_MENU_LABELS = {
 
 /** The operator's words for each outcome; the Record type refuses a missing or extra one. */
 const RESTART_OUTCOME_WORDS = {
-  restarted: "Restarted",
   switching: "Switching",
   "unsent-text": "Input box has unsent text",
   "same-mode": "Already in that mode",
@@ -70,12 +63,8 @@ const RESTART_OUTCOME_WORDS = {
   "not-read-yet": "Not read yet, try again",
   "profile-pinned": "Profile pinned or unreadable",
   "home-folder": "Claude can't restart in the home folder",
-  "exit-not-entered": "/exit may be in the input box",
   "in-progress": "Already restarting",
   "wrap-up-timeout": "Agent kept working",
-  "stop-timeout": "Agent stop not confirmed",
-  "start-failed": "Stopped, not relaunched",
-  "start-unconfirmed": "Relaunch not confirmed",
 } as const satisfies Readonly<Record<AgentRestartOutcome, string>>;
 
 function failureWords(errorCode: RestartRecord["errorCode"]): string {
@@ -102,11 +91,6 @@ function failureWords(errorCode: RestartRecord["errorCode"]): string {
   }
 }
 
-/** A row whose key is named, or cannot be read, never gets a resume-by-hand line. */
-function onPaidKey(subject: Readonly<{ paidKey?: string | undefined; paidRecord?: AgentRow["paidRecord"] }> | undefined): boolean {
-  return subject?.paidKey !== undefined || subject?.paidRecord !== undefined;
-}
-
 /** The agent a switch names: its launch and its session, which picks the lease. */
 export interface RestartSubject {
   readonly machine: string;
@@ -115,24 +99,22 @@ export interface RestartSubject {
   readonly sessionId: string | null;
   readonly agentKind?: SupportedAgentKind | undefined;
   readonly name: string;
-  readonly paidKey: string | undefined;
-  readonly paidRecord: AgentRow["paidRecord"];
   readonly agentSwitch: AgentRow["agentSwitch"];
   readonly away: AgentRow["away"];
   /** The mode the row is marked with. */
   readonly bypass: boolean;
 }
 
-/** What a switch needs from a fleet row. The paid fields are required keys, so no hand-off can leave one out. */
+/** What a switch needs from a fleet row. */
 export function restartSubjectOf(row: AgentRow): RestartSubject {
   return { machine: row.machine, id: row.id, occurrenceId: row.occurrenceId, sessionId: row.sessionId, agentKind: row.agentKind,
-    name: row.name, paidKey: row.paidKey, paidRecord: row.paidRecord, agentSwitch: row.agentSwitch, away: row.away,
+    name: row.name, agentSwitch: row.agentSwitch, away: row.away,
     bypass: (row.livePermissionMode ?? row.permissionMode) === "bypass" };
 }
 
 export function beginSwitch(store: RestartStateStore, target: RestartTarget, permissionMode: AgentPermissionMode, subject: RestartSubject,
   lease: LeaseKey): void {
-  store.begin(target, permissionMode, subject.agentKind, subject.name, lease, onPaidKey(subject));
+  store.begin(target, permissionMode, subject.agentKind, subject.name, lease);
 }
 
 /** The one short label beside the row, or null while there is nothing to say. */
@@ -149,7 +131,7 @@ export function restartNotice(record: RestartRecord | undefined): string | null 
     case "ended":
       return record.cancelled === true ? "Switch cancelled" : "Not switched";
     case "restarted":
-      return record.droppedFlags !== undefined && record.droppedFlags.length > 0 ? RESTART_OUTCOME_WORDS.restarted : null;
+      return null;
     case "refused":
       return record.outcome === undefined ? null : RESTART_OUTCOME_WORDS[record.outcome];
     case "failed":
@@ -159,34 +141,9 @@ export function restartNotice(record: RestartRecord | undefined): string | null 
   }
 }
 
-/** What the label's tooltip adds: a failure's message, dropped flags, or how to resume by hand. */
+/** What the label's tooltip adds: a failure's message. */
 export function restartDetail(record: RestartRecord | undefined): string | undefined {
-  if (record === undefined) {
-    return undefined;
-  }
-  if (record.status === "restarted") {
-    const dropped = record.droppedFlags ?? [];
-    return dropped.length === 0 ? undefined : `Relaunched without: ${dropped.join(", ")}`;
-  }
-  if (record.status === "failed") {
-    return record.errorMessage;
-  }
-  if (record.sessionId === undefined || record.status === "switching" || record.status === "ended") {
-    return undefined;
-  }
-  if (record.paid === true && (record.outcome === "start-failed" || record.outcome === "start-unconfirmed" || record.outcome === "stop-timeout")) {
-    return record.outcome === "start-failed" ? "Paid conversation: resume it in Cairn Web" : "If it is not running: resume it in Cairn Web";
-  }
-  // Only a Gemini switch can leave its agent for a person to start.
-  const command = "agy --conversation";
-  if (record.outcome === "start-failed") {
-    const code = record.startCode === undefined ? "" : ` (${record.startCode})`;
-    return `Resume by hand: ${command} ${record.sessionId}${code}`;
-  }
-  if (record.outcome === "start-unconfirmed" || record.outcome === "stop-timeout") {
-    return `If it is not running: ${command} ${record.sessionId}`;
-  }
-  return `Session ${record.sessionId}`;
+  return record?.status === "failed" ? record.errorMessage : undefined;
 }
 
 function withoutError(record: RestartRecord): RestartRecord {
@@ -246,7 +203,6 @@ export class RestartStateStore {
     agentKind: SupportedAgentKind | undefined,
     agentName: string,
     lease?: LeaseKey,
-    paid?: boolean,
   ): boolean {
     const held = this.get(target);
     // A saved switch keeps the input the page gives back when it is done.
@@ -254,7 +210,7 @@ export class RestartStateStore {
       return false;
     }
     this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming",
-      ...(lease === undefined ? {} : { lease }), ...(paid === true ? { paid } : {}) });
+      ...(lease === undefined ? {} : { lease }) });
     return true;
   }
 
@@ -296,35 +252,12 @@ export class RestartStateStore {
     }
     this.set({
       ...record,
-      status: message.outcome === "restarted" || message.outcome === "switching" ? message.outcome : "refused",
+      status: message.outcome === "switching" ? message.outcome : "refused",
       outcome: message.outcome,
       ...(message.switchId === undefined ? {} : { switchId: message.switchId }),
       ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
-      ...(message.startCode === undefined ? {} : { startCode: message.startCode }),
-      ...(message.droppedFlags === undefined ? {} : { droppedFlags: message.droppedFlags }),
     });
     return true;
-  }
-
-  /**
-   * The lease to claim back after a switch that worked, once the page lists the relaunch as a new
-   * launch holding the session; before that, a grant for the departed session is dropped. Returns it
-   * at most once per switch.
-   */
-  public takeLeaseToReclaim(
-    target: Pick<RestartTarget, "nodeId" | "agentId">,
-    listed: Readonly<{ occurrenceId: string | undefined; sessionId: string | null }>,
-  ): Readonly<{ nodeId: string; sessionId: string }> | undefined {
-    const record = this.get(target);
-    if (
-      record?.status !== "restarted" || record.leaseReclaimed === true || record.sessionId === undefined
-      || listed.occurrenceId === undefined || listed.occurrenceId === record.occurrenceId
-      || listed.sessionId !== record.sessionId
-    ) {
-      return undefined;
-    }
-    this.set({ ...record, leaseReclaimed: true });
-    return { nodeId: record.nodeId, sessionId: record.sessionId };
   }
 
   /**
@@ -345,7 +278,7 @@ export class RestartStateStore {
         record = { ...withoutError(record), status: "switching", sessionId, switchId: saved.id };
         this.set(record);
       } else if (saved === undefined && row.away !== true && row.sessionId === sessionId && row.bypass === (record.permissionMode === "bypass")) {
-        this.set({ ...withoutError(record), status: "restarted", sessionId, leaseReclaimed: true });
+        this.set({ ...withoutError(record), status: "restarted", sessionId });
         return { nodeId: record.nodeId, sessionId };
       }
     }
@@ -358,14 +291,14 @@ export class RestartStateStore {
     }
     // A cancelled switch ended nothing, so the input of the same conversation goes back too.
     if (mine && saved.reason === "cancelled" && row.sessionId === record.sessionId) {
-      this.set({ ...record, status: "ended", cancelled: true, leaseReclaimed: true });
+      this.set({ ...record, status: "ended", cancelled: true });
       return { nodeId: record.nodeId, sessionId: record.sessionId };
     }
     if (mine || row.sessionId !== record.sessionId || row.bypass !== (record.permissionMode === "bypass")) {
       this.set({ ...record, status: "ended" });
       return undefined;
     }
-    this.set({ ...record, status: "restarted", leaseReclaimed: true });
+    this.set({ ...record, status: "restarted" });
     return { nodeId: record.nodeId, sessionId: record.sessionId };
   }
 

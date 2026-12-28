@@ -1475,7 +1475,7 @@ void test("a confirmed brief is saved for its own claimed start only, and a fail
 
 type SlotPhase = "create" | "start" | "live";
 type SlotEvidence = Readonly<{
-  sessions?: readonly (string | null)[]; pane?: "absent" | "listed"; stale?: true; deferred?: true; restarting?: true; onboarding?: true;
+  sessions?: readonly (string | null)[]; pane?: "absent" | "listed"; stale?: true; deferred?: true; onboarding?: true;
   proof?: (attemptId: string) => RecoveredAttempt;
 }>;
 const current = () => true;
@@ -1507,7 +1507,6 @@ const slotRule: readonly [SlotPhase, string, SlotEvidence, "held" | "freed"][] =
   ["live", "only another known session", { sessions: ["other"] }, "freed"],
   ["live", "another and the same session", { sessions: ["other", "session"] }, "held"],
   ["live", "a deferred terminal", { pane: "absent", deferred: true }, "held"],
-  ["live", "a restart under way", { pane: "absent", restarting: true }, "held"],
   ["live", "another session on an onboarding claim", { sessions: ["other"], onboarding: true }, "held"],
   ["live", "an absent pane on an onboarding claim", { pane: "absent", onboarding: true }, "freed"],
 ];
@@ -1524,7 +1523,6 @@ async function slotOutcome(phase: SlotPhase, evidence: SlotEvidence): Promise<"h
     if (phase !== "create") hold.beforeStart({ cairnAgentId: "identity" });
     hold.finish();
     if (phase === "live") observe(pool, 1, true);
-    if (evidence.restarting) pool.holdRestart(nodeId, agent.occurrenceId);
     if (evidence.proof !== undefined) await pool.recover(() => Promise.resolve(evidence.proof!(hold.id)));
     else {
       const agents = (evidence.sessions ?? []).map((sessionId, index) =>

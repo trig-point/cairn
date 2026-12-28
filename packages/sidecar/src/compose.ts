@@ -1250,8 +1250,8 @@ async function composeStartedSidecar(
   const machineAuthority = new MachineAuthorityRegistry({
     onStartReply,
     sendOnControlLeg: (nodeId, frame) => uplink?.sendOnControlLeg(nodeId, frame) ?? false,
-    managedStartRefusal: (nodeId, start, effect) =>
-      managedStartRefusal(nodeId, reservations?.bulkMoves, uplink?.sourceHoldFor(nodeId), start, effect),
+    managedStartRefusal: (nodeId, start) =>
+      managedStartRefusal(nodeId, reservations?.bulkMoves, uplink?.sourceHoldFor(nodeId), start),
     onDiagnostic: (message, error) => diagnostics(error ?? message),
   });
   const removeGatewayKeyReadiness = watchGatewayKeyReadiness(machineAuthority, gatewayKeys);
@@ -1693,7 +1693,6 @@ async function composeStartedSidecar(
   });
   const bulkMoves = BulkMoves.forFleet(reservations?.bulkMoves, machineAuthority,
     (nodeId) => uplink?.sourceHoldFor(nodeId), config.spawn.daemonCallTimeoutMilliseconds);
-  // Built once the asks are, further down.
   const restartPort = new RemoteRestartPort({
     authority: machineAuthority,
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
@@ -1705,7 +1704,7 @@ async function composeStartedSidecar(
   const readPaidModel = restartPort.readPaidModel.bind(restartPort);
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
-    ...bulkMoves?.restartAdmission(leases),
+    ...bulkMoves?.restartAdmission(),
     feed: consumer,
     leases,
     port: restartPort,

@@ -361,7 +361,7 @@ export class AgentRestartHandler {
   #result(
     message: AgentRestartMessage,
     outcome: AgentRestartOutcome,
-    extra: Readonly<{ sessionId?: string; startCode?: string; droppedFlags?: readonly string[] }> = {},
+    extra: Readonly<{ sessionId?: string }> = {},
   ): AgentRestartResultMessage {
     return {
       type: "agent.restart.result",
@@ -372,8 +372,6 @@ export class AgentRestartHandler {
       permissionMode: message.permissionMode,
       outcome,
       ...(extra.sessionId === undefined ? {} : { sessionId: extra.sessionId }),
-      ...(extra.startCode === undefined ? {} : { startCode: extra.startCode }),
-      ...(extra.droppedFlags === undefined ? {} : { droppedFlags: [...extra.droppedFlags] }),
     };
   }
 }

@@ -27,7 +27,6 @@ import type {
   StartAttemptActionResult,
 } from "@cairn/contract/fleet";
 import type { LeaseCaller } from "../lease/index.ts";
-import type { RestartEffect } from "../restart/holds.ts";
 import { logPromptLine, promptSettlementLine, type ActionSendCheck, type ActionSendRefusal, type MutationLeaseAuthority, type UnresolvedLimit, type UnresolvedUplinkMutation } from "./action-dispatcher.ts";
 
 /** A control leg as authority sees it: an opaque token compared by identity, never by value. */
@@ -227,7 +226,7 @@ export type MachineAuthorityRegistryOptions = Readonly<{
    * acknowledgements; it refuses every dispatch by name rather than appearing to send one.
    */
   dispatcher?: AuthorityDispatcherPort;
-  managedStartRefusal?: (nodeId: string, start: ManagedStart, effect: RestartEffect | undefined) => UplinkRefusalCode | undefined;
+  managedStartRefusal?: (nodeId: string, start: ManagedStart) => UplinkRefusalCode | undefined;
   /**
    * Sends one frame on the machine's current control leg, reporting whether the transport took it.
    * A raise nobody could be told about still stands: the fence has risen and nothing may dispatch.
@@ -366,28 +365,9 @@ function freshMachineState(): MachineState {
 /** A start or a workspace create, as the host is asked about it. */
 export type ManagedStart = Readonly<{ action: string; paneId?: string; resumeSessionId?: string }>;
 
-function restartSendCheck(effect: RestartEffect | undefined, action: string, caller: AuthorityCaller,
-  payload: Readonly<{ paneId?: string; resumeSessionId?: string }>, operatorCurrent: (() => boolean) | undefined,
-  onDiagnostic: (message: string, error: unknown) => void): {
-    beforeSend?: ActionSendCheck;
-  } {
-  if (effect === undefined && operatorCurrent === undefined) return {};
-  return { beforeSend: (budgetRefusal) => {
-    if (operatorCurrent?.() === false) return "operator-session-required";
-    if (effect === undefined) return budgetRefusal();
-    let refusal: ActionSendRefusal | undefined;
-    try {
-      if (effect.action === action && effect.paneId === payload.paneId
-        && effect.admit(caller, payload.resumeSessionId, () => {
-          refusal = operatorCurrent?.() === false ? "operator-session-required" : budgetRefusal();
-          return refusal === undefined;
-        })) return undefined;
-    } catch (error) {
-      onDiagnostic("Could not read restart admission", error);
-      return "send-failed";
-    }
-    return refusal ?? (operatorCurrent?.() === false ? "operator-session-required" : "not-authorized");
-  } };
+function operatorSendCheck(operatorCurrent: (() => boolean) | undefined): { beforeSend?: ActionSendCheck } {
+  if (operatorCurrent === undefined) return {};
+  return { beforeSend: (budgetRefusal) => operatorCurrent() ? budgetRefusal() : "operator-session-required" };
 }
 
 /** An ok reply to a start, or to a read of one, for a listener that only observes. */
@@ -668,8 +648,6 @@ export class MachineAuthorityRegistry {
       onSent?: (requestId: string) => void;
       beforeDispatch?: () => void;
       expectedLeg?: AuthorityLeg;
-      restartEffect?: RestartEffect;
-      restartRelaunch?: true;
       restartOperatorCurrent?: () => boolean;
       /** Every lease key the target pane can be held on; a view-scoped action needs them all. */
       holderKeys?: readonly string[];
@@ -711,14 +689,12 @@ export class MachineAuthorityRegistry {
       if (action === "agent.prompt") this.promptNotDispatched("stale-daemon-generation", 0, options.correlationId);
       return { kind: "refused", reason: "stale-daemon-generation" };
     }
-    const startRefusal = this.refuseManagedStart(nodeId, { ...(payload as Omit<ManagedStart, "action">), action },
-      options.restartEffect);
+    const startRefusal = this.refuseManagedStart(nodeId, { ...(payload as Omit<ManagedStart, "action">), action });
     if (startRefusal !== undefined) return { kind: "refused", reason: startRefusal };
     const fence = state.fence;
     options.beforeDispatch?.();
     const leaseAuthority = mutation ? mutationLeaseAuthority(state, caller, scope, action, options) : undefined;
-    const sendCheck = restartSendCheck(options.restartEffect, action, caller,
-      payload as { paneId?: string; resumeSessionId?: string }, options.restartOperatorCurrent, this.onDiagnostic);
+    const sendCheck = operatorSendCheck(options.restartOperatorCurrent);
     const closeEvidence = action === "pane.close"
       ? state.evidenceByPane.get((payload as Readonly<{ paneId: string }>).paneId)
       : undefined;
@@ -727,12 +703,9 @@ export class MachineAuthorityRegistry {
       fence,
       daemonGeneration: remoteGeneration,
       mutation,
-      ...(options.restartEffect === undefined ? {} : { effectRequestId: options.restartEffect.id }),
       ...(leaseAuthority === undefined ? {} : { leaseAuthority }),
       beforeSend: (budgetRefusal) => {
         const sameRoute = state.controlLeg === capturedLeg && state.remoteGeneration === remoteGeneration;
-        // A relaunch is repeated after a fence raise, so the raise must not read as a lost right.
-        if (sameRoute && options.restartRelaunch === true && state.fence !== fence) return "stale-fence";
         if (!sameRoute
           || (mutation && (state.fence !== fence || this.refuseDispatch(
             nodeId, state, caller, action, payload, scope, mutation, options) !== undefined))) {
@@ -773,9 +746,9 @@ export class MachineAuthorityRegistry {
     this.onDiagnostic(`${new Date().toISOString()} machine ${nodeId} agent.start refused: stale-fence request=${requestId ?? "-"}`);
   }
 
-  private refuseManagedStart(nodeId: string, start: ManagedStart, effect: RestartEffect | undefined): UplinkRefusalCode | undefined {
+  private refuseManagedStart(nodeId: string, start: ManagedStart): UplinkRefusalCode | undefined {
     return start.action === "workspace.create" || start.action === "agent.start"
-      ? this.managedStartRefusal?.(nodeId, start, effect) : undefined;
+      ? this.managedStartRefusal?.(nodeId, start) : undefined;
   }
 
   /** The settlement line for an agent.prompt that ended before the dispatcher gave it an action id. */
@@ -1039,11 +1012,11 @@ export class MachineAuthorityRegistry {
 
 function mutationLeaseAuthority(
   state: MachineState, caller: AuthorityCaller, scope: ActionAuthorityScope, action: UplinkActionName,
-  { holderKeys, restartRelaunch }: Readonly<{ holderKeys?: readonly string[]; restartRelaunch?: true }>,
+  { holderKeys }: Readonly<{ holderKeys?: readonly string[] }>,
 ): MutationLeaseAuthority | undefined {
   const checked = (holderKeys ?? []).map(id => ({ sessionId: id || undefined, holder: state.holders.get(id) }));
   if (scope === "view") return { keys: checked };
-  if (scope !== "lease" && restartRelaunch !== true) return undefined;
+  if (scope !== "lease") return undefined;
   const own = { sessionId: caller.sessionKey.sessionId || undefined, holder: { ownerId: caller.ownerId, epoch: caller.epoch } };
   // The caller's own key stays first: a close is judged by whether it is still held.
   return { keys: action === "pane.close" ? [own, ...checked] : [own] };

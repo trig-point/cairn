@@ -5,7 +5,7 @@ import { Deadline } from "@cairn/herdr-client";
 import { performance } from "node:perf_hooks";
 import type { AuthorityCaller, MachineAuthorityRegistry, ManagedStart } from "./connector-uplink/machine-authority.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
-import { RestartHolds, type RestartEffect, type RestartPhase } from "./restart/holds.ts";
+import { RestartHolds } from "./restart/holds.ts";
 
 type SourceHold = "held" | "clear" | "unknown";
 
@@ -137,13 +137,13 @@ export class BulkMoveStore {
 }
 
 export function managedStartRefusal(nodeId: string, store: BulkMoveStore | undefined, connectorHold: string | null | undefined,
-  start?: ManagedStart, effect?: RestartEffect): UplinkRefusalCode | undefined {
+  start?: ManagedStart): UplinkRefusalCode | undefined {
   if (typeof connectorHold === "string") return "source-held";
   try {
     if (store?.active(nodeId) !== undefined) return "source-held";
-    // A switch holds only its own pane and conversation, against every start but its relaunch.
+    // A switch holds its own pane and conversation against every start.
     if (start?.action === "agent.start"
-      && store?.restarts.refusesStart(nodeId, start.paneId, start.resumeSessionId, effect) === true) return "source-held";
+      && store?.restarts.holds(nodeId, start.paneId, start.resumeSessionId) === true) return "source-held";
     return undefined;
   } catch { return "internal"; }
 }
@@ -171,21 +171,19 @@ export class BulkMoves {
     return store === undefined ? undefined : new BulkMoves(store, authority, connectorHold, deadlineMs);
   }
 
-  public restartAdmission(leases: Pick<LeaseRegistry, "releasedOnDeparture">) {
+  public restartAdmission() {
     return { admitRestart: (nodeId: string, target: { paneId: string; sessionId: string }, caller: AuthorityCaller) => {
       const { leg, acknowledgedFence } = this.authority.controlReadiness(nodeId);
       const { remoteGeneration } = this.authority.inspect(nodeId);
       if (leg === undefined || acknowledgedFence === undefined || remoteGeneration === undefined) return undefined;
       const canWrite = () => this.store.active(nodeId) === undefined && typeof this.connectorHold(nodeId) !== "string"
         && this.authority.controlReadiness(nodeId).leg === leg && this.authority.inspect(nodeId).remoteGeneration === remoteGeneration;
-      const allows = (phase: RestartPhase, dispatching = false) => {
-        if (dispatching && this.connectorHold(nodeId) !== null) return false;
+      const holds = () => {
         const holder = this.authority.holderOf(nodeId, target.sessionId);
-        return (holder?.ownerId === caller.ownerId && holder.epoch === caller.epoch)
-          || (phase === "relaunch" && holder === undefined && leases.releasedOnDeparture(caller.sessionKey, caller.epoch));
+        return holder?.ownerId === caller.ownerId && holder.epoch === caller.epoch;
       };
-      return this.connectorHold(nodeId) === null && canWrite() && allows("wrap-up")
-        ? this.store.restarts.start(nodeId, target, canWrite, { caller, allows }) : undefined;
+      return this.connectorHold(nodeId) === null && canWrite() && holds()
+        ? this.store.restarts.start(nodeId, target, canWrite) : undefined;
     } };
   }
 
