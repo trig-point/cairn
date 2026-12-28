@@ -21,6 +21,7 @@ import { SUPPORTED_AGENT_KINDS, type SupportedAgentKind } from "./agent-kinds.ts
 import { MODEL_BALANCER_IDS } from "./model-balancer-ids.ts";
 import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
+import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
 import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_PATTERN } from "./fleet/launch-route.ts";
 import { AGENT_RESTART_OUTCOMES, DROPPED_FLAG_PATTERN } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
@@ -1820,7 +1821,10 @@ export const wireMessageTable = {
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */
           "waits-for-task": { task: nonEmptyStringField, ticket: { ...nonEmptyStringField, nullable: true }, title: nonEmptyStringField },
-          "waits-for-event": { event: nonEmptyStringField },
+          /** `heldBy` says where the words are written; absent from an older host, which only read the plan. */
+          "waits-for-event": { event: nonEmptyStringField, heldBy: { kind: "enum", values: ["plan", "ticket"], optional: true } },
+          /** The open Linear blockers, by their keys now. */
+          "waits-for-blocker": { blockers: { kind: "array", maxItems: MAY_START_MAX_BLOCKERS, items: nonEmptyStringField } },
           /** The file to change; a null `ref` is the default branch. */
           "not-in-plan": { repository: nonEmptyStringField, ref: { ...nonEmptyStringField, nullable: true }, file: nonEmptyStringField },
           "no-project": {},
