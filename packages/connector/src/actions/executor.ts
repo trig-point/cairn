@@ -1239,6 +1239,8 @@ export class ActionExecutor {
   private readonly startingClaudeSessions = new Set<string>();
   /** Panes made for a resume and not yet started in; lost on restart, when such a start is not refused. */
   private readonly resumePanes = new Set<string>();
+  /** Panes this connector made and has started nothing in: a start there is a new one, not an agent coming back. */
+  private readonly unstartedPanes = new Set<string>();
   private readonly allowBypass: boolean;
   private accepting = true;
 
@@ -2363,6 +2365,7 @@ export class ActionExecutor {
       this.checkedTerminals.delete(paneId);
       this.panesWithImageDrafts.delete(paneId);
       this.resumePanes.delete(paneId);
+      this.unstartedPanes.delete(paneId);
     }
     try { this.profileBindings(entry)?.forgetProfiles([...paneIds]); }
     catch (error: unknown) { this.onDiagnostic("Could not retire the closed pane's profile receipt.", error); }
@@ -5291,6 +5294,7 @@ export class ActionExecutor {
       ...binding, ...claudeResume, identity, expiresAt: this.clock() + 180_000,
     });
     if (request.payload.resumeSessionId !== undefined) this.resumePanes.add(pane.paneId);
+    this.unstartedPanes.add(pane.paneId);
     if (profile === undefined) return pane;
     const profileReceipt = bindings?.bindProfile(pane, label, cwd, profile.source, this.wallClock().getTime() + 300_000);
     this.codexLaunches.set(pane.paneId, { ...binding, launch: profile.launch, used: false });
@@ -5497,6 +5501,7 @@ export class ActionExecutor {
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);
+    const unstartedPane = this.unstartedPanes.delete(paneId);
     const local = this.localResumes.get(request.requestId)?.target;
     if (local !== undefined) await this.checkLocalResumePane(entry, local);
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
@@ -5527,7 +5532,7 @@ export class ActionExecutor {
     requireSavedOwnLogin(local, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
-    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
+    const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini, unstartedPane && local === undefined)
       : { kind: "claude" as const, sessionId: held.sessionId };
     // After the Claude workspace check above, which compares what was sent with what was verified.
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
@@ -7755,7 +7760,7 @@ export class ActionExecutor {
   }
 
   private async resumeTarget(entry: PendingAction, verifiedCodex: boolean,
-    route?: Extract<LaunchRouteOutcome, { accepted: true }>): Promise<ResumeTarget | undefined> {
+    route?: Extract<LaunchRouteOutcome, { accepted: true }>, picked = false): Promise<ResumeTarget | undefined> {
     const request = entry.request;
     if (request.action !== "agent.start" || request.payload.resumeSessionId === undefined) {
       return undefined;
@@ -7767,7 +7772,7 @@ export class ActionExecutor {
     if ((kind !== "claude" && kind !== "codex" && kind !== "muse" && kind !== "gemini") || workingDirectory === undefined) {
       throw new ActionRefusalError("invalid-payload", "a resume needs a Claude Code, Codex, muse or gemini kind and a working directory");
     }
-    if (kind === "gemini") await this.refuseMaybeOpenGemini(entry, workingDirectory);
+    if (kind === "gemini" && picked) await this.refuseMaybeOpenGemini(entry, workingDirectory);
     let found: boolean;
     try {
       const gatewayRoute = route?.childEnv === undefined ? undefined : route;
@@ -7782,7 +7787,7 @@ export class ActionExecutor {
     return { kind, sessionId };
   }
 
-/**
+  /**
    * On Windows nothing tells which conversation a running agy holds after `/resume` or `/clear`, so none
    * of the folder's is free while one runs there.
    */
