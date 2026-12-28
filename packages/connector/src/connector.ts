@@ -1412,7 +1412,10 @@ export class FleetConnector {
       this.mergedPullRequestsRequests.set(requestId, { link, resolve: finish });
       try {
         if (!link.sendChecked(serializeFrame({ type: "connector.merged-pulls.request", requestId, repository, branches: [...branches] }))) finish(unread);
-      } catch { finish(unread); }
+      } catch (error) {
+        this.onDiagnostic("Merged pull requests could not be asked for.", error);
+        finish(unread);
+      }
     }
     return promise;
   }

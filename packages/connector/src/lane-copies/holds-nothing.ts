@@ -181,7 +181,10 @@ async function readLoss(git: CopyGit, root: string, look: Look): Promise<Readonl
     return done(why === undefined ? { unsaved: [], needed: [] } : { why });
   }
   if (await underWay(gitDirectory)) return done({ why: HOLDS_CHANGES });
-  const log = await readFile(join(gitDirectory, "logs", "HEAD"), "utf8").catch(() => undefined);
+  const log = await readFile(join(gitDirectory, "logs", "HEAD"), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
   if (log === undefined || log === "") return done({ why: NO_HISTORY });
   const files = await lostFiles(git, root, gitDirectory, head, look);
   if (files.why !== undefined) return done({ why: files.why });
