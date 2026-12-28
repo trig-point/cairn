@@ -250,6 +250,13 @@ export class ReviewAdmission {
     return ReviewAdmission.openDatabase(directory, host, upgrade, node, "normal");
   }
 
+  /** Whether this machine's reviews are active for `node`. It changes nothing, and throws when they belong to another node or cannot be read. */
+  static async isActive(node: string, directory = installedAdmissionDirectory()): Promise<boolean> {
+    if (!lstatSync(directory, { throwIfNoEntry: false })) return false;
+    (await ReviewAdmission.openDatabase(directory, undefined, false, node, "read")).close();
+    return true;
+  }
+
   static async readCapacity(service: ReviewAdmissionService, host?: AdmissionHost): Promise<ReviewCapacitySnapshot> {
     try {
       if (service.uid !== process.geteuid?.()) throw new Error(unknownOwnership);
