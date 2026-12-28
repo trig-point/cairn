@@ -17,7 +17,8 @@ export const githubSendRepositorySchema = numbered.extend({ default_branch: z.st
 export const githubBranchRulesSchema = z.array(z.unknown());
 export const githubBranchSchema = z.object({ protected: z.boolean(), commit: z.object({ sha: oid }) });
 export const githubCommitOnBranchSchema = z.object({ data: z.object({ createCommitOnBranch: z.object({ commit: z.object({ oid }) }) }) });
-export const githubRefusedCommitSchema = z.object({ errors: z.array(z.unknown()).min(1) });
+// A refusal names its type; an error without one may be GitHub's own time limit.
+export const githubRefusedCommitSchema = z.object({ errors: z.array(z.object({ type: z.string().min(1) })).min(1) });
 export const githubMadeCommitSchema = z.object({
   parents: z.array(z.object({ sha: oid })),
   files: z.array(z.object({ filename: z.string(), status: z.string(), sha: z.string().nullable(), previous_filename: z.string().optional() })),

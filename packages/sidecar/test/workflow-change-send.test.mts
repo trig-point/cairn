@@ -126,8 +126,10 @@ void test("an answer to the commit that proves nothing is settled by the branch,
   const listed = (...files: object[]) => ({ ...moved, [MADE_COMMIT]: json({ parents: [{ sha: HEAD }], files }) });
   const added = { filename: PATH, status: "renamed", sha: blob(TEXT), previous_filename: GONE };
   const cases: [string, Answer, Plays, object][] = [
-    ["refused, branch unchanged", json({ errors: [{ message: "no" }], data: { createCommitOnBranch: null } }), {}, refused("GitHub didn't make the commit.")],
+    ["refused, branch unchanged", json({ errors: [{ type: "STALE_DATA", message: "no" }], data: { createCommitOnBranch: null } }), {}, refused("GitHub didn't make the commit.")],
     ["refused by status, branch unchanged", json({ message: "no" }, 422), {}, refused("GitHub didn't make the commit.")],
+    ["an error without a type, branch unchanged", json({ errors: [{ type: "FORBIDDEN" }, { message: "Something went wrong" }], data: null }), {}, UNPROVEN],
+    ["status 408, branch unchanged", json({ message: "no" }, 408), {}, UNPROVEN],
     ["lost, branch unchanged", lost(), {}, UNPROVEN],
     ["a server failure, branch unchanged", json({ message: "no" }, 502), {}, UNPROVEN],
     ["lost, commit made as a rename", lost(), listed(added), SENT],

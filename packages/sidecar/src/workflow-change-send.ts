@@ -206,13 +206,13 @@ async function commit(input: WorkflowSendInput, message: { headline: string; bod
       }),
     }, COMMIT_LIMIT_MS);
     if (!response.ok) reportRefusal(dependencies, "commit", response.status);
-    refused = response.status >= 400 && response.status < 500;
+    refused = response.status >= 400 && response.status < 500 && response.status !== 408;
     const body: unknown = await response.json();
     const made = githubCommitOnBranchSchema.safeParse(body);
     if (made.success) return sent(made.data.data.createCommitOnBranch.commit.oid);
-    if (response.ok && githubRefusedCommitSchema.safeParse(body).success) {
-      refused = true;
+    if (response.ok) {
       reportRefusal(dependencies, "commit", response.status);
+      refused = githubRefusedCommitSchema.safeParse(body).success;
     }
   } catch (error) {
     report(dependencies, "commit", error);
