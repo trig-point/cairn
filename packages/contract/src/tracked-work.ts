@@ -333,6 +333,8 @@ export const prStatusFields = zod.object({
 const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: commitId,
+  /** Why `checks` was decided without the commit's workflow runs. */
+  checksUnread: label(200).optional(),
   archived: zod.literal(true).optional(),
   firstFailureAt: timestamp.optional(),
   openedAt: timestamp.optional(),

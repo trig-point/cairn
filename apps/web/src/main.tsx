@@ -1,4 +1,6 @@
 import "@cairn/contract/browser-validation";
+// Must run before ./app, which creates the router.
+import "./features/settings/github-apps/githubAppReturn.ts";
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

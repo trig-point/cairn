@@ -116,9 +116,11 @@ void test("a local Codex review route opens only once the gateway accepts the ke
   const lane = Number(/127\.0\.0\.1:(\d+)/u.exec(opened.route.flags.join(" "))![1]);
   const held = createConnection(lane, "127.0.0.1");
   context.after(() => held.destroy());
+  // A connection the listener hasn't accepted yet is reset rather than closed; release ends it either way.
+  const ended = new Promise((resolve) => held.on("error", () => undefined).once("close", resolve));
   try { await once(held, "connect"); }
   finally { opened.release(); }
-  await once(held, "close");
+  await ended;
   await assert.rejects(once(createConnection(lane, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
 
   const refusal = async (options?: Parameters<typeof openReviewCodexRoute>[1], target = connector) => {
@@ -1182,10 +1184,17 @@ void test("a Muse start with no Gemini port yet says the port is not ready, or t
   const restore = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
     (path) => Promise.resolve({ path }), () => Promise.resolve(true));
   restore.generationChanged(1);
+  let held: string | undefined;
   const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
-    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port"), geminiRestoreGate: restore });
+    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port"), geminiRestoreGate: restore, held: () => held });
   context.after(() => route.stop());
   assert.partialDeepStrictEqual(await route.launchArgs("muse", "pane"), { accepted: false, startCause: "Muse gateway port not ready." });
+  await route.startGeminiIngress();
+  const open = await route.launchArgs("muse", "pane");
+  assert.ok(open.accepted && open.muse !== undefined);
+  held = "new-machine runs the gateways.";
+  assert.equal(await open.verify?.(), "Model gateway unreachable.");
+  held = undefined;
   writeFileSync(configPath, "[session]\nresume_agents_on_restore = true\n");
   restore.generationChanged(2);
   assert.partialDeepStrictEqual(await route.launchArgs("muse", "pane"), { accepted: false, startCause: "Herdr still restores agents itself." });

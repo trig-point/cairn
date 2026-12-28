@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import {access, mkdir, readFile, rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 
+import {agentInstructions} from "@cairn/contract/guides";
+
 import {cairnConfig} from "../test/support.mts";
 import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
 
@@ -37,6 +39,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["gateway_endpoint_change", ["name", "revision", "op"]],
 	["gateway_endpoints_read", []],
 	["gateway_keys_read", []],
+	["guide_read", ["name"]],
 	["index_status", []],
 	["knowledge_name_topic", ["name", "operator_confirmed"]],
 	["knowledge_read", ["topic"]],
@@ -46,6 +49,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["repository_forget", ["name"]],
 	["repository_renamed", ["from", "to"]],
 	["review_report_read", ["date"]],
+	["review_risk_read", ["repo", "commit"]],
 	["startup_asks_read", []],
 	["tracked_work_add_project", ["url"]],
 	["tracked_work_board_setting_change", []],
@@ -57,7 +61,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 ];
 
 /** Every other tool in EXPECTED is a corpus tool, which each session lists. */
-const HIDDEN_FROM_LANES = ["director_crew_set", "agent_command", "agents_not_back_dismiss", "agents_not_back_read", "account_usage_read", "directed_crews_read", "director_role_set", "paid_agents_read", "machines_read", "gateway_endpoint_change", "gateway_endpoints_read", "gateway_keys_read", "repository_forget", "repository_renamed", "review_report_read", "startup_asks_read", "tracked_work_add_project", "tracked_work_board_setting_change", "tracked_work_board_setting_read", "tracked_work_may_start", "tracked_work_ready_read", "tracked_work_set_orchestrator"];
+const HIDDEN_FROM_LANES = ["director_crew_set", "agent_command", "agents_not_back_dismiss", "agents_not_back_read", "account_usage_read", "directed_crews_read", "director_role_set", "paid_agents_read", "machines_read", "gateway_endpoint_change", "gateway_endpoints_read", "gateway_keys_read", "repository_forget", "repository_renamed", "review_report_read", "review_risk_read", "startup_asks_read", "tracked_work_add_project", "tracked_work_board_setting_change", "tracked_work_board_setting_read", "tracked_work_may_start", "tracked_work_ready_read", "tracked_work_set_orchestrator"];
 
 const REPORT_PREFIX = "_global/personal/cairn/reports";
 const INDEXED_REPORT = `${REPORT_PREFIX}/2026-09-22-fleet-rollout-report.md`;
@@ -122,6 +126,11 @@ try {
 		}
 	}
 	report("SCHEMAS", "PASS");
+
+	assert.equal(client.getInstructions(), agentInstructions());
+	const guide = await client.callTool({name: "guide_read", arguments: {name: "ask"}});
+	assert.match(JSON.stringify(guide.content), /cairn ask post/u);
+	report("GUIDES", "start text and guide_read passed");
 
 	const conventions = await client.callTool({name: "aidb_conventions", arguments: {}});
 	assert.equal(conventions.isError, undefined);
