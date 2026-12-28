@@ -29,7 +29,10 @@ export async function discoverAntigravity(platform: NodeJS.Platform, problems: s
   };
   try {
     const binary = await lookup("agy");
-    if (binary === null) return null;
+    if (binary === null) {
+      if (record?.antigravityPaths != null && print !== undefined) tellOnce(print, "Removing Gemini: agy not found.");
+      return null;
+    }
     const launcher = await lookup("agy-launcher");
     const paths: VerifiedAntigravityPaths = launcher === null ? { binary } : { binary, launcher };
     if (!validAntigravityPaths(paths)) throw new Error("agy requires a valid absolute path");

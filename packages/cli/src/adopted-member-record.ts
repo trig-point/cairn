@@ -7,6 +7,7 @@ import type { MemberPaths } from "./member-install-materials.ts";
 import { socketPath, validMemberMetadata } from "./member-install-record.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import type { MemberInstallMetadata, ResolvedMemberContext } from "./member-install-types.ts";
+import { canonicalAgentKinds } from "./installed-agent-commands.ts";
 import { requiredAgentKinds } from "./setup-agent-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 
@@ -31,7 +32,7 @@ export async function prepareAdoptedMemberRecord(input: AdoptedRecordInput) {
 
   const metadata = adoptedMetadata(input);
   const problems: string[] = [];
-  const connector = memberConnectorService(config, paths, { ...context, platform: "darwin", servicePrefix: MEMBER_INSTALL_SERVICE_PREFIX }, answers.agents, problems);
+  const connector = memberConnectorService(config, paths, { ...context, platform: "darwin", servicePrefix: MEMBER_INSTALL_SERVICE_PREFIX }, requiredAgentKinds(answers.agents), problems);
   if (problems.length !== 0) throw new Error(problems.join("\n"));
   const { spec } = connector;
   const label = serviceName(spec.target);
@@ -45,7 +46,7 @@ export async function prepareAdoptedMemberRecord(input: AdoptedRecordInput) {
   if (definitions.length !== 1 || environment === undefined) {
     throw new Error("Cannot render the managed connector.");
   }
-  const versions = await Promise.all(requiredAgentKinds(connector.agentKinds).map(async kind => ({
+  const versions = await Promise.all(connector.agentKinds.map(async kind => ({
     kind, reading: await readAgentVersion(kind, { env: environment, cwd: spec.workingDirectory,
       resolveCli: command => Promise.resolve(resolveServiceAgentCli(command, environment)) }),
   })));
@@ -64,7 +65,7 @@ export async function prepareAdoptedMemberRecord(input: AdoptedRecordInput) {
     member: metadata,
     receiptPath: input.receiptPath,
   };
-  return { record, spec, definition: rendered.definitions[0]!, answers: { ...answers, agents: connector.agentKinds } };
+  return { record, spec, definition: rendered.definitions[0]!, answers: { ...answers, agents: canonicalAgentKinds(answers.agents) } };
 }
 
 function adoptedMetadata({ answers, config, evidence, paths, sourceCredentialPath, preservedPaths }: AdoptedRecordInput) {

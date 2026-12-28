@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { connectorServiceSpec, headlessHerdrServiceSpec, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
+import { connectorServiceSpec, headlessHerdrServiceSpec, type AgentCliLookup, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
 import { recordInstalledAgentKinds, withInstalledAgentCommands } from "../src/installed-agent-commands.ts";
 import { type InstallRecord } from "../src/host-install-record.ts";
 
@@ -27,13 +27,22 @@ void test("service PATH checks use recorded agents and retain required non-agent
   }
 });
 
-void test("a recorded Gemini stays while another agent is found and goes with the last one", async () => {
-  for (const [installed, kinds] of [[["claude"], ["claude", "gemini"]], [[], []]] as const) {
-    const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null, agentKinds: ["claude", "gemini"] };
-    await recordInstalledAgentKinds(record, [], (command) => Promise.resolve(installed.some((agent) => agent === command)
-      ? { found: true, command, directory: "/tools" } : { found: false, command, absent: true, detail: "not installed" }));
+const answering = (found: readonly string[], failed: readonly string[] = []) => (command: string): Promise<AgentCliLookup> => Promise.resolve(found.includes(command)
+  ? { found: true, command, directory: "/tools" } : { found: false, command, ...(failed.includes(command) ? { detail: "shell failed" } : { absent: true, detail: "not installed" }) });
+
+void test("agy is recorded only when it is the only agent", async () => {
+  for (const [installed, kinds] of [[["claude", "agy"], ["claude"]], [["claude", "codex", "agy"], ["claude", "codex"]], [["agy"], ["gemini"]]] as const) {
+    const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
+    await recordInstalledAgentKinds(record, [], answering(installed));
     assert.deepEqual(record.agentKinds, kinds);
   }
+});
+
+void test("a failed Claude Code lookup beside a found agy keeps the recorded agents and is a problem", async () => {
+  const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null, agentKinds: ["claude"] };
+  const problems: string[] = [];
+  const answer = await recordInstalledAgentKinds(record, problems, answering(["agy"], ["claude"]));
+  assert.deepEqual([answer.uncertain, record.agentKinds, problems], [true, ["claude"], ["Could not check claude: shell failed"]]);
 });
 
 const SYSTEMS: readonly Readonly<{ system: string; target: ServiceTarget; paired: boolean; sole: readonly string[] }>[] = [
@@ -56,9 +65,10 @@ for (const { system, target, paired, sole } of SYSTEMS) {
     }
   });
 
-  void test(`on ${system} agy beside Claude Code leaves Herdr's definition byte for byte as it was`, () => {
-    assert.equal(JSON.stringify(withInstalledAgentCommands(herdr, { agentKinds: ["claude", "gemini"] })),
-      JSON.stringify({ ...herdr, agentCommands: ["claude"] }));
+  void test(`on ${system} agy beside Claude Code leaves Herdr's definition byte for byte as it was`, async () => {
+    const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
+    await recordInstalledAgentKinds(record, [], answering(["claude", "agy"]));
+    assert.equal(JSON.stringify(withInstalledAgentCommands(herdr, record)), JSON.stringify({ ...herdr, agentCommands: ["claude"] }));
   });
 }
 

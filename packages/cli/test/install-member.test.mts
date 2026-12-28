@@ -1133,7 +1133,8 @@ void test("a member update whose agy lookup fails beside Claude Code changes nei
   const run = await member.update(false, false, { member: { ...member.context.member, resolveCli } });
   assert.equal(run.outcome.status, "written", run.outcome.status === "refused" ? run.outcome.reason : "");
   const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
-  assert.deepEqual([run.herdr, run.connector, saved.agentKinds, saved.antigravityPaths], [[], [], ["claude", "gemini"], before.antigravityPaths]);
+  assert.deepEqual([run.herdr, run.connector, saved.agentKinds, saved.antigravityPaths], [[], [], ["claude"], before.antigravityPaths]);
+  assert.match(saved.services["cairn.connector"]!.recorded![0]!.text, /<key>CAIRN_INSTALLED_AGENT_KINDS<\/key><string>claude<\/string>/u);
   assert.deepEqual(fixture.output.slice(printed).filter(line => line.includes("Gemini")), ["Gemini left as it was: agy lookup failed: login shell failed"]);
 }));
 

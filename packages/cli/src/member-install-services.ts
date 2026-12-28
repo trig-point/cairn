@@ -3,7 +3,7 @@ import { agentCliExecutableFor, SETUP_AGENT_KINDS } from "@cairn/contract";
 import { configSchema, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import { connectorAgentKinds, headlessHerdrServiceSpec, launchdPriorAgents, priorPathLookups, resolveAgentCliInLoginShell, serviceName, verifyDarwinHerdrOwner, windowsTaskAssetHealthy,
-  type ConnectorAgentKind, type ConnectorSnapshot, type DarwinHerdrVerificationTools, type ServiceInspection, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
+  type AgentCliLookup, type ConnectorAgentKind, type ConnectorSnapshot, type DarwinHerdrVerificationTools, type ServiceInspection, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
 import { digest, isHerdrService, planService, unreadableServiceProblem, upgradeOwnsDefinitions, type ServicePlan } from "./host-install-record.ts";
 import type { LegacyService } from "./install-herdr-lanes.ts";
 import { checkWindowsHerdrPrincipal } from "./windows-host-principal.ts";
@@ -14,10 +14,10 @@ import type { ExternalMemberHerdr, MemberInstallRecord, ResolvedMemberContext } 
 import { socketPath } from "./member-install-record.ts";
 import { readHerdrSocket } from "./herdr-socket.ts";
 import { discoverAntigravity } from "./install-antigravity.ts";
-import { keepRecordedGemini, NO_AGENT_CLI, recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
+import { NO_AGENT_CLI, openAgentLookups, recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
 import { memberConnectorService, memberServiceTarget } from "./member-connector-service.ts";
 import { yoAdapterServiceName } from "./member-yo-adapter.ts";
-import type { SetupAgent } from "./setup-agent-types.ts";
+import { requiredAgentKinds, type SetupAgent } from "./setup-agent-types.ts";
 
 /** Retained so reruns recognize an existing snapshot service. */
 export const MEMBER_SNAPSHOT_SERVICE = "corpus-snapshot";
@@ -124,17 +124,21 @@ async function memberAgentKinds(context: ResolvedMemberContext, manager: Service
   if (snapshot === undefined) return "uncertain";
   const found = (status: "login" | "any") => SETUP_AGENT_KINDS.filter((kind) => snapshot.kinds.some((entry) => entry.status === "found"
     && entry.lookup.command === agentCliExecutableFor(kind) && (status === "any" || entry.via === "login")));
-  if (found("any").length === 0) {
+  const present = found("any"), kinds = requiredAgentKinds(present);
+  if (present.length === 0) {
     problems.push(NO_AGENT_CLI);
     return undefined;
   }
-  record.agentKinds = keepRecordedGemini(found("any"), record.agentKinds);
+  const open = kinds.includes("gemini") ? openAgentLookups(snapshot.login, present) : [];
+  for (const lookup of open) problems.push(`Could not check ${lookup.command}: ${lookup.detail}`);
+  if (open.length > 0) return "uncertain";
+  record.agentKinds = kinds;
   return { snapshot, discovered: found("login") };
 }
 
 /** Undefined, with a problem, when the definition or any kind it lists cannot be read for certain. */
 async function readConnector(context: AgentReadContext, manager: ServiceManager, target: ServiceSpec["target"],
-  problems: string[]): Promise<ConnectorReading & Readonly<{ kinds: readonly ConnectorAgentKind[] }> | undefined> {
+  problems: string[]): Promise<ConnectorReading & Readonly<{ kinds: readonly ConnectorAgentKind[]; login: readonly AgentCliLookup[] }> | undefined> {
   const name = serviceName(target);
   const inspection = await manager.inspect(target);
   if (inspection.status === "unreadable") {
@@ -152,7 +156,7 @@ async function readConnector(context: AgentReadContext, manager: ServiceManager,
   const kinds = connectorAgentKinds(login, prior, prior === undefined ? [] : priorPathLookups(prior, login));
   for (const kind of kinds) if (kind.status === "unknown") problems.push(`Could not check ${kind.command}: ${kind.detail}`);
   if (kinds.some((kind) => kind.status === "unknown")) return undefined;
-  return { inspection, kinds, ...(definition === undefined ? {} : { connector: { prior: definition, kinds } }) };
+  return { inspection, kinds, login, ...(definition === undefined ? {} : { connector: { prior: definition, kinds } }) };
 }
 
 // Added after the digest, so keeping the prior definition never by itself forces a restart.

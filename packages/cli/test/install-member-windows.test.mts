@@ -108,13 +108,13 @@ for (const present of ["claude", "codex", "agy", "neither"]) void test(`Windows 
     assert.equal(unflagged.status === "refused" ? unflagged.reasonCode?.cause : undefined, "definition-changed");
     const rerun = await runMemberInstall({ role: "member", overwrite: false, restartHerdr: true }, windows.context);
     assert.equal(rerun.status, "written", rerun.status === "refused" ? rerun.reason : "");
-    assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as import("../src/install-shared-types.ts").InstallRecord).agentKinds, ["claude", "codex", ...(present === "agy" ? ["gemini"] : [])]);
+    assert.deepEqual((JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as import("../src/install-shared-types.ts").InstallRecord).agentKinds, ["claude", "codex"]);
     for (const name of ["cairn.herdr", "cairn.connector"]) assert.deepEqual(windows.scheduler.specs.get(name)!.agentCommands, ["codex", "claude"]);
     assert.deepEqual(windows.scheduler.operations, ["register cairn.herdr", "register cairn.connector", "replace cairn.herdr", "replace cairn.connector"]);
   }
 }));
 
-void test("a Windows member keeps its services and its recorded Gemini when agy goes away beside Claude Code", async () => sandbox(async (fixture) => {
+void test("a Windows member keeps its services when agy goes away beside Claude Code", async () => sandbox(async (fixture) => {
   fixture.control.admission = { kind: "admitted", nodeId: "member-node" };
   const windows = await windowsMember(fixture, { missing: ["codex"], agy: true });
   const install = async (context: typeof windows.context, request: Parameters<typeof runMemberInstall>[0]) => {
@@ -122,11 +122,11 @@ void test("a Windows member keeps its services and its recorded Gemini when agy 
     assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
     return (JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as import("../src/install-shared-types.ts").InstallRecord).agentKinds;
   };
-  assert.deepEqual(await install(windows.context, memberRequest), ["claude", "gemini"]);
+  assert.deepEqual(await install(windows.context, memberRequest), ["claude"]);
   const operations = [...windows.scheduler.operations];
   const resolveCli: NonNullable<NonNullable<typeof windows.context.member>["resolveCli"]> = (command) => command === "agy"
     ? Promise.resolve({ found: false, command, absent: true, detail: "not installed" }) : windows.context.member!.resolveCli!(command);
-  assert.deepEqual(await install({ ...windows.context, member: { ...windows.context.member, resolveCli } }, { role: "member", overwrite: false }), ["claude", "gemini"]);
+  assert.deepEqual(await install({ ...windows.context, member: { ...windows.context.member, resolveCli } }, { role: "member", overwrite: false }), ["claude"]);
   assert.deepEqual(windows.scheduler.operations, operations);
 }));
 

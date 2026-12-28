@@ -95,7 +95,8 @@ void test("selection asks fleet gateway choices and the machine once when needed
 });
 
 void test("an agent that was not found defaults to no and can still be chosen", async () => {
-  const ask = async (absent: SetupSelection["agents"], reply: string, previous?: SetupSelection) => {
+  const ask = async (agents: SetupSelection["agents"], reply: string, previous?: SetupSelection, words: "not found" | "couldn't check" = "not found") => {
+    const absent = Object.fromEntries(agents.map(agent => [agent, words]));
     const asked: string[] = [];
     const selection = await askSetupSelection((question, fallback) => {
       if (!question.startsWith("Use ")) return Promise.resolve("");
@@ -108,6 +109,7 @@ void test("an agent that was not found defaults to no and can still be chosen", 
   assert.deepEqual(await ask(["codex", "gemini"], ""), [["claude"], [`${claude} Y/n`, `${codex} (not found) y/N`, `${gemini} (not found) y/N`]]);
   assert.deepEqual(await ask(["claude", "gemini"], ""), [["codex"], [`${claude} (not found) y/N`, `${codex} Y/n`, `${gemini} (not found) y/N`]]);
   assert.deepEqual(await ask(["claude", "codex"], ""), [["gemini"], [`${claude} (not found) y/N`, `${codex} (not found) y/N`, `${gemini} Y/n`]]);
+  assert.deepEqual(await ask(["gemini"], "", undefined, "couldn't check"), [["claude", "codex"], [`${claude} Y/n`, `${codex} Y/n`, `${gemini} (couldn't check) y/N`]]);
   assert.deepEqual(await ask([], ""), [["claude", "codex", "gemini"], [`${claude} Y/n`, `${codex} Y/n`, `${gemini} Y/n`]]);
   assert.deepEqual(await ask(["claude", "codex", "gemini"], "y"), [["claude", "codex", "gemini"], [`${claude} (not found) y/N`, `${codex} (not found) y/N`, `${gemini} (not found) y/N`]]);
   const saved: SetupSelection = { role: "host", nodeId: "host", agents: ["codex"], gatewayKinds: [], modelGatewayMachine: null };
@@ -115,10 +117,11 @@ void test("an agent that was not found defaults to no and can still be chosen", 
 });
 
 void test("with no agent found and all declined, setup names each with its link", async () => {
-  const decline = (absent: SetupSelection["agents"]) => askSetupSelection(question => Promise.resolve(question.startsWith("Use ") ? "n" : ""), "host",
+  const decline = (absent: Readonly<Partial<Record<SetupSelection["agents"][number], "not found" | "couldn't check">>>) => askSetupSelection(question => Promise.resolve(question.startsWith("Use ") ? "n" : ""), "host",
     new AbortController().signal, undefined, undefined, undefined, undefined, undefined, undefined, () => Promise.resolve(absent));
-  await assert.rejects(decline(["claude", "codex", "gemini"]), { message: /^Install one of these, then rerun:\n {2}- Claude Code: missing\. https:\/\/\S+\/setup\n {2}- Codex: missing\. https:\/\/\S+\/codex\/cli\/\n {2}- Gemini: missing\. https:\/\/\S+\/docs\/cli$/u });
-  await assert.rejects(decline(["claude", "codex"]), { message: "Choose at least one agent." });
+  await assert.rejects(decline({ claude: "not found", codex: "not found", gemini: "not found" }), { message: /^Install one of these, then rerun:\n {2}- Claude Code: missing\. https:\/\/\S+\/setup\n {2}- Codex: missing\. https:\/\/\S+\/codex\/cli\/\n {2}- Gemini: missing\. https:\/\/\S+\/docs\/cli$/u });
+  await assert.rejects(decline({ claude: "not found", codex: "not found", gemini: "couldn't check" }), { message: /^Install one of these, then rerun:\n {2}- Claude Code: missing\. https:\/\/\S+\/setup\n {2}- Codex: missing\. https:\/\/\S+\/codex\/cli\/$/u });
+  await assert.rejects(decline({ claude: "not found", codex: "not found" }), { message: "Choose at least one agent." });
 });
 
 void test("CAI-6888 one question offers the saved gateways, and Enter keeps them", async () => {

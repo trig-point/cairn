@@ -10,25 +10,27 @@ export function canonicalAgentKinds(kinds: readonly SetupAgent[]): SetupAgent[] 
   return SETUP_AGENT_KINDS.filter((kind) => kinds.includes(kind));
 }
 
-/** A recorded Gemini stays while another agent is found, so that a lookup without agy never changes the installed connector. */
-export function keepRecordedGemini(found: readonly SetupAgent[], recorded: readonly SetupAgent[] | undefined): SetupAgent[] {
-  const kept = found.length > 0 && recorded?.includes("gemini") === true;
-  return SETUP_AGENT_KINDS.filter((kind) => found.includes(kind) || kept && kind === "gemini");
+/** The failed lookups that leave open which agents are here. agy's counts only when no agent was found. */
+export function openAgentLookups(lookups: readonly AgentCliLookup[], found: readonly SetupAgent[]): Extract<AgentCliLookup, { found: false }>[] {
+  return lookups.filter((lookup): lookup is Extract<AgentCliLookup, { found: false }> =>
+    !lookup.found && lookup.absent !== true && lookup.deselected !== true
+    && (lookup.command !== agentCliExecutableFor("gemini") || found.length === 0));
 }
 
-/** One discovery result keeps both service specs aligned with the saved kinds. */
+// One discovery result keeps both service specs aligned with the saved kinds. Gemini is recorded only when it is alone:
+// the release before refuses a record that names it, and a machine with Claude Code or Codex must be able to go back.
 export async function recordInstalledAgentKinds(record: InstallRecord, problems: string[], resolveCli: AgentCliResolver = resolveAgentCliInLoginShell,
   checking = false): Promise<{ uncertain: boolean }> {
   const lookups = await Promise.all(SETUP_AGENT_KINDS.map((kind) => resolveCli(agentCliExecutableFor(kind))));
   const found = SETUP_AGENT_KINDS.filter((kind, index) => lookups[index]?.found);
-  if (checking) {
-    const uncertain = lookups.filter((lookup): lookup is Extract<AgentCliLookup, { found: false }> =>
-      !lookup.found && lookup.absent !== true && lookup.deselected !== true
-      && (lookup.command !== agentCliExecutableFor("gemini") || found.length === 0));
-    for (const lookup of uncertain) problems.push(`Could not check ${lookup.command}: ${lookup.detail}`);
-    if (uncertain.length > 0) return { uncertain: true };
+  const kinds = requiredAgentKinds(found);
+  // A failed lookup of Claude Code or Codex must not leave Gemini as the only agent.
+  if (checking || kinds.includes("gemini")) {
+    const open = openAgentLookups(lookups, found);
+    for (const lookup of open) problems.push(`Could not check ${lookup.command}: ${lookup.detail}`);
+    if (open.length > 0) return { uncertain: true };
   }
-  record.agentKinds = keepRecordedGemini(found, record.agentKinds);
+  record.agentKinds = kinds;
   if (found.length === 0) problems.push(NO_AGENT_CLI);
   return { uncertain: false };
 }

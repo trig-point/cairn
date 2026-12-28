@@ -1397,12 +1397,23 @@ void test("a macOS host update whose agy lookup fails beside Claude Code changes
     const outcome = await runInstall(install, { ...fixture.context, print: line => { printed.push(line); }, host: { ...fixture.context.host, resolveCli } });
     assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
     const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    assert.match(saved.services[fixture.service("connector")]!.recorded![0]!.text, /<key>CAIRN_INSTALLED_AGENT_KINDS<\/key><string>claude<\/string>/u);
     return { agents: [saved.agentKinds, saved.antigravityPaths], changed: fixture.launchctl.calls.slice(calls).filter(call => ["bootout", "bootstrap"].includes(call[1]!)), printed: printed.filter(line => line.includes("Gemini")) };
   };
   const first = await run(request, desk.resolveCli);
-  assert.deepEqual(first.agents, [["claude", "gemini"], { binary: join(desk.folder("g"), "agy") }]);
+  assert.deepEqual(first.agents, [["claude"], { binary: join(desk.folder("g"), "agy") }]);
   const failed = await run(rerun, command => command === "agy" ? Promise.resolve({ found: false, command, detail: "login shell failed" }) : desk.resolveCli(command));
   assert.deepEqual(failed, { agents: first.agents, changed: [], printed: ["Gemini left as it was: agy lookup failed: login shell failed"] });
+}));
+
+void test("a first macOS host install whose Claude Code lookup fails beside agy stops and names the lookup", launchdOnly, async () => sandbox(async fixture => {
+  const desk = agentDesk(fixture.root);
+  await desk.install({ agy: "g" });
+  const resolveCli: AgentCliResolver = command => command === "claude" ? Promise.resolve({ found: false, command, detail: "login shell failed" }) : desk.resolveCli(command);
+  const outcome = await runInstall(request, { ...fixture.context, host: { ...fixture.context.host, resolveCli } });
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.status === "refused" ? outcome.reason : "", /Could not check claude: login shell failed/u);
+  assert.equal(fixture.launchctl.calls.some(call => call[1] === "bootstrap"), false);
 }));
 
 void test("macOS host setup registers one Antigravity pair and refuses a changed approved executable", launchdOnly, async () => sandbox(async fixture => {

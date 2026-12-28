@@ -97,12 +97,12 @@ void test("only a confirmed absence counts as not installed, and a cancel ends t
   const absent = (command: string) => ({ found: false, command, absent: true, detail: "not there" }) as const;
   const read = (codex: () => ReturnType<Parameters<typeof readAbsentAgents>[0]>, signal = new AbortController().signal) =>
     readAbsentAgents(command => command === "codex" ? codex() : resolveAgentCli(command), { signal });
-  assert.deepEqual(await read(() => Promise.resolve(absent("codex"))), ["codex"]);
-  assert.deepEqual(await read(() => resolveAgentCli("codex")), []);
-  assert.deepEqual(await read(() => Promise.resolve({ found: false, command: "codex", timedOut: true, detail: "took over 15 s" })), []);
-  assert.deepEqual(await read(() => Promise.reject(new Error("timed out"))), []);
+  assert.deepEqual(await read(() => Promise.resolve(absent("codex"))), { codex: "not found" });
+  assert.deepEqual(await read(() => resolveAgentCli("codex")), {});
+  assert.deepEqual(await read(() => Promise.resolve({ found: false, command: "codex", timedOut: true, detail: "took over 15 s" })), {});
+  assert.deepEqual(await read(() => Promise.reject(new Error("timed out"))), {});
   const failedAgy = readAbsentAgents(command => command === "agy" ? Promise.reject(new Error("timed out")) : resolveAgentCli(command), { signal: new AbortController().signal });
-  assert.deepEqual(await failedAgy, ["gemini"]);
+  assert.deepEqual(await failedAgy, { gemini: "couldn't check" });
   await assert.rejects(read(() => Promise.reject(new Error("timed out")), AbortSignal.abort(new Error("Setup cancelled."))), { message: "Setup cancelled." });
 });
 

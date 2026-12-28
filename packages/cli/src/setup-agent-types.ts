@@ -10,6 +10,8 @@ export const SETUP_AGENTS = {
   codex: { name: "Codex", command: "codex" },
   gemini: { name: "Gemini", command: "agy" },
 } as const satisfies Record<SetupAgentKind, Readonly<{ name: string; command: string }>>;
+/** The agents not to offer as a yes, with the words the question adds. */
+export type AbsentAgents = Readonly<Partial<Record<SetupAgent, "not found" | "couldn't check">>>;
 export const isSetupAgent = (kind: unknown): kind is SetupAgent => typeof kind === "string" && Object.hasOwn(SETUP_AGENTS, kind);
 export const setupAgents: readonly SetupAgent[] = Object.keys(SETUP_AGENTS).filter(isSetupAgent);
 

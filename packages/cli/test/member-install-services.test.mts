@@ -272,7 +272,18 @@ void test("a login shell that finds only agy leaves Herdr with the recorded agen
     const planned = await upgrade.plan([folder]);
     // Refusing keeps the running Herdr; planning it from agy alone would restart it without claude and codex.
     assert.match(planned.problems[0]!, /cairn\.herdr: could not resolve codex \(not found\), claude \(not found\)/u);
-    assert.deepEqual([planned.plans, upgrade.record.agentKinds], [[], ["claude", "codex", "gemini"]]);
+    assert.deepEqual([planned.plans, upgrade.record.agentKinds], [[], ["claude", "codex"]]);
+  } finally {
+    await upgrade.member.close();
+  }
+});
+
+void test("a failed Claude Code lookup beside a found agy plans nothing and names the lookup", { skip: process.platform === "win32" }, async () => {
+  const upgrade = await memberUpgrade();
+  try {
+    const planned = await upgrade.plan(command => Promise.resolve(command === "agy" ? { found: true, command, directory: upgrade.tools, executable: join(upgrade.tools, command) }
+      : command === "claude" ? { found: false, command, detail: "shell failed" } : { found: false, command, absent: true, detail: "not found" }));
+    assert.deepEqual([planned.plans, planned.problems, upgrade.record.agentKinds], [[], ["Could not check claude: shell failed"], undefined]);
   } finally {
     await upgrade.member.close();
   }

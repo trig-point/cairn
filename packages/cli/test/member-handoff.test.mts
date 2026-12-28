@@ -316,7 +316,8 @@ void test("a just-adopted member plans the same config and digest the handoff wr
   assert.deepEqual(fixture.launchctl.calls, []);
   assert.deepEqual(await readFile(recordPath), before);
   await writeFile(claude, claudeScript, { mode: 0o700 });
-  assert.deepEqual((await planAdoption(["claude", "codex", "gemini"])).record.agentKinds, ["claude", "codex", "gemini"], "an unreadable agy beside both stopped the adoption");
+  const withGemini = await planAdoption(["claude", "codex", "gemini"]);
+  assert.deepEqual([withGemini.record.agentKinds, withGemini.answers.agents], [["claude", "codex"], ["claude", "codex", "gemini"]]);
   await assertAdoptedAntigravityApply(context, fixture, record, spec);
 });
 

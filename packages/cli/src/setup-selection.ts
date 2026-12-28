@@ -5,7 +5,7 @@ import { lstat, mkdir, open, readFile, rename, rmdir, unlink } from "node:fs/pro
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { ModelBalancerId } from "@cairn/contract/config";
-import { isSetupAgent, SETUP_AGENTS, setupAgents, type SetupAgent } from "./setup-agent-types.ts";
+import { isSetupAgent, SETUP_AGENTS, setupAgents, type AbsentAgents, type SetupAgent } from "./setup-agent-types.ts";
 import { requireOneAgent } from "./setup-prerequisites.ts";
 
 export type SetupSelection = Readonly<{
@@ -18,8 +18,7 @@ const isGatewayKind = (name: unknown): name is ModelBalancerId => typeof name ==
 /** The fleet's gateways as this host's config has them. */
 export type InstalledGateways = Readonly<{ kinds: ModelBalancerId[]; machine: string; relayHostname: string | undefined }>;
 type Prompt = (question: string, fallback: string, signal: AbortSignal) => Promise<string>;
-/** The agents a lookup confirmed are not installed; any it could not look up are left out. */
-export type AbsentAgentsReader = () => Promise<readonly SetupAgent[]>;
+export type AbsentAgentsReader = () => Promise<AbsentAgents>;
 
 export function setupSelectionPath(environment: NodeJS.ProcessEnv): string {
   const root = environment.XDG_CONFIG_HOME || join(environment.HOME || homedir(), ".config");
@@ -291,13 +290,13 @@ export async function askAddedGateway(prompt: Prompt, signal: AbortSignal, saved
 }
 
 async function askAgents(prompt: Prompt, signal: AbortSignal, saved: SetupSelection | undefined, readAbsentAgents: AbsentAgentsReader | undefined): Promise<SetupAgent[]> {
-  const absent = saved === undefined ? await readAbsentAgents?.() ?? [] : [];
+  const absent: AbsentAgents = saved === undefined ? await readAbsentAgents?.() ?? {} : {};
   const agents: SetupAgent[] = [];
   for (const agent of setupAgents) {
-    const question = `Use ${SETUP_AGENTS[agent].name} here?${absent.includes(agent) ? " (not found)" : ""}`;
-    if (await askSelectionYesNo(prompt, question, saved?.agents.includes(agent) ?? !absent.includes(agent), signal)) agents.push(agent);
+    const question = `Use ${SETUP_AGENTS[agent].name} here?${absent[agent] === undefined ? "" : ` (${absent[agent]})`}`;
+    if (await askSelectionYesNo(prompt, question, saved?.agents.includes(agent) ?? absent[agent] === undefined, signal)) agents.push(agent);
   }
-  if (agents.length === 0 && absent.length === setupAgents.length) requireOneAgent();
+  if (agents.length === 0 && setupAgents.every(agent => absent[agent] !== undefined)) requireOneAgent(absent);
   return agents;
 }
 
