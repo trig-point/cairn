@@ -48,7 +48,7 @@ A CLI wait that can pass two seconds shows its step and elapsed time.
 
 ## Architecture model
 
-What runs, what holds data and what talks to what: `apps/web/src/features/architecture/cairn-architecture.json`. Read it for a question across programs. A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates it in the same PR, texts included. Read each changed box and connection against its code: the nightly `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json` checks only shape and pointers. A lane does not run it before a push.
+What runs, what holds data and what talks to what: `apps/web/src/features/architecture/cairn-architecture.json`. Read it for a question across programs. A change that adds, removes or renames a program, store or runtime connection, or changes what one does, updates it in the same PR, texts included. Read each changed box and connection against code. Keep one field per line; GitHub checks nightly. Lanes run `node apps/web/test/support/check-architecture-model.mts --write apps/web/src/features/architecture/cairn-architecture.json` only to restore it.
 
 ## CI runners
 
