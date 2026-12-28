@@ -297,7 +297,7 @@ export class AgentMessageDelivery {
       : undefined;
     try {
       if (this.#closing.signal.aborted || !store.move(message.id, "attempt")) return false;
-      this.#announce(message);
+      this.#announce(message, found);
       const sender = agentOf(message.sender);
       let nothingTyped = false;
       const late = () => {
@@ -339,16 +339,15 @@ export class AgentMessageDelivery {
   }
 
   /** Once for a message, however many tries it takes. The sender is the stored one, never a name in the text. */
-  #announce(message: SavedAgentMessage): void {
+  #announce(message: SavedAgentMessage, found: Found): void {
     if (message.notice || this.#announced.has(message.id)) return;
     this.#announced.add(message.id);
-    const report = this.#report(message);
+    const report = this.#report(message, found);
     this.#tell(listener => { listener.queued(report); });
   }
 
-  #report(message: SavedAgentMessage): QueuedReport {
+  #report(message: SavedAgentMessage, { nodeId, sessionId, occurrenceId }: Found): QueuedReport {
     const sender = agentOf(message.sender);
-    const target = agentOf(message.target);
     const listed = this.#options.feed.getRoster({ completedOnly: true })
       .find(({ nodeId, message: agent }) => nodeId === sender.node && agent.sessionId === sender.sessionId);
     const text = message.text ?? "";
@@ -358,7 +357,7 @@ export class AgentMessageDelivery {
     return { attemptId: message.id, sendId: message.id.slice(0, 8), senderNodeId: sender.node,
       sender: sender.role !== "lane" || listed === undefined ? undefined
         : { nodeId: sender.node, sessionId: sender.sessionId, occurrenceId: listed.message.occurrenceId },
-      target: { nodeId: target.node, sessionId: target.sessionId, occurrenceId: undefined }, completionHeadline: headline };
+      target: { nodeId, sessionId, occurrenceId }, completionHeadline: headline };
   }
 
   #settle(message: SavedAgentMessage, outcome: ReportOutcome, occurrenceId?: string): void {

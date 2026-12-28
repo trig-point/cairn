@@ -24,7 +24,7 @@ function host(context: TestContext) {
   const path = join(folder, "messages.sqlite");
   const world = {
     now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon"]), screen: undefined as string | undefined,
-    answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[],
+    answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], targets: [] as unknown[],
   };
   let ticks: (() => void)[] = [];
   let wake = () => undefined as void;
@@ -69,7 +69,10 @@ function host(context: TestContext) {
       },
     });
     delivery.onReportAttempts({
-      queued: (report) => { world.events.push(`queued ${report.attemptId} ${report.sender?.occurrenceId ?? "-"} ${report.completionHeadline ?? "-"}`); },
+      queued: (report) => {
+        world.events.push(`queued ${report.attemptId} ${report.sender?.occurrenceId ?? "-"} ${report.completionHeadline ?? "-"}`);
+        world.targets.push(report.target);
+      },
       written: (id) => { world.events.push(`written ${id}`); },
       settled: (id, outcome) => { world.events.push(`settled ${id} ${outcome}`); },
     });
@@ -112,6 +115,8 @@ void test("a message is typed once, queued, into the terminal of its agent, wher
   await tick();
   assert.deepEqual(world.typed, [{ node: "m5", sessionId: "s1", prompt: DONE_TEXT, delivery: "queue", terminal: "t-o2", answerNeeded: true, checked: false }]);
   assert.equal(delivery.waitingFrom("m5", "lane-session"), false);
+  // Where the try found the parent, which lane closing compares with the lane's present parent.
+  assert.deepEqual(world.targets, [{ nodeId: "m5", sessionId: "s1", occurrenceId: "o2" }]);
   assert.deepEqual(world.events, ["queued a lane-o rest", "written a", "settled a written"]);
 });
 
