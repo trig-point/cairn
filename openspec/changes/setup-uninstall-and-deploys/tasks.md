@@ -84,9 +84,8 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 3.11 CAI-7042 Uninstall says "Delete this yourself" for the Cloudflare entries it leaves, and no longer calls its own leftover files foreign
 - [ ] 3.12 CAI-7045 On Windows, a value pasted during setup leaves no copy in Notepad
 - [ ] 3.13 CAI-7539 Uninstall keeps the review history, and says before the question what stays and what is deleted for good
-- [ ] 3.14 CAI-7516 `cairn uninstall` takes the saved GitHub and Linear keys away, also from a Mac's Keychain (depends on: 3.13)
+- [ ] 3.14 CAI-7516 `cairn uninstall` takes the saved GitHub and Linear keys away, also from a Mac's Keychain (depends on: 7.22, 3.13)
   - Waits for: CAI-7503 is merged.
-- [ ] 3.15 CAI-7567 Uninstall says so and ends with 1 when it can't read which GitHub keys it made, instead of leaving them and ending well (depends on: 7.22)
 
 ## 4. The install pages
 
@@ -151,9 +150,8 @@ Nobody works on these. Each ticket names what has to happen first.
 - [ ] 6.22 CAI-7597 The Windows install guests get current agents before setup: the Claude Code that a new person gets that day, and the Codex that Cairn starts agents with
 - [ ] 6.23 CAI-7604 Install and nightly runs work without a saved GitHub login in the test guests (depends on: 14.3)
 - [ ] 6.24 CAI-7549 The install run's pair of a Windows host and a Mac member lists both machines and starts an agent on the Mac
-- [ ] 6.25 CAI-7591 The pair of a Windows host and a Mac member can stay up for a rehearsal, with an end time after which both are removed (depends on: 6.24)
-- [ ] 6.26 CAI-7616 On macOS and Linux too, the test process guard gives each test run a home folder of its own, so no test can reach the person's real settings
-- [ ] 6.27 CAI-7609 The tests' stand-in for Claude never writes the environment's values to disk
+- [ ] 6.25 CAI-7616 On macOS and Linux too, the test process guard gives each test run a home folder of its own, so no test can reach the person's real settings
+- [ ] 6.26 CAI-7609 The tests' stand-in for Claude never writes the environment's values to disk
 
 ## 7. Rare faults that wait
 
@@ -183,7 +181,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
   - Seen on Dec 23 on scratch stores: an empty file replaced a live store, and the command ended with 0.
 - [ ] 7.21 CAI-6920 Flake: the Windows host install test starts PowerShell once more than it may, although every case passes
 - [ ] 7.22 CAI-7022 Flake: the uninstall test for an old corpus failed once on `windows-latest`
-- [ ] 7.23 CAI-7428 Flake: on Windows, the corpus lock test "keeps both edits when both writers take the lock" ended in "AB" once, and it can't tell a lost edit from a refused writer
+- [ ] 7.23 CAI-7636 Flake: connector test "POSIX pane CLI probe in sh" sees the same Windows folder in two spellings (/tmp and /d/a/_temp)
 - [ ] 7.24 CAI-7624 Flake: cli setup-questions "public CLI saves host answers, refuses an unsupported POSIX shell and prints join" finds no saved port, once in CI
   - Waits for: The test fails a second time, or somebody changes this case anyway.
 - [ ] 7.25 CAI-7621 The macOS CI job's type check of the CLI gets the same memory limit as the other jobs, instead of failing with "Reached heap limit"
@@ -271,13 +269,11 @@ One click on the page updates the whole fleet, and a failed update goes back.
 - [ ] 11.24 CAI-5322 A Windows computer's Cairn comes back after a restart without anyone signing in
 - [ ] 11.25 CAI-7374 The nightly build test fails when Cairn names a file that is not on its list of what an update can change (depends on: 11.10)
 - [ ] 11.26 CAI-7451 Update from the app works on a machine whose terminal shell is not zsh or Windows PowerShell
-- [ ] 11.27 CAI-7443 The nightly update try counts a night as covered only when a result was written, and the test VM never stays on after a lost runner
-  - Waits for: The nightly update try is to decide something by itself, or a night has no entry.
-- [ ] 11.28 CAI-7449 The release candidate run updates the newest earlier release to the candidate, on Windows and macOS
+- [ ] 11.27 CAI-7449 The release candidate run updates the newest earlier release to the candidate, on Windows and macOS
   - Waits for: CAI-4423 is merged and the first release candidate for v1.0.0 is planned.
-- [ ] 11.29 CAI-7432 A failed update of a machine that is off still shows after the host restarts
+- [ ] 11.28 CAI-7432 A failed update of a machine that is off still shows after the host restarts
   - Waits for: Somebody misses a failed update after a restart, or CAI-7329 is built.
-- [ ] 11.30 CAI-7444 A first restore can go on over changed stores, and keeps each one beside, when the new release doesn't run either
+- [ ] 11.29 CAI-7444 A first restore can go on over changed stores, and keeps each one beside, when the new release doesn't run either
 
 ## 12. The host moves to another machine
 
@@ -300,11 +296,9 @@ The host moves only on the operator's yes, and a broken move goes on or goes bac
 - [ ] 12.15 CAI-7456 A move waits for the operator's yes, and its screen names what it waits for (depends on: 12.14)
 - [ ] 12.16 CAI-7446 Until the switch, `cairn role-move go-back` ends a move cleanly, and the operator can end the wait for an old machine that is gone (depends on: 12.9)
 - [ ] 12.17 CAI-7447 The director can read a running move with one tool, and the guide says how a move goes (depends on: 12.9)
-- [ ] 12.18 CAI-7445 After the yes, the move's screen says what the program does and how the move ended, instead of "Waiting for the move program" (depends on: 12.14)
-- [ ] 12.19 CAI-7404 After the yes, the move's screen shows the real steps and how it ended, also once the new machine answers (depends on: 12.18, 12.9, 12.14)
-- [ ] 12.20 CAI-7405 Until the switch, the operator can stop a running move from its screen, and it goes back (depends on: 12.16, 12.9, 12.14)
-- [ ] 12.21 CAI-7424 A move doesn't begin while Cairn is being installed or updated on the host, the old or the new machine (depends on: 12.14)
-- [ ] 12.22 CAI-7413 While a move of the host or the gateways is open, no install or update of Cairn begins on any machine
+- [ ] 12.18 CAI-7404 After the yes, the move's screen shows the real steps and how it ended, also once the new machine answers (depends on: 12.9, 12.14)
+- [ ] 12.19 CAI-7405 Until the switch, the operator can stop a running move from its screen, and it goes back (depends on: 12.16, 12.9, 12.14)
+- [ ] 12.20 CAI-7413 A move of the host or the gateways and an install or update of Cairn never run at the same time (depends on: 12.14)
   - Waits for: CAI-7407 is merged.
 
 ## 13. Other work
@@ -330,19 +324,16 @@ A person with one computer and only a Claude, a Codex or a Gemini account can do
 - [ ] 14.5 CAI-7465 On a Mac alone, a person with only Claude gets from the installer to an open pull request (depends on: 14.2, 14.1, 14.4)
 - [ ] 14.6 CAI-7466 On Windows alone, a person with only Claude gets from the installer to an open pull request (depends on: 14.5)
 - [ ] 14.7 CAI-7592 Setup's last check also tests a Gemini agent that uses the machine's own Google sign-in, without a gateway
-- [ ] 14.8 CAI-7593 The one-computer run takes the account as a setting, and does the day with only Codex (depends on: 14.3, 14.5)
-- [ ] 14.9 CAI-7594 The one-computer run does the day with only Gemini (depends on: 14.8, 14.7)
-- [ ] 14.10 CAI-7467 The one-computer run starts a review with only Claude reviewers and reads each verdict (depends on: 14.5)
-- [ ] 14.11 CAI-7468 The one-computer run shows the readiness ledger's answer as its last step (depends on: 14.5)
+- [ ] 14.8 CAI-7593 The one-computer run takes the account as a setting, and does the day with only Codex and with only Gemini (depends on: 14.7, 14.3, 14.5)
+- [ ] 14.9 CAI-7467 The one-computer run starts a review with only Claude reviewers and reads each verdict (depends on: 14.5)
+- [ ] 14.10 CAI-7468 The one-computer run shows the readiness ledger's answer as its last step (depends on: 14.5)
   - Waits for: CAI-7440 is merged.
-- [ ] 14.12 CAI-7515 The one-computer run's board step shows the pull request in a throwaway Linear project (depends on: 14.5)
-- [ ] 14.13 CAI-7469 The one-computer run starts by itself every night at about 6:00 AM ET (depends on: 14.6)
-- [ ] 14.14 CAI-7543 The one-computer run goes from a wish to a merged change, as its last step (depends on: 14.6, 14.5)
-  - Waits for: CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7542, CAI-7541, CAI-7540 are merged.
-- [ ] 14.15 CAI-7470 OPS (no PR): one whole day on one computer with a real Claude login, once on macOS and once on Windows, before 1.0.0 (depends on: 14.6, 14.10)
-- [ ] 14.16 CAI-7619 OPS (no PR): Renew the GitHub key of the one-computer install run before it ends on Mar 27, 2027
+- [ ] 14.11 CAI-7543 The one-computer run goes from a wish to a merged change, as its last step (depends on: 14.6, 14.5)
+  - Waits for: CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7541, CAI-7540 are merged.
+- [ ] 14.12 CAI-7470 OPS (no PR): one whole day on one computer with a real Claude login, once on macOS and once on Windows, before 1.0.0 (depends on: 14.6, 14.9)
+- [ ] 14.13 CAI-7619 OPS (no PR): Renew the GitHub key of the one-computer install run before it ends on Mar 27, 2027
   - Waits for: Mar 17, 2027, or a one-computer run that GitHub refuses with 401 or 403.
-- [ ] 14.17 CAI-7457 EPIC: One computer, one Claude login: a nightly run does a person's whole first day (depends on: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.9, 14.10, 14.11, 14.12, 14.13, 14.14, 14.15)
+- [ ] 14.14 CAI-7457 EPIC: One computer, one Claude login: a nightly run does a person's whole first day (depends on: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.9, 14.10, 14.11, 14.12)
 
 ## 15. Cairn without a web address
 
@@ -355,10 +346,8 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
 - [ ] 15.5 CAI-7553 The corpus machine accepts the page's own sign-in for approving a document, not only Cloudflare's (depends on: 15.3, 15.1)
 - [ ] 15.6 CAI-7555 Setup works without a domain: "Only on this computer" is the first choice, and one sentence says what needs a web address (depends on: 15.3, 15.1)
 - [ ] 15.7 CAI-7556 A web address can be added to a finished install without a new install, and the page says "Needs a web address" where something needs one (depends on: 15.1)
-- [ ] 15.8 CAI-7583 The page lists the local sign-ins with their time and browser, and the person ends one there (depends on: 15.2, 15.1)
-- [ ] 15.9 CAI-7552 Lifting a stop, the switch for starts, saving a key and connecting the GitHub app ask for the fingerprint, Windows Hello or the PIN each time, and the host checks it (depends on: 15.3, 15.1)
-- [ ] 15.10 CAI-7584 The guarded actions ask for the fingerprint, Windows Hello or the PIN, each time and in the page (depends on: 15.9)
-- [ ] 15.11 CAI-7585 A host with a web address asks for the fingerprint at the same guarded actions (depends on: 15.10)
+- [ ] 15.8 CAI-7552 Lifting a stop, the switch for starts, saving a key and connecting the GitHub app ask for the fingerprint, Windows Hello or the PIN each time, and the host checks it (depends on: 15.3, 15.1)
+- [ ] 15.9 CAI-7584 The guarded actions ask for the fingerprint, Windows Hello or the PIN, each time and in the page (depends on: 15.8)
 
 ## Keel
 
@@ -414,8 +403,7 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
     { "task": "3.11", "ticket": "CAI-7042", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
     { "task": "3.12", "ticket": "CAI-7045", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.13", "ticket": "CAI-7539", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.14", "ticket": "CAI-7516", "noPr": null, "dependsOn": ["3.13"], "waitsFor": "CAI-7503 is merged", "complexity": "judgment", "gate": "none" },
-    { "task": "3.15", "ticket": "CAI-7567", "noPr": null, "dependsOn": ["7.22"], "complexity": "standard", "gate": "none" },
+    { "task": "3.14", "ticket": "CAI-7516", "noPr": null, "dependsOn": ["7.22", "3.13"], "waitsFor": "CAI-7503 is merged", "complexity": "judgment", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5245", "noPr": null, "dependsOn": [], "waitsFor": "A good install night; then the two test machines run once as a pair.", "complexity": "standard", "gate": "none" },
@@ -458,9 +446,8 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
     { "task": "6.22", "ticket": "CAI-7597", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.23", "ticket": "CAI-7604", "noPr": null, "dependsOn": ["14.3"], "complexity": "judgment", "gate": "none" },
     { "task": "6.24", "ticket": "CAI-7549", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "6.25", "ticket": "CAI-7591", "noPr": null, "dependsOn": ["6.24"], "complexity": "standard", "gate": "none" },
-    { "task": "6.26", "ticket": "CAI-7616", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "6.27", "ticket": "CAI-7609", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.25", "ticket": "CAI-7616", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.26", "ticket": "CAI-7609", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-6481", "noPr": "OPS", "dependsOn": [], "waitsFor": "The start test of a new release reaches its 60 second limit, or a macOS or Linux host is installed.", "complexity": null, "gate": "none" },
     { "task": "7.2", "ticket": "CAI-5983", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "7.3", "ticket": "CAI-5908", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
@@ -483,7 +470,7 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
     { "task": "7.19", "ticket": "CAI-6818", "noPr": null, "dependsOn": [], "waitsFor": "A killed backup leaves an empty or cut-short file, or CAI-6763 starts.", "complexity": "standard", "gate": "none" },
     { "task": "7.21", "ticket": "CAI-6920", "noPr": null, "dependsOn": [], "waitsFor": "The next red run, whose log now names the test case that asked for each start.", "complexity": "standard", "gate": "none" },
     { "task": "7.22", "ticket": "CAI-7022", "noPr": null, "dependsOn": [], "waitsFor": "The same case fails a second time.", "complexity": "standard", "gate": "none" },
-    { "task": "7.23", "ticket": "CAI-7428", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.23", "ticket": "CAI-7636", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.24", "ticket": "CAI-7624", "noPr": null, "dependsOn": [], "waitsFor": "The test fails a second time, or somebody changes this case anyway", "complexity": "standard", "gate": "none" },
     { "task": "7.25", "ticket": "CAI-7621", "noPr": null, "dependsOn": [], "waitsFor": "A second pull request fails this way, or ci.yml is changed anyway", "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-6163", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -548,10 +535,9 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
     { "task": "11.24", "ticket": "CAI-5322", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 has shipped.", "complexity": "judgment", "gate": "none" },
     { "task": "11.25", "ticket": "CAI-7374", "noPr": null, "dependsOn": ["11.10"], "complexity": null, "gate": "none" },
     { "task": "11.26", "ticket": "CAI-7451", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "11.27", "ticket": "CAI-7443", "noPr": null, "dependsOn": [], "waitsFor": "The nightly update try is to decide something by itself, or a night has no entry", "complexity": "standard", "gate": "none" },
-    { "task": "11.28", "ticket": "CAI-7449", "noPr": null, "dependsOn": [], "waitsFor": "CAI-4423 is merged and the first release candidate for v1.0.0 is planned", "complexity": "standard", "gate": "none" },
-    { "task": "11.29", "ticket": "CAI-7432", "noPr": null, "dependsOn": [], "waitsFor": "Somebody misses a failed update after a restart, or CAI-7329 is built", "complexity": "standard", "gate": "none" },
-    { "task": "11.30", "ticket": "CAI-7444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "11.27", "ticket": "CAI-7449", "noPr": null, "dependsOn": [], "waitsFor": "CAI-4423 is merged and the first release candidate for v1.0.0 is planned", "complexity": "standard", "gate": "none" },
+    { "task": "11.28", "ticket": "CAI-7432", "noPr": null, "dependsOn": [], "waitsFor": "Somebody misses a failed update after a restart, or CAI-7329 is built", "complexity": "standard", "gate": "none" },
+    { "task": "11.29", "ticket": "CAI-7444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.1", "ticket": "CAI-2681", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.2", "ticket": "CAI-7287", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.3", "ticket": "CAI-7387", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -569,11 +555,9 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
     { "task": "12.15", "ticket": "CAI-7456", "noPr": null, "dependsOn": ["12.14"], "complexity": "judgment", "gate": "none" },
     { "task": "12.16", "ticket": "CAI-7446", "noPr": null, "dependsOn": ["12.9"], "complexity": "judgment", "gate": "none" },
     { "task": "12.17", "ticket": "CAI-7447", "noPr": null, "dependsOn": ["12.9"], "complexity": "standard", "gate": "none" },
-    { "task": "12.18", "ticket": "CAI-7445", "noPr": null, "dependsOn": ["12.14"], "complexity": "standard", "gate": "none" },
-    { "task": "12.19", "ticket": "CAI-7404", "noPr": null, "dependsOn": ["12.18", "12.9", "12.14"], "complexity": "standard", "gate": "none" },
-    { "task": "12.20", "ticket": "CAI-7405", "noPr": null, "dependsOn": ["12.16", "12.9", "12.14"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.21", "ticket": "CAI-7424", "noPr": null, "dependsOn": ["12.14"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.22", "ticket": "CAI-7413", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7407 is merged", "complexity": null, "gate": "none" },
+    { "task": "12.18", "ticket": "CAI-7404", "noPr": null, "dependsOn": ["12.9", "12.14"], "complexity": "standard", "gate": "none" },
+    { "task": "12.19", "ticket": "CAI-7405", "noPr": null, "dependsOn": ["12.16", "12.9", "12.14"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.20", "ticket": "CAI-7413", "noPr": null, "dependsOn": ["12.14"], "waitsFor": "CAI-7407 is merged", "complexity": null, "gate": "none" },
     { "task": "13.1", "ticket": "CAI-7192", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-7194", "noPr": null, "dependsOn": ["13.1"], "complexity": "standard", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-7375", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -588,16 +572,13 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
     { "task": "14.5", "ticket": "CAI-7465", "noPr": null, "dependsOn": ["14.2", "14.1", "14.4"], "complexity": "judgment", "gate": "none" },
     { "task": "14.6", "ticket": "CAI-7466", "noPr": null, "dependsOn": ["14.5"], "complexity": "standard", "gate": "none" },
     { "task": "14.7", "ticket": "CAI-7592", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "14.8", "ticket": "CAI-7593", "noPr": null, "dependsOn": ["14.3", "14.5"], "complexity": "standard", "gate": "none" },
-    { "task": "14.9", "ticket": "CAI-7594", "noPr": null, "dependsOn": ["14.8", "14.7"], "complexity": "standard", "gate": "none" },
-    { "task": "14.10", "ticket": "CAI-7467", "noPr": null, "dependsOn": ["14.5"], "complexity": "judgment", "gate": "none" },
-    { "task": "14.11", "ticket": "CAI-7468", "noPr": null, "dependsOn": ["14.5"], "waitsFor": "CAI-7440 is merged", "complexity": "standard", "gate": "none" },
-    { "task": "14.12", "ticket": "CAI-7515", "noPr": null, "dependsOn": ["14.5"], "complexity": "judgment", "gate": "none" },
-    { "task": "14.13", "ticket": "CAI-7469", "noPr": null, "dependsOn": ["14.6"], "complexity": "standard", "gate": "none" },
-    { "task": "14.14", "ticket": "CAI-7543", "noPr": null, "dependsOn": ["14.6", "14.5"], "waitsFor": "CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7542, CAI-7541, CAI-7540 are merged", "complexity": "standard", "gate": "none" },
-    { "task": "14.15", "ticket": "CAI-7470", "noPr": "OPS", "dependsOn": ["14.6", "14.10"], "complexity": "standard", "gate": "none" },
-    { "task": "14.16", "ticket": "CAI-7619", "noPr": "OPS", "dependsOn": [], "waitsFor": "Mar 17, 2027, or a one-computer run that GitHub refuses with 401 or 403", "complexity": "standard", "gate": "none" },
-    { "task": "14.17", "ticket": "CAI-7457", "noPr": "OPS", "dependsOn": ["14.1", "14.2", "14.3", "14.4", "14.5", "14.6", "14.7", "14.8", "14.9", "14.10", "14.11", "14.12", "14.13", "14.14", "14.15"], "complexity": null, "gate": "none" },
+    { "task": "14.8", "ticket": "CAI-7593", "noPr": null, "dependsOn": ["14.7", "14.3", "14.5"], "complexity": "standard", "gate": "none" },
+    { "task": "14.9", "ticket": "CAI-7467", "noPr": null, "dependsOn": ["14.5"], "complexity": "judgment", "gate": "none" },
+    { "task": "14.10", "ticket": "CAI-7468", "noPr": null, "dependsOn": ["14.5"], "waitsFor": "CAI-7440 is merged", "complexity": "standard", "gate": "none" },
+    { "task": "14.11", "ticket": "CAI-7543", "noPr": null, "dependsOn": ["14.6", "14.5"], "waitsFor": "CAI-7560, CAI-7528, CAI-7473, CAI-4747, CAI-7541, CAI-7540 are merged", "complexity": "standard", "gate": "none" },
+    { "task": "14.12", "ticket": "CAI-7470", "noPr": "OPS", "dependsOn": ["14.6", "14.9"], "complexity": "standard", "gate": "none" },
+    { "task": "14.13", "ticket": "CAI-7619", "noPr": "OPS", "dependsOn": [], "waitsFor": "Mar 17, 2027, or a one-computer run that GitHub refuses with 401 or 403", "complexity": "standard", "gate": "none" },
+    { "task": "14.14", "ticket": "CAI-7457", "noPr": "OPS", "dependsOn": ["14.1", "14.2", "14.3", "14.4", "14.5", "14.6", "14.7", "14.8", "14.9", "14.10", "14.11", "14.12"], "complexity": null, "gate": "none" },
     { "task": "15.1", "ticket": "CAI-7551", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "15.2", "ticket": "CAI-7586", "noPr": null, "dependsOn": ["15.1"], "complexity": "judgment", "gate": "none" },
     { "task": "15.3", "ticket": "CAI-7587", "noPr": null, "dependsOn": ["15.2"], "complexity": "judgment", "gate": "none" },
@@ -605,10 +586,8 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
     { "task": "15.5", "ticket": "CAI-7553", "noPr": null, "dependsOn": ["15.3", "15.1"], "complexity": "judgment", "gate": "none" },
     { "task": "15.6", "ticket": "CAI-7555", "noPr": null, "dependsOn": ["15.3", "15.1"], "complexity": "judgment", "gate": "none" },
     { "task": "15.7", "ticket": "CAI-7556", "noPr": null, "dependsOn": ["15.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "15.8", "ticket": "CAI-7583", "noPr": null, "dependsOn": ["15.2", "15.1"], "complexity": "standard", "gate": "none" },
-    { "task": "15.9", "ticket": "CAI-7552", "noPr": null, "dependsOn": ["15.3", "15.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "15.10", "ticket": "CAI-7584", "noPr": null, "dependsOn": ["15.9"], "complexity": "judgment", "gate": "none" },
-    { "task": "15.11", "ticket": "CAI-7585", "noPr": null, "dependsOn": ["15.10"], "complexity": "judgment", "gate": "none" }
+    { "task": "15.8", "ticket": "CAI-7552", "noPr": null, "dependsOn": ["15.3", "15.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "15.9", "ticket": "CAI-7584", "noPr": null, "dependsOn": ["15.8"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
