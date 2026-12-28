@@ -9,7 +9,7 @@ import { planResolver, ticketNaming, type ResolvePlan } from "./tracked-work-pla
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import type { ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
-import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { keelSourceOf, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { KeelNoticeRow, TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** Projects with a notice queued or being written at once; the rest wait for a later pass. */
@@ -443,14 +443,14 @@ export class KeelNotices {
   }
 
   /** A fresh membership can change which tickets another keel names for the owner. */
-  #namedElsewhere(input: KeelNoticeInput, pass: KeelNoticePass): ReadonlySet<string> {
+  #namedElsewhere(input: KeelNoticeInput, pass: KeelNoticePass): ReadonlySet<IssueKey> {
     const { item: owner, evaluatedAt, policy } = input;
     const { connectionId } = owner.projectRef;
     const stamp = this.#options.store.membershipStamp();
     const cache = (pass.keelTickets ??= new Map());
     const cached = cache.get(connectionId);
     if (cached?.stamp === stamp) return cached.resolve(owner).namedElsewhere;
-    const resolve = buildKeelTicketResolver(this.#connectionItems(input, pass), evaluatedAt, () => policy.staleAfterMs);
+    const resolve = buildKeelTicketResolver(this.#connectionItems(input, pass), evaluatedAt, () => policy.staleAfterMs, (id) => this.#options.store.outsideTickets(id));
     cache.set(connectionId, { stamp, resolve });
     return resolve(owner).namedElsewhere;
   }

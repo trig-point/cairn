@@ -1,5 +1,6 @@
 import { workflowCategorySchema, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { ReadCost } from "./tracked-work-drivers.ts";
+import { issueKeyOf, type IssueKey } from "./tracked-work-keys.ts";
 
 /** How long an answer about a ticket that no tracked project holds is kept before it is asked again. */
 export const OUTSIDE_TICKET_MS = 30 * 60_000;
@@ -32,7 +33,7 @@ export type OutsideTicketReader = Readonly<{ readTickets(keys: readonly string[]
 
 export const readsOutsideTickets = <Driver extends object>(driver: Driver): driver is Driver & OutsideTicketReader => "readTickets" in driver;
 
-export const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
+const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
 
 /**
  * One answer for each issue: the one whose read began last, with its own failure, under every key that was answered
@@ -51,6 +52,14 @@ export function oneAnswerPerIssue(entries: OutsideEntries): OutsideEntries {
     if (there === undefined || there.answer === null || there.answer.ticket?.issueId === issueId) merged.set(key, entry);
   }
   return merged;
+}
+
+/** The entries by the issue they were answered with; `oneAnswerPerIssue` leaves one for each. */
+export function entriesByIssue(entries: OutsideEntries, connectionId: string): ReadonlyMap<IssueKey, OutsideEntry> {
+  return new Map([...entries.values()].flatMap((entry) => {
+    const ticket = entry.answer?.ticket;
+    return ticket ? [[issueKeyOf({ connectionId, externalId: ticket.issueId }), entry] as const] : [];
+  }));
 }
 
 /** The issue behind a plan's uppercase key, by Linear's id, under the key it has now. */
@@ -77,8 +86,8 @@ export function readOncePerConnection(read: (connectionId: string) => OutsideEnt
  * Each answered key's category at `now`. A finished ticket stays finished, while an open or started one expires
  * once it is older than `OUTSIDE_TICKET_MS` plus the stale limit; with a null limit it never does.
  */
-export function outsideCategories(entries: OutsideEntries, now: number, staleAfterMs: number | null): ReadonlyMap<string, WorkflowCategory> {
-  return new Map([...entries].flatMap(([key, { answer }]): [string, WorkflowCategory][] => {
+export function outsideCategories<Key extends string>(entries: ReadonlyMap<Key, OutsideEntry>, now: number, staleAfterMs: number | null): ReadonlyMap<Key, WorkflowCategory> {
+  return new Map([...entries].flatMap(([key, { answer }]): [Key, WorkflowCategory][] => {
     if (answer === null || answer.ticket === null) return [];
     const { category } = answer.ticket;
     return tooOld(answer.readAt, now, staleAfterMs) && !isFinished(category) ? [] : [[key, category]];

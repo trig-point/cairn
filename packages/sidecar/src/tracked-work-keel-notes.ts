@@ -1,6 +1,6 @@
 import { earlierTasks } from "@cairn/contract/keel";
 import { KEEL_NOT_FOUND, scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
-import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence, type ResolvedTask, type ResolvePlan } from "./tracked-work-state.ts";
+import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, issueKeyOf, refKey, type IssueKey, type ItemEvidence, type ResolvedTask, type ResolvePlan } from "./tracked-work-state.ts";
 import type { BlockerState } from "./tracked-work-readiness.ts";
 
 type KeelEvidence = Pick<ItemEvidence, "project" | "keel">;
@@ -39,9 +39,9 @@ export type KeelCheckInput = Readonly<{
   /** Whether the newest read that knows a link's blocker (by issue ID) shows it open, and its current key. */
   blockerState: BlockerState;
   /** The plan's tickets that another tracked project holds, by uppercase key, each with that project's membership read. */
-  resolved?: ReadonlyMap<string, Readonly<{ member: Present; membership: Observation<"membership"> }>>;
+  resolved?: ReadonlyMap<IssueKey, Readonly<{ member: Present; membership: Observation<"membership"> }>>;
   /** Uppercase member keys named by another project's keel. */
-  namedElsewhere?: ReadonlySet<string>;
+  namedElsewhere?: ReadonlySet<IssueKey>;
   resolve: ResolvePlan;
 }>;
 
@@ -110,11 +110,9 @@ function unavailableRead(read: Unavailable["read"], observation: Observation<"ke
 /** Task notes in file order, then open members the keel never names, in membership order. */
 function compare(tasks: readonly ResolvedTask[], present: readonly Present[], input: KeelCheckInput): KeelNote[] {
   const { resolved, namedElsewhere } = input;
-  const byIdentifier = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
   const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
-  const taskOf = new Map(tasks.flatMap(({ task, key }) => key === null ? [] : [[key, task] as const]));
   const taskOfIssue = new Map(tasks.flatMap(({ task, issue, doubled }) => issue === null || doubled ? [] : [[refKey(issue), task] as const]));
-  const doubledRefs = new Set(tasks.flatMap(({ issue, doubled }) => doubled ? [refKey(issue!)] : []));
+  const planned = new Set(tasks.flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
   // A plan name nobody has asked Linear for yet may still be the one a blocker carries.
   const unresolved = new Map(tasks.flatMap(({ task, name, issue }) => name === null || issue !== null ? [] : [[name.toUpperCase(), task] as const]));
   const dependsOn = (later: string, earlier: string) => earlierTasks(tasks, later).some(({ task }) => task === earlier);
@@ -136,14 +134,14 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
   const notes = tasks.flatMap((task): KeelNote[] => {
     if (task.name === null) return task.checked || task.noPr !== null || task.waitsFor !== undefined ? [] : [{ code: "task-without-ticket", task: task.task }];
     if (task.doubled) return [];
-    const member = task.key === null ? undefined : byIdentifier.get(task.key);
-    const held = task.key === null ? undefined : resolved?.get(task.key);
+    const member = task.issue === null ? undefined : byRef.get(refKey(task.issue));
+    const held = task.issue === null ? undefined : resolved?.get(issueKeyOf(task.issue));
     if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.name }] : dependencyNotes(task.task, held.member, held.membership);
     const stateNote: KeelNote[] = stateDisagrees(task, member) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
     return [...stateNote, ...dependencyNotes(task.task, member, input.membership)];
   });
-  const unkeeled = present.filter(({ identifier, category, issueRef }) => !taskOf.has(identifier.toUpperCase()) && !doubledRefs.has(refKey(issueRef))
-    && namedElsewhere?.has(identifier.toUpperCase()) !== true && category !== "triage" && category !== "completed" && category !== "canceled");
+  const unkeeled = present.filter(({ category, issueRef }) => !planned.has(refKey(issueRef))
+    && namedElsewhere?.has(issueKeyOf(issueRef)) !== true && category !== "triage" && category !== "completed" && category !== "canceled");
   return [...notes, ...unkeeled.map((member): KeelNote => ({ code: "ticket-not-in-keel", issueRef: member.issueRef }))];
 }
 

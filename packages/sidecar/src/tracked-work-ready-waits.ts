@@ -2,14 +2,14 @@ import type { ExternalRef, TrackedItem } from "@cairn/contract/tracked-work";
 import { keelObservation, planReads } from "./tracked-work-keel-notes.ts";
 import { KEEL_NOTICE_STARTUP_GRACE_MS } from "./tracked-work-keel-notices.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
-import { outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
+import { entriesByIssue, outsideCategories, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { ROSTER_NOT_CURRENT, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, placeTickets, planTaskStates, railOrder } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
 import { askedAs, asNewestRead, countedFor, newestReads, NO_PLAN, NOT_STARTED, ownName, planNaming, resolvePlan, type ResolvedTask, ticketNaming, type HasTeam, type NewestRead, type TicketNaming } from "./tracked-work-plan-reading.ts";
 import type { PlanTaskHold } from "./tracked-work-readiness.ts";
 import { ticketVerdicts } from "./tracked-work-ready-verdict.ts";
-import { isCurrentRead, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { isCurrentRead, keelLinkUnreadable, keelSourceOf, newestConfirmed, issueKeyOf, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { blockerStateReader } from "./tracked-work-status.ts";
 import type { ReadyWaitRow, TrackedWorkStore, WaitCover } from "./tracked-work-store.ts";
 
@@ -180,7 +180,8 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   const tickets = ticketNaming(every, item.projectRef.connectionId, outside, { now, staleAfterMs, hasTeam });
   const naming = planNaming(item, every, tickets);
   const own = naming.plans.find(({ itemId }) => itemId === item.itemId)!;
-  const answered = outsideCategories(outside, now, staleAfterMs);
+  const outsideByIssue = entriesByIssue(outside, item.projectRef.connectionId);
+  const answered = outsideCategories(outsideByIssue, now, staleAfterMs);
   const listed = new Set(present.map(({ issueRef }) => refKey(issueRef)));
   // Tickets without a row need only a current ticket read, whatever the plan's read says.
   const unplannedRows = !ticketsOfOwn ? [] : unplannedRowsOf({ item, evidence, present: present.filter((member) => !listedElsewhere(refKey(member.issueRef))),
@@ -190,7 +191,7 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   const leftOver = (row: ReadyWaitRow): Readiness => {
     const ref = refKey(row.issueRef);
     const category = newest.get(ref)?.member.category
-      ?? tickets.namesOf(row.issueRef, [row.planKey]).flatMap((name) => answered.get(name) ?? [])[0];
+      ?? answered.get(issueKeyOf(row.issueRef));
     const namedNow = naming.isNamed(row.issueRef);
     const over = category !== undefined && !NOT_STARTED.has(category)
       || tickets.named(row.planKey).kind === "no-ticket"
@@ -217,7 +218,7 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
     [key, { ...holder, member: newest.get(refKey(holder.member.issueRef))?.member ?? holder.member }])) };
   const { planned, states } = planTaskStates(resolved, members, placed, answered);
   const { verdictOf, isCurrent, memberOf, planTasksOf, planEventsOf, earlierUnreadOf } = ticketVerdicts({
-    item, evidence, keel: resolved, present: members, placed, planned, answered, outside, blockerState, holderIsCurrent, newest });
+    item, evidence, keel: resolved, present: members, placed, planned, answered, outside: outsideByIssue, blockerState, holderIsCurrent, newest });
   const holdOf = (task: ResolvedTask): TaskHold | null => {
     const [firstTask] = planTasksOf(task);
     if (firstTask !== undefined) return firstTask;
@@ -243,15 +244,15 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
     ...rows.filter(({ issueRef }) => !judged.has(refKey(issueRef))).map(leftOver)] };
 }
 
-type RowlessInput = Pick<Parameters<typeof ticketVerdicts>[0], "item" | "evidence" | "present" | "outside" | "blockerState" | "holderIsCurrent">
-  & Readonly<{ newest: ReadonlyMap<string, NewestRead> }>;
+type RowlessInput = Pick<Parameters<typeof ticketVerdicts>[0], "item" | "evidence" | "present" | "blockerState" | "holderIsCurrent">
+  & Readonly<{ outside: OutsideEntries; newest: ReadonlyMap<string, NewestRead> }>;
 
 /** The not-started tickets that no plan names, each with its verdict. */
 function unplannedRowsOf(input: RowlessInput, naming: ReturnType<typeof planNaming>): Readiness[] {
-  const { verdictOf } = ticketVerdicts({ ...input, keel: NO_PLAN, placed: { tracked: new Map(), outside: new Set() }, planned: new Map(), answered: new Map() });
+  const { verdictOf } = ticketVerdicts({ ...input, outside: entriesByIssue(input.outside, input.item.projectRef.connectionId), keel: NO_PLAN, placed: { tracked: new Map(), outside: new Set() }, planned: new Map(), answered: new Map() });
   return input.present.flatMap((member) => {
     if (!NOT_STARTED.has(member.category) || naming.isNamed(member.issueRef)) return [];
-    const { kind } = verdictOf(ownName(member.identifier));
+    const { kind } = verdictOf(ownName(member));
     const ready = kind === "held" ? false : kind === "ready" && !naming.mayBeNamed ? true : null;
     return [{ issueRef: member.issueRef, planKey: unplannedKey(member.identifier), ready, unplanned: true as const }];
   });

@@ -303,7 +303,7 @@ void test("links are read for the same tickets the page can call ready: a broken
   assert.deepEqual(ready([planned([], members)], closed), [refKey(ref("CAI-1")), refKey(ref("CAI-2"))]);
   const asked: string[] = [];
   for (const category of ["unstarted", "started", "triage"] as const) {
-    readyTickets([planned([task("PER-1")], [])], () => new Map([["PER-1", category]]), (_item, key) => asked.push(`${category} ${key}`));
+    readyTickets([planned([task("PER-1")], [])], () => new Map([["PER-1", category]]), (_item, key) => asked.push(`${category} ${key}`), () => answeredAt(0, category));
   }
   assert.deepEqual(asked, ["unstarted PER-1"]);
 });
@@ -328,7 +328,7 @@ void test("a ticket no tracked project holds decides its task and the next by Li
     assert.deepEqual(built.keel?.tasks.map(({ state }) => state), states, name);
     assert.deepEqual([built.keel?.tasks[0]?.ticket, built.keel?.tasks[0]?.warning, built.members?.length],
       [{ identifier: "PER-1", where: "external", ...(entries.size === 0 ? {} : { url: "https://localhost/issue/PER-1" }) }, undefined, 1], name);
-    assert.deepEqual([...readyTickets(items, () => outsideCategories(entries, T0, 10 * 60_000))], ready.map((id) => refKey(ref(id))), name);
+    assert.deepEqual([...readyTickets(items, () => outsideCategories(entries, T0, 10 * 60_000), undefined, () => entries)], ready.map((id) => refKey(ref(id))), name);
   }
 });
 
@@ -1196,7 +1196,7 @@ void test("CAI-7389: a ticket without a plan task is judged by its own blockers 
   const rows = evidence(members);
   const { verdictOf } = ticketVerdicts({ item: keeled, evidence: rows, keel: KEEL_SNAPSHOT, present: members, placed: { tracked: new Map(), outside: new Set() },
     planned: new Map(), answered: new Map(), outside: new Map(), blockerState: blockerStateReader([{ evidence: rows }], undefined), holderIsCurrent: () => true });
-  assert.deepEqual(["CAI-1", "CAI-2", "PER-7"].map((ticket) => verdictOf({ name: ticket, key: ticket }).kind), ["ready", "held", "not-read"]);
+  assert.deepEqual(["CAI-1", "CAI-2", "PER-7"].map((ticket) => verdictOf({ name: ticket, key: ticket, issue: members.find(({ identifier }) => identifier === ticket)?.issueRef ?? null }).kind), ["ready", "held", "not-read"]);
 });
 
 void test("CAI-7389: a failed or limited read of the plan or the tickets is the reason its ready row gives", () => {

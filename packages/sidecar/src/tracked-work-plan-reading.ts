@@ -53,11 +53,11 @@ export type TicketNaming = Readonly<{
 }>;
 
 /** A ticket as a reader holds it: a plan's task, or a member standing without one. */
-export type TicketName = Readonly<{ name: string | null; key: string | null; doubled?: true }>;
+export type TicketName = Readonly<{ name: string | null; key: string | null; issue: ExternalRef | null; doubled?: true }>;
 /** What outside answers are filed under, and what a name without a key is still shown and asked by. */
 export const askedAs = ({ name, key, doubled }: TicketName): string | null => doubled ? null : key ?? name?.toUpperCase() ?? null;
 /** A tracked member's own name. */
-export const ownName = (identifier: string): TicketName => ({ name: identifier, key: identifier.toUpperCase() });
+export const ownName = ({ identifier, issueRef }: Readonly<{ identifier: string; issueRef: ExternalRef }>): TicketName => ({ name: identifier, key: identifier.toUpperCase(), issue: issueRef });
 
 /**
  * `listed` is the member list the reader matches against, the asking project's own: two projects may hold reads of

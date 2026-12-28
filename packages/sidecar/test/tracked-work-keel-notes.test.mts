@@ -4,6 +4,7 @@ import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, KeelNote, Observation, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
 import { checkKeel, KEEL_BEHIND_MEMBERSHIP_MS, type KeelCheckInput } from "../src/tracked-work-keel-notes.ts";
 import { planResolver } from "../src/tracked-work-plan-reading.ts";
+import { issueKeyOf } from "../src/tracked-work-state.ts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
 const T0 = Date.parse("2026-12-11T10:00:00.000Z");
@@ -72,7 +73,7 @@ void test("CAI-5430: a keel ticket that is not a project member gives keel-ticke
 
 void test("CAI-6187: a resolved ticket gives no membership or state note, while unavailable reads still warn", () => {
   const tasks = [task("1.1", "CAI-77", { checked: true }), task("1.2", "CAI-2", { dependsOn: ["1.1"] })];
-  const resolved = new Map([["CAI-77", { member: member("CAI-77", "unstarted"), membership: membershipRead([]) }]]);
+  const resolved = new Map([[issueKeyOf(ref("CAI-77")), { member: member("CAI-77", "unstarted"), membership: membershipRead([]) }]]);
   assert.deepEqual(check(tasks, [member("CAI-2", "started")], { resolved }), []);
   assert.deepEqual(check(tasks, [], { resolved, membership: { outcome: "unread" } }),
     [{ code: "keel-check-unavailable", read: "membership", reason: "unread", failure: null }]);
@@ -126,7 +127,7 @@ void test("a finished ticket at either end of a Linear link gives no line, and t
     const blocked = member("CAI-5", "unstarted", ["CAI-1"]);
     const holder = { member: { ...blocked, blockedBy: blocked.blockedBy.map((link) => ({ ...link, category: linkCategory })) }, membership: membershipRead([], at(linkReadAt)) };
     const own = linked("", "", { "CAI-1": ownCategory }).filter(({ identifier }) => identifier !== "CAI-5");
-    return dependencies(CHAIN, own, { resolved: new Map([["CAI-5", holder]]), ...closedAt(T0 + closedReadAt) });
+    return dependencies(CHAIN, own, { resolved: new Map([[issueKeyOf(ref("CAI-5")), holder]]), ...closedAt(T0 + closedReadAt) });
   };
   const line = [onlyInLinear("1.5", "CAI-5", "CAI-1")];
   assert.deepEqual(readElsewhere("completed", "unstarted", 1), [], "the newer link says finished, the older own read open");

@@ -15,7 +15,7 @@ import {
   type TrackedState,
   type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
-import { refKey, requestKey } from "./tracked-work-keys.ts";
+import { issueKeyOf, refKey, requestKey, type IssueKey } from "./tracked-work-keys.ts";
 import type { StoredObservation } from "./tracked-work-store.ts";
 
 export { refKey, requestKey };
@@ -294,6 +294,8 @@ declare const resolved: unique symbol;
  * for, and `key`, the only one of them to match with. A name without one issue has no key.
  */
 export type ResolvedTask = Omit<StoredSnapshot<"keel">["tasks"][number], "ticket"> & Readonly<{ name: string | null; issue: ExternalRef | null; key: string | null; doubled?: true }>;
+export { issueKeyOf, type IssueKey };
+
 /** `doubled`: another task of the plan is the same ticket. `issue` stays, so the plan still names it; no `key`, so nothing matches it. */
 /** Has no `ticket` field, so a reader that decides by the plan's own name does not compile. Only `resolvePlan` makes one. */
 export type ResolvedPlan = Omit<StoredSnapshot<"keel">, "tasks"> & Readonly<{ [resolved]: true; tasks: readonly ResolvedTask[]; unknown: readonly string[] }>;
