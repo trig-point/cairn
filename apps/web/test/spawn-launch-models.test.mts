@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { parseServerMessage } from "@cairn/contract";
 
-import { createElement, type ComponentType } from "react";
+import { Children, createElement, isValidElement, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { effortOptionsForKind, knownModelsForKind, reachableFeeds, withModelEffort } from "../src/features/spawn/launchOptions.ts";
@@ -151,4 +151,21 @@ void test("a template on Automatic is started and saved with no level one possib
   assert.deepEqual(sent.map((record) => record.effort), [""]);
   assert.deepEqual(saved.map((entry) => entry.effort), [undefined]);
   assert.equal(template.effort, "high");
+});
+
+void test("Confirm and start says that the named machine does not take the level, and sends none", async () => {
+  const [form] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as
+    [{ PlacementActions: ComponentType<Record<string, unknown>> }];
+  const named = machineOption("a", ["low"]).feed;
+  const record = { ...codexDraft("gpt-6-luna", "ultra"), requestId: "request", startId: "start", status: "confirm",
+    offer: { nodeId: "a", startId: "start", kind: "codex", route: { kind: "direct" } } };
+  const sent: Array<{ effort: string }> = [];
+  const props = { record, snapshot: { ...emptySnapshot(), feeds: [named] }, onSubmit: (draft: { effort: string }) => sent.push(draft) };
+  const markup = renderToStaticMarkup(createElement(form.PlacementActions, props));
+  assert.match(markup, /a does not offer effort ultra\. The agent decides\./u);
+  const rendered = (form.PlacementActions as (input: typeof props) => ReactElement<{ children: ReactNode }>)(props);
+  const press = Children.toArray(rendered.props.children).find((child): child is ReactElement<{ onClick: () => void }> =>
+    isValidElement(child) && child.type === "button");
+  press?.props.onClick();
+  assert.deepEqual(sent.map((draft) => draft.effort), [""]);
 });
