@@ -422,7 +422,7 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
   const steps: Steps = {
     preflight: (run) => Promise.resolve({ managedHerdr: "herdr", configPath: "", rollbackDir: neighbour, archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve([]),
       readHerdr: () => Promise.resolve(run.go.track === "herdr" ? resumeSnapshot(false) : herdrSnapshot()), pauseForResume: () => Promise.resolve() }),
-    unpack: (run) => { mkdirSync(releaseDir, { recursive: true }); return Promise.resolve({ releaseDir, bin: "bin.js" }); },
+    unpack: () => { mkdirSync(releaseDir, { recursive: true }); return Promise.resolve({ releaseDir, bin: "bin.js" }); },
     saveStores: () => Promise.resolve({ folder: join(root, "private", "stores") }),
     deploy: () => Promise.resolve(),
     canary: () => Promise.resolve(),
@@ -1544,7 +1544,7 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
 void test("install's coded Herdr refusal rolls back with the coded line first, restores before it frees the target, and a herdr-track rerun can unpack it", async (context) => {
   const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
   const fake = fakeIo({ code: 0 }, { child: (args) => (args[0] === "bin.js" && args[1] === "install" ? { code: 1, stdout: "", timedOut: false, stderr: `${coded}\n` } : undefined) });
-  steps.unpack = (run) => { mkdirSync(freshReleaseFolder(releaseDir), { recursive: true }); return Promise.resolve({ releaseDir, bin: "bin.js" }); };
+  steps.unpack = () => { mkdirSync(freshReleaseFolder(releaseDir), { recursive: true }); return Promise.resolve({ releaseDir, bin: "bin.js" }); };
   wire(steps, releaseDir, fake.io);
   let restoredWithTarget = false;
   const restoring = fake.io.runChild;
