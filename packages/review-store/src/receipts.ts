@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { approachRecorded, type ApproachRecord, type PanelRunRecord, PanelSetUpRecord } from "@cairn/contract/review-history-tools";
+import { approachRecorded, type ApproachRecord, type PanelRunRecord, type PanelSetUpRecord } from "@cairn/contract/review-history-tools";
 import type { PanelRunWriteResult, PanelSetUpWriteResult } from "./panel-runs.ts";
 import type { ApproachWriteResult } from "./approach-checks.ts";
 import { ReviewHistoryError } from "./history-path.ts";
