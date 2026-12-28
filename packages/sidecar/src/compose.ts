@@ -1,3 +1,4 @@
+import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { MODEL_DEFAULT_CHANGED, modelSwitchTarget } from "@cairn/contract";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
@@ -1099,6 +1100,7 @@ async function composeStartedSidecar(
   const machineUpdates: { current?: MachineUpdates | undefined } = {};
   // The uplink listens before the updates exist, and a hello from that time still settles a run.
   const reportedBuilds = new Map<string, string>();
+  const reportedCorpusTools = new Map<string, CorpusToolsReport>();
   const releaseFleetStateLock = closeRevocationStore;
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
     github, config, statePath, diagnostics, policy: lanePolicyFor(config),
@@ -1202,8 +1204,13 @@ async function composeStartedSidecar(
         },
         saveMachineReport: (nodeId, generation, report) => {
           // A refused connector dials again several times a second, so only a change goes to the pages.
-          if (machineReports.record(nodeId, generation, report)) restateHost();
+          const changed = machineReports.record(nodeId, generation, report);
+          const said = () => JSON.stringify([reportedBuilds.get(nodeId), reportedCorpusTools.get(nodeId)]);
+          const before = said();
           reportedBuilds.set(nodeId, report.build);
+          // A refused connector's report names no tools, so the last full hello's stay.
+          if (report.corpusTools !== undefined) reportedCorpusTools.set(nodeId, report.corpusTools);
+          if (changed || before !== said()) restateHost();
           machineUpdates.current?.reported(nodeId, report.build);
         },
         joinDestination: hostJoinDestination(config),
@@ -1383,6 +1390,9 @@ async function composeStartedSidecar(
     harnessFor: harnessStatus.harnessFor,
     harnessReadFor: harnessStatus.harnessRead,
     updateFor,
+    // A hello that named no commit is kept as a placeholder word, which is not a build to show.
+    buildFor: nodeId => [reportedBuilds.get(nodeId)].find(build => /^[a-f0-9]{40}$/u.test(build ?? "")),
+    corpusToolsFor: nodeId => reportedCorpusTools.get(nodeId),
     updateBlockedFor: nodeId => machineUpdates.current?.updateBlocked(nodeId),
     hostUpdateFor: (nodeId) => {
       const proof = nodeId === config.daemon.nodeId ? provenBuilds?.newest() : undefined;
@@ -1707,6 +1717,9 @@ async function composeStartedSidecar(
     feed: consumer,
     leases,
     port: restartPort,
+    switchPort: restartPort,
+    expectedRouteFor: (nodeId) => uplink?.launchRoutesFor(nodeId)?.claude?.route === "configured"
+      ? uplink.managedRoutesFor(nodeId)?.claude : undefined,
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),

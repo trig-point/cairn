@@ -1,4 +1,4 @@
-import { accessSync, constants, lstatSync, opendirSync, type BigIntStats } from "node:fs";
+import { accessSync, constants, lstatSync, openSync, opendirSync, type BigIntStats } from "node:fs";
 import { lstat, open, readFile, readdir, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -338,9 +338,21 @@ export function resolveSessionsDirectory(claudeHome: string): SessionsDirectory 
     }
     accessSync(path, constants.R_OK | constants.X_OK);
     opendirSync(path).closeSync();
+    // Linux hands a deleted folder's inode number to the next one unless it is still open. Kept open for the process's life.
+    if (process.platform === "linux") openSync(path, constants.O_RDONLY | constants.O_DIRECTORY);
     return { path, dev: stats.dev, ino: stats.ino };
   } catch {
     return undefined;
+  }
+}
+
+function sessionsFolderAbsent(claudeHome: string): boolean {
+  try {
+    lstatSync(join(claudeHome, "sessions"));
+    return false;
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw error;
   }
 }
 
@@ -358,16 +370,24 @@ function claudeSessionStampExpiryMs(heartbeatIntervalMs: number, readTimeoutMs: 
  * 64 KiB + 1 bytes are read. A directory that stops being the one resolved at start fails the listing.
  */
 export function claudeSessionFileSource(options: Readonly<{
-  sessionsDirectory: SessionsDirectory;
+  /** A Claude home whose folder is not there yet is looked at again on each listing, and pinned once found. */
+  sessionsDirectory: SessionsDirectory | Readonly<{ claudeHome: string }>;
   platform: ProcessTablePlatform;
   processTableTimeoutMs: number;
   processTableMaxBufferBytes: number;
   fileSystem?: SessionFileSystem;
 }>): ClaudeSessionFileSource {
   const fileSystem = options.fileSystem ?? NODE_SESSION_FILE_SYSTEM;
-  const directory = options.sessionsDirectory;
+  const given = options.sessionsDirectory;
+  let directory = "claudeHome" in given ? undefined : given;
   return {
     listFileNames: async () => {
+      if (directory === undefined && "claudeHome" in given) {
+        directory = resolveSessionsDirectory(given.claudeHome);
+        // No folder means no Claude has run here; one that is there and cannot be used is unread.
+        if (directory === undefined && sessionsFolderAbsent(given.claudeHome)) return [];
+      }
+      if (directory === undefined) throw new Error("the Claude sessions folder cannot be read");
       const stats = await fileSystem.lstat(directory.path);
       if (!stats.isDirectory() || stats.isSymbolicLink() || stats.dev !== directory.dev || stats.ino !== directory.ino) {
         throw new Error(`${directory.path} is no longer the sessions directory resolved at start`);
@@ -375,6 +395,7 @@ export function claudeSessionFileSource(options: Readonly<{
       return await readdir(directory.path);
     },
     readFile: async (fileName) => {
+      if (directory === undefined) return undefined;
       const path = join(directory.path, fileName);
       let handle: FileHandle | undefined;
       try {
@@ -427,7 +448,7 @@ export function claudeSessionFileSource(options: Readonly<{
   };
 }
 
-/** The reader, or undefined if there is no process table or if the sessions directory is missing, a link, or unlistable. */
+/** The reader, or undefined where there is no process table. */
 export function claudeSessionStatusReaderFor(options: Readonly<{
   claudeHome: string;
   platform: NodeJS.Platform;
@@ -438,15 +459,14 @@ export function claudeSessionStatusReaderFor(options: Readonly<{
   onDiagnostic?: (message: string) => void;
 }>): ClaudeSessionStatusReader | undefined {
   const platform = processTablePlatformFor(options.platform);
-  const sessionsDirectory = resolveSessionsDirectory(options.claudeHome);
-  if (platform === undefined || sessionsDirectory === undefined) {
+  if (platform === undefined) {
     return undefined;
   }
   const readProcStat = options.readProcStat ?? ((pid) => readFile(`/proc/${pid}/stat`, "utf8"));
   return new ClaudeSessionStatusReader({
     source: {
       ...claudeSessionFileSource({
-        sessionsDirectory,
+        sessionsDirectory: resolveSessionsDirectory(options.claudeHome) ?? { claudeHome: options.claudeHome },
         platform,
         processTableTimeoutMs: options.processTableTimeoutMs,
         processTableMaxBufferBytes: options.processTableMaxBufferBytes,

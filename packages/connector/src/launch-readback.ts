@@ -440,12 +440,12 @@ export type LaunchReadbackOptions = Readonly<{
   readHomeFolder?: (cwd: string) => Promise<boolean>;
   /** The settings files and folders Cairn's launch routes pass, which a relaunch passes again. */
   cairnSettings?: readonly string[];
+  /** When the newest answered Codex turn of a session was asked. */
+  readCodexAsked?: (sessionId: string | undefined) => number | undefined;
   /**
    * The model and effort a Claude session's transcript last answered with: the model an alias such
    * as `sonnet` resolved to, and the effort Claude ran at whatever argv and settings say.
    */
-  /** When the newest answered Codex turn of a session was asked. */
-  readCodexAsked?: (sessionId: string | undefined) => number | undefined;
   readSessionLaunch?: (target: ClaudeSessionLaunchTarget, since?: number) => Promise<SessionLaunch>;
   /**
    * A value that changes whenever the session file does. An unchanged value skips the re-read;

@@ -16,7 +16,7 @@ type SwitchStore = Readonly<{
   herdrSession: string;
   read(): Promise<AgentIdentityStoreRead>;
   saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
-  cancelSwitch?: (switchId: string, assertWanted?: () => void) => Promise<CancelSwitchOutcome>;
+  cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean, keepClosed?: boolean) => Promise<CancelSwitchOutcome>;
   /** The store as last read, re-read only when the file changed. */
   peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
@@ -44,11 +44,13 @@ export type AgentSwitchDependencies = Readonly<{
     writes: SwitchEndWrites;
   }>;
   onError?: (message: string, error: unknown) => void;
+  /** One line when a switch is saved and one when it is cancelled. */
+  log?: (message: string) => void;
   refuse(code: "unsupported-action" | "not-found" | "busy" | "launch-precondition-failed", words: typeof WORDS[keyof typeof WORDS]): Error;
   /** Throws where the caller no longer waits for the answer. */
   assertWanted?: () => void;
   /** For an agent a Herdr restart ended and that is not back, cancel is the not-back list's dismissal. */
-  cancelMissing?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
+  cancelMissing?: (cairnAgentId: string, assertWanted: () => void, keepClosed: boolean) => Promise<MissingCancel>;
 }>;
 
 /** "not-missing" leaves the plain close to the caller. */
@@ -62,7 +64,7 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
   if (stored.kind !== "ok") throw refuse("launch-precondition-failed", WORDS.unreadable);
   const owner = stored.records.find((record) => record.switch?.id === payload.switchId);
   if (payload.step === "end" && deps.end !== undefined) return { switch: await endSwitch(owner, deps, deps.end) };
-  if (payload.step === "cancel") return { switch: await cancel(payload.switchId, owner, cancelSwitch, deps) };
+  if (payload.step === "cancel") return { switch: await cancel(payload.switchId, owner, cancelSwitch, deps, payload.onlyOpen === true) };
   if (payload.step === "start") return { switch: await startAgain(payload.switchId, owner, deps) };
   if (payload.step !== "save") throw refuse("unsupported-action", WORDS.notBuilt);
   // Answered before anything is read from the pane: the agent may be gone by the time the request is repeated.
@@ -70,25 +72,33 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
   const candidate = await switchCandidate(payload, deps, stored.records);
   const hadRecord = stored.records.some((record) => sameConversation(record, candidate.tuple.value));
   const outcome = await saveSwitch(candidate, { hadRecord, assertWanted });
-  if (outcome.kind === "saved") return { switch: shownSwitch(outcome.switch) };
+  if (outcome.kind === "saved") {
+    deps.log?.(`switch ${outcome.switch.id}: saved, to ${outcome.switch.permissionMode}`);
+    return { switch: shownSwitch(outcome.switch) };
+  }
   if (outcome.kind === "another-open") throw refuse("busy", WORDS.open);
   if (outcome.kind === "conversation-changed") throw refuse("launch-precondition-failed", WORDS.changed);
   throw refuse("launch-precondition-failed", outcome.kind === "session-held-twice" ? WORDS.twice : WORDS.unreadable);
 }
 
 async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
-  cancelSwitch: NonNullable<SwitchStore["cancelSwitch"]>, deps: AgentSwitchDependencies): Promise<AgentSwitch> {
+  cancelSwitch: NonNullable<SwitchStore["cancelSwitch"]>, deps: AgentSwitchDependencies,
+  keepClosed: boolean): Promise<AgentSwitch> {
   const { refuse, assertWanted = () => undefined } = deps;
   const saved = owner?.switch;
   if (owner === undefined || saved === undefined) throw refuse("not-found", WORDS.notFound);
   if (deps.end?.writes.get(switchId) === "sending") throw refuse("busy", WORDS.running);
-  const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted) ?? "not-missing";
+  const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted, keepClosed) ?? "not-missing";
   if (typeof missing === "object") return shownSwitch(missing.cancelled);
   if (missing === "waiting") throw refuse("busy", WORDS.waiting);
   if (missing === "unrecorded") throw refuse("launch-precondition-failed", WORDS.unrecorded);
   if (missing === "running" || switchInEffect(saved)) throw refuse("busy", WORDS.running);
-  const outcome = await cancelSwitch(switchId, assertWanted);
-  if (outcome.kind === "cancelled") return shownSwitch(outcome.switch);
+  const outcome = await cancelSwitch(switchId, assertWanted, false, keepClosed);
+  if (outcome.kind === "kept") return shownSwitch(outcome.switch);
+  if (outcome.kind === "cancelled") {
+    deps.log?.(`switch ${switchId}: cancelled`);
+    return shownSwitch(outcome.switch);
+  }
   if (outcome.kind === "in-effect") throw refuse("busy", WORDS.running);
   if (outcome.kind === "not-found") throw refuse("not-found", WORDS.notFound);
   throw refuse("launch-precondition-failed", WORDS.unreadable);
@@ -255,6 +265,7 @@ export type SwitchSettleDependencies = Readonly<{
   list: number;
   newestList(): number;
   onError(message: string, error: unknown): void;
+  log?: (message: string) => void;
   endWrites?: SwitchEndWrites;
 }>;
 
@@ -315,6 +326,11 @@ async function settleSwitch(saved: SavedSwitch, updateSwitch: NonNullable<Switch
       return;
     }
   }
-  await updateSwitch(saved.id, (current) => deps.endWrites?.get(saved.id) === "sending" || !isDeepStrictEqual(current, saved) ? undefined
-    : alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() });
+  let closed = false;
+  await updateSwitch(saved.id, (current) => {
+    if (deps.endWrites?.get(saved.id) === "sending" || !isDeepStrictEqual(current, saved)) return undefined;
+    closed = alive;
+    return alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() };
+  });
+  if (closed) deps.log?.(`switch ${saved.id}: closed (not-stopped)`);
 }
