@@ -454,7 +454,7 @@ for (const from of ["picked in the list", "recently closed"] as const) {
         harness.act(() => harness.createRoot(container).render(harness.createElement(harness.DirectoryProvider,
           { value: { store: new harness.DirectoryListingStore(), listDirectory: () => null, pastConversationsStore: store },
             children: harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft }) })));
-      }, { origin: sharedWebTestServerUrl(), capability: "agent.sessions.list", listing: listed(), from });
+      }, { origin: sharedWebTestServerUrl(), capability: SESSION_LIST_ACTION_CAPABILITY, listing: listed(), from });
       assert.equal(await page.getByRole("button", { name: "spawn agent" }).isEnabled(), true);
     } finally {
       await browser.close();
