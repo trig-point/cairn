@@ -8,7 +8,7 @@ import { Button } from "../../../shared/ui/button.tsx";
 import {
   ChangeNotice, CredentialSection, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
 } from "../github-access/credentialSection.tsx";
-import { forgetGitHubAppReturn, githubAppReturn, rememberStartedApp, startedApp, type GitHubAppReturn } from "./githubAppReturn.ts";
+import { forgetGitHubAppReturn, githubAppReturn, rememberStartedApp, type GitHubAppReturn } from "./githubAppReturn.ts";
 import { githubAppKeys } from "./queries/queryKeys.ts";
 
 const SECTION_ID = "github-apps";
@@ -63,7 +63,7 @@ function ReturnNote({ sending, returned, apps, statuses, onRetry }: Readonly<{
   if (note === undefined) return null;
   const kindLine = note.app === undefined ? null : <p className="m-0 text-step--1 text-ink-2">{kindText[note.app.kind]}</p>;
   if (note.saved) return <div><p className="m-0 text-ink-2" role="status">GitHub app saved</p>{kindLine}</div>;
-  const started = startedApp();
+  const started = returned?.started;
   const savedId = apps?.find(app => app.kind === started?.kind && app.owner === started?.owner)?.appId;
   const savedPage = statuses?.find(status => status.appId === savedId)?.url;
   return (
@@ -137,7 +137,7 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
         console.warn("GitHub app not saved", error);
         const reason = error instanceof Error && knownErrors.has(error.message) ? error.message : undefined;
         if (usedUpReturns.has(reason ?? "")) held.code = undefined;
-        held.note = { saved: false, reason, app: startedApp() };
+        held.note = { saved: false, reason, app: held.started };
         // A save whose answer was lost shows up in the list.
         await readListAgain();
       }
@@ -179,7 +179,10 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
       />
       {list.isPending ? <p className="m-0 text-ink-2">Loading GitHub apps</p> : null}
       {apps === undefined ? null : unreadable.map(kind => (
-        <p key={kind} className="m-0 text-ink-2" role="status">GitHub app credential store unavailable: {kindText[kind]}</p>
+        <div key={kind} role="status">
+          <p className="m-0 text-ink-2">GitHub app credential store unavailable</p>
+          <p className="m-0 text-step--1 text-ink-2">{kindText[kind]}</p>
+        </div>
       ))}
       {apps?.length === 0 && unreadable.length === 0 ? <p className="m-0 text-ink-2">No GitHub apps</p> : null}
       <ul className="m-0 grid list-none p-0">

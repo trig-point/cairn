@@ -36,7 +36,7 @@ async function servePage(route: Route, path: string): Promise<void> {
 }
 
 /** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
-async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][] }) {
+async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean }) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const tab = await browser.newPage();
@@ -50,6 +50,8 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
   await tab.routeWebSocket(/./u, (route) => { socket = route; });
   await tab.route(`${GITHUB_WEB_ORIGIN}/**`, async (route) => {
     forms.push({ url: route.request().url(), method: route.request().method(), body: route.request().postData() ?? "" });
+    // No content leaves the page where it is, as while GitHub loads.
+    if (host.githubStays === true) return route.fulfill({ status: 204 });
     await route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Create GitHub App</title>" });
   });
   await tab.route(`${ORIGIN}/**`, async (route) => {
@@ -224,6 +226,31 @@ void test("a failed workflow return is not taken for the same owner's checks app
   assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 1);
 });
 
+void test("a later Create GitHub app does not turn a failed return's note into one about its own app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const host: Parameters<typeof open>[1] = { apps: [app], finishes: [{ status: 503, body: { error: "GitHub did not answer. Try again" } }] };
+  const { tab, section, create } = await open(context, host);
+  await tab.goto(`${ORIGIN}/settings`);
+  await create(PUSH);
+  await tab.waitForURL(`${GITHUB_WEB_ORIGIN}/**`);
+  await tab.goto(back);
+  await section.getByRole("button", { name: "Try again" }).waitFor();
+  host.githubStays = true;
+  const sent = tab.waitForResponse((response) => response.url().startsWith(GITHUB_WEB_ORIGIN));
+  await create(CHECKS);
+  await sent;
+  assert.equal(await section.getByRole("link", { name: "Open the app on GitHub" }).count(), 0);
+  assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 1);
+});
+
+void test("a note that names no app stays when an app is removed", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section, remove } = await open(context, { apps: [app], finishes: [{ status: 503, body: { error: "GitHub did not answer. Try again" } }] });
+  // Nothing was started in this tab, so the return has no app to name.
+  await tab.goto(back);
+  await section.getByRole("button", { name: "Try again" }).waitFor();
+  await remove();
+  assert.equal(await section.getByRole("alert").count(), 1);
+});
+
 void test("a failed return links the owner's app settings and saves on Try again", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const host: Parameters<typeof open>[1] = { apps: [], finishes: [
     { status: 503, body: { error: "GitHub did not answer. Try again" } }, { status: 200, body: { app } },
@@ -345,7 +372,8 @@ void test("a list read that started before the save does not hide the saved app"
 void test("a list with an unreadable vault says so instead of having no apps", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section } = await open(context, { apps: [], unreadable: ["checks"] });
   await tab.goto(`${ORIGIN}/settings`);
-  await section.getByText(`GitHub app credential store unavailable: ${CHECKS}`).waitFor();
-  assert.equal(await section.getByText(`unavailable: ${PUSH}`).count(), 0);
+  const said = section.getByRole("status").filter({ hasText: "GitHub app credential store unavailable" });
+  await said.getByText(CHECKS).waitFor();
+  assert.equal(await said.getByText(PUSH).count(), 0);
   assert.equal(await section.getByText("No GitHub apps").count(), 0);
 });

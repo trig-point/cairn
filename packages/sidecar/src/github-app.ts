@@ -365,6 +365,7 @@ export class GitHubAppRoutes {
     }
     const app = convertedRow(pending, converted);
     if (app === undefined) {
+      this.#dependencies.diagnostics(`GitHub app answer unreadable: ${pending.kind}`);
       usedUp();
       return refusal(503, "GitHub's answer could not be read. Start again");
     }

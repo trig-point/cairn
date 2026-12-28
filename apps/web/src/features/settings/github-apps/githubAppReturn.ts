@@ -5,7 +5,11 @@ type GitHubAppName = Readonly<{ kind: GitHubApp["kind"]; owner: string }>;
 /** What became of the return. */
 type GitHubAppNote = Readonly<{ saved: boolean; reason?: string | undefined; app?: GitHubAppName | undefined }>;
 /** GitHub's way back to Settings, kept in memory only. A sign-in that clears the page's cache must not send the code again. */
-export type GitHubAppReturn = { readonly state: string; code: string | undefined; sent: boolean; note?: GitHubAppNote };
+export type GitHubAppReturn = {
+  readonly state: string; code: string | undefined; sent: boolean; note?: GitHubAppNote;
+  /** Read on arrival: the next "Create GitHub app" overwrites what was remembered. */
+  readonly started: StartedGitHubApp | undefined;
+};
 /** What a reloaded page still needs for a link; never the code. */
 export type StartedGitHubApp = GitHubAppName & Readonly<{ settings: string }>;
 
@@ -17,15 +21,15 @@ export const githubAppReturn = (): GitHubAppReturn | undefined => returned;
 /** A removed app ends the note about it, and the code that made it. */
 export function forgetGitHubAppReturn({ kind, owner }: GitHubAppName): void {
   const note = returned?.note;
-  if (note === undefined) return;
-  if (note.app === undefined || (note.app.kind === kind && note.app.owner === owner)) returned = undefined;
+  if (note?.app === undefined) return;
+  if (note.app.kind === kind && note.app.owner === owner) returned = undefined;
 }
 
 if (typeof window !== "undefined" && window.location.pathname === "/settings") {
   const url = new URL(window.location.href);
   const code = url.searchParams.get("code");
   if (code !== null) {
-    returned = { code, state: url.searchParams.get("state") ?? "", sent: false };
+    returned = { code, state: url.searchParams.get("state") ?? "", sent: false, started: startedApp() };
     url.searchParams.delete("code");
     url.searchParams.delete("state");
     window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
@@ -41,7 +45,7 @@ export function rememberStartedApp(kind: GitHubApp["kind"], owner: string, actio
   }
 }
 
-export function startedApp(): StartedGitHubApp | undefined {
+function startedApp(): StartedGitHubApp | undefined {
   try {
     const started = JSON.parse(window.sessionStorage.getItem(STARTED_KEY) ?? "null") as Partial<StartedGitHubApp> | null;
     const { kind, owner, settings } = started ?? {};

@@ -464,11 +464,12 @@ void test("a row holding the other kind's secret is refused", () => {
   assert.equal(githubWorkflowAppVaultSchema.safeParse([{ ...row, kind: "checks", clientSecret: "s" }]).success, false);
 });
 
-void test("a workflow-push app whose page is not an app page on GitHub is not saved", () => using({}, async ({ begin, finish, github, workflow }) => {
+void test("a workflow-push app whose page is not an app page on GitHub is not saved", () => using({}, async ({ begin, finish, github, workflow, logged }) => {
   const state = await begin("Trig-Point", "workflow-push");
   github.answers.conversion = () => Response.json({ ...conversion(), html_url: `${GITHUB_WEB_ORIGIN}/settings` }, { status: 201 });
   assert.equal((await finish(state)).status, 503);
   assert.deepEqual(workflow.state.writes.filter(value => value.includes(CLIENT_SECRET)), []);
+  assert.equal(logged.at(-1), "GitHub app answer unreadable: workflow-push");
 }));
 
 void test("the ledger's key function answers no-app with only a workflow-push app saved", () => using({}, async ({ begin, finish, github, saved }) => {
