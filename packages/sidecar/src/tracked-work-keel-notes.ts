@@ -38,9 +38,9 @@ export type KeelCheckInput = Readonly<{
   staleAfterMs: number | null;
   /** Whether the newest read that knows a link's blocker (by issue ID) shows it open, and its current key. */
   blockerState: BlockerState;
-  /** The plan's tickets that another tracked project holds, by uppercase key, each with that project's membership read. */
+  /** The plan's tickets that another tracked project holds, by issue, each with that project's membership read. */
   resolved?: ReadonlyMap<IssueKey, Readonly<{ member: Present; membership: Observation<"membership"> }>>;
-  /** Uppercase member keys named by another project's keel. */
+  /** The issues of members that another project's keel names. */
   namedElsewhere?: ReadonlySet<IssueKey>;
   resolve: ResolvePlan;
 }>;

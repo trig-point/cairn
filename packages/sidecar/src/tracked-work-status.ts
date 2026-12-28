@@ -27,7 +27,7 @@ export type PlanReading = Readonly<{
   snapshot: ResolvedPlan;
   planned: ReadonlyMap<string, Readonly<{ state: "finished" | "open" | "unknown" }>>;
   states: ReadonlyMap<string, NonNullable<ProjectDetail["keel"]>["tasks"][number]["state"]>;
-  /** The tickets another tracked project holds, by uppercase key. */
+  /** The tickets another tracked project holds, by issue. */
   tracked: ReadonlyMap<IssueKey, Readonly<{ item: TrackedItem; member: BlockerSnapshot }>>;
   /** Whether a tracked project's last read of its tickets still counts. */
   isCurrent: (item: TrackedItem) => boolean;

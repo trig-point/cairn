@@ -133,10 +133,10 @@ type PresentMember = Extract<StoredSnapshot<"membership">["members"][number], { 
 type KeelEvidence = Pick<ItemEvidence, "project" | "membership" | "keel">;
 type KeelItem = Readonly<{ item: TrackedItem; evidence: KeelEvidence }>;
 type TicketHolder = Readonly<{ item: TrackedItem; projectName: string | null; member: PresentMember; membership: Observation<"membership"> }>;
-/** Who holds a ticket key: this project, another tracked project, two different issues, or no tracked project. */
-type TicketPlace = Readonly<{ where: "own" | "ambiguous" | "outside" }> | Readonly<{ where: "tracked"; holder: TicketHolder }>;
+/** Who holds a ticket: this project, another tracked project, or none. */
+type TicketPlace = Readonly<{ where: "own" | "outside" }> | Readonly<{ where: "tracked"; holder: TicketHolder }>;
 type KeelTickets = Readonly<{ place: (issueRef: ExternalRef) => TicketPlace; namedElsewhere: ReadonlySet<IssueKey> }>;
-/** A plan's tickets outside this project, by uppercase key. */
+/** A plan's tickets outside this project, by issue. */
 type PlacedTickets = Readonly<{ tracked: ReadonlyMap<IssueKey, TicketHolder>; outside: ReadonlySet<IssueKey> }>;
 type Categories = ReadonlyMap<IssueKey, WorkflowCategory>;
 /** Why a ticket has no state: a confirmed absence, or the reason nothing current is known. */
