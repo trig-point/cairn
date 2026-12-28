@@ -437,11 +437,16 @@ export async function buildConnector(
     /** The running GitHub relay and lane access, which only exist once the listeners are up. */
     githubRelayRoute?: () => Readonly<{ port: number; access: string }> | undefined;
     reviewAdmissionService?: (nodeId: string) => ReviewAdmissionService;
+    verifyClaudeResume?: typeof verifyMemberClaudeResume;
+    prepareClaudeResume?: typeof prepareMemberClaudeResume;
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
   const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute,
-    reviewAdmissionService = installedReviewAdmissionService, onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
+    reviewAdmissionService = installedReviewAdmissionService,
+    verifyClaudeResume = verifyMemberClaudeResume,
+    prepareClaudeResume = prepareMemberClaudeResume,
+    onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
   const connectorConfig = requireConnectorConfig(config);
   const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
   const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
@@ -688,14 +693,15 @@ export async function buildConnector(
     },
     startAttemptStateRoot: connectorConfig.paths.stateRoot,
     claudeResume: {
-      verify: (sessionId, cwd, signal) => verifyMemberClaudeResume(connectorConfig, credential.nodeId, sessionId, cwd,
+      verify: (sessionId, cwd, signal) => verifyClaudeResume(connectorConfig, credential.nodeId, sessionId, cwd,
         { executable: claudeExecutable(), environment, signal, readApproval: readResumeApproval }),
       launchInPane: resumeClaudeInPane,
-      launch: async ({ sessionId, cwd, paneId, permissionMode, identity, flags, signal, invoke, seedTrust }) => {
+      launch: async ({ sessionId, cwd, paneId, permissionMode, identity, flags, skillOverrides, signal, invoke, seedTrust }) => {
         const executable = claudeExecutable();
         if (executable === undefined) throw new Error("Qualified Claude executable is unavailable.");
-        const launch = await prepareMemberClaudeResume(connectorConfig, credential, {
+        const launch = await prepareClaudeResume(connectorConfig, credential, {
           sessionId, cwd, paneId, permissionMode, executable, environment, signal, invoke, seedTrust, additionalFlags: flags,
+          skillOverrides,
           ownedGateway: modelGateway !== undefined,
           route: (pane, settings) => fleetGateway.launchRoute((account, kind, boundPane, waitMs, directory) => launchArgsWith(
             account, launchRouteTable, modelGateway, kind, boundPane, waitMs, claudeSettingsFiles,
@@ -752,6 +758,7 @@ export async function buildConnector(
       readinessWaitMs: CORPUS_RELAY_READINESS_WAIT_MS,
     },
     allowBypass: connectorConfig.allowBypass,
+    laneHiddenSkills: connectorConfig.laneHiddenSkills,
     restartResume: connectorConfig.restartResume,
     herdrUpgradeStateRoot: connectorConfig.paths.stateRoot,
     reviewRoundCheckpoint: configuredReviewRoundCheckpoint(connectorConfig.paths.reviewRoundTokenDirectory, environment),
@@ -830,7 +837,7 @@ export async function buildConnector(
     corpusMcpFlags: async (kind) => await resolveCorpusMcpFlags({
       kind,
       host: connectorConfig.corpusMcpHost,
-      readRegistrations: codexMcpRegistrationReader(serviceProbeOptions),
+      readRegistrations: codexMcpRegistrationReader(probeOptions),
     }),
     launchModels: () => launchModelProbe.current(),
     readLaunchModels: () => launchModelProbe.reading(),
@@ -857,7 +864,7 @@ export async function buildConnector(
     codexSessionRoute: (sessionId, signal, codexHome, note) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, note ?? onDiagnostic),
     newGeminiStart: () => fleetGateway.newGeminiStart(),
-    launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
+    launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       workingDirectory,
@@ -867,7 +874,7 @@ export async function buildConnector(
         if (typeof pane?.cwd !== "string" || pane.cwd.length === 0) throw new Error("Pane directory unavailable");
         return pane.cwd;
       },
-      undefined, managed, requireGateway,
+      undefined, managed, requireGateway, extraSettings, onDiagnostic,
     )),
     onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
     gatewayMove: fleetGateway,
