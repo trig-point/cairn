@@ -6,9 +6,9 @@ import test from "node:test";
 import { eraseUninstallVaults, type CredentialVaultOperations } from "@cairn/sidecar/credential-vault";
 import { put, sandbox, uninstall } from "./support/uninstall-fixture.mts";
 
-/** The app vault's two entries. As over ssh, an entry can be erased but not read while it is there. */
+/** Both app vaults' entries and their probes', beside one older vault's. As over ssh, an entry can be erased but not read while it is there. */
 function fakeKeychain(stuck?: string, silent = false) {
-  const entries = new Map([["cairn-github-apps", "saved"], ["cairn-github-apps-probe", "left by a crash"], ["cairn-github-access", "older vault"]]);
+  const entries = new Map([["cairn-github-apps", "saved"], ["cairn-github-apps-probe", "left by a crash"], ["cairn-github-workflow-push", "saved"], ["cairn-github-workflow-push-probe", "left"], ["cairn-github-access", "older vault"]]);
   const unused = () => Promise.reject(new Error("not used on macOS"));
   const operations: CredentialVaultOperations = {
     platform: "darwin",
@@ -65,4 +65,14 @@ void test("uninstall fails and keeps the app vault's folder when the Keychain en
   assert.equal(await uninstall(fixture, { eraseVaultEntries: working.eraseVaultEntries }), 0, fixture.output.join("\n"));
   await assert.rejects(lstat(folder), { code: "ENOENT" });
   assert.deepEqual([...working.entries.keys()], ["cairn-github-access"]);
+}));
+
+void test("uninstall erases both app vaults' entries when only the workflow-push folder is there", async () => sandbox(async (fixture) => {
+  const folder = join(fixture.paths.cairnState, "github-workflow-push");
+  await put(join(folder, "write.sqlite"), "");
+  const keychain = fakeKeychain();
+  assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
+  assert.deepEqual([...keychain.entries.keys()], ["cairn-github-access"]);
+  await assert.rejects(lstat(folder), { code: "ENOENT" });
+  assert.ok(fixture.output.includes("  GitHub app keys"), fixture.output.join("\n"));
 }));

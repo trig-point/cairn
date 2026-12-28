@@ -103,7 +103,7 @@ It leaves your corpus folder, Git checkouts, worktrees and agent logins.
 
 It also keeps your review history, asks, rulings and tracked work, and the GitHub and Linear keys
 you saved in Settings. The preview lists them under `Kept:`, with the commands that delete them.
-Under `Deleted for good:` it lists your chat and answer images, the key of Cairn's GitHub app and
+Under `Deleted for good:` it lists your chat and answer images, the keys of Cairn's GitHub apps and
 the model gateways' sign-ins. Lines that start with `Could not check` name what is on neither list,
 such as those sign-ins while Docker is stopped.
 
@@ -183,10 +183,12 @@ other answers stay as they are. It also needs a new [Cloudflare token](cloudflar
 as the first setup did, to add the relay's DNS record. Confirm the summary and let setup finish:
 
 - If the host runs the gateway, Docker must be running on it. Setup starts the gateways
-  and ends with the address where you [add accounts](reference.md#gateway-sign-in).
+  and ends with the address where you [add accounts](reference.md#gateway-sign-in). With
+  Gemini, it then prints the command that adds its key. For Gemini alone, it prints only the command.
 - If a member runs it, Docker must be running on that member. Setup prints the host's address
   and waits at `Finish setup on <member>.` On that member, run `cairn setup --join <address>`. It
   asks for no account and ends with the address where you [add accounts](reference.md#gateway-sign-in).
+  With Gemini, it then prints the command that adds its key. For Gemini alone, it prints only the command.
 
 The host's tunnel restarts to add the relay, so the web app and members drop for a moment. New
 agents on the host can't start until the gateway has an account for their kind. After that, run

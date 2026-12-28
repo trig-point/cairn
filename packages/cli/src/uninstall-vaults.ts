@@ -1,16 +1,18 @@
 import { join } from "node:path";
-import { GITHUB_APPS_VAULT_DIRECTORY } from "@cairn/contract";
+import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "@cairn/contract";
 import { HOST_STATE } from "@cairn/contract/host-state-list";
 import { githubAccessVault, linearConnectionsVault, linearWebhooksVault, type CredentialVaultOperations } from "@cairn/sidecar/credential-vault";
 import { entryAt } from "./uninstall-files.ts";
 import type { StatePlan } from "./uninstall-state.ts";
 
-const vaultFolder = (cairnState: string) => join(cairnState, GITHUB_APPS_VAULT_DIRECTORY);
+const VAULT_DIRECTORIES = [GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY];
 
-/** A Mac keeps the keys in the Keychain, outside the folder; the folder shows there is an entry to erase. */
+/** A Mac keeps the keys in the Keychain, outside the folders; a folder shows there is an entry to erase. */
 export async function appKeysGo(state: StatePlan, cairnState: string): Promise<boolean> {
-  const folder = vaultFolder(cairnState);
-  return state.remove.includes(folder) && await entryAt(folder) !== undefined;
+  for (const folder of VAULT_DIRECTORIES.map((directory) => join(cairnState, directory))) {
+    if (state.remove.includes(folder) && await entryAt(folder) !== undefined) return true;
+  }
+  return false;
 }
 
 /** Runs before the folder goes, so a failed erase leaves what a rerun needs to find it. */

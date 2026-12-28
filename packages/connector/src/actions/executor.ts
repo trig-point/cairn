@@ -59,6 +59,8 @@ import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
 import { sameCodexHome, type codexAppServerFromConfig } from "../transcript/codex/app-server.ts";
+import { runLaneCopyAction } from "../lane-copies/action.ts";
+import type { LaneCopies } from "../lane-copies/lane-copies.ts";
 import { codexConfigurationPath } from "../trust/codex-trust.ts";
 import { noHookTrustBypass, type checkCodexHookTrust, type CodexHookLaunchContext } from "./codex-hook-trust.ts";
 import {
@@ -69,7 +71,7 @@ import {
   monotonicNowMs,
   readCodexStopScreen,
   type DaemonRequestOptions,
-  type MonotonicClock,
+  type MonotonicClock, isInsideRoot,
 } from "@cairn/herdr-client";
 import {
   attachmentPromptText,
@@ -170,6 +172,8 @@ import {
   type UplinkRefusalReason,
   type WorkspaceCreateActionResult,
   type StartAttemptActionResult,
+  type LaneCopyActionPayload,
+  type LaneCopyActionResult,
   type BulkMoveHoldResult,
   type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
@@ -200,7 +204,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, type CorpusMcpFlagOutcome, type LaunchRouteOutcome, type GeminiGatewayLaunchRoute, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
@@ -415,7 +419,7 @@ export type ActionExecutorOptions = Readonly<{
    * reason code only. If absent, agents start without route arguments.
    */
   /** `waitMs` is how long the route may take before the action's own reply would be late. */
-  launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
+  launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean, extraSettings?: Readonly<Record<string, unknown>>) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
   paidConversationsPath?: string;
   /** Read for a Codex resume with no paid record, in the resumed agent's Codex home; undefined is the connector's own. */
   codexSessionRoute?: (sessionId: string, signal: AbortSignal, codexHome: string | undefined,
@@ -432,6 +436,7 @@ export type ActionExecutorOptions = Readonly<{
   corpusApprovalVerifier?: AccessTokenVerifier;
   supportedActions?: readonly UplinkActionName[];
   startAttempts?: StartAttempts;
+  laneCopies?: LaneCopies;
   startProcessReader?: AgentProcessReader | undefined;
   unroutedGemini?: UnroutedGemini | undefined;
   hasGeminiChildEnvironment?: typeof hasGeminiChildEnvironment;
@@ -533,7 +538,8 @@ export type ActionExecutorOptions = Readonly<{
     launchInPane: typeof resumeClaudeInPane;
     launch(input: Readonly<{
       sessionId: string; cwd: string; paneId: string; permissionMode: AgentPermissionMode; identity: AgentProfileIdentity;
-      flags: readonly string[]; signal: AbortSignal; invoke: (invocation: ClaudeInvocation) => Promise<number>;
+      flags: readonly string[]; skillOverrides?: Readonly<Record<string, "off">>; signal: AbortSignal;
+      invoke: (invocation: ClaudeInvocation) => Promise<number>;
       seedTrust: (cwd: string, environment: NodeJS.ProcessEnv) => Promise<void>;
     }>): Promise<void>;
   }> | undefined;
@@ -541,6 +547,8 @@ export type ActionExecutorOptions = Readonly<{
   ownSignIn?: (() => boolean) | undefined;
   /** What a new Gemini start does on this machine now, as its gateway serves. */
   newGeminiStart?: (() => NewGeminiStart) | undefined;
+  /** Skills hidden from "lane" sessions outside listed repositories; absent keeps all skills. */
+  laneHiddenSkills?: LaneHiddenSkillsConfig | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
 }>;
@@ -648,6 +656,7 @@ type ActionResult =
   | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
+  | LaneCopyActionResult
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
   | ProviderEndpointsResult
@@ -943,6 +952,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   Record<UplinkActionName, ReadonlyMap<string, UplinkRefusalCode>>
 > = {
   "agent.start.attempt": new Map(),
+  "lane.copy": new Map(),
   "bulk-move.hold": new Map(),
   "workspace.create": new Map(),
   "agent.start": new Map([
@@ -1117,6 +1127,7 @@ function resumedPaidKey({ target, ranHere, settings }: LocalResumeAttempt): stri
 
 export class ActionExecutor {
   private readonly startAttempts: StartAttempts | undefined;
+  private readonly laneCopies: LaneCopies | undefined;
   private readonly localResumes = new Map<string, LocalResumeAttempt>();
   private readonly claimedStartAttempts = new Set<string>();
   private readonly managedLaunchLegs = new WeakMap<ActionControlLink, string>();
@@ -1235,6 +1246,7 @@ export class ActionExecutor {
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
+  private readonly laneHiddenSkills: LaneHiddenSkillsConfig | undefined;
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
     link: ActionControlLink; generation: number; terminalId: string; cwd: string; expiresAt: number;
     identity: AgentProfileIdentity | undefined;
@@ -1314,11 +1326,13 @@ export class ActionExecutor {
     this.supportsStartLaunchProof = options.supportsStartLaunchProof;
     this.fence = options.fence;
     this.startAttempts = options.startAttempts;
+    this.laneCopies = options.laneCopies;
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
         (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
+        && (actionName !== "lane.copy" || this.laneCopies !== undefined)
         && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
@@ -1355,6 +1369,7 @@ export class ActionExecutor {
     this.claudePermissionMode = options.claudePermissionMode;
     this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
+    this.laneHiddenSkills = options.laneHiddenSkills;
     this.allowBypass = options.allowBypass === true;
     this.processTable = options.processTable;
     this.restoredWorkspaces = options.restoredWorkspaces;
@@ -1755,6 +1770,8 @@ export class ActionExecutor {
         return await this.executeBulkMoveHold(entry, entry.request.payload.operationId);
       case "agent.start.attempt":
         return await this.readStartAttempt(entry, entry.request);
+      case "lane.copy":
+        return await this.executeLaneCopy(entry, entry.request.payload);
       case "workspace.create":
       case "agent.start": {
         const earlier = this.earlierStarts(entry);
@@ -4344,6 +4361,46 @@ export class ActionExecutor {
     return { operationId, inventory: { kind: "unknown", reason: attempts.inventoryReason() } };
   }
 
+  private async executeLaneCopy(entry: PendingAction, payload: LaneCopyActionPayload): Promise<LaneCopyActionResult> {
+    if (this.laneCopies === undefined) throw new ActionRefusalError("internal", "lane.copy is not served here");
+    this.requireAdmittedCopy(entry);
+    return await runLaneCopyAction(this.laneCopies, payload, {
+      signal: entry.abort.signal,
+      inUse: async root => {
+        // A settled or fenced action has been answered as refused, so nothing may go after it.
+        const givenUp = () => entry.cancelled || entry.settled || entry.deadline.expired() || !this.isCurrentLink(entry.link)
+          || this.admit(entry).kind !== "ok";
+        const line = "The host no longer waits for this.";
+        if (givenUp()) return line;
+        if (this.startAttempts?.launchMayBeWritten(payload.attemptId) === true) return "An agent may have started there.";
+        const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
+        if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
+        const standing = listed.panes.some(value => {
+          const pane = requireRecord(value, "pane.list");
+          return [pane.cwd, pane.foreground_cwd].some(folder => typeof folder === "string" && isInsideRoot(root, folder));
+        });
+        if (standing) return "A terminal is still open there.";
+        if (givenUp()) return line;
+        entry.sent = true;
+        return undefined;
+      },
+      trustCodex: async folder => {
+        const outcome = await this.seedTrust?.({ kind: "codex", workingDirectory: folder });
+        return outcome === "seeded" || outcome === "already-trusted";
+      },
+      onRefusal: (line, cause) => { this.onDiagnostic(line, cause); },
+    });
+  }
+
+  private requireAdmittedCopy(entry: PendingAction): void {
+    if (this.fence === undefined || !this.isAdmittedLink?.(entry.link)) {
+      throw new ActionRefusalError("unsupported-action", "Lane copies require an admitted control leg");
+    }
+    const verdict = this.admit(entry);
+    if (verdict.kind !== "ok") throw new ActionRefusalError(refusalCodeForAdmission(verdict.kind), "Lane copy failed fence admission");
+    this.assertRunnable(entry);
+  }
+
   private observeManagedStarts(generation: number | undefined, agents: readonly RawAgentSnapshot[]): void {
     if (generation === undefined || this.startAttempts === undefined) return;
     try { this.startAttempts.observeLaunches(generation, agents); }
@@ -5514,8 +5571,8 @@ export class ActionExecutor {
     const needsGateway = this.resumeNeedsGateway(local, kind);
     const folder = await this.geminiResumeFolder(entry, request.payload);
     const asksGateway = this.asksGeminiGateway(request.payload, folder);
-    const resolveRoute = () => this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway);
-    const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway, resolveRoute);
+    const gemini = await this.checkStartRoute(entry, request.payload, needsGateway, asksGateway,
+      () => this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway));
     const permissionFlags = this.agentPermissionFlags(request);
     const settingsFlags = gemini?.childEnv === undefined ? geminiSettingsFlags(kind, this.agentProfileStateRoot)
       : { accepted: true, flags: [] } as const;
@@ -5542,14 +5599,18 @@ export class ActionExecutor {
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
     this.noteMachineLogin(entry, github);
+    const hiddenSkillPlan = await this.resolveHiddenSkills(entry, request.payload, resume, github);
+    const hiddenSkills = hiddenSkillPlan.hiddenSkills;
+    this.noteClaudeColonSkills(request.payload.kind, hiddenSkills);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {
-        ...held, flags: [...request.payload.args, ...launchFlags.flags, ...corpusMcpFlags.flags],
+        ...held, flags: [...request.payload.args, ...launchFlags.flags, ...corpusMcpFlags.flags], ...hiddenSkillPlan,
       });
     }
     // Last of the checks, because a route may leave a file behind that only a launch should keep.
-    const route = gemini ?? await resolveRoute();
+    const route = gemini ?? await this.resolveStartRoute(account, entry, request.payload, needsGateway, asksGateway,
+      claudeSkillOverrideSettings(hiddenSkills ?? []));
     this.requirePaidRoute(account, route, request.requestId, resume !== undefined);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
     const started = this.withPaidCodex(account, request.payload, { pinned: pinned !== undefined, resumed: resume !== undefined },
@@ -5567,7 +5628,7 @@ export class ActionExecutor {
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
       const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
-        ...settingsFlags.flags], corpusMcpFlags.flags, resume, github, pinned);
+        ...settingsFlags.flags], corpusMcpFlags.flags, resume, github, pinned, hiddenSkillPlan);
       mayHaveStarted = true;
       return result;
     } catch (error: unknown) {
@@ -5722,11 +5783,11 @@ export class ActionExecutor {
   }
 
   private resolveStartRoute(account: LaunchAccount, entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
-    restoring: boolean, asksGateway: boolean): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
+    restoring: boolean, asksGateway: boolean, extraSettings?: Readonly<Record<string, unknown>>): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
     const { kind, paneId, workingDirectory, expectedRoute } = payload;
     return this.launchRoute?.(account, kind, paneId, entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS,
       workingDirectory, expectedRoute !== undefined || restoring,
-      kind === "gemini" ? asksGateway : restoring)
+      kind === "gemini" ? asksGateway : restoring, extraSettings)
       ?? (account === null ? { accepted: true, flags: [] } satisfies StandardLaunchRoute
         : { accepted: false, reason: PAID_ROUTE_REFUSAL, gatewayFailure: "configuration" });
   }
@@ -6129,6 +6190,41 @@ export class ActionExecutor {
     if (missing !== undefined) this.onDiagnostic(`${missing}. Using the role its name implies.`);
   }
 
+  private async resolveHiddenSkills(
+    entry: PendingAction,
+    payload: Readonly<{ kind: string; name: string; parentAgentId?: string | null | undefined }>,
+    resume: ResumeTarget | undefined,
+    github: GitHubLaneDecision,
+  ): Promise<Readonly<{ hiddenSkills?: readonly string[]; preserveSavedHiddenSkills?: true }>> {
+    if (payload.kind !== "claude" && payload.kind !== "codex") return {};
+    if (this.startEnvironment(entry, payload).CAIRN_AGENT_KIND !== "lane") {
+      return resume !== undefined ? { preserveSavedHiddenSkills: true } : {};
+    }
+    if (resume !== undefined) return await this.readResumedHiddenSkills(resume, payload.name);
+    if (payload.parentAgentId === null) return {};
+    const hidden = resolveLaneHiddenSkills(this.laneHiddenSkills, "lane", payload.kind, githubRepoForLaunch(github));
+    return hidden.length === 0 ? {} : { hiddenSkills: hidden };
+  }
+
+  private async readResumedHiddenSkills(resume: ResumeTarget, name: string): Promise<Readonly<{ hiddenSkills?: readonly string[]; preserveSavedHiddenSkills?: true }>> {
+    if (this.identities === undefined) return {};
+    const stored = await this.identities.read();
+    if (stored.kind !== "ok") {
+      this.onDiagnostic(`Hidden skills unavailable for ${name} (${stored.reason}). Keeping all skills.`);
+      return { preserveSavedHiddenSkills: true };
+    }
+    const [record, ...others] = sessionRecords(stored.records, resume);
+    if (record === undefined || others.length > 0) return {};
+    return record.hiddenSkills !== undefined && record.hiddenSkills.length > 0 ? { hiddenSkills: record.hiddenSkills } : {};
+  }
+
+  private noteClaudeColonSkills(kind: string, hiddenSkills: readonly string[] | undefined): void {
+    if (kind !== "claude" || hiddenSkills === undefined) return;
+    const colonSkills = hiddenSkills.filter((skill) => skill.includes(":"));
+    if (colonSkills.length === 0) return;
+    this.onDiagnostic(`laneHiddenSkills: Claude Code skillOverrides does not hide plugin skills (${colonSkills.join(", ")}).`);
+  }
+
   private async savedRole(resume: ResumeTarget): Promise<Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>> {
     if (this.identities === undefined) return { kind: "unknown", reason: "no identity store" };
     const stored = await this.identities.read();
@@ -6243,7 +6339,8 @@ export class ActionExecutor {
   private async startPinnedClaude(
     entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     github: GitHubLaneDecision, held: { sessionId: string; terminalId: string; cwd: string; permissionMode: AgentPermissionMode;
-      identity: AgentProfileIdentity; flags: readonly string[] },
+      identity: AgentProfileIdentity; flags: readonly string[]; hiddenSkills?: readonly string[] | undefined;
+      preserveSavedHiddenSkills?: true | undefined },
   ): Promise<AgentStartActionResult> {
     const { paneId, name } = request.payload;
     const restoring = this.localResumes.has(request.requestId);
@@ -6258,7 +6355,7 @@ export class ActionExecutor {
     let identity: LaunchIdentity | undefined;
     let finishGit: FinishGitHubWorktree | undefined;
     try {
-      identity = await this.prepareResumeIdentity(entry, { kind: "claude", sessionId: held.sessionId }, github);
+      identity = await this.prepareResumeIdentity(entry, { kind: "claude", sessionId: held.sessionId }, github, undefined, held);
       const cairnAgentId = verifiedCairnAgentId(request.payload, identity);
       const repo = githubRepoForLaunch(github);
       const baseResult = { agentId: held.terminalId, paneId, ...identity.result, ...repositoryField(repo), ...resumedLaunchReply(request.payload) };
@@ -6269,7 +6366,9 @@ export class ActionExecutor {
       const verifiedResult = () => ({ ...result(held.sessionId), verifiedClaudeResume: true as const });
       finishGit = await this.githubWorktreeStep(async () => await github.worktree?.install());
       await this.prepareGitHubLaneShell(entry, paneId, repo, held.terminalId);
+      const skillOverrides = claudeSkillOverrideSettings(held.hiddenSkills ?? [])?.skillOverrides;
       await launch.launch({ ...held, paneId, signal: entry.abort.signal,
+        ...(skillOverrides === undefined ? {} : { skillOverrides }),
         seedTrust: async (cwd, environment) => {
           trustSeeded = await this.seedWorkspaceTrust(request, { cwd, environment });
         },
@@ -6466,17 +6565,20 @@ export class ActionExecutor {
     resume: ResumeTarget | undefined,
     github: GitHubLaneDecision,
     pinned?: CheckedCodexLaunch,
+    hiddenSkillPlan: Readonly<{ hiddenSkills?: readonly string[] | undefined; preserveSavedHiddenSkills?: true | undefined }> = {},
   ): Promise<AgentStartActionResult> {
     const request = entry.request;
     if (request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
+    const hiddenSkills = hiddenSkillPlan.hiddenSkills;
     const local = this.localResumes.get(request.requestId)?.target;
     const restoring = local !== undefined;
     const profile = pinned?.launch;
     const routeFlags = route.flags;
     const repo = githubRepoForLaunch(github);
     const shellFlags = request.payload.kind === "codex" && repo !== undefined ? ["-c", "allow_login_shell=false"] : [];
+    const skillFlags = codexLaunchExtraFlags(request.payload.kind, hiddenSkills);
     // A profile start always gets --no-daemon (saved with the profile). The pane changes on each resume, so it is never saved.
     const ownPane = codexOwnPaneFlags(corpusFlags, request.payload.paneId, profile !== undefined);
     const profileFlags = [...routeFlags, ...request.payload.args, ...harnessFlags, ...corpusFlags];
@@ -6485,8 +6587,8 @@ export class ActionExecutor {
     const pinFlags = await this.codexPinFlags(entry, request, pinned, profileFlags);
     const identity = resume === undefined
       // The identity store takes no empty repository: one would make the whole store unreadable.
-      ? await this.prepareLaunchIdentity(entry, launch, route, profile, profileFlags, repo || undefined)
-      : await this.prepareResumeIdentity(entry, resume, github, pinned?.resumeDigest);
+      ? await this.prepareLaunchIdentity(entry, launch, route, profile, profileFlags, repo || undefined, hiddenSkills)
+      : await this.prepareResumeIdentity(entry, resume, github, pinned?.resumeDigest, hiddenSkillPlan);
     launch.recorded = identity.recordedId !== undefined;
     let trustSeeded: AgentStartActionResult["trustSeeded"];
     let start: { result: Readonly<Record<string, unknown>>; unmarked: boolean };
@@ -6508,7 +6610,7 @@ export class ActionExecutor {
       start = await this.writeAgentStart(entry, request, launch, [
         ...ownPane.process, ...identity.prefixArgs,
         ...run.flags, ...museTrustFlags(request.payload.kind, trustSeeded),
-        ...identity.launchFlags, ...corpusFlags, ...pinFlags, ...shellFlags, ...ownPane.pane,
+        ...identity.launchFlags, ...corpusFlags, ...pinFlags, ...shellFlags, ...skillFlags, ...ownPane.pane,
       ], resume?.sessionId, identity, trustSeeded, repo, route, pinned);
       keepGit = true;
     } catch (error: unknown) {
@@ -7630,6 +7732,7 @@ export class ActionExecutor {
 
   private async prepareLaunchIdentity(entry: PendingAction, launch: LaunchProgress, route: Extract<LaunchRouteOutcome, { accepted: true }>,
     profile: CodexProfileLaunch | undefined, effectiveFlags: readonly string[], githubRepo: string | undefined,
+    hiddenSkills?: readonly string[],
   ): Promise<LaunchIdentity> {
     const request = entry.request;
     if (request.action !== "agent.start") {
@@ -7657,6 +7760,7 @@ export class ActionExecutor {
       identities,
       progress: launch,
       ...(githubRepo === undefined ? {} : { githubRepo }),
+      ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(profile === undefined ? {} : { journalCodexProfile: (sessionId: string) =>
         profile.journal(sessionId, request.payload.attempt?.id ?? request.requestId, effectiveFlags) }),
       ...(route.recordSession === undefined ? {} : { listThread: route.recordSession,
@@ -7860,13 +7964,15 @@ export class ActionExecutor {
   }
 
   private async prepareResumeIdentity(entry: PendingAction, resume: ResumeTarget, github: GitHubLaneDecision,
-    expectedDigest?: string): Promise<LaunchIdentity> {
+    expectedDigest?: string,
+    hiddenSkillPlan: Readonly<{ hiddenSkills?: readonly string[] | undefined; preserveSavedHiddenSkills?: true | undefined }> = {}): Promise<LaunchIdentity> {
     const request = entry.request;
     if (request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
     const paneId = request.payload.paneId;
     const local = this.localResumes.get(request.requestId);
+    const { hiddenSkills, preserveSavedHiddenSkills } = hiddenSkillPlan;
     return await prepareResumeIdentity({
       cairnAgentId: request.payload.cairnAgentId,
       kind: resume.kind,
@@ -7880,6 +7986,8 @@ export class ActionExecutor {
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
       resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
+      ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
+      ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
       ...(this.museProof === undefined || this.platform !== "darwin" ? {} : { museHeld: this.museProof.held }),
@@ -9974,4 +10082,8 @@ function abortedOrSettled(first: AbortSignal, second: AbortSignal): Promise<void
 export function realActionTimer(callback: () => void, delayMs: number): () => void {
   const timer = setTimeout(callback, delayMs);
   return () => clearTimeout(timer);
+}
+
+function codexLaunchExtraFlags(kind: string, hiddenSkills: readonly string[] | undefined): readonly string[] {
+  return kind === "codex" ? codexHiddenSkillFlags(hiddenSkills ?? []) : [];
 }

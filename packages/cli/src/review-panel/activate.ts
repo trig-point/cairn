@@ -7,14 +7,12 @@ import { classifyReviewRunWithIdentity, readReviewRunManifest, resolveReviewRuns
 
 type ActivationInputs = Readonly<{ directory: string; roots: readonly string[]; node: () => string }>;
 
-function defaultInputs(): ActivationInputs {
-  const accountRuns = join(userInfo().homedir, ".local", "state", "cairn", "review-runs");
-  return {
-    directory: installedAdmissionDirectory(),
-    roots: [...new Set([accountRuns, resolveReviewRunsRoot()])],
-    node: () => loadConfigSync().daemon.nodeId,
-  };
+export function activationInputs(home: string, environment: NodeJS.ProcessEnv, node: () => string): ActivationInputs {
+  const accountRuns = join(home, ".local", "state", "cairn", "review-runs");
+  return { directory: installedAdmissionDirectory(home), roots: [...new Set([accountRuns, resolveReviewRunsRoot(environment, home)])], node };
 }
+
+const defaultInputs = () => activationInputs(userInfo().homedir, process.env, () => loadConfigSync().daemon.nodeId);
 
 async function admittedRuns(directory: string): Promise<Map<string, number>> {
   try { lstatSync(directory, { bigint: true }); }

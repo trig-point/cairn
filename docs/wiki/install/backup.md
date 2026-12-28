@@ -42,7 +42,7 @@ What to do depends on what you lost. In both cases, close your agents first so n
 
 Put the configs, state and write-lock database back at their original paths, and leave the corpus folder where it is. Anything that held a key or a credential should be readable only by you, as it was. Then run `cairn setup`. It checks each step before it acts, so it leaves what's already in place alone.
 
-If you uninstalled first, you used the [uninstaller](day-two.md#uninstall). It keeps the corpus folder, review history, asks, rulings and tracked work, and the GitHub and Linear keys you saved in Settings. It deletes the configs, other state, chat and answer images, the key of Cairn's GitHub app and the model gateway sign-ins. Put those back before you run setup. If a file `~/.cache/cairn/kept-by-uninstall.json` is there, uninstall left it: it names your review history or fleet files that lie at a custom path inside Cairn's folders, and it goes with the first uninstall after they are gone.
+If you uninstalled first, you used the [uninstaller](day-two.md#uninstall). It keeps the corpus folder, review history, asks, rulings and tracked work, and the GitHub and Linear keys you saved in Settings. It deletes the configs, other state, chat and answer images, the keys of Cairn's GitHub apps and the model gateway sign-ins. Put those back before you run setup. If a file `~/.cache/cairn/kept-by-uninstall.json` is there, uninstall left it: it names your review history or fleet files that lie at a custom path inside Cairn's folders, and it goes with the first uninstall after they are gone.
 
 ### The corpus folder or the whole host is gone
 

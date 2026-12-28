@@ -644,3 +644,34 @@ void test("real Claude keeps reading its pinned tree after a same-revision resta
   });
   assert.deepEqual(completed, ["replacement", "original"]);
 });
+
+void test("prepareClaudeProfileLaunch passes skillOverrides into the route settings file", {
+  skip: process.platform !== "darwin",
+}, async context => {
+  const { target, publish } = claudeStageScene(context);
+  const identity = publish("a", undefined, true);
+  const pin = await stageClaudeProfile(target, qualifiedFixture);
+  const home = realpathSync(target.stateRoot);
+  const config = join(home, ".claude");
+  const cwd = join(home, "workspace");
+  mkdirSync(cwd);
+  mkdirSync(join(config, "plugins"), { recursive: true });
+  const trust = join(home, ".claude.json");
+  const trusted = { hasTrustDialogAccepted: true };
+  writeFileSync(trust, JSON.stringify({ projects: { [cwd]: trusted, [pin.rulesDirectory]: trusted } }));
+  const files = new ClaudeSettingsFiles({ routeDirectory: join(home, "generated") });
+  const routes = new LaunchRouteTable(undefined);
+  let capturedSettings: Readonly<Record<string, unknown>> | undefined;
+  await assert.rejects(prepareClaudeProfileLaunch({
+    ...target, identity, cwd, environment: { HOME: home }, permissionMode: "default",
+    skillOverrides: { "alpha-skill": "off" },
+    route: async (paneId, settings) => {
+      const outcome = await launchArgsWith(routes, undefined, "claude", paneId, 0, files, config, cwd, undefined, settings);
+      assert.equal(outcome.accepted, true);
+      capturedSettings = JSON.parse(readFileSync(outcome.flags[1]!, "utf8")) as Readonly<Record<string, unknown>>;
+      outcome.release?.();
+      return { accepted: false, reason: "captured-route" };
+    },
+  }), /captured-route/);
+  assert.deepEqual(capturedSettings?.skillOverrides, { "alpha-skill": "off" });
+});
