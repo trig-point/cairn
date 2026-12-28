@@ -148,6 +148,8 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
         {finishedOpen && map.finished > 0 && (
           <button ref={foldButton} type="button" className="tracked-map__tray-toggle" onClick={() => { moveFocus.current = true; setFinishedOpen(false); }}>{MAP_STYLE.foldFinished(map.finished)}</button>
         )}
+        <p className="tracked-map__lanes" role="status" title={MAP_STYLE.freeLanesHint}>{MAP_STYLE.freeLanes(freeLanes?.kind === "known" ? freeLanes.count : null)}</p>
+        {line !== null && <p className="tracked-map__keel-line" data-keel-line="">{line}</p>}
         {map.tray.length > 0 && (
           <>
             <button type="button" className="tracked-map__tray-toggle" aria-expanded={trayOpen} aria-controls={trayId} onClick={() => { setTrayOpen(!trayOpen); }}>
@@ -159,8 +161,6 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
             </section>
           </>
         )}
-        <p className="tracked-map__lanes" role="status" title={MAP_STYLE.freeLanesHint}>{MAP_STYLE.freeLanes(freeLanes?.kind === "known" ? freeLanes.count : null)}</p>
-        {line !== null && <p className="tracked-map__keel-line" data-keel-line="">{line}</p>}
       </div>
       {allDone && <p className="tracked-map__lanes">{MAP_STYLE.allDone(input.tasks.length)}</p>}
       {nodes.length === 0

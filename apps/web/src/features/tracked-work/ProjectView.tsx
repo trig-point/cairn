@@ -64,7 +64,7 @@ export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapU
       <header className="tracked-work-project__header">
         <div className="tracked-work-project__row">
           <div className="tracked-work-project__title-line">
-            <h2 className="tracked-work-project__name">
+            <h2 className="tracked-work-project__name" title={name}>
               {entry.project === null
                 ? name
                 : <a href={entry.project.url} target="_blank" rel="noreferrer">{name}</a>}

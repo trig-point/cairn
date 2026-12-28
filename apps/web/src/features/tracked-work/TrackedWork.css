@@ -224,13 +224,61 @@
   gap: var(--spacing-2) var(--spacing-4);
 }
 
+/* A wide screen keeps the header on one row, so the long parts are cut; each keeps its whole text in the hover or in Details. */
 [data-layout-range="desktop"] .tracked-work-project__row {
+  flex-wrap: nowrap;
+  gap: var(--spacing-3);
+}
+
+[data-layout-range="desktop"] .tracked-work-project__title-line {
+  flex: 0 1 auto;
   flex-wrap: nowrap;
 }
 
-.tracked-work-project__warnings {
-  flex: 1 1 10rem;
+[data-layout-range="desktop"] .tracked-work-project__name {
+  min-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__name a {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__status {
+  flex: none;
+  max-width: 14rem;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__row > .tracked-work-project__meta {
+  flex: 0 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__orchestrator {
+  flex-wrap: nowrap;
+  max-width: 18rem;
+  vertical-align: middle;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__orchestrator label {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
   min-width: 0;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__orchestrator select {
+  min-width: 0;
+}
+
+.tracked-work-project__warnings {
+  flex: 1 1 7rem;
+  min-width: 7rem;
   margin: 0;
   overflow: hidden;
   color: var(--color-caution);
