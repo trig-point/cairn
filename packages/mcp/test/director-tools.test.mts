@@ -466,7 +466,8 @@ void test("the board read with the board list answers each named project's next 
 void test("the starts read sends a ticket typed in small letters as its key", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const list = {readAt: "2026-12-25T19:00:00.000Z", state: "read", rows: [], leftOut: 0, lost: 0, waiting: 0, recordingSince: []};
-	const sidecar = await host(context, () => ({type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)}));
+	const reply = {type: "tracked-work.slice.snapshot", slice: JSON.stringify(list)};
+	const sidecar = await host(context, () => reply);
 	const answer = await (await machine(context, sidecar.port, {})).call({name: "tracked_work_starts_read", arguments: {ticket: "cai-7435"}});
 	assert.deepEqual([JSON.parse(answer.text), sidecar.connections[0]?.frames.at(-1)?.request], [list, '{"list":"starts","ticket":"CAI-7435"}']);
 });
