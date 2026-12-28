@@ -5,7 +5,7 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorCrewToolInputSchema, directorRoleToolInputSchema, githubRepositoryNameSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
@@ -182,6 +182,16 @@ function startupAsksAnswer(reply: ServerMessage) {
 // A read, so there is nothing to undo and a shared server on a Mac host may send it.
 const readStartupAsks = (options: SessionToolOptions) => askAsSession(
 	paneId => ({type: "director.startup-asks.request", requestId: randomUUID(), paneId}), startupAsksAnswer, "no-answer", {undoable: true}, options);
+
+type LinkOperation = Extract<ClientMessage, {type: "repository.rename.request"}>["operation"];
+
+function changeLink(options: DirectorToolOptions, operation: LinkOperation) {
+	return readHost(options, MAX_REPLY_BYTES, REPLY_MILLISECONDS, {type: "repository.rename.request", requestId: randomUUID(), operation}, reply => {
+		if (reply.type === "error") return failure(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "host-too-old" : "refused");
+		if (reply.type !== "repository.rename.result") return failure("invalid-reply");
+		return reply.outcome === "done" ? line(reply.reason) : {...line(reply.reason), isError: true as const};
+	}, "unconfirmed");
+}
 
 type AgentCommandInput = ReturnType<typeof agentCommandToolInputSchema.parse>;
 
@@ -665,6 +675,22 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap(), switchId: agentRestartsRequestSchema.shape.switchId}),
 		annotations: {destructiveHint: true},
 	}, ({machine, agentId, switchId}) => askNotBack(options, machine, switchId === undefined ? agentId : undefined, switchId));
+	registrar.registerTool("repository_renamed", {
+		roles: ROLES,
+		title: "Record that a repository was renamed on GitHub",
+		description: `Keeps one review history under both names, the same as cairn repository renamed. ${FOR_WHOM} ` +
+			"from and to are owner/name. Run it right after the rename, before a configured name changes and before the old name is used again. " +
+			"Whoever takes the old name later shares the history of reviews that are written by name.",
+		inputSchema: noArguments.extend({from: githubRepositoryNameSchema, to: githubRepositoryNameSchema}),
+	}, ({from, to}) => changeLink(options, {action: "renamed", from, to}));
+	registrar.registerTool("repository_forget", {
+		roles: ROLES,
+		title: "Take a former name out of a repository's history",
+		description: `Removes one recorded former name, the same as cairn repository forget. ${FOR_WHOM} ` +
+			"name is owner/name. The repository's other names stay one history. Reviews keep the name they were written under, and a saved correction stays.",
+		inputSchema: noArguments.extend({name: githubRepositoryNameSchema}),
+		annotations: {destructiveHint: true},
+	}, ({name}) => changeLink(options, {action: "forget", name}));
 	registrar.registerTool("review_report_read", {
 		roles: ROLES,
 		title: "Read the daily review report",

@@ -40,48 +40,83 @@ function repoShape(key: string): RepoShape {
   return {kind: "other"};
 }
 
-function ownersOfBasename(basename: string, storedKeys: readonly string[]): string[] {
-  const owners = new Set<string>();
-  for (const storedKey of storedKeys) {
-    const shape = repoShape(storedKey);
-    if (shape.kind === "qualified" && shape.parts.name === basename) owners.add(shape.parts.owner);
-  }
-  return [...owners].sort();
+/** One repository under the names it has had. `present` is GitHub's name now, `first` the first one linked. */
+export type RepoLink = Readonly<{ present: string; first: string; names: readonly string[] }>;
+export type RepoLinks = readonly RepoLink[];
+
+function linkOfKey(key: string, links: RepoLinks): RepoLink | undefined {
+  return links.find((link) => link.names.some((name) => repoMatchKey(name) === key));
 }
 
-export function resolveRepoSpellings(query: string, stored: readonly string[]): RepoSpellingResolution {
+export function repoLinkOf(name: string, links: RepoLinks): RepoLink | undefined {
+  return linkOfKey(repoMatchKey(name), links);
+}
+
+/** The owner-qualified key every linked name of a repository stands for. */
+function presentKey(key: string, links: RepoLinks): string {
+  const link = linkOfKey(key, links);
+  return link === undefined ? key : repoMatchKey(link.present);
+}
+
+/** The repositories a short name can mean, among the stored and the linked names. Linked owners count as one. */
+function repositoriesOfBasename(basename: string, storedKeys: readonly string[], links: RepoLinks): Map<string, string> {
+  const ownerByRepository = new Map<string, string>();
+  for (const key of [...storedKeys, ...links.flatMap((link) => link.names.map(repoMatchKey))]) {
+    const shape = repoShape(key);
+    if (shape.kind === "qualified" && shape.parts.name === basename) ownerByRepository.set(presentKey(key, links), shape.parts.owner);
+  }
+  return ownerByRepository;
+}
+
+const sortedOwners = (repositories: ReadonlyMap<string, string>): string[] => [...new Set(repositories.values())].sort();
+
+/** Every name of one repository, and each short name that can only mean it. */
+function namesOfRepository(repository: string, storedKeys: readonly string[], links: RepoLinks): string[] {
+  const names = linkOfKey(repository, links)?.names.map(repoMatchKey) ?? [repository];
+  const shortNames = names.flatMap((name) => {
+    const shape = repoShape(name);
+    if (shape.kind !== "qualified") return [];
+    const repositories = [...repositoriesOfBasename(shape.parts.name, storedKeys, links).keys()];
+    return repositories.every((other) => other === repository) ? [shape.parts.name] : [];
+  });
+  return [...names, ...shortNames];
+}
+
+export function resolveRepoSpellings(query: string, stored: readonly string[], links: RepoLinks): RepoSpellingResolution {
   const queryKey = repoMatchKey(query);
   const queryShape = repoShape(queryKey);
   const storedKeys = stored.map(repoMatchKey);
   const matchingKeys = new Set<string>([queryKey]);
 
   if (queryShape.kind === "qualified") {
-    const owners = ownersOfBasename(queryShape.parts.name, storedKeys);
-    if (owners.every((owner) => owner === queryShape.parts.owner)) matchingKeys.add(queryShape.parts.name);
+    for (const name of namesOfRepository(presentKey(queryKey, links), storedKeys, links)) matchingKeys.add(name);
   } else if (queryShape.kind === "bare") {
-    const owners = ownersOfBasename(queryKey, storedKeys);
-    if (owners.length > 1) return {ok: false, basename: queryKey, owners};
-    for (const owner of owners) matchingKeys.add(`${owner}/${queryKey}`);
+    const repositories = repositoriesOfBasename(queryKey, storedKeys, links);
+    if (repositories.size > 1) return {ok: false, basename: queryKey, owners: sortedOwners(repositories)};
+    for (const repository of repositories.keys()) {
+      for (const name of namesOfRepository(repository, storedKeys, links)) matchingKeys.add(name);
+    }
   }
 
   const spellings = [...new Set(stored.filter((spelling) => matchingKeys.has(repoMatchKey(spelling))))].sort();
   return {ok: true, spellings};
 }
 
-export function repoSpellingForWrite(given: string, storedCounts: ReadonlyMap<string, number>): string {
+/** A round is filed under the name it was given; only a short name is completed, to the present full name. */
+export function repoSpellingForWrite(given: string, storedCounts: ReadonlyMap<string, number>, links: RepoLinks): string {
   const trimmed = given.trim();
   const givenKey = repoMatchKey(trimmed);
   if (repoShape(givenKey).kind !== "bare") return trimmed;
 
-  const candidates: Array<{spelling: string; count: number; owner: string}> = [];
-  for (const [spelling, count] of storedCounts) {
-    const shape = repoShape(repoMatchKey(spelling));
-    if (shape.kind === "qualified" && shape.parts.name === givenKey) {
-      candidates.push({spelling, count, owner: shape.parts.owner});
-    }
-  }
-  const owners = [...new Set(candidates.map((candidate) => candidate.owner))].sort();
-  if (owners.length > 1) throw new AmbiguousRepoError(givenKey, owners);
+  const storedKeys = [...storedCounts.keys()].map(repoMatchKey);
+  const repositories = repositoriesOfBasename(givenKey, storedKeys, links);
+  if (repositories.size > 1) throw new AmbiguousRepoError(givenKey, sortedOwners(repositories));
+  const [repository] = repositories.keys();
+  if (repository === undefined) return trimmed;
+  const link = linkOfKey(repository, links);
+  if (link !== undefined) return link.present;
+  const candidates = [...storedCounts].flatMap(([spelling, count]) =>
+    repoMatchKey(spelling) === repository ? [{spelling, count}] : []);
   return mostUsedSpelling(candidates) ?? trimmed;
 }
 
@@ -101,21 +136,13 @@ export function storedRepoCounts(database: DatabaseSync): Map<string, number> {
   return new Map(rows.map(({ repo, count }) => [repo, count]));
 }
 
-export function repoDisplaySpellings(storedCounts: ReadonlyMap<string, number>): Map<string, string> {
-  const ownersByBasename = new Map<string, Set<string>>();
-  for (const spelling of storedCounts.keys()) {
-    const shape = repoShape(repoMatchKey(spelling));
-    if (shape.kind !== "qualified") continue;
-    const owners = ownersByBasename.get(shape.parts.name) ?? new Set<string>();
-    owners.add(shape.parts.owner);
-    ownersByBasename.set(shape.parts.name, owners);
-  }
-
+export function repoDisplaySpellings(storedCounts: ReadonlyMap<string, number>, links: RepoLinks): Map<string, string> {
+  const storedKeys = [...storedCounts.keys()].map(repoMatchKey);
   const classOf = (spelling: string): string => {
     const key = repoMatchKey(spelling);
-    if (repoShape(key).kind !== "bare") return key;
-    const owners = ownersByBasename.get(key);
-    return owners?.size === 1 ? `${[...owners][0]}/${key}` : key;
+    if (repoShape(key).kind !== "bare") return presentKey(key, links);
+    const repositories = [...repositoriesOfBasename(key, storedKeys, links).keys()];
+    return repositories.length === 1 ? repositories[0]! : key;
   };
 
   const membersByClass = new Map<string, Array<{spelling: string; count: number; qualified: boolean}>>();
@@ -127,9 +154,9 @@ export function repoDisplaySpellings(storedCounts: ReadonlyMap<string, number>):
   }
 
   const displayBySpelling = new Map<string, string>();
-  for (const members of membersByClass.values()) {
+  for (const [classKey, members] of membersByClass) {
     const qualified = members.filter((member) => member.qualified);
-    const display = mostUsedSpelling(qualified.length > 0 ? qualified : members);
+    const display = linkOfKey(classKey, links)?.present ?? mostUsedSpelling(qualified.length > 0 ? qualified : members);
     if (display !== undefined) for (const member of members) displayBySpelling.set(member.spelling, display);
   }
   return displayBySpelling;

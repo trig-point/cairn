@@ -1,7 +1,13 @@
 /* eslint-disable @typescript-eslint/require-await -- stubs return promises to match the async dependencies they replace */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {openReviewHistory, openReviewRoundWriter} from '@cairn/review-store';
 import {ReviewStore, routeCall} from '../src/bot-round-sweep/store.ts';
+import {loadSql} from '../../review-store/test/support.mts';
 
 void test('prior queries only the qualified repository and includes resolved historical records', async () => {
   const store = new ReviewStore(async (_name, args) => {
@@ -125,4 +131,23 @@ void test('pages keep the shrunken size while each timestamp read starts at the 
   const {stored, asked, store} = history([3, 2, 1], 1);
   assert.deepEqual([...await store.prior(target)].sort(), stored.map(row => row.seat));
   assert.deepEqual(asked.map(args => args.limit), [100, 50, 25, 12, 6, 3, 1, 100, 1, 100, 1, 100, 1]);
+});
+
+void test('after a rename the sweep sees what it filed under the old name, so it files nothing twice', async context => {
+  const directory = mkdtempSync(join(tmpdir(), 'sweep-rename-'));
+  const databasePath = join(directory, 'history.db');
+  const sql = new DatabaseSync(databasePath);
+  loadSql(sql, readFileSync(new URL('../../review-store/test/revision-2.sql', import.meta.url), 'utf8'), "INSERT INTO store_meta VALUES ('schema_revision', '2')");
+  sql.exec('PRAGMA journal_mode = WAL');
+  sql.prepare('SELECT COUNT(*) FROM store_meta').get();
+  const options = {databasePath, environment: {}};
+  const writer = openReviewRoundWriter(options);
+  const reader = openReviewHistory(options);
+  context.after(() => { reader.close(); writer.close(); sql.close(); rmSync(directory, {recursive: true, force: true}); });
+  const filed = {...round, changedFiles: ['src.ts'], findings: []};
+  assert.equal(writer.recordRound(filed, '2026-10-12T12:00:00.000Z').ok, true);
+  writer.changeRepositoryLink({action: 'link', githubId: 7, from: 'owner/repo', to: 'owner/renamed'});
+
+  const store = new ReviewStore(async (_name, args) => reader.queryRounds(args, '2026-10-12T13:00:00.000Z'));
+  assert.deepEqual([...await store.prior({repo: 'owner/renamed', number: 7, headRefOid: 'head', commits: []})], ['macroscopeapp[bot]']);
 });

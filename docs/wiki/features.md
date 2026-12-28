@@ -352,6 +352,28 @@ cairn review-report              # yesterday
 cairn review-report 2026-12-23
 ```
 
+## After a repository is renamed
+
+Right after you rename a repository on GitHub, record the rename so its reviews stay one history:
+
+```sh
+cairn repository renamed old-owner/old-name new-owner/new-name
+```
+
+Do it before you change a name in your configuration and before the old name is used again. The host
+asks GitHub for both names with its access for the new owner, and records nothing unless both give
+the same repository. The director has the same as the MCP tool `repository_renamed`. It needs a
+review data host (`reviewHistory.dataHostNodeId`).
+
+Reviews are then found under every recorded name, and reports show the present one. A new review is
+filed under the name it was given. No stored review changes. Whoever takes the old name later shares
+the history of reviews that are written by name. Tracked work and the architecture pages do not yet
+follow the link, so wait before renaming a repository they use.
+
+`cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
+other names stay one history. Reviews keep the name they were written under, and a saved correction
+stays.
+
 ## Managed lanes
 
 `cairn lane start` starts an agent on any fleet machine and hands it a brief. A managed lane ties
