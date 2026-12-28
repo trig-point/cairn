@@ -5,6 +5,7 @@ import {
   promptStandsInLine,
   readAgentInputLine,
   readDeliveryScreen,
+  readGeminiSwitchScreen,
   readIdleEmptyComposer,
   readInputLine,
   holdsFirstBrief,
@@ -13,7 +14,6 @@ import {
   readComposer,
   readPromptScreen,
   readTextPromptScreen,
-  geminiTurnShowing,
   type ClaudeImagePrompt,
 } from "../src/actions/claude-prompt-input.ts";
 
@@ -411,15 +411,18 @@ void test("promptStandsInLine rejects trailing-suffix matches and embedded Codex
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars] extra", RULE].join("\n"), fiveK), "unclear");
 });
 
-void test("agy's turn shows by its spinner or footer, and not at rest or over a background task", () => {
-  const rule = "─".repeat(40);
-  const screen = (activity: string, footer: string, strip: readonly string[] = []) =>
-    [activity, rule, ">", rule, ...strip.flatMap((row) => [row, rule]), footer].join("\n");
-  assert.equal(geminiTurnShowing(screen("⣾ Running command... 7s", "esc to cancel                Gemini 4 · high")), true);
-  assert.equal(geminiTurnShowing(screen("⣷ Generating...", "? for shortcuts             Gemini 4 · high")), true);
-  assert.equal(geminiTurnShowing(screen("  done", "? for shortcuts             Gemini 4 · high")), false);
-  assert.equal(geminiTurnShowing(screen("  done", "? for shortcuts             Gemini 4 · high",
-    ["  ● [05:09:10] sleep 7171 running"])), false);
+void test("agy's turn shows by its spinner, queued row or footer, over a task strip too", () => {
+  const rule = "─".repeat(60);
+  const screen = (above: string, footer: string, strip: readonly string[] = []) =>
+    [above, rule, ">", rule, ...strip.flatMap((row) => [row, rule]), footer].join("\n");
+  const rest = "? for shortcuts          Gemini 4 · high";
+  const turn = "esc to cancel            Gemini 4 · high";
+  for (const strip of [[], ["  ● [06:30:07] sleep 7171 running"]]) {
+    assert.deepEqual([screen("  done", rest, strip), screen("⣾ Running command... 7s", turn, strip), screen("⣷ Generating...", rest, strip),
+      screen("▸ queued note...", rest, strip), screen("  done", turn, strip)].map(readGeminiSwitchScreen),
+    ["ready", "busy", "busy", "busy", "busy"]);
+  }
+  assert.equal(readGeminiSwitchScreen("  loading"), "unclear");
 });
 
 void test("agy's box is read with its slash menu under it", () => {

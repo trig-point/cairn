@@ -217,7 +217,7 @@ import {
   readComposer,
   readDeliveryScreen,
   readClaudeStopScreen,
-  geminiTurnShowing, readIdleEmptyComposer,
+  readGeminiSwitchScreen, readIdleEmptyComposer,
   readInputLine,
   type InputLineReading,
   type PromptLineState,
@@ -5374,9 +5374,9 @@ export class ActionExecutor {
       const reply = await this.requestDaemon(entry, "pane.read",
         { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
       const text = requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
-      return gemini ? readGeminiLastLook(text) : readIdleEmptyComposer(text);
+      return gemini ? readGeminiSwitchScreen(text) : readIdleEmptyComposer(text);
     });
-    if (screen !== "ready") throw switchRefusal(screen === "busy" ? "busy" : screen === "draft" || screen === "queued" ? "draft" : "input");
+    if (screen !== "ready") throw switchRefusal(lookRefusal(screen));
     return this.wallClock().getTime();
   }
 
@@ -9793,10 +9793,9 @@ function pinnedResumeRefusal(error: unknown, written: boolean): ActionRefusalErr
   return new ActionRefusalError(moving ? "gateway-unreachable" : written ? "daemon-refused" : "profile-unverified", cause, cause);
 }
 
-function readGeminiLastLook(screen: string) {
-  const { state } = readDeliveryScreen("gemini", screen);
-  if (state !== "empty") return state === "draft" ? "draft" : "input";
-  return geminiTurnShowing(screen) ? "busy" : "ready";
+function lookRefusal(look: string): keyof typeof SWITCH_WORDS {
+  if (look === "busy" || look === "question") return look;
+  return look === "draft" || look === "queued" ? "draft" : "input";
 }
 
 function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {

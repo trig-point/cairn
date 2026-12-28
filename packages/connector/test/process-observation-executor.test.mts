@@ -238,7 +238,9 @@ function offeredRoute(label: string | undefined) {
 }
 
 /** agy's screen: the box holds what was sent, and its slash menu may stand under it. */
-function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: true }>, sent: readonly string[], keys: readonly string[]): string {
+function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: true; asking?: true }>, sent: readonly string[],
+  keys: readonly string[]): string {
+  if (agy.asking === true) return "Requesting permission for:\n   ping\nRun this command?\n> 1. Yes, run command\n  4. No, cancel";
   const rule = "─".repeat(40);
   const typed = sent.length > 0 && !(agy.emptiesOnEnter === true && keys.length > 0);
   const box = typed ? ` ${agy.box ?? sent[0]!}` : "";
@@ -265,7 +267,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
-  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true };
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -2368,6 +2370,14 @@ void test("nothing ends where the folder of a Gemini start is not trusted", asyn
   const reply = await fixture.end();
   assert.deepEqual(reply.outcome === "refused" && reply.reason,
     { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.geminiTrust });
+  assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
+
+void test("a question at agy's last look is named, and nothing is sent", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { asking: true } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.question });
   assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
 });
 

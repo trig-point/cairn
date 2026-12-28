@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import type { AgentRow } from "../src/shared/fleet/model.ts";
 import test from "node:test";
 import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
 
 import { LeaseStateStore } from "../src/features/lease/state.ts";
-import { claimAfterSwitch,
+import { restartItem } from "../src/app/pages/restartItem.ts";
+import { awaitsRow, claimAfterSwitch,
   restartDetail,
   restartNotice,
   RestartStateStore,
@@ -98,12 +100,12 @@ void test("a switch that fails on an expired lease says Restart failed, not that
   assert.equal(restartNotice(store.get(target)), "Restart failed");
 });
 
-void test("a failed switch shows the server's message in the tooltip, not in the label", () => {
+void test("a refused switch shows the server's line on the row and in the tooltip", () => {
   const store = new RestartStateStore();
   store.begin(target, "bypass", "gemini", "scratch-lane");
   store.markSending(target, "restart-1");
   store.receive({ type: "error", requestId: "restart-1", code: "spawn-failed", message: "Gemini launch route unusable" });
-  assert.equal(restartNotice(store.get(target)), "Restart failed");
+  assert.equal(restartNotice(store.get(target)), "Gemini launch route unusable");
   assert.equal(restartDetail(store.get(target)), "Gemini launch route unusable");
 });
 
@@ -204,4 +206,20 @@ void test("after a lost connection the input is claimed back, and never from som
   assert.equal(lease.get(key).kind, "lease-unknown");
   claimAfterSwitch(transport, key);
   assert.deepEqual(claimed, [key]);
+});
+
+void test("a gateway Gemini agent's menu offers the switch", () => {
+  const row = { machine: target.nodeId, id: target.agentId, occurrenceId: target.occurrenceId, sessionId: SESSION_ID,
+    agentKind: "gemini", feed: "live", geminiRoute: "gateway" } as unknown as AgentRow;
+  const item = restartItem(row, { bypass: "allowed" } as never, { busy: false } as never, () => undefined);
+  assert.deepEqual([item.label, item.disabled], ["Switch to bypass permissions", false]);
+});
+
+void test("a refused Gemini switch says why on the row, and one whose answer was lost waits for the row", () => {
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "gemini", "scratch-lane");
+  store.markSending(target, "restart-1");
+  store.receive({ type: "error", requestId: "restart-1", code: "spawn-failed", message: "A question is waiting" });
+  assert.equal(restartNotice(store.get(target)), "A question is waiting");
+  assert.equal(awaitsRow({ ...store.get(target)!, errorCode: "answer-lost" }), true);
 });

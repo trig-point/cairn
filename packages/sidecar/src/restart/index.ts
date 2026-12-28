@@ -401,7 +401,7 @@ function switchStopWords(reason: Extract<SavedSwitchOutcome, { kind: "stopped" }
     case "connection-lost": return "Machine disconnected";
     case "not-saved": return detail ?? "Switch not saved";
     case "screen-unread": return "Input box unreadable";
-    case "question": return "A question is waiting";
+    case "question": return AGENT_SWITCH_REFUSALS.question;
     case "write-failed": return "Could not message the agent";
     case "paid-key": return detail ?? "Paid key unavailable";
     case "end-refused": return detail ?? AGENT_SWITCH_REFUSALS.endFailed;

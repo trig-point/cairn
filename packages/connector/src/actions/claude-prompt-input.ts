@@ -194,15 +194,23 @@ export function isGeminiTurnFooter(footer: string): boolean {
   return GEMINI_TURN_FOOTER.test(footer);
 }
 
-/** Whether agy's screen shows a running turn, which Herdr can report as done. Needs ANSI. */
-export function geminiTurnShowing(screen: string): boolean {
+/** Screen rows without styling, their leading spaces kept: agy's task strip is found by them. */
+function plainRows(screen: string): readonly string[] | undefined {
   const styled = screenLines(screen).map((line) => styledCharacters(line));
-  if (styled.includes(undefined)) return false;
-  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trim());
-  const box = lowestAgentBox(lines, "gemini");
-  if (box === undefined) return false;
-  const { hasSpinner, hasQueuedRow } = geminiActivity(lines, box.topRuleIndex);
-  return hasSpinner || hasQueuedRow || isGeminiTurnFooter(lines.findLast((line) => line !== "") ?? "");
+  if (styled.includes(undefined)) return undefined;
+  return styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+}
+
+/** The look before agy is ended: its box and any running turn, from one reading. Without a box it is never ready. */
+export function readGeminiSwitchScreen(screen: string): "ready" | "busy" | "draft" | "question" | "unclear" {
+  const { state } = readDeliveryScreen("gemini", screen);
+  if (state !== "empty") return state === "blocked" ? "question" : state;
+  const rows = plainRows(screen);
+  const box = rows === undefined ? undefined : lowestAgentBox(rows, "gemini");
+  if (rows === undefined || box === undefined) return "unclear";
+  const trimmed = rows.map((row) => row.trim());
+  const { hasSpinner, hasQueuedRow } = geminiActivity(trimmed, box.topRuleIndex);
+  return hasSpinner || hasQueuedRow || isGeminiTurnFooter(trimmed.findLast((row) => row !== "") ?? "") ? "busy" : "ready";
 }
 
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
@@ -316,8 +324,8 @@ function readDeliveryScreenForKind(kind: string | undefined, screen: string): De
   const family = kind === "codex" ? "codex" : kind === "gemini" || kind === "agy" ? "gemini" : undefined;
   if (family === undefined) return { state: "unclear" };
   const styled = screenLines(screen).map((line) => styledCharacters(line));
-  if (styled.includes(undefined)) return { state: "unclear" };
-  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+  const lines = plainRows(screen);
+  if (lines === undefined) return { state: "unclear" };
   const box = lowestAgentBox(lines, family);
   if (box === undefined) {
     const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);

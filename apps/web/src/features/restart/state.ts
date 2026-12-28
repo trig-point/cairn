@@ -135,8 +135,8 @@ export function restartNotice(record: RestartRecord | undefined): string | null 
     case "refused":
       return record.outcome === undefined ? null : RESTART_OUTCOME_WORDS[record.outcome];
     case "failed":
-      // A Claude refusal comes as one plain line of its own.
-      return record.agentKind === "claude" && record.errorCode === "spawn-failed" && record.errorMessage !== undefined
+      // A refused switch comes as one plain line of its own.
+      return record.errorCode === "spawn-failed" && record.errorMessage !== undefined
         ? record.errorMessage : failureWords(record.errorCode);
   }
 }
@@ -158,9 +158,9 @@ export function claimAfterSwitch(lease: Readonly<{ store: Pick<LeaseStateStore, 
   if (state.kind === "unclaimed" || (state.kind === "lease-unknown" && state.reason === "connection-lost")) lease.claimLease(key);
 }
 
-/** A Claude switch whose answer was lost with the connection. */
+/** A switch whose answer was lost with the connection. */
 export function awaitsRow(record: RestartRecord): boolean {
-  return record.status === "failed" && record.errorCode === "answer-lost" && record.agentKind === "claude";
+  return record.status === "failed" && record.errorCode === "answer-lost";
 }
 
 export function restartInFlight(record: RestartRecord | undefined): boolean {
