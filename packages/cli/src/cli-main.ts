@@ -1,4 +1,5 @@
 import { signedInGithub } from "./uninstall-legacy-corpus.ts";
+import { eraseUninstallVaults } from "@cairn/sidecar/credential-vault";
 import { gitGlobalConfig, windowsUserPath } from "./uninstall-bootstrap.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 import { appendFileSync, realpathSync } from "node:fs";
@@ -477,7 +478,7 @@ async function runCli(): Promise<number> {
     gatewayDocker: (endpoint) => createLoggedDockerAdapter(commandContext, undefined, () => endpoint),
     discoverLaunchdLabels: (prefix) => discoverLaunchdLabels(prefix, runLaunchdListing), print: (line) => { process.stdout.write(`${line}\n`); },
     sourceCheckout: fileURLToPath(new URL("../../../", import.meta.url)).replace(/[\\/]$/u, ""),
-    github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext),
+    github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext), eraseVaultEntries: eraseUninstallVaults,
     progress: bindInstallProgress(), signal: commandContext.signal, ...terminalAsk(),
   });
   if (argumentList[0] === "corpus") return runCorpus(argumentList.slice(1), commandContext.signal);
