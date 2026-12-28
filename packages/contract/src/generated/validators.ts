@@ -1532,7 +1532,7 @@ export const transcriptReadSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "sessionId": zod.string().min(1),
-  "vendor": zod.enum(["claude", "codex", "gemini"]),
+  "vendor": zod.enum(["claude", "codex", "gemini", "muse"]),
   "cursor": zod.string().min(1).optional(),
   "direction": zod.enum(["before", "after"]),
   "limit": zod.number().int().min(1).max(200),
@@ -1542,7 +1542,7 @@ export const transcriptItemReadSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "sessionId": zod.string().min(1),
-  "vendor": zod.enum(["claude", "codex", "gemini"]),
+  "vendor": zod.enum(["claude", "codex", "gemini", "muse"]),
   "itemId": zod.string().min(1),
   "offset": zod.number().int().min(0),
 }).strip();

@@ -302,14 +302,14 @@ void test("a machine without the transcript capability names itself and the reas
     }).kind,
     "unavailable",
   );
-  assert.equal(
+  assert.deepEqual(
     chatAvailability({ ...agent, agentKind: "muse" }, {
       machine: "orbit",
       feed: "live",
       since: null,
       actionCapabilities: ["transcript.read"],
-    }).kind,
-    "unavailable",
+    }),
+    { kind: "available", vendor: "muse", sessionId: "session-a" },
   );
 });
 

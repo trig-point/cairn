@@ -105,7 +105,7 @@ export class TranscriptReaderRegistry {
 
   public constructor(readers: Readonly<Partial<Record<TranscriptVendor, TranscriptReader>>> = {}) {
     const registered = new Map<TranscriptVendor, TranscriptReader>();
-    for (const vendor of ["claude", "codex", "gemini"] as const) {
+    for (const vendor of ["claude", "codex", "gemini", "muse"] as const) {
       const reader = readers[vendor];
       if (reader !== undefined) {
         registered.set(vendor, reader);

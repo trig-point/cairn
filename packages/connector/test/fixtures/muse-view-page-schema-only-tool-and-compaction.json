@@ -1,0 +1,115 @@
+{
+ "result": {
+  "events": [
+   {
+    "method": "item/completed",
+    "params": {
+     "sessionId": "00000000-0000-7000-8000-000000000001",
+     "viewCursor": "v18:00000000-0000-7000-8000-000000000001:100",
+     "item": {
+      "itemId": "reason-1",
+      "kind": "reasoning",
+      "revision": 1,
+      "status": "completed",
+      "recordedAt": "2026-12-28T00:00:00.000Z",
+      "summary": [
+       "example summary"
+      ]
+     }
+    }
+   },
+   {
+    "method": "item/started",
+    "params": {
+     "sessionId": "00000000-0000-7000-8000-000000000001",
+     "viewCursor": "v18:00000000-0000-7000-8000-000000000001:101",
+     "item": {
+      "itemId": "call-1",
+      "kind": "toolCall",
+      "revision": 1,
+      "status": "inProgress",
+      "recordedAt": "2026-12-28T00:00:00.000Z",
+      "tool": "bash",
+      "args": "{\"command\":\"cat example.txt\"}",
+      "callId": "call_example"
+     }
+    }
+   },
+   {
+    "method": "item/completed",
+    "params": {
+     "sessionId": "00000000-0000-7000-8000-000000000001",
+     "viewCursor": "v18:00000000-0000-7000-8000-000000000001:102",
+     "item": {
+      "itemId": "call-1",
+      "kind": "toolCall",
+      "revision": 2,
+      "status": "completed",
+      "recordedAt": "2026-12-28T00:00:00.000Z",
+      "tool": "bash",
+      "args": "{\"command\":\"cat example.txt\"}",
+      "callId": "call_example",
+      "visibleOutput": "example output"
+     }
+    }
+   },
+   {
+    "method": "item/completed",
+    "params": {
+     "sessionId": "00000000-0000-7000-8000-000000000001",
+     "viewCursor": "v18:00000000-0000-7000-8000-000000000001:103",
+     "item": {
+      "itemId": "sub-1",
+      "kind": "subagent",
+      "revision": 1,
+      "status": "completed",
+      "recordedAt": "2026-12-28T00:00:00.000Z",
+      "objective": "example objective"
+     }
+    }
+   },
+   {
+    "method": "item/completed",
+    "params": {
+     "sessionId": "00000000-0000-7000-8000-000000000001",
+     "viewCursor": "v18:00000000-0000-7000-8000-000000000001:104",
+     "item": {
+      "itemId": "compaction-1",
+      "kind": "compaction",
+      "revision": 1,
+      "status": "completed",
+      "recordedAt": "2026-12-28T00:00:00.000Z",
+      "outcome": "compacted",
+      "trigger": "manual"
+     }
+    }
+   },
+   {
+    "method": "item/completed",
+    "params": {
+     "sessionId": "00000000-0000-7000-8000-000000000001",
+     "viewCursor": "v18:00000000-0000-7000-8000-000000000001:105",
+     "item": {
+      "itemId": "new-1",
+      "kind": "aKindAddedLater",
+      "revision": 1,
+      "status": "completed",
+      "recordedAt": "2026-12-28T00:00:00.000Z",
+      "text": "example"
+     }
+    }
+   },
+   {
+    "method": "turn/completed",
+    "params": {
+     "sessionId": "00000000-0000-7000-8000-000000000001",
+     "viewCursor": "v18:00000000-0000-7000-8000-000000000001:106",
+     "turnId": "turn-1",
+     "terminal": "failed",
+     "reason": "not logged in: run /login to add an API key"
+    }
+   }
+  ],
+  "nextCursor": null
+ }
+}

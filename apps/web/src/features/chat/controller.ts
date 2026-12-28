@@ -560,6 +560,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
         code: outcome.code,
         message: outcome.message,
         ...(outcome.transcriptRefusal === undefined ? {} : { transcriptRefusal: outcome.transcriptRefusal }),
+        ...(readerDown && options.vendor === "muse" ? { museDown: true as const } : {}),
       },
     });
   }

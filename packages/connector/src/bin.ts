@@ -33,7 +33,8 @@ import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
 import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 import { startSettingsResetServer } from "./settings-reset.ts";
-import { ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
+import {
+  DEFAULT_CODEX_APP_SERVER_IDLE_STOP_MILLISECONDS, ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 import { configuredReviewRoundWriter } from "./review-round-writer.ts";
@@ -93,6 +94,7 @@ import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } fro
 import { createWindowsHarnessObserver, type WindowsHarnessPort } from "./windows-pane-harness.ts";
 import { resolveCodexHome, type CodexAppServer } from "./transcript/codex/app-server.ts";
 import { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
+import { MuseTranscriptReader } from "./transcript/muse/reader.ts";
 import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { transcriptMask } from "./transcript/mask.ts";
 import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts";
@@ -475,6 +477,15 @@ export async function buildConnector(
     onDiagnostic,
   });
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
+  const museReader = new MuseTranscriptReader({
+    startClient: () => createMuseServeClient(homedir(), onDiagnostic),
+    idleStopMilliseconds: DEFAULT_CODEX_APP_SERVER_IDLE_STOP_MILLISECONDS,
+    timer: { setTimeout: (callback, delay) => setTimeout(callback, delay).unref(), clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout) },
+    inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
+    replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
+    onDiagnostic,
+    openMask,
+  });
   const sessionSettings = createSessionSettingsReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
@@ -826,6 +837,7 @@ export async function buildConnector(
     launchModels: () => launchModelProbe.current(),
     readLaunchModels: () => launchModelProbe.reading(),
     stopLaunchModels: () => launchModelProbe.stop(),
+    stopTranscriptReaders: () => { void museReader.stop(); },
     agentCliPresence: () => agentCliPresence.current(),
     probeAgentCliPresence: (kind) => agentCliPresence.probe(kind),
     laneCredentials,
@@ -883,6 +895,7 @@ export async function buildConnector(
         }),
         claude: claudeReader,
         gemini: geminiReader,
+        muse: museReader,
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
