@@ -950,6 +950,14 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMa
   };
 }
 
+/** Whether a record is a message someone sent this agent, by the chat's own rule; one taken back unsent is none. */
+export function isPersonMessage(record: Record<string, unknown>): boolean {
+  if (record.isSidechain === true) return false;
+  // Only the kind is read, so the text is never shown and needs no machine secrets to mask it.
+  const body = bodyOf(record, 1_024, [], [], transcriptMask([])());
+  return body.kind === "prompt" && body.canceled !== true;
+}
+
 function dropAs(drops: string[], kind: string): ParsedBody {
   drops.push(kind);
   return { kind: "none" };

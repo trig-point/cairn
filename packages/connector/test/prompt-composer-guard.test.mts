@@ -5,7 +5,7 @@ import { Duplex } from "node:stream";
 import test from "node:test";
 import { HerdrDaemonClient, type DaemonRequestOptions } from "@cairn/herdr-client";
 import { CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
-import { maxPaneReadLines, type AgentCommandProof, type ConnectorActionReplyFrame } from "@cairn/contract/fleet";
+import { maxPaneReadLines, type AgentCommandProof, type AgentCompactProof, type ConnectorActionReplyFrame } from "@cairn/contract/fleet";
 import {
   ActionExecutor,
   type ActionControlLink,
@@ -643,7 +643,8 @@ void test("a dim suggestion lets a Windows first brief recover a swallowed Enter
   assert.deepEqual(daemon.calls.filter(call => call.method === "pane.send_keys").map(call => call.params.keys), [["enter"]]);
 });
 
-const PROOF: CommandProofReader = { mark: () => Promise.resolve(42), read: () => Promise.resolve(undefined) };
+const PROOF: CommandProofReader = { mark: () => Promise.resolve(42), read: () => Promise.resolve(undefined),
+  compact: () => Promise.resolve({ state: "confirmed" }) };
 
 void test("a prompt that requires an idle empty composer types once over one, and otherwise types nothing", hang, async () => {
   const typed = new GuardDaemon("claude", IDLE_SCREEN);
@@ -962,5 +963,59 @@ void test("a retry over queued messages or an unreadable turn file says so, and 
     assert.equal(daemon.typed(), false);
     assert.match(diagnostics.join("\n"), new RegExp(`guard=${guard} `, "u"));
     assert.equal(causes.includes(unread), code === "prompt-pane-unread");
+  }
+});
+
+const CONFIRMED_BY = { confirmed: { pressId: "press-1", from: 7 } };
+
+/** One strict send over an idle Claude pane; `compact.proof` answers what the conversation says. */
+async function strictSend(required: object, text: string, state: AgentCompactProof["state"] = "confirmed", screen = "idle-suggestion-ansi") {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "idle";
+  daemon.atPromptConnect = () => { daemon.screen = fixture(screen); };
+  const asked: unknown[] = [];
+  const commandProof: CommandProofReader = { ...PROOF, compact: (...args) => { asked.push(args); return Promise.resolve({ state }); } };
+  const reply = await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, commandProof, sessionCommand: text,
+    extra: { requireIdleEmpty: { claudeSessionId: SESSION_ID, ...required } } });
+  return { daemon, asked, reply, result: reply.outcome === "ok" ? reply.result : reply };
+}
+
+void test("a guarded compact is typed only when its press is confirmed, and each other reading has its own refusal", hang, async () => {
+  const confirmed = await strictSend({ sessionCommand: true, compact: CONFIRMED_BY }, "/compact");
+  assert.deepEqual(confirmed.result, { accepted: true, sessionCommand: "delivered", transcriptMark: 42 });
+  assert.deepEqual(confirmed.asked, [[SESSION_ID, 7, "press-1"]]);
+  const refusals = [["pending", "handoff-unconfirmed"], ["no-line", "handoff-unconfirmed"], ["outdated", "handoff-outdated"],
+    ["queued", "prompt-messages-queued"], ["compacted", "handoff-compacted"], ["unreadable", "handoff-unreadable"]] as const;
+  for (const [state, code] of refusals) {
+    const { daemon, reply } = await strictSend({ sessionCommand: true, compact: CONFIRMED_BY }, "/compact", state);
+    assert.equal(refusalCode(reply), code, state);
+    assert.equal(daemon.typed(), false, state);
+  }
+});
+
+void test("Compact anyway asks for no confirmation and keeps every other check", hang, async () => {
+  const anyway = await strictSend({ sessionCommand: true, compact: {} }, "/compact", "outdated");
+  assert.deepEqual(anyway.result, { accepted: true, sessionCommand: "delivered", transcriptMark: 42 });
+  assert.deepEqual(anyway.asked, []);
+  const draft = await strictSend({ sessionCommand: true, compact: {} }, "/compact", "confirmed", "idle-draft-ansi");
+  assert.equal(refusalCode(draft.reply), "prompt-draft-present");
+  assert.equal(draft.daemon.typed(), false);
+});
+
+void test("the handoff question is typed under the session command guard and answers with its mark", hang, async () => {
+  const asked = await strictSend({ handoffAsk: true }, REPORT_TEXT);
+  assert.deepEqual(asked.result, { accepted: true, transcriptMark: 42 });
+  assert.equal(asked.daemon.promptWritesWithConnect, true);
+  const draft = await strictSend({ handoffAsk: true }, REPORT_TEXT, "confirmed", "idle-draft-ansi");
+  assert.equal(refusalCode(draft.reply), "prompt-draft-present");
+  assert.equal(draft.daemon.typed(), false);
+});
+
+void test("a guarded compact that types anything but /compact, or is no session command, types nothing", hang, async () => {
+  for (const [required, text] of [[{ sessionCommand: true, compact: {} }, "/clear"], [{ compact: {} }, "/compact"],
+    [{ sessionCommand: true, handoffAsk: true }, "/compact"]] as const) {
+    const { daemon, reply } = await strictSend(required, text);
+    assert.equal(refusalCode(reply), "invalid-payload");
+    assert.equal(daemon.typed(), false);
   }
 });

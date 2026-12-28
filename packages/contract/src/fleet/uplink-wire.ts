@@ -284,6 +284,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.settings.read",
   "agent.paid-model.read",
   "agent.command.proof",
+  "agent.compact.proof",
   "gateway.key.issue",
   "gateway.key.store",
   "gateway.keys.reconcile",
@@ -492,6 +493,14 @@ export const UPLINK_REFUSAL_CODES = [
   "stop-menu-open",
   "prompt-draft-present",
   "prompt-messages-queued",
+  // A guarded /compact refused before typing: no line confirms this press yet,
+  "handoff-unconfirmed",
+  // something came after the line,
+  "handoff-outdated",
+  // the conversation was compacted since the press,
+  "handoff-compacted",
+  // or the conversation file cannot be read to its end.
+  "handoff-unreadable",
   "prompt-delivery-not-proven",
   "prompt-delivery-setting-changed",
   // no ready Claude composer could be recognised on it,
@@ -1252,7 +1261,14 @@ export type PromptInputActionPayload = Readonly<{
   /** The operator's own message: nothing is typed into a Claude pane whose input line holds text. */
   inputLineCheck?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
-  requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
+  requireIdleEmpty?: Readonly<{
+    claudeSessionId: string;
+    sessionCommand?: true;
+    /** A plain prompt under a session command's guard; the reply carries `transcriptMark`. */
+    handoffAsk?: true;
+    /** A guarded `/compact`. Without `confirmed` no confirmation is asked for. The reply carries `transcriptMark`. */
+    compact?: Readonly<{ confirmed?: Readonly<{ pressId: string; from: number }> }>;
+  }>;
   /**
    * Type only while this Claude or Codex session still shows this failed turn as its last, idle, over an empty
    * input line. A `refused` reply means nothing was typed; `unknown` means it may have been.
@@ -1354,6 +1370,26 @@ type AgentCommandProofActionPayload = Readonly<{ claudeSessionId: string; comman
 /** `reason` is the command's own first line, or why no single answer could be read. */
 export type AgentCommandProof = Readonly<{ state: "done"; entryId: string }>
   | Readonly<{ state: "not-confirmed"; entryId?: string; reason?: string }>;
+
+/** Reads a Claude transcript after byte `from`. Without `pressId` only a compaction is looked for. */
+type AgentCompactProofActionPayload = Readonly<{ claudeSessionId: string; from: number; pressId?: string }>;
+
+export const COMPACT_PROOF_STATES = [
+  "confirmed",
+  // The line came, and something came after it.
+  "outdated",
+  "queued",
+  // The newest reply ended without the line.
+  "no-line",
+  "pending",
+  "compacted",
+  // A line is half written or unreadable, or the file is shorter than `from`: ask again.
+  "unreadable",
+] as const;
+export type AgentCompactProof = Readonly<{ state: (typeof COMPACT_PROOF_STATES)[number] }>;
+
+/** The whole last line by which an agent confirms that its handoff is up to date for one press. */
+export const handoffConfirmationLine = (pressId: string): string => `Handoff current ${pressId}`;
 
 type AgentSessionsListActionPayload = Readonly<{
   kind: SessionListKind;
@@ -1570,7 +1606,8 @@ type UplinkActionRequest =
   | Readonly<{ action: "agent.switch"; payload: AgentSwitchActionPayload }>
   | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
   | Readonly<{ action: "agent.paid-model.read"; payload: AgentPaidModelReadActionPayload }>
-  | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>;
+  | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>
+  | Readonly<{ action: "agent.compact.proof"; payload: AgentCompactProofActionPayload }>;
 
 type UplinkActionRequestBase = Readonly<{
   type: "connector.action.request";
@@ -2036,6 +2073,11 @@ type UplinkSuccessfulActionReply =
       action: "agent.command.proof";
       outcome: "ok";
       result: AgentCommandProof;
+    }>)
+  | (UplinkActionReplyBase & Readonly<{
+      action: "agent.compact.proof";
+      outcome: "ok";
+      result: AgentCompactProof;
     }>);
 
 type UplinkRefusedActionReply = UplinkActionReplyBase & Readonly<{
@@ -3404,6 +3446,14 @@ function parseTextInputPayload(value: unknown): TextInputActionPayload {
   };
 }
 
+function parseCompactRequirement(value: unknown): Readonly<{ confirmed?: Readonly<{ pressId: string; from: number }> }> {
+  const context = "Uplink agent.prompt compact";
+  const compact = asRecord(value, context);
+  if (compact.confirmed === undefined) return {};
+  const confirmed = asRecord(compact.confirmed, context);
+  return { confirmed: { pressId: requiredString(confirmed, "pressId"), from: requiredNonNegativeInteger(confirmed, "from") } };
+}
+
 function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
   const payload = asRecord(value, "Uplink agent.prompt payload");
   if (payload.composerGuard !== undefined && payload.composerGuard !== true) {
@@ -3427,6 +3477,8 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     ...(idleEmpty === undefined ? {} : { requireIdleEmpty: {
       claudeSessionId: requiredString(idleEmpty, "claudeSessionId"),
       ...offeredFlag(idleEmpty, "sessionCommand"),
+      ...offeredFlag(idleEmpty, "handoffAsk"),
+      ...(idleEmpty.compact === undefined ? {} : { compact: parseCompactRequirement(idleEmpty.compact) }),
     } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
     ...(delivery === undefined ? {} : { delivery }),
@@ -3571,6 +3623,16 @@ function parseAgentSessionsTokensResult(value: unknown): AgentSessionsTokensActi
       ...(entry.partial === true ? { partial: true } : {}),
     };
   }) };
+}
+
+function parseAgentCompactProofPayload(value: unknown): AgentCompactProofActionPayload {
+  const context = "Uplink agent.compact.proof payload";
+  const payload = asRecord(value, context);
+  return {
+    claudeSessionId: requiredString(payload, "claudeSessionId"),
+    from: requiredNonNegativeInteger(payload, "from"),
+    ...(payload.pressId === undefined ? {} : { pressId: requiredString(payload, "pressId") }),
+  };
 }
 
 function parseAgentCommandProofPayload(value: unknown): AgentCommandProofActionPayload {
@@ -4178,6 +4240,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseAgentPaidModelReadPayload(record.payload) };
     case "agent.command.proof":
       return { ...base, action, payload: parseAgentCommandProofPayload(record.payload) };
+    case "agent.compact.proof":
+      return { ...base, action, payload: parseAgentCompactProofPayload(record.payload) };
     case "gateway.key.issue": {
       const payload = asRecord(record.payload, "Uplink gateway.key.issue payload");
       if (payload.inUseFingerprint !== undefined && !isGatewayKeyFingerprint(payload.inUseFingerprint)) throw new UplinkWireError("Uplink gateway.key.issue in-use fingerprint is invalid");
@@ -5819,6 +5883,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         action,
         outcome,
         result: parseAgentCommandProofResult(record.result),
+        ...replyTiming,
+      };
+    case "agent.compact.proof":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: { state: oneOf(asRecord(record.result, "Uplink agent.compact.proof result"), "state", COMPACT_PROOF_STATES, "Uplink agent.compact.proof result") },
         ...replyTiming,
       };
     case "gateway.key.issue":

@@ -12,6 +12,7 @@ import {
   JsonlFileReaderError,
   missingJsonlFileError,
   openRegularJsonlFile,
+  readForwardRecords,
   readJsonlAfter,
   readJsonlBackwards,
   type JsonlBackwardCursor,
@@ -90,6 +91,28 @@ export async function readClaudeSessionAfter(
       openSessionFile(options.claudeHome, options.sessionId, fileSystem, missingCode),
     makeError,
   });
+}
+
+/**
+ * Every complete line from byte `from` to the end, with the bytes of a line still being written.
+ * Undefined while there is no file, or where it is shorter than `from`.
+ */
+export async function readClaudeSessionFrom(claudeHome: string, sessionId: string, from: number):
+Promise<Readonly<{ records: readonly ClaudeRawRecord[]; heldBytes: number }> | undefined> {
+  let opened: OpenedJsonlSessionFile;
+  try {
+    opened = await openSessionFile(claudeHome, sessionId, { readdir, open, lstat }, "not-found");
+  } catch (error: unknown) {
+    if (error instanceof ClaudeFileReaderError && error.code === "not-found") return undefined;
+    throw error;
+  }
+  try {
+    if (opened.size < from) return undefined;
+    const { records, lineStart } = await readForwardRecords(opened.fileHandle, from, opened.size, 64 * 1_024, CLAUDE_VENDOR_LABEL, makeError);
+    return { records, heldBytes: opened.size - lineStart };
+  } finally {
+    await opened.fileHandle.close();
+  }
 }
 
 /** The session's file under whichever project folder holds it; undefined while there is none. */

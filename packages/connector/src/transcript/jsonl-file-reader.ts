@@ -294,7 +294,7 @@ export function isMissingFileError(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-async function readForwardRecords(
+export async function readForwardRecords(
   fileHandle: Awaited<ReturnType<typeof openFile>>,
   startOffset: number,
   fileSize: number,

@@ -1,13 +1,15 @@
 import { AGENT_COMMANDS, type AgentCommandName } from "@cairn/contract";
-import type { AgentCommandProof } from "@cairn/contract/fleet";
+import type { AgentCommandProof, AgentCompactProof } from "@cairn/contract/fleet";
+import { readCompactProof } from "./claude-compact-proof.ts";
 import { ClaudeFileReaderError, readClaudeSessionBackwards } from "./transcript/claude/file-reader.ts";
 
 /** Reads the raw transcript: the chat's reader drops a local command and its output. */
 export type CommandProofReader = Readonly<{
-  /** Byte where the next record will start: 0 before the session wrote any. */
+  /** Byte after the last complete line: 0 before the session wrote any. */
   mark(sessionId: string): Promise<number>;
   /** undefined while nothing from `from` on settles it. */
   read(sessionId: string, command: AgentCommandName, from: number): Promise<AgentCommandProof | undefined>;
+  compact(sessionId: string, from: number, pressId?: string): Promise<AgentCompactProof>;
 }>;
 
 const COMMAND = /^<command-name>([^<]*)<\/command-name>[\s\S]*?<command-args>([\s\S]*?)<\/command-args>/u;
@@ -58,9 +60,9 @@ async function entriesAfter(claudeHome: string, sessionId: string, from: number)
 export function createCommandProofReader(claudeHome: string): CommandProofReader {
   return {
     async mark(sessionId) {
-      const page = await readPage(claudeHome, sessionId);
-      return Math.max(0, ...(page?.records ?? []).map(({ raw, startOffset }) => startOffset + Buffer.byteLength(raw) + 1));
+      return (await readPage(claudeHome, sessionId))?.followCursor.offset ?? 0;
     },
+    compact: (sessionId, from, pressId) => readCompactProof(claudeHome, sessionId, from, pressId),
     async read(sessionId, command, from) {
       const { success } = AGENT_COMMANDS[command];
       const entries = (await entriesAfter(claudeHome, sessionId, from)).filter((entry) => entry.isSidechain !== true);
