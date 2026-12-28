@@ -8,11 +8,12 @@ import test from "node:test";
 import { type ConnectorHelloAckFrame } from "@cairn/contract/fleet";
 import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, type LaunchRoutes } from "@cairn/contract/fleet";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
-import { buildInstallConfig } from "@cairn/contract/install-config";
+import { buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { LaunchRouteOutcome } from "../src/actions/launch-flags.ts";
 import { FleetGatewayFollower, type FleetGatewayFollowerOptions } from "../src/fleet-gateway-follower.ts";
 import { finishFleetGatewayChange, fleetGatewayChangePath, fleetGatewayChangeSteps, installFleetModeRecord, type FleetGatewayChange } from "../src/fleet-gateway-change.ts";
 import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
+import { GatewayLeftoverLook } from "../src/model-gateway/leftover-look.ts";
 import { gatewayCaFingerprint, inspectGatewayCaFile, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile } from "../src/gateway-ca.ts";
 
 type Route = NonNullable<NonNullable<CairnConfig["connector"]>["modelGateway"]>;
@@ -744,4 +745,42 @@ void test("a judge's route holds \"heard\" back until it is released, and is ref
   assert.deepEqual(await follower.countedRoute(() => Promise.resolve({ refusal: "no route" })), { refusal: "no route" });
   follower.hostMove(true);
   assert.equal(follower.moveHeard(), true, "a refused route holds nothing");
+}));
+
+void test("the role report names the recorded containers that run, and says nothing of them while Docker doesn't answer", () => scratch(async (directory) => {
+  const environment = { HOME: directory };
+  const { recordPath } = resolveHostInstallPaths(environment, "member");
+  await mkdir(dirname(recordPath), { recursive: true });
+  const container = (name: string, containerId?: string) => ({ kind: "container", name, ...(containerId === undefined ? {} : { containerId }) });
+  await writeFile(recordPath, JSON.stringify({ version: 1, movedGateways: [
+    { resources: [container("teamclaude", "id-paused"), container("codex-lb", "id-exited"), { kind: "volume", name: "data" }] },
+    { resources: [container("cliproxyapi")], dockerHost: "ssh://operator@elsewhere" },
+  ] }));
+  const states: Record<string, string> = { "id-paused": "paused /teamclaude-moving", "id-exited": "exited /codex-lb" };
+  const asked: string[] = [];
+  const lines: string[] = [];
+  let answers = true;
+  const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: (line) => { lines.push(line); },
+    docker: (dockerHost) => async (args) => {
+      if (args[0] !== "container") return { exitCode: answers ? 0 : 1, stdout: "" };
+      asked.push(`${dockerHost ?? "local"} ${args.at(-1)!}`);
+      const state = states[args.at(-1)!];
+      return state === undefined || !answers ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: `${state}\n` };
+    } });
+  const follower = follow(directory, undefined, { nodeId: "member", runs: () => look.runs() });
+  await look.look();
+  assert.deepEqual(follower.roles(false), [{ role: "gateways", machine: "member", runs: { containers: ["teamclaude-moving"] } }]);
+  assert.deepEqual(asked, ["local id-paused", "local id-exited", "ssh://operator@elsewhere cliproxyapi"]);
+
+  answers = false;
+  await look.look();
+  await look.look();
+  assert.deepEqual(follower.roles(false), [], "silence is no empty list");
+  assert.deepEqual(lines, ["model gateway: Docker doesn't answer, old gateway containers not checked"]);
+
+  answers = true;
+  await writeFile(recordPath, "{");
+  await look.look();
+  assert.deepEqual(follower.roles(false), [], "a record that can't be read is not looked at");
+  assert.equal(lines.length, 2);
 }));

@@ -42,6 +42,8 @@ export type FleetGatewayFollowerOptions = Readonly<{
   writeCa?: (path: string, stored: StoredGatewayCa) => DurableWrite;
   /** This machine's own record says the gateways move; absent where it reads none. */
   recordedMove?: () => boolean;
+  /** What of the gateways this machine holds itself, from its last look. */
+  runs?: () => RoleReport["runs"];
 }>;
 
 
@@ -166,9 +168,12 @@ export class FleetGatewayFollower {
     if (reading.kind === "invalid") return undefined;
     const known = this.#gatewaysHere(reading);
     const refused = answer ? this.#refused : undefined;
-    if (known === undefined || known.number === undefined && refused === undefined) return [];
-    return [{ role: "gateways", machine: known.machine, ...(known.number === undefined ? {} : { number: known.number }),
-      ...(refused === undefined ? {} : { refused }) }];
+    const runs = this.#options.runs?.();
+    // A report names a machine; one that knows none and holds something of the gateways names itself.
+    const machine = known?.machine ?? this.#options.nodeId;
+    if (machine === undefined || runs === undefined && (known?.number === undefined && refused === undefined)) return [];
+    return [{ role: "gateways", machine, ...(known?.number === undefined ? {} : { number: known.number }),
+      ...(refused === undefined ? {} : { refused }), ...(runs === undefined ? {} : { runs }) }];
   }
 
   /** The machine and number this one has taken; without a number yet, the machine its route names. */

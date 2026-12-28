@@ -2,6 +2,8 @@ import { z } from "zod";
 import { isGatewayKeyNodeId } from "./gateway-keys.ts";
 
 export const machineRoleSchema = z.enum(["host", "gateways"]);
+/** Which of a role's faults an operator ask is about, so that one ends without the others. */
+export const roleFaultCaseSchema = z.enum(["gateway-offer", "gateway-containers"]);
 export const recordNumberSchema = z.int().positive();
 const machineSchema = z.string().refine(isGatewayKeyNodeId);
 
@@ -37,6 +39,13 @@ const roleReportsSchema = z.array(z.object({
     number: recordNumberSchema.optional(),
     machine: machineSchema,
     reason: z.enum(["older", "same-number", "no-certificate", "relay-address", "not-saved"]),
+  }).optional(),
+  /** What of the gateways this machine holds itself, whatever it was told. */
+  runs: z.object({
+    /** Its config makes it a gateway machine. */
+    gateway: z.literal(true).optional(),
+    /** The names of its recorded gateway containers that run. Absent while that was not looked at. */
+    containers: z.array(z.string().min(1).max(128)).max(32).optional(),
   }).optional(),
 })).refine((reports) => new Set(reports.map(({ role }) => role)).size === reports.length);
 
