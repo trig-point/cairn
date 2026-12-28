@@ -26,7 +26,7 @@ Decided by the operator on Dec 27, 2026:
 **Non-Goals:**
 
 - Judging whether a change is good, covers its ticket or has the right tests. A model's opinion may be shown and stops nothing by itself, with one exception: work that goes against a design decision of the operator (decision 13).
-- Saving review rounds. Certain facts would have stopped 1 of our 57 written postmortems; the ledger stops a wrong yes.
+- Saving review rounds, with one exception: a round for a pull request that no agent works on (decision 15). Certain facts would have stopped 1 of our 57 written postmortems; the ledger stops a wrong yes.
 - Written, wired and proven levels for a ticket. They come after this change.
 - Comparing a ticket with the text that was approved. That waits.
 
@@ -54,7 +54,7 @@ Decided by the operator on Dec 27, 2026:
 
 **11. One model reads a repair, and the host keeps one receipt.** Until now nothing shows that anyone other than the repairing agent has read the repair. The check is stateless and binary, as the operator asked: the findings and the difference go in, pass or fail comes out. Rejected: a record of each finding's repair, which would be a second small tracker inside the review store; the quick panel on the changes, which costs three models for what one can answer; and a whole new review, which would find new things forever. The review service's own part of the ledger stays within four pull requests: 1.1, 1.2, 1.3 and 1.5.
 
-**12. The ledger earns the right to stop.** 200 merges in a row, at most two wrong stops, every planted mistake caught, and then the operator's yes. At today's pace the merges take about 40 hours. One reason to stop doesn't wait for this: decision 13. Rejected: a fixed day, which says nothing about wrong stops.
+**12. The ledger earns the right to stop.** 200 merges in a row, at most two wrong stops, every planted mistake caught, and then the operator's yes. At today's pace the merges take about 40 hours. Two reasons to stop don't wait for this: decision 13 for work against a design decision, and decision 15 for a review that nobody would act on. Rejected: a fixed day, which says nothing about wrong stops.
 
 **13. A design decision of the operator is an entry of its own, and work against it stops from the first day.** On Dec 26 the operator decided that Muse runs through CPAMC. A day later the opposite was ordered without asking them: two tickets were canceled, three were filed the other way, and all of it was undone the same night. Their words on Dec 27: "when a design decision is made, if you're going to pivot from it (if it doesn't work out or something), it needs to be brought to the operator".
 
@@ -70,6 +70,13 @@ Decided by the operator on Dec 27, 2026:
 - **In force before it is found.** A design decision counts at once, so nobody waits for a machine that is off. What it can't do without a found receipt is stop anything. A ruling is stricter: agents act on it everywhere, so the host takes a new one only with its receipt.
 - **What it can't do.** It proves that the operator wrote the words, not that a rule says no more than they do. So the page shows the words first, and what an agent made of them beside it. Rejected: one more instruction to be careful, which is what failed.
 
+**15. Every open pull request has a running agent, and without one no review starts.** On Dec 28 at 1:45 AM ET 56 pull requests were open, and for 26 of them Cairn showed no lane. Reviews were paid for pull requests nobody was working on. The operator: "a PR shouldn't even be going through the PR review service if it doesn't have a lane representing it (even if that lane is just an orchestrator but it should be an actual worker lane)" (message `5b7648d6ce428bc851b2c2424701b82d`).
+
+- **Who works on it.** The host gives one answer for a pull request: a worker lane, an orchestrator, nobody, or not known and why. A running lane counts when its ticket is linked with the pull request, or when it was named for it. Cairn's own `gh` names the lane that opens a pull request; a command and an MCP tool name an agent in every other case, because one lane can build pull requests for several tickets. Rejected: the branch of an agent's folder. One folder holds several pull requests one after the other, and an idle folder keeps its branch.
+- **Where it stops.** The review command asks before any reviewer starts. With nobody there, nothing is paid, and the refusal names the command that helps.
+- **Not known lets the review start.** A host or a machine that is off must not stop every review. The round keeps the reason, and the director's morning line counts these rounds.
+- **On the board** an open pull request that nobody works on shows "No lane", and an agent named for it counts as its ticket's lane, so the board doesn't ask for a second one.
+
 ## Risks / Trade-offs
 
 - **[A machine sends made-up reviewer answers]** → Accepted on one person's machines. The texts are stored and can be read.
@@ -83,15 +90,15 @@ Decided by the operator on Dec 27, 2026:
 - **[GitHub skips a required check]** → GitHub lets it pass, also when the job was skipped because an earlier one failed. The ledger waits and says "skipped". The trial counts these apart, without drafts, and the operator decides with those numbers.
 - **[Two models are wrong together about a design decision]** → The operator gets a question they didn't need, sees their words beside the quoted line, and lifts the stop. Each of these stops is recorded like the others.
 - **[A conversation is gone, so its words can't be read]** → The entry says "could not be read", never "not said", and stops nothing. A result that was found stays, with its time.
-- **[Too many wrong stops]** → Nothing stops before the trial, except work against a design decision. A stop that nearly always gets lifted is removed.
+- **[Too many wrong stops]** → Nothing stops before the trial, except work against a design decision and a review for a pull request that nobody works on. A stop that nearly always gets lifted is removed.
 
 ## Migration Plan
 
 1. Record and read (tasks 1.1 to 1.3, 2.1 to 2.4, 3.1, 3.5). Nothing changes for anybody who merges.
-2. The answer, its check on GitHub and lifting a stop, all visible and stopping nothing. The one exception is work against a design decision, which stops as soon as 9.2 and 9.4 are live.
+2. The answer, its check on GitHub and lifting a stop, all visible and stopping nothing. Two things stop earlier: work against a design decision as soon as 9.2 and 9.4 are live, and a review for a pull request that nobody works on as soon as 11.3 is live.
 3. The last 200 merges run through the part about required checks. They have no stored reviews, so for that part the count starts with the first stored one. Then it only watches, with one planted mistake every day.
 4. Once the condition of decision 12 is met, the operator makes the check required, one repository at a time, a private one only once its checks can be read by name, and switches on the refusal at a start.
 
-Way back: until step 4 only work against a design decision stops, and the operator can lift each of those stops. After it, the host goes back to the version before. The records stay.
+Way back: until step 4 only two things stop. The operator can lift each stop against a design decision, and a review starts as soon as an agent is named for its pull request. After it, the host goes back to the version before. The records stay.
 
 A person who installs Cairn gets step 2. They switch the stops on themselves. Work against a design decision stops only once they have such a decision in the ledger.
