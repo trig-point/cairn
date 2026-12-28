@@ -30,6 +30,7 @@ export interface PanelRunFacts {
   readonly cleanBefore: boolean;
   readonly filesNotInPatch: readonly string[];
   readonly brief: string;
+  readonly setUp: PanelRunWrite["setUp"];
   readonly seats: readonly { readonly askedModel: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }
 
@@ -66,6 +67,7 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     filesNotInPatch: [...facts.filesNotInPatch], cleanBefore: facts.cleanBefore,
     brief: { text: brief, bytes: Buffer.byteLength(brief), sha256: createHash("sha256").update(brief).digest("hex") },
     seats: facts.seats.map(storedSeat),
+    setUp: facts.setUp,
   };
 }
 

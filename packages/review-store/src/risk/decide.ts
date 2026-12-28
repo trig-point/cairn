@@ -60,7 +60,7 @@ const pathsOf = (file: ReviewedFile) => [file.filename, ...(file.previousFilenam
 const isDocsPicture = (file: ReviewedFile) => !file.link && !file.submodule && !file.modeChanged &&
   pathsOf(file).every((path) => PICTURE.test(path) && !SHIPPED.test(path));
 
-function harmlessPath(path: string, entries: readonly RiskMapEntry[], pictures: ReadonlySet<string>): boolean {
+export function harmlessPath(path: string, entries: readonly RiskMapEntry[], pictures: ReadonlySet<string>): boolean {
   if (CHANGE_MARKER.test(path)) return true;
   if (NEVER_HARMLESS.test(path) || DOT_FOLDER.test(path) || !(HARMLESS.test(path) || pictures.has(path))) return false;
   // A build file inside a docs folder is still a build file.

@@ -139,6 +139,7 @@ export function createReviewHistoryHost(
   // Opened for each call, like every other use of the store here.
   const databaseOptions = () => ({
     databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites,
+    requiredCompanies: config.reviewHistory?.requiredCompanies,
   });
   let risk: ReturnType<typeof createReviewRisk> | undefined;
   const riskService = (store: typeof import("@cairn/review-store"), access: NonNullable<typeof riskAccess>) => {

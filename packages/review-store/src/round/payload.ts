@@ -53,6 +53,12 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
     targetRef: round.targetRef,
     ...(round.pr === undefined ? {} : { pr: round.pr }),
     ...(round.supersedesRoundKey === undefined ? {} : { supersedesRoundKey: round.supersedesRoundKey }),
+    // An empty list is how a correction clears them, so it is not stored: the same as never named.
+    ...(round.runs?.length ? { runs: sortedStrings(round.runs.map((run) => JSON.stringify([run.machine, run.runId])))
+      .map((key) => JSON.parse(key) as [string, string]).map(([machine, runId]) => ({ machine, runId })) } : {}),
+    ...(round.declinedHolds?.length ? { declinedHolds: [...round.declinedHolds]
+      .map(({ machine, runId, reviewer, reason }) => ({ machine, runId, reviewer, reason }))
+      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))) } : {}),
     changedFiles: sortedStrings(round.changedFiles),
     ...(round.selectedSeatIds === undefined ? {} : { selectedSeatIds: sortedStrings(round.selectedSeatIds) }),
     ...(round.expectedSeats === undefined ? {} : { expectedSeats: round.expectedSeats }),
