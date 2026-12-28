@@ -748,6 +748,13 @@ void test("public download secrets reach only two main-only steps in the environ
   assert.equal(evaluateJob(build.jobs.page, push), true);
   assert.equal(evaluateJob(build.jobs.page, { ...push, needs: { ...push.needs, publish: { result: "failure" } } }), false);
 });
+void test("main's CI starter asks on each merge, not only by timer, and can start nothing but CI on main", async () => {
+  const { workflow } = await readWorkflow("main-ci-schedule.yml"), job = workflow.jobs.dispatch!;
+  assert.deepEqual(workflow.on.push, { branches: ["main"] });
+  assert.equal(workflow.on.schedule.length, 1);
+  assert.deepEqual([Object.keys(workflow.jobs), job.steps.length, job.if], [["dispatch"], 1, undefined]);
+  assert.deepEqual(job.steps[0]!.run!.match(/gh workflow run .*/gu), ["gh workflow run ci.yml --ref main"]);
+});
 void test("the proof job runs only on main in its environment, where one step reads the private token, and takes no result from outside", async () => {
   const { source, workflow } = await readWorkflow("build-proof.yml"), job = workflow.jobs.prove!;
   assert.deepEqual(Object.keys(workflow.on).sort(), ["schedule", "workflow_dispatch"]);
