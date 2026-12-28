@@ -2264,6 +2264,7 @@ export const agentFeedStatusSchema = zod.object({
   }).strip().nullable().optional(),
   "machineName": zod.string().regex(new RegExp("^(?=.{1,64}$)[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]*[A-Za-z0-9._-])?$", "u")).optional(),
   "nodeId": zod.string().min(1).optional(),
+  "os": zod.enum(["darwin", "linux", "win32"]).optional(),
   "status": zod.enum(["feed-available", "feed-unavailable"]),
   "rosterComplete": zod.boolean().optional(),
   "reason": zod.string().min(1).optional(),
