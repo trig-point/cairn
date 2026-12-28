@@ -15,7 +15,7 @@ export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyAct
       const removed = await copies.remove(payload.attemptId, machine.inUse);
       return removed.removed ? { kind: "removed" } : { kind: "kept", line: removed.kept };
     }
-    const made = await copies.make({ ...payload, folder: payload.workingDirectory }, machine.signal);
+    const made = await copies.make({ ...payload, folder: payload.workingDirectory }, machine.signal, machine.inUse);
     if (made.kind === "as-today") return made;
     const { root, startFolder, mainCheckout, branch } = made.copy;
     // Written before the profile check that workspace.create runs on this folder.
@@ -24,7 +24,8 @@ export async function runLaneCopyAction(copies: LaneCopies, payload: LaneCopyAct
     }
     return { kind: "copy", root, startFolder, mainCheckout, branch };
   } catch (error) {
-    const line = error instanceof LaneCopyRefusal ? error.message : "Could not make the lane's own copy.";
+    const failed = payload.op === "remove" ? "Could not take the copy away." : "Could not make the lane's own copy.";
+    const line = error instanceof LaneCopyRefusal ? error.message : failed;
     machine.onRefusal(line, error);
     return { kind: "refused", line };
   }

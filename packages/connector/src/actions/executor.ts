@@ -3785,9 +3785,15 @@ export class ActionExecutor {
 
   private async executeLaneCopy(entry: PendingAction, payload: LaneCopyActionPayload): Promise<LaneCopyActionResult> {
     if (this.laneCopies === undefined) throw new ActionRefusalError("internal", "lane.copy is not served here");
+    this.requireAdmittedCopy(entry);
     return await runLaneCopyAction(this.laneCopies, payload, {
       signal: entry.abort.signal,
       inUse: async root => {
+        // A settled or fenced action has been answered as refused, so nothing may go after it.
+        const givenUp = () => entry.cancelled || entry.settled || entry.deadline.expired() || !this.isCurrentLink(entry.link)
+          || this.admit(entry).kind !== "ok";
+        const line = "The host no longer waits for this.";
+        if (givenUp()) return line;
         if (this.startAttempts?.launchMayBeWritten(payload.attemptId) === true) return "An agent may have started there.";
         const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
         if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
@@ -3795,7 +3801,8 @@ export class ActionExecutor {
           const pane = requireRecord(value, "pane.list");
           return [pane.cwd, pane.foreground_cwd].some(folder => typeof folder === "string" && isInsideRoot(root, folder));
         });
-        return standing ? "A terminal is still open there." : undefined;
+        if (standing) return "A terminal is still open there.";
+        return givenUp() ? line : undefined;
       },
       trustCodex: async folder => {
         const outcome = await this.seedTrust?.({ kind: "codex", workingDirectory: folder });
@@ -3803,6 +3810,15 @@ export class ActionExecutor {
       },
       onRefusal: (line, cause) => { this.onDiagnostic(line, cause); },
     });
+  }
+
+  private requireAdmittedCopy(entry: PendingAction): void {
+    if (this.fence === undefined || !this.isAdmittedLink?.(entry.link)) {
+      throw new ActionRefusalError("unsupported-action", "Lane copies require an admitted control leg");
+    }
+    const verdict = this.admit(entry);
+    if (verdict.kind !== "ok") throw new ActionRefusalError(refusalCodeForAdmission(verdict.kind), "Lane copy failed fence admission");
+    this.assertRunnable(entry);
   }
 
   private observeManagedStarts(generation: number | undefined, agents: readonly RawAgentSnapshot[]): void {

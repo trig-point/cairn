@@ -3,6 +3,7 @@ import { lstat, mkdir, readdir, readFile, realpath, rmdir, writeFile } from "nod
 import { dirname, join, relative } from "node:path";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { isInsideRoot } from "@cairn/herdr-client";
+import { GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE } from "@cairn/contract/fleet";
 import { githubRepositoryOwner } from "../github-git-relay.ts";
 import { originUrlKey } from "../github-lane-environment.ts";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "../lane-git-prerequisites.ts";
@@ -22,6 +23,8 @@ export class LaneCopyRefusal extends Error {}
 export type MakeCopyRequest = Readonly<{ attemptId: string; lane: string; ticket: string; folder: string }>;
 export type MakeCopyResult = Readonly<{ kind: "copy"; copy: LaneCopy } | { kind: "as-today"; line: string }>;
 export type RemoveCopyResult = Readonly<{ removed: true } | { removed: false; kept: string }>;
+/** Why a folder may not be taken away just now; asked right before it would be. */
+export type InUse = (root: string) => Promise<string | undefined>;
 type Options = Readonly<{
   git: CopyGit; store: LaneCopyStore; spawnRoot: string | undefined; windows: boolean; fetchBase: FetchBase;
 }>;
@@ -46,7 +49,7 @@ function copyLeaf({ lane, ticket, attemptId }: MakeCopyRequest): string {
 }
 
 export class LaneCopies {
-  /** One Git operation at a time per repository, which every checkout of it shares. */
+  /** One Git operation at a time per repository, and one call at a time per attempt. */
   private readonly turns = new Map<string, Promise<unknown>>();
 
   private readonly options: Options;
@@ -58,15 +61,25 @@ export class LaneCopies {
   private async inTurn<Result>(checkout: string, run: () => Promise<Result>): Promise<Result> {
     const common = await realpath((await this.options.git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim());
     const key = this.options.windows ? common.toLowerCase() : common;
+    return await this.queued(`repository ${key}`, run);
+  }
+
+  private async queued<Result>(key: string, run: () => Promise<Result>): Promise<Result> {
     const turn = (this.turns.get(key) ?? Promise.resolve()).then(run);
     this.turns.set(key, turn.catch((error: unknown) => error));
     return await turn;
   }
 
-  public async make(request: MakeCopyRequest, signal: AbortSignal): Promise<MakeCopyResult> {
+  public async make(request: MakeCopyRequest, signal: AbortSignal, inUse: InUse): Promise<MakeCopyResult> {
+    return await this.queued(`attempt ${request.attemptId}`, () => this.makeNow(request, signal, inUse));
+  }
+
+  private async makeNow(request: MakeCopyRequest, signal: AbortSignal, inUse: InUse): Promise<MakeCopyResult> {
     const { git, store } = this.options;
     const saved = store.read(request.attemptId);
-    if (saved !== undefined) return await this.inTurn(saved.mainCheckout, async () => ({ kind: "copy", copy: await this.again(saved.attemptId, signal) }));
+    if (saved !== undefined) {
+      return await this.inTurn(saved.mainCheckout, async () => ({ kind: "copy", copy: await this.again(saved.attemptId, signal, inUse) }));
+    }
     const asToday = (line: string) => ({ kind: "as-today" as const, line });
     if (this.options.spawnRoot === undefined) return asToday("No own copy: paths.spawnRoot is not set.");
     const folder = await realpath(request.folder);
@@ -103,6 +116,7 @@ export class LaneCopies {
         id, attemptId: request.attemptId, phase: "adding", root, startFolder: join(root, subfolder), mainCheckout,
         repository, branch: `agent/${leaf}`, base, commit, createdAt: new Date().toISOString(), lane: request.lane, ticket: request.ticket,
       };
+      await this.requireFree(record);
       store.write(record);
       return { kind: "copy", copy: await this.add(record, signal) };
       } finally { await this.dropFetchRef(mainCheckout, id); }
@@ -122,7 +136,8 @@ export class LaneCopies {
       await requireLaneGitIdentity(read);
       if (this.options.windows) await requireWindowsGitLongPaths(read);
     } catch (error) {
-      throw new LaneCopyRefusal(error instanceof Error ? error.message : "Could not check Git config.", { cause: error });
+      const ours = error instanceof Error && [GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE].some(cause => cause === error.message);
+      throw new LaneCopyRefusal(ours ? error.message : "Could not check Git config.", { cause: error });
     }
   }
 
@@ -139,9 +154,18 @@ export class LaneCopies {
     return join(real, leaf);
   }
 
+  /** Looked at before the record says this attempt makes them, so a clean-up never takes someone else's. */
+  private async requireFree(record: LaneCopy): Promise<void> {
+    if (await exists(record.root)) throw new LaneCopyRefusal("The copy's folder is already taken.");
+    if (await this.branchCommit(record) !== "") throw new LaneCopyRefusal("The copy's branch name is already taken.");
+  }
+
+  private async branchCommit(record: LaneCopy): Promise<string> {
+    return (await this.options.git(record.mainCheckout, ["for-each-ref", "--format=%(objectname)", `refs/heads/${record.branch}`])).trim();
+  }
+
   private async add(record: LaneCopy, signal: AbortSignal): Promise<LaneCopy> {
     const { git, store } = this.options;
-    if (await exists(record.root)) throw new LaneCopyRefusal("The copy's folder is already taken.");
     try {
       await git(record.mainCheckout, ["worktree", "add", "--no-track", "-b", record.branch, record.root, record.commit], { signal });
     } catch (error) {
@@ -160,18 +184,19 @@ export class LaneCopies {
   }
 
   /** The same start asking again gets the same copy; a half-made one is taken away and made new. */
-  private async again(attemptId: string, signal: AbortSignal): Promise<LaneCopy> {
+  private async again(attemptId: string, signal: AbortSignal, inUse: InUse): Promise<LaneCopy> {
     const record = this.options.store.read(attemptId)!;
     await this.dropFetchRef(record.mainCheckout, record.id);
     if (record.phase === "ready") {
       if (await this.markedId(record.root) !== record.id) throw new LaneCopyRefusal("The copy made for this start is gone.");
       return record;
     }
-    if (record.phase === "adding" && await exists(record.root)) {
-      const discarded = await this.discard(record);
-      if (!discarded.removed) throw new LaneCopyRefusal("A half-made copy holds files. See cairn lane copies.");
-    } else await this.deleteBranch(record);
+    if (record.phase === "adding") {
+      const discarded = await this.discard(record, inUse);
+      if (!discarded.removed) throw new LaneCopyRefusal("A half-made copy for this start cannot be taken away.");
+    }
     const next: LaneCopy = { ...record, phase: "adding" };
+    await this.requireFree(next);
     this.options.store.write(next);
     return await this.add(next, signal);
   }
@@ -185,16 +210,12 @@ export class LaneCopies {
     return text === undefined ? undefined : (JSON.parse(text) as { id?: unknown }).id;
   }
 
-  /** Takes a failed start's copy away. `inUse` is asked last, inside the repository's turn. */
-  public async remove(attemptId: string, inUse: (root: string) => Promise<string | undefined>): Promise<RemoveCopyResult> {
-    const record = this.options.store.read(attemptId);
-    if (record === undefined || record.phase === "removed") return { removed: true };
-    return await this.inTurn(record.mainCheckout, async () => {
-      const current = this.options.store.read(attemptId)!;
-      if (current.phase === "removed") return { removed: true };
-      const reason = await inUse(current.root);
-      if (reason !== undefined) return this.keep(current, reason);
-      return await this.discard(current);
+  /** Takes a failed start's copy away, after any call still making it. */
+  public async remove(attemptId: string, inUse: InUse): Promise<RemoveCopyResult> {
+    return await this.queued(`attempt ${attemptId}`, async () => {
+      const record = this.options.store.read(attemptId);
+      if (record === undefined || record.phase === "removed") return { removed: true };
+      return await this.inTurn(record.mainCheckout, () => this.discard(record, inUse));
     });
   }
 
@@ -203,10 +224,11 @@ export class LaneCopies {
     return { removed: false, kept };
   }
 
-  private async discard(record: LaneCopy): Promise<RemoveCopyResult> {
+  private async discard(record: LaneCopy, inUse: InUse): Promise<RemoveCopyResult> {
     const { git, store } = this.options;
     const halfMade = record.phase === "adding";
     try {
+      let takeFolder = async (): Promise<unknown> => undefined;
       if (await exists(record.root)) {
         const copies = join(await realpath(this.options.spawnRoot!), COPIES_FOLDER);
         const real = await realpath(record.root);
@@ -214,14 +236,18 @@ export class LaneCopies {
         if (!await exists(join(real, ".git"))) {
           // Git here would answer for a repository above it, so only an empty folder goes.
           if (!halfMade || (await readdir(real)).length > 0) return this.keep(record, "Its folder is no longer a checkout.");
-          await rmdir(real);
+          takeFolder = () => rmdir(real);
         } else {
           // A cut-off add can end before the marker is written.
           if (!halfMade && await this.markedId(real) !== record.id) return this.keep(record, "Its folder holds another checkout.");
           if (!await holdsNothing(git, real, record.commit, record.branch, halfMade)) return this.keep(record, "It holds changes or files.");
-          await git(record.mainCheckout, ["worktree", "remove", ...(halfMade ? ["--force", "--force"] : []), real]);
+          takeFolder = () => git(record.mainCheckout, ["worktree", "remove", ...(halfMade ? ["--force", "--force"] : []), real]);
         }
       }
+      // Asked last: everything above takes time, in which an agent can arrive or the host can give up.
+      const reason = await inUse(record.root);
+      if (reason !== undefined) return this.keep(record, reason);
+      await takeFolder();
       await this.deleteBranch(record);
     } catch (error) {
       store.write({ ...record, kept: "Git could not take it away." });
@@ -231,13 +257,21 @@ export class LaneCopies {
     return { removed: true };
   }
 
-  /** Deletes the branch only while it still points at the starting commit. */
+  /**
+   * Deletes the branch only while it still points at the starting commit and no other folder holds it.
+   * Git's prune would also drop the person's own worktrees whose folder is away, so only ours is named.
+   */
   private async deleteBranch(record: LaneCopy): Promise<void> {
     const { git } = this.options;
-    await git(record.mainCheckout, ["worktree", "prune"]);
     const ref = `refs/heads/${record.branch}`;
-    if ((await git(record.mainCheckout, ["for-each-ref", "--format=%(objectname)", ref])).trim() === record.commit) {
-      await git(record.mainCheckout, ["update-ref", "-d", ref, record.commit]);
+    const listed = await git(record.mainCheckout, ["worktree", "list", "--porcelain", "-z"]);
+    for (const entry of listed.split("\0\0")) {
+      const [first = "", ...fields] = entry.split("\0");
+      if (!fields.includes(`branch ${ref}`)) continue;
+      const folder = first.slice("worktree ".length);
+      if (!isSameDirectory(folder, record.root) || await exists(record.root)) return;
+      await git(record.mainCheckout, ["worktree", "remove", "--force", "--force", folder]);
     }
+    if (await this.branchCommit(record) === record.commit) await git(record.mainCheckout, ["update-ref", "-d", ref, record.commit]);
   }
 }

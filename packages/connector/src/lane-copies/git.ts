@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { devNull } from "node:os";
+import { killWindowsTree } from "../launch-models.ts";
 
 
 /** Settles only once the process has ended, so a step past its limit never overlaps the next one. */
-export function runGit(program: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
+export function runGit(program: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal,
+  platform: NodeJS.Platform = process.platform, killTree: typeof killWindowsTree = killWindowsTree): Promise<string> {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const child = execFile(program, [...args], { cwd, env, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
@@ -12,7 +14,9 @@ export function runGit(program: string, args: readonly string[], cwd: string, en
       else reject(Object.assign(error as Error, { stderr }));
     });
     const end = (): void => {
-      child.kill();
+      // Git for Windows starts the real program from a small one, which a plain kill would leave running.
+      if (platform !== "win32" || child.pid === undefined) child.kill();
+      else void killTree(child.pid).then(outcome => { if (outcome === "failed") child.kill(); });
       // A helper Git started can hold the pipes open after Git itself is gone.
       child.once("exit", () => { child.stdout?.destroy(); child.stderr?.destroy(); });
     };

@@ -1,7 +1,22 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CopyGit } from "./git.ts";
+
+const OPERATIONS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"];
+
+/** A clean status hides a merge stopped before its commit, and a commit made on a detached HEAD. */
+async function historyUntouched(git: CopyGit, root: string, commit: string): Promise<boolean> {
+  const gitDirectory = (await git(root, ["rev-parse", "--absolute-git-dir"])).trim();
+  for (const name of OPERATIONS) {
+    const absent = await stat(join(gitDirectory, name)).then(() => false, (error: NodeJS.ErrnoException) => error.code === "ENOENT");
+    if (!absent) return false;
+  }
+  const log = await readFile(join(gitDirectory, "logs", "HEAD"), "utf8").catch((error: NodeJS.ErrnoException) => ({ unreadable: error.code }));
+  if (typeof log !== "string") return false;
+  const moves = log.split("\n").filter(line => line !== "");
+  return moves.length > 0 && moves.every(line => line.split(" ")[1] === commit);
+}
 
 /**
  * Git's own removal destroys ignored files and changes it was told to assume unchanged, so the folder
@@ -11,6 +26,7 @@ import type { CopyGit } from "./git.ts";
 export async function holdsNothing(git: CopyGit, root: string, commit: string, branch: string, halfMade: boolean): Promise<boolean> {
   const head = await git(root, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]);
   if (head.trim().split(/\r?\n/u).join(" ") !== `${commit} ${branch}`) return false;
+  if (!await historyUntouched(git, root, commit)) return false;
   const scratch = await mkdtemp(join(tmpdir(), "cairn-copy-index-"));
   try {
     const env = { GIT_INDEX_FILE: join(scratch, "index") };

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,9 +42,10 @@ async function fixture(context: { after(run: () => Promise<void>): void }) {
 
 const request1 = (folder: string, attemptId = "attempt-1") => ({ attemptId, lane: "lane-abc-12", ticket: "ABC-12", folder });
 const running = () => new AbortController().signal;
+const free = () => Promise.resolve(undefined);
 
 async function made(copies: LaneCopies, folder: string, attemptId?: string) {
-  const result = await copies.make(request1(folder, attemptId), running());
+  const result = await copies.make(request1(folder, attemptId), running(), free);
   assert.equal(result.kind, "copy");
   return (result as { copy: LaneCopy }).copy;
 }
@@ -62,14 +63,14 @@ void describe("a lane's own copy", () => {
 
   void test("is not made outside a main checkout of GitHub, or under a checkout", async context => {
     const { base, main, copies } = await fixture(context);
-    assert.equal((await copies().make(request1(base), running())).kind, "as-today");
+    assert.equal((await copies().make(request1(base), running(), free)).kind, "as-today");
     git(main, "worktree", "add", "-q", join(base, "linked"));
-    assert.equal((await copies().make(request1(join(base, "linked")), running())).kind, "as-today");
+    assert.equal((await copies().make(request1(join(base, "linked")), running(), free)).kind, "as-today");
     const nested = join(main, "sub");
-    await assert.rejects(copies(undefined, nested).make(request1(main), running()), /paths\.spawnRoot/u);
-    await assert.rejects(copies().make(request1(main), AbortSignal.abort()), { name: "AbortError" });
+    await assert.rejects(copies(undefined, nested).make(request1(main), running(), free), /paths\.spawnRoot/u);
+    await assert.rejects(copies().make(request1(main), AbortSignal.abort(), free), { name: "AbortError" });
     git(main, "remote", "set-url", "origin", join(base, "elsewhere"));
-    assert.equal((await copies().make(request1(main), running())).kind, "as-today");
+    assert.equal((await copies().make(request1(main), running(), free)).kind, "as-today");
   });
 
   void test("is taken away after a failed start only while it holds nothing", async context => {
@@ -101,7 +102,7 @@ void describe("a lane's own copy", () => {
     assert.equal(await readFile(join(copy.root, "sub", "file.txt"), "utf8"), "one\n");
     store.write({ ...copy, phase: "adding" });
     await writeFile(join(copy.root, "note"), "x");
-    await assert.rejects(copies().make(request1(main), running()), /half-made copy holds files/u);
+    await assert.rejects(copies().make(request1(main), running(), free), /half-made copy for this start cannot be taken away/u);
     assert.ok(existsSync(join(copy.root, "note")));
   });
 
@@ -113,7 +114,7 @@ void describe("a lane's own copy", () => {
       limit.abort();
       return Promise.reject(limit.signal.reason as Error);
     });
-    await assert.rejects(one.make(request1(main), limit.signal), /Run git fetch there, then repeat/u);
+    await assert.rejects(one.make(request1(main), limit.signal, free), /Run git fetch there, then repeat/u);
     await made(one, main, "attempt-2");
   });
 
@@ -122,8 +123,118 @@ void describe("a lane's own copy", () => {
     await writeFile(join(main, ".git", "info", "attributes"), "*.txt filter=broken\n");
     git(main, "config", "filter.broken.smudge", "exit 1");
     git(main, "config", "filter.broken.required", "true");
-    await assert.rejects(copies().make(request1(main), running()), /could not check out/u);
+    await assert.rejects(copies().make(request1(main), running(), free), /could not check out/u);
     assert.equal(git(main, "branch", "--list", "agent/*"), "");
+  });
+
+  void test("takes no other worktree with it, after a removal or a failed add", async context => {
+    const { base, main, copies } = await fixture(context);
+    git(main, "worktree", "add", "-q", "-b", "mine", join(base, "mine"));
+    await made(copies(), main);
+    await rename(join(base, "mine"), join(base, "moved"));
+    assert.deepEqual(await copies().remove("attempt-1", free), { removed: true });
+    await writeFile(join(main, ".git", "info", "attributes"), "*.txt filter=broken\n");
+    git(main, "config", "filter.broken.smudge", "exit 1");
+    git(main, "config", "filter.broken.required", "true");
+    await assert.rejects(copies().make(request1(main, "attempt-2"), running(), free), /could not check out/u);
+    assert.match(git(main, "worktree", "list", "--porcelain"), /branch refs\/heads\/mine/u);
+    git(main, "worktree", "repair", join(base, "moved"));
+    assert.equal(git(join(base, "moved"), "rev-parse", "--abbrev-ref", "HEAD"), "mine");
+  });
+
+  void test("is one copy for calls made at once, and a removal waits for the make before it", async context => {
+    const { main, commit, copies } = await fixture(context);
+    const fetching = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const one = copies(async () => {
+      fetching.resolve();
+      await release.promise;
+      return { base: "trunk", commit };
+    });
+    const [first, second] = [made(one, main), made(one, main)];
+    await fetching.promise;
+    const third = made(one, main);
+    release.resolve();
+    const [a, b, c] = await Promise.all([first, second, third]);
+    assert.deepEqual([b, c], [a, a]);
+    const held = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const slow = copies(async () => {
+      asked.resolve();
+      await held.promise;
+      return { base: "trunk", commit };
+    });
+    const making = made(slow, main, "attempt-2");
+    await asked.promise;
+    const removing = slow.remove("attempt-2", free);
+    held.resolve();
+    const copy = await making;
+    assert.deepEqual(await removing, { removed: true });
+    assert.equal(existsSync(copy.root), false);
+  });
+
+  void test("stays when its history says more than its status does", async context => {
+    const { main, copies } = await fixture(context);
+    const changes: [string, (root: string) => Promise<unknown>][] = [
+      ["merge", root => {
+        const side = git(main, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side");
+        return Promise.resolve(git(root, "merge", "-q", "-s", "ours", "--no-commit", side));
+      }],
+      ["detached", root => {
+        const branch = git(root, "rev-parse", "--abbrev-ref", "HEAD");
+        git(root, "checkout", "-q", "--detach");
+        git(root, "commit", "-qm", "two", "--allow-empty");
+        return Promise.resolve(git(root, "checkout", "-q", branch));
+      }],
+      ["unreadable", async root => {
+        const log = join(git(root, "rev-parse", "--absolute-git-dir"), "logs", "HEAD");
+        await rm(log);
+        await mkdir(log);
+      }],
+    ];
+    for (const [attemptId, change] of changes) {
+      const copy = await made(copies(), main, attemptId);
+      await change(copy.root);
+      assert.equal(git(copy.root, "status", "--porcelain"), "", attemptId);
+      assert.deepEqual(await copies().remove(attemptId, free), { removed: false, kept: "It holds changes or files." }, attemptId);
+    }
+  });
+
+  void test("leaves a branch and a folder that were already there", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    await copies().remove("attempt-1", free);
+    git(main, "branch", copy.branch, copy.commit);
+    await assert.rejects(copies().make(request1(main), running(), free), /branch name is already taken/u);
+    assert.notEqual(git(main, "branch", "--list", copy.branch), "");
+    assert.equal(store.read("attempt-1")!.phase, "removed");
+  });
+
+  void test("asks whether it is in use before a half-made one is taken away, and names no Git text", async context => {
+    const { base, main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    store.write({ ...copy, phase: "adding" });
+    await assert.rejects(copies().make(request1(main), running(), () => Promise.resolve("A terminal is still open there.")), /cannot be taken away/u);
+    assert.ok(existsSync(copy.root));
+    const failing = new LaneCopies({ store, spawnRoot: base, windows: false, fetchBase: () => Promise.reject(new Error("unused")),
+      git: (cwd, args, options) => args.includes("user.name")
+        ? Promise.reject(new Error("Command failed: git config\nfatal: bad config")) : copyGit("git", environment)(cwd, args, options) });
+    await assert.rejects(failing.make(request1(main, "attempt-2"), running(), free), { message: "Could not check Git config." });
+  });
+
+  void test("on Windows ends the whole process tree of a Git step past its limit", async context => {
+    const { base } = await fixture(context);
+    const limit = new AbortController();
+    const ended: number[] = [];
+    const run = runGit(process.execPath, ["-e", "setInterval(() => {}, 1000)"], base, environment, limit.signal, "win32", pid => {
+      ended.push(pid);
+      process.kill(pid);
+      return Promise.resolve("killed");
+    });
+    const rejected = assert.rejects(run);
+    limit.abort();
+    await rejected;
+    assert.equal(ended.length, 1);
   });
 
   void test("ends a Git process past its limit before it settles", async context => {
@@ -182,7 +293,7 @@ void describe("the fetch for a copy", () => {
     assert.equal(existsSync(join(main, ".git", "FETCH_HEAD")), false);
     assert.equal(git(main, "for-each-ref", "refs/remotes", "refs/cairn-copies"), "");
     broken = true;
-    const refused = await copies(through).make(request1(main, "attempt-2"), running()).catch((error: unknown) => error);
+    const refused = await copies(through).make(request1(main, "attempt-2"), running(), free).catch((error: unknown) => error);
     assert.doesNotMatch(inspect(refused, { depth: 6 }), new RegExp(access, "u"));
     assert.match(String(refused), /Could not fetch/u);
   });
@@ -196,7 +307,7 @@ void describe("the fetch for a copy", () => {
       tokenFor: () => Promise.resolve({ kind: "available", token: "fake-token" }),
       route: () => Promise.resolve({ port: 1, access }),
     });
-    const refused = await copies(through).make(request1(main), running()).catch((error: unknown) => error);
+    const refused = await copies(through).make(request1(main), running(), free).catch((error: unknown) => error);
     assert.match(String(refused), /Could not fetch/u);
     assert.doesNotMatch(inspect(refused, { depth: 8 }), new RegExp(access, "u"));
   });

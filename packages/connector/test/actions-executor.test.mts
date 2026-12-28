@@ -6911,14 +6911,16 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
   const ask = async (payload: unknown, panes: unknown) => {
     const client = new FakeDaemonClient();
     client.enqueue("pane.list", { result: { panes } });
-    const world = actionWorld(client, { workspaceTrust: { laneCopies, seedTrust: request => {
-      trusted.push(request.workingDirectory);
-      return Promise.resolve("failed");
-    } } });
+    const world = actionWorld(client, { fence: { admit: () => ({ kind: verdict }), outstandingChanged: () => undefined },
+      isAdmittedLink: () => true, workspaceTrust: { laneCopies, seedTrust: request => {
+        trusted.push(request.workingDirectory);
+        return Promise.resolve("failed");
+      } } });
     world.executor.receive(actionRequest("lane.copy", payload, "copy-1"), world.link);
     await flushActionWork();
     return successfulResult(world.link);
   };
+  let verdict: "ok" | "stale-fence" = "ok";
   const remove = { op: "remove", attemptId: "start-1" };
   assert.deepEqual(await ask(remove, []), { kind: "removed" });
   assert.deepEqual(await ask(remove, [{ pane_id: "p", cwd: "/elsewhere", foreground_cwd: copy.startFolder }]),
@@ -6926,4 +6928,38 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
   const make = { op: "make", attemptId: "start-1", lane: "a", ticket: "ABC-1", kind: "codex", workingDirectory: "/main/sub" };
   assert.deepEqual(await ask(make, []), { kind: "refused", line: "Codex trust for the copy could not be written." });
   assert.deepEqual(trusted, [copy.startFolder]);
+  verdict = "stale-fence";
+  assert.equal(await ask(remove, []), undefined);
+});
+
+void test("a failed lane copy removal says so, and nothing goes once the host was refused", async () => {
+  const lines: string[] = [];
+  const asked: (string | undefined)[] = [];
+  let failing = true;
+  const listed = Promise.withResolvers<void>();
+  const laneCopies = {
+    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
+      if (failing) throw new Error("fatal: Git's own text");
+      listed.resolve();
+      await gate.promise;
+      asked.push(await inUse("/copies/a").catch((error: Error) => `threw: ${error.message}`));
+      return { removed: true };
+    },
+  } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
+  const gate = Promise.withResolvers<void>();
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.list", { result: { panes: [] } });
+  let current = true;
+  const world = actionWorld(client, { diagnostics: lines, workspaceTrust: { laneCopies }, isAdmittedLink: () => true,
+    fence: { admit: () => ({ kind: current ? "ok" : "stale-fence" }), outstandingChanged: () => undefined } });
+  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-1"), world.link);
+  await flushActionWork();
+  assert.deepEqual(successfulResult(world.link), { kind: "refused", line: "Could not take the copy away." });
+  failing = false;
+  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-2"), world.link);
+  await listed.promise;
+  current = false;
+  gate.resolve();
+  await flushActionWork();
+  assert.deepEqual(asked, ["The host no longer waits for this."]);
 });
