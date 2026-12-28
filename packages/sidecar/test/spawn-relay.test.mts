@@ -60,6 +60,13 @@ void test("relay uses leg identity, stamps the source parent and prompts only it
   assert.deepEqual([leases.heldLeases(), listeners.size], [[], 0]);
 });
 
+void test("a lane in its own copy is told its branch, what the copy lacks and where the main checkout is", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const ownCopy = { folder: "/copies/a", branch: "agent/a", mainCheckout: "/main", others: [] };
+  const { relay, calls } = harness(undefined, "session", { ...spawned, ownCopy });
+  assert.partialDeepStrictEqual(await relay.relay("source", frame, new AbortController().signal), { outcome: "started", ownCopy });
+  assert.partialDeepStrictEqual(calls[1]!.message, { prompt: `${frame.firstPrompt}\nYou work in your own copy on branch agent/a. .env files and dependencies are not in it. The main checkout is at /main.\nNo parent orchestrator` });
+});
+
 void test("only a Windows lane is told where its helper files go, when the brief has room, with the sender from before the wait", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const laneLine = "Put helper files in %LOCALAPPDATA%\\Temp\\agent-lane (WSL: /var/tmp/agent-lane) and label Docker objects cairn-lane=lane. Remove all of it before your final report.";
   const parent = "No parent orchestrator";

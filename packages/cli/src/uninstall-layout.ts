@@ -34,6 +34,7 @@ function runLockFiles(statePath: string): string[] {
 /** A gateway move's saved bytes, the old config and its passphrase among them. */
 export const GATEWAY_ROLE_SAVED_FILE = "gateway-role-change.json";
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
+// review-runs and review-unsent are not listed: they stay, so a later install still sends a waiting run.
 const STATE_TREES = ["credentials", "keys", ...VAULT_DIRECTORIES, "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
 const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, "setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
