@@ -8,6 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import { lstat, open as openFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
 import type { UplinkRefusalCode } from "@cairn/contract/fleet";
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -261,6 +262,28 @@ export function missingJsonlFileError(
     ? `${label} session file was not found`
     : `${label} session file was replaced`;
   return makeError(missingCode, message);
+}
+
+/** Walks from `root` through each folder, refusing a link or anything that is not a folder; returns the last one. */
+export async function checkSessionFolders(
+  root: string,
+  segments: readonly string[],
+  fileSystem: JsonlFileSystem,
+  label: string,
+  missingCode: "not-found" | "cursor-stale",
+  makeError: JsonlErrorFactory,
+): Promise<string> {
+  let current = root;
+  for (const segment of segments) {
+    current = join(current, segment);
+    let stats;
+    try { stats = await fileSystem.lstat(current); } catch (error: unknown) {
+      if (isMissingFileError(error)) throw missingJsonlFileError(missingCode, label, makeError);
+      throw Object.assign(makeError("reader-unavailable", `${label} session directory could not be inspected`), { cause: error });
+    }
+    if (!stats.isDirectory()) throw missingJsonlFileError("not-found", label, makeError);
+  }
+  return current;
 }
 
 export function isMissingFileError(error: unknown): boolean {
