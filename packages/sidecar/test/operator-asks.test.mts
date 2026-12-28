@@ -1453,6 +1453,27 @@ void test("CAI-5714: a ticketed post keeps untagged hashes, never hashes like a 
   assert.deepEqual(ticketAskStates(database, "9999-01-01T00:00:00.000Z"), [{ ticket: "CAI-8", settledAt: null }], "an open ask is always there");
 });
 
+void test("a repeated post without its pane is the same ask and keeps the stored pane", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-repeat-"));
+  const delivery: AskDelivery = { copiesCrew: () => false, plan: () => assert.fail("Nothing is answered"), directorState: () => "unavailable",
+    directorCandidates: () => [], selectDirector: () => undefined, send: () => assert.fail("Nothing is sent"), onError: error => assert.fail(error.message),
+    resolve: (machine, pane) => ({ target: { paneId: pane, machine, sessionId: "session" } as never }) };
+  const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true, delivery);
+  context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
+  const send = async (operation: AskOperation) => {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
+      { version, laneNodeId: "m5", laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true, send: (message: ServerMessage) => sent.push(message) } as unknown as RouterHandlerContext);
+    const [reply] = sent;
+    return reply?.type === "operator.ask.result" && reply.result.kind === "detail" ? [reply.result.link, reply.result.ask.deliveryPane] : reply?.type === "error" ? reply.message : assert.fail();
+  };
+  const post = { action: "post" as const, id: randomUUID(), crew: "build", title: "Plan?", body: "Which plan?", options: [] };
+  const first = await send({ ...post, pane: "pane-poster" });
+  assert.deepEqual(first, [`https://127.0.0.1/operator-asks/${post.id}`, "pane-poster"]);
+  assert.deepEqual(await send(post), first);
+  assert.equal(await send({ ...post, body: "Another plan?" }), "Ask ID already used");
+});
+
 void test("CAI-5886: a member reads an ask posted on the host, but not another member's ask, and cannot change a host ask", async context => {
   const directory = await mkdtemp(join(tmpdir(), "operator-asks-host-read-"));
   const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");

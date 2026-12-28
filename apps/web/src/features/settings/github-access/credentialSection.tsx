@@ -37,7 +37,7 @@ export function HttpsOnlySection({ id, title }: { readonly id: string; readonly 
 
 /** One saved change at a time; a success replaces the listing with the reply and closes the editor and removal. */
 export function useCredentialChanges<View, Editing, Removing>({ queryKey, known, fallback, reload, outcomes }: Readonly<{
-  queryKey: QueryKey; known: Readonly<{ has(error: string): boolean }>; fallback: string; reload: string; outcomes: SaveOutcomeErrors;
+  queryKey: QueryKey; known: Readonly<{ has(error: string): boolean }>; fallback: string; reload: string; outcomes?: SaveOutcomeErrors | undefined;
 }>) {
   const queryClient = useQueryClient();
   const [editor, setEditor] = useState<Editing>();
@@ -58,7 +58,7 @@ export function useCredentialChanges<View, Editing, Removing>({ queryKey, known,
       setNotice(removal ? "Removed" : "Saved");
     } catch (error) {
       const text = error instanceof Error ? error.message : "";
-      const message = saveOutcome(text, outcomes) ?? (known.has(text) ? text : fallback);
+      const message = (outcomes === undefined ? undefined : saveOutcome(text, outcomes)) ?? (known.has(text) ? text : fallback);
       setNotice(message);
       if (message === reload || message === SAVE_UNCONFIRMED) { setEditor(undefined); setRemoving(undefined); }
     } finally {
