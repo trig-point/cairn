@@ -10,11 +10,13 @@ import { ASK_RECEIPT_EXIT, ASK_RECEIPT_WRITE_FAILED, askReceiptDirectory, paneFo
 import { readBody } from "./body-file.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
-import { callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PaneCheck, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
+import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, type PaneCheck, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
 
 export const ASK_USAGE = [
   "  cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]",
-  "  Answers go to --pane or HERDR_PANE_ID. With neither, the ask is alert-only.",
+  "  Answers go to --pane, or to HERDR_PANE_ID once Cairn confirms it. With neither, the ask is alert-only.",
+  "  cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]",
+  "  --file is a JSON file with crew, title, options, body and id. It replaces --crew, --title, --option, --body-file and --id.",
   "  --ticket names the Linear ticket the ask is about, so Tracked work shows it.",
   "  Review asks take --review-round <owner/repo>#<pr>:<round> and three --review-answer flags in gate order.",
   "  --command-file <path> --machine <node> --folder <path> adds one command that the operator can run once.",
@@ -75,20 +77,38 @@ async function commandField(flags: CommandFlags, review: boolean): Promise<Pick<
   return { command: { nodeId: machine, folder, text } };
 }
 
+type AskText = Readonly<{ crew: string; title: string; options: string[]; body: string; id: string }>;
+const ASK_FILE_FIELDS = ["crew", "title", "options", "body", "id"];
+
+/** `--file`: the question's text comes from a file, so none of it passes through a shell. */
+async function readAskFile(path: string): Promise<AskText> {
+  const text = await readBody(path, "Ask file");
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); }
+  catch (error) { throw new Error(`Ask file is not JSON: ${(error as Error).message}`, { cause: error }); }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("Ask file must hold a JSON object");
+  const unknown = Object.keys(parsed).find(key => !ASK_FILE_FIELDS.includes(key));
+  if (unknown !== undefined) throw new Error(`Ask file has an unknown field: ${unknown}`);
+  const { id, options = [] } = parsed as Partial<AskText>;
+  if (typeof id !== "string") throw new Error("Invalid id: expected a UUID");
+  // The rest is checked by the request schema, like the same values from flags.
+  return { ...parsed as AskText, id, options };
+}
+
 /** The session's own pane, only once Herdr confirms it: a shared agent server hands out another session's pane. */
-async function inheritedPane(checkPane: PaneCheck): Promise<string | undefined> {
+async function inheritedPane(checkPane: PaneCheck, progress: ProgressContext["progress"]): Promise<string | undefined> {
   const caller = callerPane(process.env);
   if ("refusal" in caller) {
-    if (caller.refusal !== "no-pane-id") console.error(`cairn ask: pane not used: ${caller.refusal}`);
+    if (caller.refusal !== "no-pane-id") console.error(`cairn ask: pane not used. ${CALLER_PANE_REFUSALS[caller.refusal]}`);
     return undefined;
   }
-  const refused = await checkPane(caller.paneId);
+  const refused = await installWait({ progress, elapsed: true }, "checking the pane", admissionClock, () => checkPane(caller.paneId));
   if (refused === undefined) return caller.paneId;
-  console.error(`cairn ask: pane not used: ${refused.refusal}${"cause" in refused ? ` (${refused.cause})` : ""}`);
+  console.error(`cairn ask: pane not used. ${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
   return undefined;
 }
 
-async function readOperation(args: readonly string[], checkPane: PaneCheck): Promise<LaneOperation | undefined> {
+async function readOperation(args: readonly string[], checkPane: PaneCheck, progress: ProgressContext["progress"]): Promise<LaneOperation | undefined> {
   const [action, ...rest] = args;
   if (action === "get" || action === "withdraw") {
     const [id] = rest;
@@ -99,25 +119,30 @@ async function readOperation(args: readonly string[], checkPane: PaneCheck): Pro
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
     "review-round": { type: "string" }, "review-answer": { type: "string", multiple: true },
     "body-file": { type: "string" }, crew: { type: "string" }, title: { type: "string" }, option: { type: "string", multiple: true }, id: { type: "string" }, pane: { type: "string" },
-    ticket: { type: "string" }, "command-file": { type: "string" }, machine: { type: "string" }, folder: { type: "string" },
+    ticket: { type: "string" }, "command-file": { type: "string" }, machine: { type: "string" }, folder: { type: "string" }, file: { type: "string" },
   } });
-  const { "body-file": bodyFile, crew, title, option, id, "review-round": scope, "review-answer": reviewAnswers } = values;
-  if (!bodyFile) return undefined;
+  const { "body-file": bodyFile, crew, title, option, id, file, "review-round": scope, "review-answer": reviewAnswers } = values;
+  if (file !== undefined && (action !== "post" || [bodyFile, crew, title, option, id].some(value => value !== undefined))) {
+    throw new Error("--file goes with ask post, without --crew, --title, --option, --body-file and --id");
+  }
+  if (!bodyFile && file === undefined) return undefined;
   if (action === "update") {
     if (scope !== undefined || reviewAnswers !== undefined) throw new Error("Review options require ask post");
     if (values.ticket !== undefined) throw new Error("--ticket requires ask post");
     if ((values["command-file"] ?? values.machine ?? values.folder) !== undefined) throw new Error("--command-file requires ask post");
     const [askId] = positionals;
     if (positionals.length !== 1 || !askId || crew !== undefined || title !== undefined || option !== undefined || id !== undefined || values.pane !== undefined) return undefined;
-    return { action, id: normalizeAskId(askId), body: await readBody(bodyFile) };
+    return { action, id: normalizeAskId(askId), body: await readBody(bodyFile!) };
   }
   const review = reviewPostFields(scope, reviewAnswers);
   const ticket = ticketField(values.ticket);
-  if (positionals.length !== 0 || !crew || !title) return undefined;
-  const body = await readBody(bodyFile);
+  if (positionals.length !== 0 || (file === undefined && (!crew || !title))) return undefined;
+  const text = file === undefined
+    ? { crew: crew!, title: title!, options: option ?? [], body: await readBody(bodyFile!), id: id ?? randomUUID() }
+    : await readAskFile(file);
   const command = await commandField(values, scope !== undefined);
-  const pane = values.pane === undefined ? await inheritedPane(checkPane) : values.pane.trim();
-  return { action, id: normalizeAskId(id ?? randomUUID()), crew, title, options: option ?? [], body, pane, ...ticket, ...review, ...command };
+  const pane = values.pane === undefined ? await inheritedPane(checkPane, progress) : values.pane.trim();
+  return { action, ...text, id: normalizeAskId(text.id), pane, ...ticket, ...review, ...command };
 }
 
 async function readAnswerOperation(args: readonly string[]): Promise<LaneOperation | undefined> {
@@ -216,9 +241,19 @@ async function recordReceipt(action: AskOperation["action"], reply: Extract<AskR
   }
 }
 
+// The limits are the request schema's; these name them.
+const ASK_FIELD_LIMITS = {
+  title: "title must be one line of 1 to 120 characters",
+  crew: "crew must be one line of 1 to 120 characters",
+  options: "Choices: at most 12, each one line of 1 to 120 characters",
+};
+
 function printInvalidAsk(command: "ask" | "answer", usage: string, operation: AskOperation | undefined, invalidField: (field: string) => boolean): void {
+  const limited = Object.entries(ASK_FIELD_LIMITS).find(([field]) => invalidField(field));
   if (operation?.action === "post" && invalidField("id")) {
     console.error("Invalid --id: expected a UUID");
+  } else if (command === "ask" && limited !== undefined) {
+    console.error(limited[1]);
   } else if (invalidField("text")) {
     console.error("Remove tabs and invisible characters from the command");
   } else if (invalidField("nodeId")) {
@@ -245,10 +280,10 @@ export async function runAskCommand(args: readonly string[], progress: ProgressC
       return exitCode = 0;
     }
     const { checkPane = createPaneCheck(process.env), ...connect } = plane;
-    const operation = command === "ask" ? await readOperation(args, checkPane) : await readAnswerOperation(args);
+    const operation = command === "ask" ? await readOperation(args, checkPane, progress) : await readAnswerOperation(args);
     const request = operatorAskRequestSchema.safeParse({ type: "operator.ask.request", requestId: randomUUID(), operation });
     if (!request.success) {
-      printInvalidAsk(command, usage, operation, field => request.error.issues.some(issue => issue.path.at(-1) === field));
+      printInvalidAsk(command, usage, operation, field => request.error.issues.some(issue => issue.path.includes(field)));
       return exitCode = 2;
     }
     await checkReceiptDirectory(request.data.operation);

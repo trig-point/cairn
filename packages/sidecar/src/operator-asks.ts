@@ -978,7 +978,8 @@ function commandRefusal(command: OperatorAsk["command"], knowsMachine: KnowsMach
   return text.length > TERMINAL_RUN_COMMAND_CHARACTERS ? `Command must be at most ${TERMINAL_RUN_COMMAND_CHARACTERS.toLocaleString("en-US")} characters` : undefined;
 }
 
-function askPostHash({ crew, title, body, options, pane, ticket, reviewRound, reviewAnswers, command }: Extract<AskOperation, { action: "post" }>): string {
+// The pane is not part of the question: a repeat may not get it confirmed, and the stored one stays.
+function askPostHash({ crew, title, body, options, ticket, reviewRound, reviewAnswers, command }: Extract<AskOperation, { action: "post" }>, pane?: string): string {
   // The ticket is a named object, so it never hashes like a pane string; an untagged post keeps its old hash.
   return createHash("sha256").update(JSON.stringify([crew, title, body, options, ...(pane === undefined ? [] : [pane]),
     ...(reviewRound === undefined ? [] : [reviewRound, reviewAnswers]), ...(ticket === undefined ? [] : [{ ticket }]),
@@ -991,7 +992,8 @@ function postAsk(db: DatabaseSync, operation: Extract<AskOperation, { action: "p
   if (machine === undefined || owner === undefined) return { code: "unauthorized", message: "Ask access denied" };
   if (link === null) return { code: "not-implemented", message: "Ask link unavailable" };
   const postHash = askPostHash(operation);
-  if (existing !== undefined) return existing.postHash === postHash ? { ask: existing, changed: false }
+  // An ask stored by an earlier release has its pane in the hash.
+  if (existing !== undefined) return [postHash, askPostHash(operation, pane)].includes(existing.postHash) ? { ask: existing, changed: false }
     : { code: "validation-failed", message: "Ask ID already used" };
   const refusal = commandRefusal(command, knowsMachine);
   if (refusal !== undefined) return { code: "validation-failed", message: refusal };

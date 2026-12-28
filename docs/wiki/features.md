@@ -204,6 +204,7 @@ Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
 ```
 cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]
+cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]
     [--command-file <path> --machine <node> --folder <path>]
 cairn ask update <id> --body-file <path>
 cairn ask withdraw <id>
@@ -213,7 +214,8 @@ cairn answer post --crew <crew> --title <title> --question <text> --body-file <p
 cairn answer get <id>
 ```
 
-`--command-file` holds the one command line, with LF line endings. `--machine` names the machine
+`--file` is a JSON file with `crew`, `title`, `options`, `body` and `id`, so no text of the question
+passes through a shell. `--command-file` holds the one command line, with LF line endings. `--machine` names the machine
 that runs it and `--folder` the folder it starts in; the three go together. From Git Bash, set
 `MSYS_NO_PATHCONV=1` for a folder on a Mac.
 
@@ -233,7 +235,8 @@ its status. Run it from the director's pane. A Claude background session is refu
 pane can be another session's. So is a session whose pane was moved to another workspace: resume it
 through Cairn. Codex must run without its shared server (`codex --no-daemon`).
 
-Replies go to `--pane`, or to the pane in `HERDR_PANE_ID`; with neither, the ask only alerts you.
+Replies go to `--pane`, or to the pane in `HERDR_PANE_ID` once Cairn confirms that the command runs
+in it; with neither, the ask only alerts you.
 `--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See
 [Tracked work states](tracked-work-states.md).
 

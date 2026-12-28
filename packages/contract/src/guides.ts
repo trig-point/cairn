@@ -19,27 +19,31 @@ const ASK_GUIDE = `# Ask the person a question
 
 ## How
 1. Ask one question, with two to four buttons. Put the one you recommend first.
-2. Write the details to a real file: what you found and what each choice means.
-3. Make a new UUID for this question and keep it.
-4. Run:
+2. Make a new UUID for this question.
+3. With your file tool, not a shell command, write a JSON file:
 
-       cairn ask post --crew <crew> --title "<the question>" --body-file <file> --option "<choice>" --option "<choice>" --id <uuid>
+       {"id": "<uuid>", "crew": "<crew>", "title": "<the question>",
+        "options": ["<choice>", "<choice>"], "body": "<what you found and what each choice means>"}
 
    <crew> is the name of your crew. If you have none, use the name of the project.
-   The command prints a link, and says whether the answer will be typed into your session.
+   crew, title and each choice are one line of at most 120 characters.
+4. Run this, and put no text of the question on the command line:
 
-If the post is not confirmed, run it again with the same --id.
+       cairn ask post --file "<path of that file>"
+
+   It prints a link: give it to the person. In Git Bash on Windows, type cairn.cmd for cairn.
+
+If the post is not confirmed, run the same line again with the same file.
 If your sandbox stops the command from connecting, ask to run it outside the sandbox.
 
 ## After posting
-- If the answer will be typed in: finish what does not depend on it, then wait.
-- If it will not be typed in: give the person the link, keep doing work that does not depend on
-  the answer, and check once before you need it, or before you end your turn:
+Finish the work that does not depend on the answer. The answer may or may not be typed into your
+session, so check once before you need it, or before you end your turn:
 
-       cairn ask get <uuid>
+    cairn ask get <uuid>
 
-  Never check in a loop.
-- If it is still open, stop that part, say what is waiting, and do not choose for the person.
+Never check in a loop.
+If it is still open, stop that part, say what is waiting, and do not choose for the person.
 `;
 
 export const GUIDES = [
