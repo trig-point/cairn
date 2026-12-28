@@ -8,12 +8,12 @@ import type { LeaseRegistry } from "./lease/index.ts";
 
 const MINUTE_MS = 60_000;
 /** The wait before each try, from the newest error or the last try, whichever is later. */
-export const TRY_DELAYS_MS = [1, 2, 5, 30, 120].map(minutes => minutes * MINUTE_MS);
-export const REAL_WORK_MS = 10 * MINUTE_MS;
-export const MAX_ERROR_AGE_MS = 12 * 60 * MINUTE_MS;
-export const REFUSED_WAIT_MS = MINUTE_MS;
+const TRY_DELAYS_MS = [1, 2, 5, 30, 120].map(minutes => minutes * MINUTE_MS);
+const REAL_WORK_MS = 10 * MINUTE_MS;
+const MAX_ERROR_AGE_MS = 12 * 60 * MINUTE_MS;
+const REFUSED_WAIT_MS = MINUTE_MS;
 const KEEP_MS = 7 * 24 * 60 * MINUTE_MS;
-export const CONTINUE_TEXT = "Automated notice: your last turn ended on an API error. Go on where you left off.";
+const CONTINUE_TEXT = "Automated notice: your last turn ended on an API error. Go on where you left off.";
 
 /** One agent's stop on an API error. No text of the conversation belongs here. */
 type Stop = Readonly<{
