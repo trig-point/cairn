@@ -8,7 +8,7 @@ import test, { before, type TestContext } from "node:test";
 import { LIFTED_STOPS_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, TAKE_BACK_LIFT_API_PATH, liftedStopsSchema, ticketStopsSchema, type StartReason } from "@cairn/contract/lifted-stops";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
-import { createLiftedStopsRoute } from "../src/lifted-stops-route.ts";
+import { createLiftedStopsRoute, mayReadLiftedStops } from "../src/lifted-stops-route.ts";
 import type { StartReasons } from "../src/tracked-work-judge-start.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
@@ -140,4 +140,16 @@ void test("an unread source is named, only what was read is lifted, and nothing 
   const none = await machine.lift("CAI-2");
   assert.equal(none.status, 409);
   assert.deepEqual((none.body as { view: { unread: string[] } }).view.unread, ["The plan could not be read"]);
+});
+
+void test("only the director and an orchestrator, from their own pane, read the lifts", () => {
+  const agent = (paneId: string, role: "orchestrator" | "lane") => ({ nodeId: "node", message: { paneId, role } });
+  const ports = {
+    feed: { getRoster: () => [agent("o", "orchestrator"), agent("l", "lane"), agent("d", "lane")] },
+    identities: { resolvePaneIdentity: (_node: string, paneId: string) => ({ ref: { node: "node", kind: "session", value: paneId }, matches: ({ value }: { value: string }) => value === paneId }) },
+    asks: { readDirectorDesignation: () => ({ ref: { node: "node", kind: "session", value: "d" }, label: "director" }) },
+  } as unknown as Parameters<typeof mayReadLiftedStops>[2];
+  const caller = { laneNodeId: "node", laneAskOwner: "a", revoked: new AbortController().signal, laneCredentialCurrent: () => true } as unknown as Parameters<typeof mayReadLiftedStops>[0];
+  assert.deepEqual(["o", "d", "l"].map((pane) => mayReadLiftedStops(caller, pane, ports)), [true, true, false]);
+  assert.equal(mayReadLiftedStops({ ...caller, laneNodeId: undefined }, "d", ports), false, "a browser or the host's token is no agent");
 });

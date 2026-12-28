@@ -161,6 +161,7 @@ const answered = (answer: object) => ({ type: "tracked-work.may-start.result", a
 void test("tracked-work may-start prints each answer in words and as JSON, and only not-read exits with its own code", SOCKET, async context => {
   for (const [answer, words] of [
     [{ kind: "ready" }, "ready"], [{ kind: "ready", first: { ticket: "CAI-7", title: "Store it" } }, "ready, but CAI-7 comes first (Store it)"],
+    [{ kind: "ready", lifted: { id: "lift-1", by: "operator@cairn.invalid" } }, "ready, lifted by operator@cairn.invalid (lift lift-1)"],
     [{ kind: "already-started" }, "already started"], [{ kind: "finished" }, "finished"],
     [{ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it" }, "waits for CAI-9 (Store it)"],
     [{ kind: "waits-for-task", task: "4.12", ticket: null, title: "Decide" }, "waits for task 4.12 (Decide)"],

@@ -257,3 +257,20 @@ void test("a start written before the judge is there is handed to it", async con
   assert.deepEqual(asked, ["early"]);
   store.close();
 });
+
+void test("a ticket waits by its newest judged start, without what was lifted, and a lift knows whether an agent started with it", async context => {
+  const { open } = await world(context);
+  const store = open();
+  const judged = (startId: string, ticket: string, answer: "waits" | "clear", reasons: Record<string, string>[]) => {
+    store.accepted({ ...FACTS, startId, attemptId: startId, ticket }).ended("started");
+    store.drain();
+    store.judged({ startId, attemptId: startId }, { answer, wouldRefuse: false, factsAt: 1, reasons, unread: [] });
+  };
+  judged("one", "CAI-1", "waits", [{ kind: "blocker", ticket: "CAI-9" }]);
+  judged("two", "CAI-2", "waits", [{ kind: "blocker", ticket: "CAI-9" }]);
+  judged("three", "CAI-2", "clear", [{ kind: "blocker", ticket: "CAI-9", liftId: "lift-1", liftedBy: "op" }]);
+  assert.deepEqual(store.waitingTickets(0).rows, [{ ticket: "CAI-1", outcome: "started", reasons: ["Blocked by CAI-9"] }]);
+  assert.deepEqual(store.waitingTickets(1_000_000).rows, [], "an older start is not listed");
+  assert.deepEqual([...store.liftsStarted()], ["lift-1"]);
+  store.close();
+});

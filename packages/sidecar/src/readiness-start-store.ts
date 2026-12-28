@@ -234,8 +234,8 @@ export class ReadinessStartStore {
     this.drain();
     const database = this.#closed ? undefined : this.#openDatabase();
     if (database === undefined) return new Set();
-    return new Set(database.prepare(`SELECT DISTINCT reason.value ->> 'liftId' AS id FROM readiness_starts, json_each(reasons) AS reason
-      WHERE outcome = 'started' AND id IS NOT NULL`).all().map(({ id }) => String(id)));
+    return new Set(database.prepare(`SELECT DISTINCT reason.value ->> 'liftId' AS lift FROM readiness_starts, json_each(reasons) AS reason
+      WHERE outcome = 'started' AND lift IS NOT NULL`).all().map(({ lift }) => String(lift)));
   }
 
   /** Newest first, filtered before anything is cut. What still waits is written first. */

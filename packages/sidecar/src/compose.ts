@@ -36,9 +36,7 @@ import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { createHostMoveRoute } from "./host-move.ts";
-import { createLiftedStopsRoute, liftedStopsDisposition } from "./lifted-stops-route.ts";
-import { roleOf } from "./agent-command.ts";
-import { isCurrentLane } from "./operator-asks.ts";
+import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops } from "./lifted-stops-route.ts";
 import { LiftedStopStore } from "./lifted-stops.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
@@ -2116,9 +2114,7 @@ async function composeStartedSidecar(
       "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory, changed: () => trackedWork.access?.readRepositoryNames?.(),
         stopping: lookupsStopping.signal, onError: error => diagnostics(error) }),
       "tracked-work.lifted-stops.get": liftedStopsDisposition({ store: liftedStops, starts, onError: error => diagnostics(error),
-        mayRead: (context, paneId) => !("refused" in checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }))
-          || (context.laneNodeId !== undefined && isCurrentLane(context) && consumer.getRoster({ completedOnly: true })
-            .some(entry => entry.nodeId === context.laneNodeId && entry.message.paneId === paneId && roleOf(entry) === "orchestrator")) }),
+        mayRead: (context, paneId) => mayReadLiftedStops(context, paneId, { feed: consumer, identities: senderIdentity, asks }) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         readAsks: asks.readStartupAskWords,
