@@ -2122,6 +2122,31 @@ void test("a key no plan names any more hands its newer answer to the key that s
   });
 });
 
+void test("an answer keeps its own failure, never another name's", async (context) => {
+  const entry = (minutes: number, failed: boolean) => ({ failure: failed ? { at: NOW.toISOString(), reason: "unreachable" } : null, answer: { readAt: new Date(NOW.getTime() + minutes * 60_000).toISOString(),
+    ticket: { issueId: "uuid-9", key: "NEW-1", url: "https://localhost/issue/NEW-1", statusName: "unstarted", category: "unstarted" as const, blockedBy: [], descriptionWait: null } } });
+  const rows = [
+    ["a failed older name is asked again and fails", entry(-1, true), entry(0, false), true, [null]],
+    ["a failed older name with nothing asked", entry(-1, true), entry(0, false), false, [null]],
+    ["the newest answer's own try failed", entry(-1, false), entry(0, true), false, ["unreachable", "unreachable"]],
+  ] as const;
+  for (const [title, older, newer, asks, failures] of rows) await context.test(title, async () => {
+    const run = mergeSetup({ teams: ["CAI", "OLD", "NEW"], linkedKeel: KEEL_SOURCE });
+    run.link("1", [], X, "unstarted");
+    planOf(run, ["OLD-1", "NEW-1"].map((ticket, index) => ({ ...OUTSIDE_PLAN[0]!, task: `1.${index + 1}`, ticket, dependsOn: [] })));
+    if (asks) run.outside.tickets.set("OLD-1", { reason: "unreachable" });
+    else run.outside.readTeams = () => Promise.resolve({ kind: "failed", reason: "unreachable" });
+    run.store.saveOutsideTickets("linear-work", new Map([["OLD-1", older], ["NEW-1", newer]]));
+    for (const minutes of [0, 15]) {
+      await run.pass(minutes);
+      const entries = run.store.outsideTickets("linear-work");
+      const read = (failures.length === 1 ? ["NEW-1"] : ["OLD-1", "NEW-1"]).map((key) => entries.get(key));
+      assert.deepEqual(read.map((found) => [found?.answer?.readAt, found?.failure?.reason ?? null]), failures.map((failure) => [newer.answer.readAt, failure]));
+    }
+    await run.refresher.stop();
+  });
+});
+
 void test("a refused or failed outside read keeps the last answer over a restart, is asked first on the next pass, and fails no project's read", async () => {
   const path = storePath();
   const first = mergeSetup({ path, teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE });

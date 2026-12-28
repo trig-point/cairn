@@ -36,14 +36,17 @@ export const readsOutsideTickets = <Driver extends object>(driver: Driver): driv
 const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
 
 /**
- * One answer for each issue: the one whose read began last, with its own failure, under every key that was answered
+ * One answer for each issue: the latest begun, unfailed on a tie, with its own failure, under every key answered
  * with the issue and under the key it has now. A key that says something else keeps it only while that is as new.
  */
 export function oneAnswerPerIssue(entries: OutsideEntries): OutsideEntries {
   const latest = new Map<string, OutsideEntry>();
   for (const entry of entries.values()) {
     const { ticket, readAt } = entry.answer ?? {};
-    if (ticket && Date.parse(readAt!) > Date.parse(latest.get(ticket.issueId)?.answer!.readAt ?? "1970-01-01T00:00:00Z")) latest.set(ticket.issueId, entry);
+    if (!ticket) continue;
+    const held = latest.get(ticket.issueId);
+    const later = held === undefined ? 1 : Date.parse(readAt!) - Date.parse(held.answer!.readAt);
+    if (later > 0 || later === 0 && entry.failure === null) latest.set(ticket.issueId, entry);
   }
   const merged = new Map([...entries].map(([key, entry]) => [key, latest.get(entry.answer?.ticket?.issueId ?? "") ?? entry]));
   for (const entry of latest.values()) {
@@ -114,11 +117,10 @@ export function dueOutsideKeys(outside: ReadonlySet<string>, entries: OutsideEnt
 
 /**
  * The entries after a read pass that began at `passAt`, without the keys that no plan names any more. A key that stays
- * takes the newest answer about its issue first, so dropping the key it was asked under loses nothing.
+ * first takes its issue's newest answer and failure, so dropping the asked key loses nothing.
  */
 export function withOutsideReads(entries: OutsideEntries, named: ReadonlySet<string>, reads: OutsideReads["reads"], passAt: string, askedAt: ReadonlyMap<string, string>): OutsideEntries {
-  const next = new Map([...oneAnswerPerIssue(entries)].filter(([key]) => named.has(key))
-    .map(([key, { answer }]): [string, OutsideEntry] => [key, { answer, failure: entries.get(key)?.failure ?? null }]));
+  const next = new Map([...oneAnswerPerIssue(entries)].filter(([key]) => named.has(key)));
   for (const [key, read] of reads) {
     const at = askedAt.get(key) ?? passAt;
     next.set(key, read.kind === "answered" ? { answer: { readAt: at, ticket: read.ticket }, failure: null }
