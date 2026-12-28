@@ -1,0 +1,46 @@
+import {
+  WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH,
+  WORKFLOW_CHANGES_API_PATH, workflowChangeDiscardResponseSchema, workflowChangeListSchema, workflowChangePressResponseSchema,
+  workflowChangeViewResponseSchema, type WorkflowChangeList, type WorkflowChangePressResponse, type WorkflowChangeViewResponse,
+} from "@cairn/contract/workflow-change-view";
+
+export const workflowChangeKeys = {
+  list: () => ["workflow-changes", "list"] as const,
+  view: (id: string, version: number) => ["workflow-changes", "view", id, version] as const,
+};
+
+/** A view waits for the host's read of GitHub. */
+const REQUEST_TIMEOUT_MILLISECONDS = 30_000;
+
+/** Its message is the line on the screen. */
+export class WorkflowProblem extends Error {}
+
+async function send(path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MILLISECONDS);
+  // `manual` keeps a redirect to the sign-in page apart from a host that doesn't answer.
+  const response = await fetch(path, {
+    cache: "no-store", mode: "same-origin", redirect: "manual", signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
+    ...(body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) throw new WorkflowProblem("Your sign-in ended");
+  if (response.status === 404) throw new WorkflowProblem("This change was replaced or withdrawn");
+  if (!response.ok) throw new WorkflowProblem("The host can't answer");
+  return response.json();
+}
+
+export const readWorkflowChanges = async (signal?: AbortSignal): Promise<WorkflowChangeList> =>
+  workflowChangeListSchema.parse(await send(WORKFLOW_CHANGES_API_PATH, undefined, signal));
+
+export const readWorkflowChange = async (id: string, version: number, signal?: AbortSignal): Promise<WorkflowChangeViewResponse> =>
+  workflowChangeViewResponseSchema.parse(await send(WORKFLOW_CHANGE_VIEW_API_PATH, { id, version }, signal));
+
+export const pressSend = async (id: string, version: number, digest: string): Promise<WorkflowChangePressResponse> =>
+  workflowChangePressResponseSchema.parse(await send(WORKFLOW_CHANGE_PRESS_API_PATH, { id, version, digest }));
+
+export async function discardWorkflowChange(id: string, version: number): Promise<void> {
+  workflowChangeDiscardResponseSchema.parse(await send(WORKFLOW_CHANGE_DISCARD_API_PATH, { id, version }));
+}
+
+export async function confirmAccessRemoved(): Promise<void> {
+  await send(WORKFLOW_CHANGE_REMOVED_API_PATH, {});
+}
