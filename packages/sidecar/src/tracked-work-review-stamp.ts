@@ -1,8 +1,10 @@
-import type { ExternalRef, Observation } from "@cairn/contract/tracked-work";
+import type { ExternalRef, Observation, TrackedItem } from "@cairn/contract/tracked-work";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import { refKey } from "./tracked-work-keys.ts";
-import { PR_STATUS_MAX_AGE_MS, REVIEW_STAMP_INTERVAL_MS, TICKET_FINISHED_MAX_AGE_MS } from "./tracked-work-limits.ts";
+import { PR_STATUS_MAX_AGE_MS, REVIEW_STAMP_INTERVAL_MS } from "./tracked-work-limits.ts";
+import { newestReads } from "./tracked-work-plan-reading.ts";
 import { confirmedPrStatus, presentMembers, ticketPrReads, withReadPullRequests } from "./tracked-work-pr-status.ts";
+import { isCurrentRead, isOpen } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** The number of a pull request that is open, draft or not, and read recently enough to trust. */
@@ -15,7 +17,7 @@ function inReviewNumber(prRef: ExternalRef, row: Observation<"pr-status">, now: 
 }
 
 type KeptMember = Readonly<{ issueRef: ExternalRef; category: string; key: string }>;
-type ParsedProject = Readonly<{ sequence: number | undefined; readAtMs: number; members: readonly KeptMember[] }>;
+type ParsedProject = Readonly<{ sequence: number | undefined; membership: Observation<"membership">; members: readonly KeptMember[] }>;
 /** By ticket key: its open pull request, and whether it is done or canceled. A ticket that is not known has no entry. */
 export type TicketStamps = Readonly<{ reviewPullRequests: ReadonlyMap<string, number>; finished: ReadonlyMap<string, boolean> }>;
 const NO_STAMPS: TicketStamps = { reviewPullRequests: new Map(), finished: new Map() };
@@ -24,16 +26,17 @@ function parsedProject(store: TrackedWorkStore, project: ExternalRef, sequence: 
   const membership = store.readObservation(project, { role: "membership" });
   return {
     sequence,
-    readAtMs: "confirmed" in membership && membership.confirmed !== null ? Date.parse(membership.confirmed.readAt) : Number.NEGATIVE_INFINITY,
+    membership,
     members: presentMembers(membership).map(({ issueRef, category, identifier }) => ({ issueRef, category, key: identifier.toUpperCase() })),
   };
 }
 
 /**
  * Answers, from stored reads only, which open pull request each started or ready ticket has and which tickets are finished. A project's membership is
- * slow to parse, so its members are kept until the store holds another read of it.
+ * slow to parse, so it is kept until the store holds another attempt to read it.
  */
-function ticketStampReader(): (store: TrackedWorkStore, ready: ReadonlySet<string>, now: number) => TicketStamps {
+function ticketStampReader(staleAfterMs: (connectionId: string) => number | null):
+  (store: TrackedWorkStore, ready: ReadonlySet<string>, now: number) => TicketStamps {
   let parsedFrom: TrackedWorkStore | undefined;
   let projects = new Map<string, ParsedProject>();
   return (store, ready, now) => {
@@ -43,21 +46,22 @@ function ticketStampReader(): (store: TrackedWorkStore, ready: ReadonlySet<strin
     }
     const kept = new Map<string, ParsedProject>();
     const byTicket = new Map<string, number>();
-    const finished = new Map<string, boolean>();
-    const readAt = new Map<string, number>();
-    for (const { projectRef } of store.listItems()) {
-      const sequence = store.confirmedMembershipSequence(projectRef);
+    const entries: Readonly<{ item: TrackedItem; evidence: Readonly<{ membership: readonly [Observation<"membership">] }> }>[] = [];
+    for (const item of store.listItems()) {
+      const { projectRef } = item;
+      const sequence = store.membershipSequence(projectRef);
       const earlier = projects.get(refKey(projectRef));
       const project = earlier !== undefined && earlier.sequence === sequence ? earlier : parsedProject(store, projectRef, sequence);
       kept.set(refKey(projectRef), project);
+      entries.push({ item, evidence: { membership: [project.membership] } });
       for (const member of withReadPullRequests(project.members, ready)) addOpenPullRequests(byTicket, store, member, now);
-      if (now - project.readAtMs > TICKET_FINISHED_MAX_AGE_MS) continue;
-      for (const { key, category } of project.members) {
-        // A moved ticket can still stand in its old project's read: the newest read wins.
-        if (project.readAtMs < (readAt.get(key) ?? project.readAtMs)) continue;
-        readAt.set(key, project.readAtMs);
-        finished.set(key, category === "completed" || category === "canceled");
-      }
+    }
+    // The board's own two rules: which read of a ticket counts, and when that read is too old.
+    const current = new Set(entries.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], now, staleAfterMs(item.projectRef.connectionId)))
+      .map(({ item }) => item.itemId));
+    const finished = new Map<string, boolean>();
+    for (const { member, itemId } of newestReads(entries).values()) {
+      if (current.has(itemId)) finished.set(member.identifier.toUpperCase(), !isOpen(member.category));
     }
     projects = kept;
     return { reviewPullRequests: byTicket, finished };
@@ -72,10 +76,12 @@ function addOpenPullRequests(byTicket: Map<string, number>, store: TrackedWorkSt
 }
 
 /** Re-reads the store on a timer and hands the answer to the feed; returns the stop function. No GitHub read is made. */
-export function startReviewStamps({ store, ready, feed, timer, now = Date.now, onError }: Readonly<{
+export function startReviewStamps({ store, ready, staleAfterMs, feed, timer, now = Date.now, onError }: Readonly<{
   store: () => TrackedWorkStore | undefined;
   /** The refresher's ready tickets, whose pull requests it reads along with the started ones. */
   ready: () => ReadonlySet<string>;
+  /** The board's limit for a connection's reads; null never ages one. */
+  staleAfterMs: (connectionId: string) => number | null;
   feed: Readonly<{ setTicketStamps(stamps: TicketStamps): void }>;
   timer?: FenceReadinessTimer | undefined;
   now?: () => number;
@@ -85,7 +91,7 @@ export function startReviewStamps({ store, ready, feed, timer, now = Date.now, o
     const handle = setTimeout(callback, delay).unref();
     return () => clearTimeout(handle);
   });
-  const read = ticketStampReader();
+  const read = ticketStampReader(staleAfterMs);
   let cancel: () => void;
   const stamp = (): void => {
     try {

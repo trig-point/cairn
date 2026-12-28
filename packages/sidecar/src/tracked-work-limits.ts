@@ -30,8 +30,6 @@ export const PR_STATUS_INTERVAL_MS = 120_000;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
 /** How often the fleet rows' "in review" answer is re-read from the store. */
 export const REVIEW_STAMP_INTERVAL_MS = 30_000;
-/** A stored membership read older than this no longer says whether a ticket is finished. */
-export const TICKET_FINISHED_MAX_AGE_MS = 60 * 60_000;
 export const PR_STATUS_MAX_BACKOFF_MS = 1_200_000;
 export const PR_STATUS_MAX_FAILURES = 4;
 export const STATUS_POINTS_SHARE = 0.2;
