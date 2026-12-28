@@ -24,7 +24,7 @@ import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
-import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
+import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, encodeOutsideEntries, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { dueRequirements, readsDescriptions, ticketsWithRequirements, withRequirementReads, type DescriptionReader, type DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { KeelNotices, type KeelNoticeInput, type KeelNoticeOptions } from "./tracked-work-keel-notices.ts";
 import { KEEL_BEHIND_MEMBERSHIP_MS } from "./tracked-work-keel-notes.ts";
@@ -1154,17 +1154,28 @@ export class TrackedWorkRefresher {
     const teamKeys = this.#teamKeys;
     if (teamKeys === undefined) return;
     const { named, outside } = plannedTickets(this.#keelItems(this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId)));
-    const stored = this.#store.outsideTickets(connectionId);
+    const stored = this.#store.outsideTicketsAsStored(connectionId);
     const startedAt = this.#now().toISOString();
     const wanted = dueOutsideKeys(outside, stored, (readAt) => this.#aged(readAt, OUTSIDE_TICKET_MS, Math.min(driver.refreshIntervalMs, OUTSIDE_TICKET_MS)));
     // No key can be asked before the connection's first team list arrives, so wait for the read the pass started.
     if (wanted.length > 0 && teamKeys.list([connectionId]).unread && readsTeamKeys(driver)) await teamKeys.read(connectionId, driver, this.#shutdown.signal);
-    if (signal.aborted) return;
-    const due = wanted.filter((key) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-"))));
-    const { reads, cost }: OutsideReads = due.length === 0 ? { reads: new Map(), cost: NO_COST } : await driver.readTickets(due, signal);
     if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
-    const next = withOutsideReads(stored, named, reads, startedAt);
-    if ((reads.size > 0 || next.size !== stored.size) && this.#store.saveOutsideTickets(connectionId, next).kind === "busy") {
+    // A renamed team's old key has a prefix no team has now. It may still resolve, so it is asked, each alone and last.
+    const hasTeam = (key: string) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-")));
+    const due = teamKeys.list([connectionId]).unread ? [] : wanted;
+    const reads = new Map<string, NonNullable<ReturnType<OutsideReads["reads"]["get"]>>>();
+    const askedAt = new Map<string, string>();
+    let cost = NO_COST;
+    for (const batch of [due.filter(hasTeam), ...due.filter((key) => !hasTeam(key)).map((key) => [key])]) {
+      if (batch.length === 0) continue;
+      const answered = await driver.readTickets(batch, signal);
+      if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
+      for (const [key, read] of answered.reads) reads.set(key, read);
+      for (const [key, at] of answered.askedAt ?? []) askedAt.set(key, at);
+      cost = addCost(cost, answered.cost);
+    }
+    const next = withOutsideReads(stored, named, reads, startedAt, askedAt);
+    if (encodeOutsideEntries(next) !== encodeOutsideEntries(stored) && this.#store.saveOutsideTickets(connectionId, next).kind === "busy") {
       this.#diagnostics(`Tracked work: the plan tickets of ${connectionId} outside every tracked project were not stored: the store was busy.`);
     }
     if (due.length === 0) return;
@@ -1210,7 +1221,7 @@ export class TrackedWorkRefresher {
       const members = readyTickets(this.#keelItems(items), (connectionId) => answers.get(connectionId)!, ({ projectRef }, planKey) => {
         const found = outsideMemberOf(this.#store.outsideTickets(projectRef.connectionId), projectRef.connectionId, planKey);
         if (found !== undefined) outside.set(refKey(projectRef), [...outside.get(refKey(projectRef)) ?? [], found.issueRef]);
-      });
+      }, (connectionId) => this.#store.outsideTickets(connectionId));
       this.#ready = { key, tickets: { members, outside } };
     }
     return this.#ready.tickets;
@@ -1585,8 +1596,9 @@ function keelNoticesFor(store: TrackedWorkStore | undefined, readers: KeelNotice
     ...ready === undefined || waits === undefined ? {} : { ready: { ...ready, answer: (item, staleAfterMs) => waits.answer(item, staleAfterMs) } } });
 }
 
-const boardPassesFor = (store: TrackedWorkStore | undefined, readers: BoardPassReaders | undefined, diagnostics: (message: unknown) => void): BoardPasses | undefined =>
-  store === undefined || readers === undefined ? undefined : new BoardPasses({ ...readers, store, diagnostics });
+const boardPassesFor = (store: TrackedWorkStore | undefined, readers: BoardPassReaders | undefined, teamKeys: LinearTeamKeys, diagnostics: (message: unknown) => void): BoardPasses | undefined =>
+  store === undefined || readers === undefined ? undefined
+    : new BoardPasses({ ...readers, store, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
 
 /** How long `stop` waits for a vault read still running: the Keychain call's own ceiling. */
 const VAULT_STOP_WAIT_MS = 5_000;
@@ -1692,9 +1704,10 @@ export async function startTrackedWork(options: Readonly<{
     retryCancel?.();
     retryCancel = undefined;
   };
-  const waits = store === undefined || options.keelNotices === undefined ? undefined : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics });
-  const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
   const teamKeys = new LinearTeamKeys(diagnostics);
+  const waits = store === undefined || options.keelNotices === undefined ? undefined
+    : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
+  const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const mayStarts = new KeptReads<MayStartAnswer>(0);
   const lookups = new AbortController();
@@ -1703,7 +1716,7 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, diagnostics) });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
   const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
   void refresher?.start();
   discover();
