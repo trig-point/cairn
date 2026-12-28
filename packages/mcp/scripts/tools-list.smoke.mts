@@ -48,6 +48,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["lane_copies_read", []],
 	["machines_read", []],
 	["paid_agents_read", []],
+	["pull_request_agent", ["number"]],
 	["repository_forget", ["name"]],
 	["repository_renamed", ["from", "to"]],
 	["review_report_read", ["date"]],
@@ -60,6 +61,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["tracked_work_may_start", ["key"]],
 	["tracked_work_ready_read", []],
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
+	["tracked_work_starts_read", []],
 	["workflow_change", ["action"]],
 ];
 
@@ -68,6 +70,7 @@ const HIDDEN_FROM_LANES = ["director_crew_set", "agent_command", "agents_not_bac
 
 HIDDEN_FROM_LANES.push("lane_copies_read");
 const REPORT_PREFIX = "_global/personal/cairn/reports";
+HIDDEN_FROM_LANES.push("tracked_work_starts_read");
 const INDEXED_REPORT = `${REPORT_PREFIX}/2026-09-22-fleet-rollout-report.md`;
 const LEGACY_REPORT = "_global/personal/cairn/2026-09-22-fleet-rollout-report.md";
 const NEW_REPORT = `${REPORT_PREFIX}/2026-09-23-fleet-rollout-report.md`;
@@ -103,7 +106,8 @@ try {
 		assert.deepEqual([...(schema.required ?? [])].sort(), [...required].sort(), `${name}: required fields`);
 		for (const field of required) {
 			const fieldType = field === "operator_confirmed" ? "boolean"
-				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object" : "string";
+				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object"
+				: name === "pull_request_agent" && field === "number" ? "integer" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");

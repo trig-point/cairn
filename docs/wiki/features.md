@@ -398,14 +398,21 @@ asks GitHub for both names with its access for the new owner, and records nothin
 the same repository. The director has the same as the MCP tool `repository_renamed`. It needs a
 review data host (`reviewHistory.dataHostNodeId`).
 
-Reviews are then found under every recorded name, and reports show the present one. A new review is
-filed under the name it was given. No stored review changes. Whoever takes the old name later shares
-the history of reviews that are written by name. Tracked work and the architecture pages do not yet
-follow the link, so wait before renaming a repository they use.
+Reviews are then found under every recorded name, and reports show the present one. The review store
+files a new review under the name it was given. No stored review changes. Whoever takes the old name
+later shares the history of reviews that are written by name.
+
+Tracked work follows the link on a host that has it: both names show one set of pull requests and
+reviews, with page links to the present name. The host files them under the first linked name. A newly
+linked pull request given by a former name joins only when GitHub gives the same repository under that
+name; otherwise it shows `repository-mismatch`, or waits while GitHub cannot be asked. A host without
+Tracked work gets no links, and its GitHub lookups refuse a renamed repository.
+
+The architecture pages do not yet follow the link, so wait before renaming a repository they use.
 
 `cairn repository forget old-owner/old-name` (tool `repository_forget`) takes out that one name. The
 other names stay one history. Reviews keep the name they were written under, and a saved correction
-stays.
+stays. Forgetting the last former name removes the link, on the host too.
 
 ## Managed lanes
 
@@ -429,6 +436,8 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
   `--resume`, don't. If a start is unconfirmed, retry the
   same command with the same brief to check that request. Reusing a name after a start has finished
   can start another lane.
+- A Muse lane runs through your gateway and needs no Muse sign-in on the machine. With no gateway,
+  or one that doesn't answer, the start is refused and says why.
 - The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
   Needs you or Unknown.
 

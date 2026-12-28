@@ -179,7 +179,7 @@ void test("both relay codecs preserve the parent machine only with a named resum
 void test("managed spawn round trips and rejects incompatible versions and mixed fields", () => {
   fc.assert(fc.property(fc.uuid(), fc.uuid(), identifier, fc.boolean(), fc.boolean(), fc.constantFrom("claude", "codex", "muse", "gemini"), (startId, revision, nodeId, explicit, resume, kind) => {
     const nativeKind = kind === "muse" || kind === "gemini" ? kind : undefined;
-    const offer = { nodeId, startId, kind, route: { label: "Own login", revision: revision.replaceAll("-", "").repeat(2), ...(nativeKind === undefined ? {} : { native: nativeKind }) } };
+    const offer = { nodeId, startId, kind, route: { label: kind === "muse" ? "Muse gateway" : "Own login", revision: revision.replaceAll("-", "").repeat(2), ...(kind === "gemini" ? { native: kind } : {}) } };
     const placement = { version: "1", startId, confirmation: offer, ...(explicit ? { mode: "explicit", nodeId } : { mode: "automatic" }) };
     const browser = { type: "agent.spawn.managed", requestId: "browser", name: "lane", kind,
       workingDirectory: ".", parentAgentId: null, placement };
