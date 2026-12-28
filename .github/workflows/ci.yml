@@ -1002,10 +1002,10 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node --disable-warning=ExperimentalWarning scripts/changed-line-coverage.mts
 
-  # Runs on drafts too: GitHub counts a skipped required check as passing (CAI-4120).
+  # Runs on drafts too: GitHub counts a skipped required check as passing, but not a cancelled one (CAI-4120).
   ci-result:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-result-off-main' || 'ci-result' }}
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     needs: [route, build-test-cli, build-test-sidecar, build-test-rest, web-tests, checks]
     permissions:
       actions: read
@@ -1034,7 +1034,7 @@ jobs:
 
   platform-result:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'platform-result-off-main' || 'platform-result' }}
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     needs: [route, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
