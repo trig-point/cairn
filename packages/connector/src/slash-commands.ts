@@ -437,6 +437,7 @@ const MACHINE_OWNER = "";
 export class SlashCommandReader {
   readonly #options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">;
   readonly #readMuseSkills: ReadMuseSkills | undefined;
+  readonly #now: () => number;
   #muse: SlashCommand[] = [];
   #museReadAt: number | undefined;
   #museRead: Promise<void> | undefined;
@@ -450,9 +451,10 @@ export class SlashCommandReader {
   #timer: ReturnType<typeof setInterval> | undefined;
   #refreshing: Promise<void> | undefined;
 
-  public constructor(options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly"> & Readonly<{ readMuseSkills?: ReadMuseSkills }>) {
+  public constructor(options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly"> & Readonly<{ readMuseSkills?: ReadMuseSkills; now?: () => number }>) {
     this.#options = options;
     this.#readMuseSkills = options.readMuseSkills;
+    this.#now = options.now ?? (() => performance.now());
     this.#problems = new ProblemLog((message) => { options.onDiagnostic(message); });
   }
   public subscribe(listener: (event: RawFeedEvent) => void): () => void {
@@ -504,17 +506,19 @@ export class SlashCommandReader {
   // Not awaited by a refresh: a slow or failing Muse never holds the connector's start.
   public refreshMuseSkills(): Promise<void> {
     const read = this.#readMuseSkills;
-    const now = performance.now();
+    const now = this.#now();
     if (read === undefined || (this.#museReadAt !== undefined && now - this.#museReadAt < MUSE_SKILLS_REFRESH_MS)) {
       return this.#museRead ?? Promise.resolve();
     }
     this.#museReadAt = now;
+    // A failed read keeps the last list and is tried again at the next refresh.
+    const failed = (cause: string) => {
+      this.#museReadAt = undefined;
+      this.#problems.report(MACHINE_OWNER, `Slash commands: no Muse skills read (${cause})`, undefined);
+    };
     this.#museRead = read().then(
-      (skills) => { this.#muse = skills ?? []; },
-      (error: unknown) => {
-        this.#muse = [];
-        this.#problems.report(MACHINE_OWNER, `Slash commands: no Muse skills read (${String(error)})`, undefined);
-      },
+      (skills) => { if (skills === undefined) failed("unreadable list"); else this.#muse = skills; },
+      (error: unknown) => { failed(String(error)); },
     );
     return this.#museRead;
   }
