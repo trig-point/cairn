@@ -2397,6 +2397,7 @@ export type AgentRestartMessage = {
   occurrenceId: string;
   epoch: number;
   permissionMode: "default" | "bypass";
+  forRole?: true | undefined;
 };
 
 export type AgentForgetMessage = {
@@ -2890,6 +2891,7 @@ export type AgentStateMessage = {
     state: "waiting" | "starting" | "stopped" | "switched" | "closed";
     reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
     detail?: string | undefined;
+    forRole?: true | undefined;
   } | undefined;
   away?: boolean | undefined;
   slashCommands?: Array<{
@@ -3197,6 +3199,7 @@ export type AgentRestartsResultMessage = {
         state: "waiting" | "starting" | "stopped" | "switched" | "closed";
         reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
         detail?: string | undefined;
+        forRole?: true | undefined;
       } | undefined;
     }> | undefined;
   }>;

@@ -13,7 +13,7 @@ export function isSafeAccessCode(value: unknown): value is string {
 }
 
 // Built from pieces, as the config guard builds its own markers, so the pattern is not itself flagged as key material.
-const tokenShapedText = new RegExp(`eyJ[A-Za-z0-9_-]+\\.|(?:gh[pousr]_|${["s", "k-"].join("")})[A-Za-z0-9_-]+`, "u");
+export const tokenShapedText = new RegExp(`eyJ[A-Za-z0-9_-]+\\.|(?:gh[pousr]_|${["s", "k-"].join("")})[A-Za-z0-9_-]+`, "u");
 
 /** Replaces known secrets, e-mail addresses and links; a link keeps only its origin. */
 export function redactKnownText(text: string, secrets: readonly string[]): string {

@@ -16,7 +16,8 @@ import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { PlaneClient, redactCredentials } from "../support/client.mts";
 import { browserFailureLine, browserPaneReadFailure, captureBrowserPane, forcedBrowserFailureLine, installedReadinessEvidence, waitForInstalledModelRequest } from "../support/install-access.mts";
 import { reportWindowsBrowserRoot } from "../support/install-windows.mts";
-import { readSwapLane } from "../support/install-sidecar-swap.mts";
+import { RED_CONTROL_LINE, requireOperatorRefusal } from "../support/install-fixture-identity.mts";
+import { readSwapLane, stopLaneFromHost } from "../support/install-sidecar-swap.mts";
 import { HANG_CEILING_MS } from "../support/processes.mts";
 import { MODEL_PATHS, readStandInJournal } from "../support/stand-in-model.mts";
 import { loopbackSignIn } from "../support/loopback-sign-in.mts";
@@ -98,11 +99,13 @@ async function recordSidecarLogTail(nodeId: string, redact: (value: string) => s
   console.log(`INSTALLED_CLI_SIDECAR_LOG ${JSON.stringify({ lines })}`);
 }
 
-async function stopInstalledLane(plane: PlaneClient, nodeId: string, name: string, requiredTarget: boolean, reconnect: () => PlaneClient): Promise<void> {
+// The swapped copy takes the stop from the run's operator; the installed host knows no such operator, so its own command stops the lane there.
+async function stopInstalledLane(plane: PlaneClient, nodeId: string, name: string, requiredTarget: boolean, fixture: Fixture | undefined, reconnect: () => PlaneClient): Promise<void> {
   try {
     const target = plane.messages.findLast((message): message is AgentStateMessage => message.type === "agent.state" && message.nodeId === nodeId && message.name === name && message.sessionId !== null);
     if (requiredTarget) assert.ok(target, "Installed lane stop has no target");
-    if (target !== undefined) {
+    if (target !== undefined && fixture === undefined) await stopLaneFromHost(name, nodeId, plane.signal.aborted ? AbortSignal.timeout(STOP_CEILING_MS) : plane.signal);
+    else if (target !== undefined) {
       if (plane.signal.aborted) {
         plane.close();
         plane = reconnect();
@@ -129,13 +132,13 @@ async function passphraseOnlyRefusal(fixture: Fixture, origin: string, token: st
   const red = new PlaneClient(fixture.sidecarUrl, signal, undefined, { origin, token });
   try {
     await red.connect();
-    assert.notEqual(helloOwner(red), fixture.email, "A passphrase-only socket got the fixture operator");
+    assert.notEqual(helloOwner(red), fixture.email, "A socket without the assertion got the fixture operator");
     red.send({ type: "agent.spawn.managed", requestId: "red-control", name: start.name, kind: start.kind, workingDirectory: start.directory, parentAgentId: null,
       placement: { version: "1", mode: "explicit", startId: randomUUID(), nodeId: start.nodeId } });
-    const reply = await red.wait(message => "requestId" in message && message.requestId === "red-control", "Passphrase-only start was not answered");
-    assert.ok(reply.type === "agent.spawn.placement" && reply.status === "reusable" && "message" in reply && reply.message === "Start identity unavailable", `Passphrase-only start was not refused: ${JSON.stringify(reply)}`);
-    assert.ok(!watcher.messages.some(message => message.type === "agent.state" && message.nodeId === start.nodeId && message.name === start.name), "The refused passphrase-only start left a pane");
-    console.log(`INSTALLED_RED_CONTROL refused="Start identity unavailable"`);
+    const reply = await red.wait(message => "requestId" in message && message.requestId === "red-control", "A start without the operator was not answered");
+    requireOperatorRefusal(reply);
+    assert.ok(!watcher.messages.some(message => message.type === "agent.state" && message.nodeId === start.nodeId && message.name === start.name), "The refused start left a pane");
+    console.log(RED_CONTROL_LINE);
   } finally { red.close(); }
 }
 
@@ -169,6 +172,8 @@ function logLaneRows(plane: PlaneClient, nodeId: string, name: string, kind: str
 const browserJourney = process.env.CAIRN_INSTALLED_BROWSER === "1";
 const confirmModelRequest = !browserJourney && process.env.CAIRN_INSTALLED_STAND_IN === "1";
 const modelWaitAllowance = confirmModelRequest ? HANG_CEILING_MS : 0;
+/** A stop after the journey's deadline must fit in the margin that the deadline leaves. */
+const STOP_CEILING_MS = 25_000;
 const deadlineMargin = browserJourney ? 40_000 : 30_000;
 const otherAgentSelected = (kind: string) => process.env.CAIRN_INSTALLED_AGENT !== undefined && process.env.CAIRN_INSTALLED_AGENT !== kind;
 async function observeInstalledModel(lane: string, kind: keyof typeof MODEL_PATHS): Promise<(() => Promise<void>) | undefined> {
@@ -309,8 +314,8 @@ void test(browserJourney ? `installed browser: start a ${kind} lane and read its
       browserFailureRecord(browserJourney, test.info().title, browserStage, new Error(detail), snapshot, leftover);
     });
     try {
-      await stopInstalledLane(plane, nodeId, name, browserJourney || output.split(/\r?\n/u).includes("brief submitted"),
-        () => client(AbortSignal.timeout(25_000)));
+      await stopInstalledLane(plane, nodeId, name, browserJourney || output.split(/\r?\n/u).includes("brief submitted"), fixture,
+        () => client(AbortSignal.timeout(STOP_CEILING_MS)));
       mark("agent stopped");
     } catch (error) { failure = new Error(redact([failure?.message, error instanceof Error ? error.message : String(error)].filter(Boolean).join("\n"))); }
     finally {

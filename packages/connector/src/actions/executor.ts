@@ -49,6 +49,8 @@ import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { CodexProfileFileTooLargeError, codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
+import type { SettingsBypass } from "../claude-settings-launch.ts";
+import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
 import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
@@ -565,7 +567,8 @@ export type ActionExecutorOptions = Readonly<{
   /** Told when an effort key reached a pane. */
   onEffortKey?: (paneId: string) => void;
   /** The mode a Claude session runs in now, from its own file. */
-  claudePermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  claudePermissionMode?: (sessionId: string, processStartedAt?: number) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  claudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   commandProof?: CommandProofReader | undefined;
   /** Reads a session's last ended turn for a retry's check; without it a `requireFailedTurn` prompt is refused. */
   failedTurns?: Pick<LivePermissionModeReader, "readTurn"> | undefined;
@@ -1326,6 +1329,7 @@ export class ActionExecutor {
   private readonly onModelSwitch: ActionExecutorOptions["onModelSwitch"];
   private readonly defaultModel: NonNullable<ActionExecutorOptions["defaultModel"]>;
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
+  private readonly claudeSettingsBypass: ActionExecutorOptions["claudeSettingsBypass"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly failedTurns: ActionExecutorOptions["failedTurns"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
@@ -1460,6 +1464,7 @@ export class ActionExecutor {
     this.onModelSwitch = options.onModelSwitch;
     this.defaultModel = options.defaultModel ?? (() => Promise.resolve(undefined));
     this.claudePermissionMode = options.claudePermissionMode;
+    this.claudeSettingsBypass = options.claudeSettingsBypass;
     this.commandProof = options.commandProof;
     this.failedTurns = options.failedTurns;
     this.claudeResume = options.claudeResume;
@@ -1613,6 +1618,7 @@ export class ActionExecutor {
           workingDirectory: target.startFolder ?? target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
           ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
           ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }),
+          ...(target.agentRole === undefined ? {} : { agentRole: target.agentRole }),
           ...(target.expectedRoute === undefined ? {} : { expectedRoute: target.expectedRoute }) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
@@ -5285,8 +5291,9 @@ export class ActionExecutor {
       nowMs: () => this.wallClock().getTime(),
       newAgentId: () => randomUUID(),
       allowBypass: this.allowBypass,
-      readMode: async (sessionId) => await this.claudePermissionMode?.(sessionId),
+      readMode: async (sessionId, startedAt) => await this.claudePermissionMode?.(sessionId, startedAt),
       geminiRoute: (paneId, sessionId) => this.geminiSwitchRoute(paneId, sessionId),
+      settingsBypass: async (argv, cwd) => await this.claudeSettingsBypass?.(argv, cwd) ?? "unread",
       // The words go as the cause too, which is what reaches the caller.
       refuse: (code, words) => new ActionRefusalError(code, words, words),
       assertWanted: () => this.assertRunnable(entry),
@@ -6978,8 +6985,8 @@ export class ActionExecutor {
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
     // Claude's option: agy prints its usage and exits on it.
-    const namesDefault = request.payload.kind === "claude" && namesDefaultMode(this.localResumes.get(request.requestId));
-    const defaultFlags = namesDefault ? ["--permission-mode", "default"] : [];
+    const named = request.payload.kind === "claude" ? namedClaudeMode(this.localResumes.get(request.requestId)) : undefined;
+    const defaultFlags = named === undefined ? [] : ["--permission-mode", claudeModeArgument(named)];
     const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
@@ -10309,8 +10316,9 @@ function sameWayIn(selected: ManagedRoute | undefined, saved: ManagedRoute): boo
 }
 
 // Without the argument, settings naming bypass override the default a person switched to.
-function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
-  return local?.target.sayDefaultMode === true || local?.choseDefault === true;
+function namedClaudeMode(local: LocalResumeAttempt | undefined): KeptClaudeMode | undefined {
+  if (local?.target.keptMode !== undefined) return local.target.keptMode;
+  return local?.target.sayDefaultMode === true || local?.choseDefault === true ? "default" : undefined;
 }
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {

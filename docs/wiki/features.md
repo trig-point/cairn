@@ -221,8 +221,12 @@ When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses t
 reply target if Herdr confirms that the command runs in it. The command says whether the answer
 will be typed in.
 
-At the start of a session, Cairn's MCP server tells an agent when to ask you something.
-`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
+At the start of a session, Cairn's MCP server tells an agent when to ask you something, and to read
+the plan guide when you want something new built. `cairn guide` lists the guides for agents, and
+`cairn guide ask` prints the one about asking. `cairn guide plan` prints the one that takes an agent
+from something you want built to a plan and tickets in your Linear; a Gemini agent reads it with
+this command, because Gemini does not have Cairn's tools yet. The guide files tickets without a
+priority. Once Cairn has read them, its notice about ready tickets doesn't name them.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
@@ -546,8 +550,8 @@ template keeps it. An agent whose name ends in `-orch` starts as an orchestrator
   of your own before you resume a conversation of that folder.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
-The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
-reloads every 30 seconds and opens when a start needs attention. Each row shows the reason when one
+**Settings** has a **Stuck starts** section, at `/settings#stuck-starts`, for starts that never
+finished. It loads by itself and reloads every 30 seconds. Each row shows the reason when one
 is known, such as `Start unconfirmed after 3 minutes`, with **Check pane**, **Release** and
 **Cancel**. A row without buttons either reads `Launch slot is still held`, until the slot can be
 freed, or is a start that has ended because its terminal closed. An ended start stays listed for a
@@ -591,6 +595,9 @@ copy shows its folder, agent, ticket, branch and why it is still there:
 - `Its agent runs.`
 - `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
 - `Half made: its start did not finish making it.`
+- `The copy is gone; its empty folder is left:`, then the folder. Do not start an agent there. When a
+  removal was just refused, the line reads `its empty folder is still open in a program:`: close that
+  program, and the folder can be deleted.
 - `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
 
 An agent that left while its terminal's shell stays open can still read as running.
@@ -640,6 +647,8 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
   **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are
   on. **Set up** needs a Linear admin's key. Removing a workspace deletes its webhook in Linear.
 - **Fleet settings**: model defaults for the fleet, or for one machine under **Scope**.
+- **Stuck starts**: [starts that never finished](#spawning-and-reopening-lanes), on each machine, at
+  `/settings#stuck-starts`.
 
 The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commit.
 
