@@ -60,7 +60,7 @@ import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { composeMachineCheck } from "./machine-check.ts";
-import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
+import { createMachineUpdates, type MachineUpdates, updateHoldReader } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
 import { fleetDisks } from "./fleet-disks.ts";
 import { createTerminalView } from "./terminal-view.ts";
