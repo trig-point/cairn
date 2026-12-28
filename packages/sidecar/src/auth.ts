@@ -47,6 +47,21 @@ function isLegalSubprotocolToken(subprotocol: string): boolean {
   return RFC_6455_TOKEN_PATTERN.test(subprotocol);
 }
 
+function authorizeLocalSignIn(
+  signIns: readonly string[],
+  tokenCredentials: number,
+  origin: string,
+  config: UpgradeAuthConfig,
+): UpgradeAuthDecision {
+  if (signIns.length > 1 || tokenCredentials > 0) return rejection(400, "One Cairn credential at a time");
+  if (origin !== config.localOrigin) return rejection(403, "Origin is not allowed");
+  const token = signIns[0]!.slice(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX.length);
+  const signIn = config.localSignIns?.find(token);
+  if (signIn === undefined) return rejection(403, "Signed out");
+  config.localSignIns!.use(token);
+  return { accepted: true, operatorAccess: signIn.operatorAccess, localSignIn: signIn };
+}
+
 export async function authorizeUpgrade(
   headers: IncomingHttpHeaders,
   requestTarget: string,
@@ -95,15 +110,7 @@ export async function authorizeUpgrade(
   }
 
   const signIns = protocols.filter((protocol) => protocol.startsWith(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX));
-  if (signIns.length > 0) {
-    if (signIns.length > 1 || credentialProtocols.length > 0) return rejection(400, "One Cairn credential at a time");
-    if (origin !== config.localOrigin) return rejection(403, "Origin is not allowed");
-    const token = signIns[0]!.slice(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX.length);
-    const signIn = config.localSignIns?.find(token);
-    if (signIn === undefined) return rejection(403, "Signed out");
-    config.localSignIns!.use(token);
-    return { accepted: true, operatorAccess: signIn.operatorAccess, localSignIn: signIn };
-  }
+  if (signIns.length > 0) return authorizeLocalSignIn(signIns, credentialProtocols.length, origin, config);
 
   const accessOutcome: AccessVerificationOutcome | undefined =
     await config.accessVerifier?.verify(headers);

@@ -193,10 +193,10 @@ export async function startSidecar(
   }
   const cloudflareVerifier = buildAccessVerifier(validatedConfig, options.accessKeySet);
   const accessConfigured = cloudflareVerifier !== undefined;
-  let localOrigin: string | undefined;
-  let claimLocalOrigin = (): Promise<string | undefined> => Promise.resolve("The host is still starting");
-  const localSignIns = accessConfigured || options.localSignIns === undefined ? undefined
-    : await openLocalSignIns({ ...options.localSignIns, authToken: configuredToken, origin: () => localOrigin, claim: () => claimLocalOrigin() });
+  // Set once the first listener has its port.
+  const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
+  const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
+    { authToken: configuredToken, origin: () => local.host?.origin(), claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
@@ -269,15 +269,8 @@ export async function startSidecar(
     });
   });
 
+  const verification = accessVerification(accessConfigured, localSignIns);
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
-    if (localSignIns !== undefined) {
-      const signIn = request.headers[LOCAL_SIGN_IN_HEADER];
-      // Reading is what a poll does, so only a change counts as use.
-      if (typeof signIn === "string" && request.method !== "GET" && request.method !== "HEAD") {
-        response.once("finish", () => { if (response.statusCode < 400) localSignIns.use(signIn); });
-      }
-      if (localSignIns.handleHttp(request, response)) return;
-    }
     const path = requestPath(request.url);
     if (path === LANE_COUNT_PATH) {
       serveLoopbackReading(request, response, options.readLaneCounts ?? (() => ({ machines: [], total: null })));
@@ -304,16 +297,17 @@ export async function startSidecar(
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
     if ([options.hostMove, options.workflowChanges].some((route) => route?.(request, response, accessVerifier) === true)) return;
     if (laneTemplates?.(request, response) === true) return;
-    void handleHttpRequest(request, response, startedAt, { verification: accessConfigured ? "on" : localSignIns === undefined ? "off" : "local", operatorEmailMissing }, staticWeb, {
+    void handleHttpRequest(request, response, startedAt, { verification, operatorEmailMissing }, staticWeb, {
       build: options.build ?? RELEASE_BUILD_UNKNOWN,
       ready: options.readReady ?? (() => true),
     });
   };
+  const serve = signInRoutesFirst(localSignIns, handleRequest);
   let closing = false;
   const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
-    void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, cloudflareVerifier, localSignIns, localOrigin, options.authenticateSetupHost, () => closing);
+    void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, cloudflareVerifier, localSignIns, local.host?.origin(), options.authenticateSetupHost, () => closing);
   };
-  const server = createServer(handleRequest);
+  const server = createServer(serve);
   server.on("upgrade", upgrade);
 
   await listen(server, validatedConfig.port, validatedConfig.bindHost);
@@ -323,39 +317,11 @@ export async function startSidecar(
     throw new Error("Sidecar did not bind to a TCP address");
   }
 
-  let second: Server | undefined;
-  let pendingListener = (): Promise<unknown> | undefined => undefined;
-  if (localSignIns !== undefined) {
-    const port = boundAddress.port;
-    const other = validatedConfig.bindHost === "127.0.0.1" ? "::1" : validatedConfig.bindHost === "::1" ? "127.0.0.1" : undefined;
-    // A browser may try either loopback address for localhost, so another program on the other one would get the sign-in code.
-    const takeOther = async (): Promise<string | undefined> => {
-      if (localOrigin !== undefined) return undefined;
-      if (other === undefined) return "Sign-in needs the host on 127.0.0.1 or ::1";
-      const server = createServer(handleRequest);
-      server.on("upgrade", upgrade);
-      try {
-        await listen(server, port, other);
-        if (closing) {
-          server.close();
-          return "The host is stopping";
-        }
-        second = server;
-      } catch (error: unknown) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EADDRINUSE") return "Another program answers on this port at localhost";
-        if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT") return `Sign-in could not listen at localhost (${code ?? "unknown"})`;
-      }
-      localOrigin = `http://localhost:${port}`;
-      return undefined;
-    };
-    let taking: Promise<string | undefined> | undefined;
-    claimLocalOrigin = () => closing ? Promise.resolve("The host is stopping")
-      : taking ??= takeOther().finally(() => { taking = undefined; });
-    pendingListener = () => taking;
-    const reason = await claimLocalOrigin();
-    if (reason !== undefined) options.localSignIns?.onDiagnostic?.(`Local sign-in is off: ${reason}`);
-  }
+  local.host = localSignIns === undefined ? undefined : localhostListeners({
+    bindHost: validatedConfig.bindHost, port: boundAddress.port,
+    handleRequest: serve, upgrade, closing: () => closing,
+  });
+  await reportSignInOff(local.host, options.localSignIns);
 
   let closePromise: Promise<void> | undefined;
   return {
@@ -367,8 +333,8 @@ export async function startSidecar(
       closing = true;
       closePromise ??= localSignIns === undefined ? closeServers(server, webSocketServer)
         : (async () => {
-          await pendingListener();
-          const servers = closeServers(server, webSocketServer, second);
+          await local.host?.pending();
+          const servers = closeServers(server, webSocketServer, local.host?.second());
           await Promise.all([servers, localSignIns.close()]);
         })();
       return closePromise;
@@ -402,6 +368,10 @@ export type BrowserSocketOptions = Readonly<{
   laneAskOwner?: string | undefined;
   revoked?: AbortSignal;
 }>;
+
+function localSignInCapabilities(hosted: boolean | undefined): readonly (typeof LOCAL_SIGN_IN_CAPABILITY)[] {
+  return hosted === true ? [LOCAL_SIGN_IN_CAPABILITY] : [];
+}
 
 /** Runs the browser hello on an authenticated socket, then hands it to the router with the frames sent meanwhile. */
 export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketOptions): void {
@@ -438,7 +408,7 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
       if (options.railGroupsHosted === true && isLiveOperator(options)) supported.push(RAIL_GROUPS_CAPABILITY);
       if (options.laneNodeId === undefined || LANE_READS_SLICES) supported.push(TRACKED_WORK_SLICES_CAPABILITY);
       if (options.laneNodeId !== undefined && hello.capabilities.includes(REPORT_QUEUED_CAPABILITY)) supported.push(REPORT_QUEUED_CAPABILITY);
-      if (options.localSignInHosted === true) supported.push(LOCAL_SIGN_IN_CAPABILITY);
+      supported.push(...localSignInCapabilities(options.localSignInHosted));
       return joinRequestsEligible
         ? [...supported, JOIN_REQUESTS_CAPABILITY,
           ...(hello.capabilities.includes(JOIN_ANSWER_CAPABILITY) ? [
@@ -514,6 +484,92 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
     );
   }
   return validationResult.data;
+}
+
+/** Counts a change made under a sign-in as use of it, and answers the sign-in routes. */
+function answeredForLocalSignIn(localSignIns: LocalSignIns | undefined, request: IncomingMessage, response: ServerResponse): boolean {
+  if (localSignIns === undefined) return false;
+  const signIn = request.headers[LOCAL_SIGN_IN_HEADER];
+  // Reading is what a poll does, so only a change counts as use.
+  if (typeof signIn === "string" && request.method !== "GET" && request.method !== "HEAD") {
+    response.once("finish", () => { if (response.statusCode < 400) localSignIns.use(signIn); });
+  }
+  return localSignIns.handleHttp(request, response);
+}
+
+/** Local sign-in exists only on a host that Cloudflare Access does not guard. */
+function localSignInsWithoutAccess(
+  accessConfigured: boolean,
+  options: LocalSignInOptions | undefined,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "claim">,
+): Promise<LocalSignIns | undefined> {
+  if (accessConfigured || options === undefined) return Promise.resolve(undefined);
+  return openLocalSignIns({ ...options, ...host });
+}
+
+function accessVerification(accessConfigured: boolean, localSignIns: LocalSignIns | undefined): "on" | "off" | "local" {
+  if (accessConfigured) return "on";
+  return localSignIns === undefined ? "off" : "local";
+}
+
+function signInRoutesFirst(
+  localSignIns: LocalSignIns | undefined,
+  handleRequest: (request: IncomingMessage, response: ServerResponse) => void,
+): (request: IncomingMessage, response: ServerResponse) => void {
+  return (request, response) => {
+    if (!answeredForLocalSignIn(localSignIns, request, response)) handleRequest(request, response);
+  };
+}
+
+async function reportSignInOff(localhost: ReturnType<typeof localhostListeners> | undefined, options: LocalSignInOptions | undefined): Promise<void> {
+  const reason = await localhost?.claim();
+  if (reason !== undefined) options?.onDiagnostic?.(`Local sign-in is off: ${reason}`);
+}
+
+/** A browser may try either loopback address for localhost, so another program on the other one would get the sign-in code. */
+function localhostListeners(host: Readonly<{
+  bindHost: string;
+  port: number;
+  handleRequest: (request: IncomingMessage, response: ServerResponse) => void;
+  upgrade: (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
+  closing: () => boolean;
+}>): Readonly<{
+  claim: () => Promise<string | undefined>;
+  origin: () => string | undefined;
+  pending: () => Promise<unknown> | undefined;
+  second: () => Server | undefined;
+}> {
+  let origin: string | undefined;
+  let second: Server | undefined;
+  const other = host.bindHost === "127.0.0.1" ? "::1" : host.bindHost === "::1" ? "127.0.0.1" : undefined;
+  const takeOther = async (): Promise<string | undefined> => {
+    if (origin !== undefined) return undefined;
+    if (other === undefined) return "Sign-in needs the host on 127.0.0.1 or ::1";
+    const server = createServer(host.handleRequest);
+    server.on("upgrade", host.upgrade);
+    try {
+      await listen(server, host.port, other);
+      if (host.closing()) {
+        server.close();
+        return "The host is stopping";
+      }
+      second = server;
+    } catch (error: unknown) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EADDRINUSE") return "Another program answers on this port at localhost";
+      if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT") return `Sign-in could not listen at localhost (${code ?? "unknown"})`;
+    }
+    origin = `http://localhost:${host.port}`;
+    return undefined;
+  };
+  let taking: Promise<string | undefined> | undefined;
+  return {
+    claim: () => host.closing() ? Promise.resolve("The host is stopping")
+      : taking ??= takeOther().finally(() => { taking = undefined; }),
+    origin: () => origin,
+    pending: () => taking,
+    second: () => second,
+  };
 }
 
 /** An ended sign-in stops an open page at once. */

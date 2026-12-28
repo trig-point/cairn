@@ -417,6 +417,14 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "open": {
+      const { runOpenCommand } = await import("./open-command.ts");
+      return runOpenCommand(argumentList.slice(1), {
+        environment: process.env, signal: commandContext.signal,
+        browser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
+        print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
+      });
+    }
     case "review-report": {
       const { runReviewReport } = await import("./review-request.ts");
       return runReviewReport(argumentList.slice(1));
@@ -437,14 +445,6 @@ async function runCli(): Promise<number> {
     environment: process.env, platform: process.platform, architecture: process.arch,
     print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
   });
-  if (argumentList[0] === "open") {
-    const { runOpenCommand } = await import("./open-command.ts");
-    return runOpenCommand(argumentList.slice(1), {
-      environment: process.env, signal: commandContext.signal,
-      browser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
-      print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
-    });
-  }
   switch (argumentList.length === 1 ? argumentList[0] : undefined) {
     case "--help":
       process.stdout.write(`${USAGE}\n`);
