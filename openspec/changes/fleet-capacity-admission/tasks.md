@@ -13,8 +13,6 @@
 
 ## 2. Report other workloads
 
-- [ ] 2.1 Report running push checks from the task ledger
-  Use the existing ledger reader. Distinguish a known zero from an unavailable read.
 - [ ] 2.6 Define the per-node review capacity contract
   Own the authenticated wire format, separate freshness bounds for calibration and activity, and sidecar receiver fixture. CAI-4182 waits for this contract.
 - [ ] 2.2 Report review capacity from the review service
@@ -43,7 +41,7 @@
 
 ## Delivery
 
-Work is 17 tasks, with 15 PRs and two OPS tasks. The build span is 8, through 1.1, 1.2, 3.1, 3.4, 3.5, 1.5, 1.4 and 3.6. Average parallelism is approximately 2.1. The starting tasks are 1.1, 1.3, 2.5 and 2.6, subject to external blockers and lane approval.
+Work is 16 tasks, with 14 PRs and two OPS tasks. The build span is 8, through 1.1, 1.2, 3.1, 3.4, 3.5, 1.5, 1.4 and 3.6. Average parallelism is approximately 2.1. The starting tasks are 1.1, 1.3, 2.5 and 2.6, subject to external blockers and lane approval.
 
 Mutation testing is paused until Web V1 ships under the CI and codebase diet change. Each build ticket outside the approved projects in `scripts/lane-allowlist.json` needs its own entry. Build PRs follow the repository's test rules; the line-count guard was retired on Dec 15, 2026.
 
@@ -58,7 +56,6 @@ Mutation testing is paused until Web V1 ships under the CI and codebase diet cha
     { "task": "1.3", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.5", "ticket": null, "noPr": null, "dependsOn": ["1.1", "3.5"], "complexity": "judgment", "gate": "none" },
     { "task": "1.4", "ticket": null, "noPr": "OPS", "dependsOn": ["1.2", "1.5"], "complexity": "judgment", "gate": "none" },
-    { "task": "2.1", "ticket": null, "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
     { "task": "2.6", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.2", "ticket": null, "noPr": null, "dependsOn": ["1.3", "2.6"], "complexity": "standard", "gate": "none" },
     { "task": "2.5", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

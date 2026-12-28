@@ -336,6 +336,7 @@ export type PageMember = zod.output<typeof memberSchema>;
 export const KEEL_NOT_READ_WORDS = {
   "never-read": "not read yet",
   "project-not-read": "project not read",
+  "named-twice": "two tasks name this ticket",
   "no-connection": "connection doesn't read this team",
   "hourly-limit": "Linear's hourly limit reached",
   failed: "read failed",
@@ -672,12 +673,15 @@ export const boardListRequestSchema = zod.object({ list: zod.literal("board"), p
 /** Names are plain text: an old entry may hold one that this version no longer has. `ticket` is null for a whole project. */
 const boardEntrySchema = zod.object({
   ticket: label(200).nullable(), kind: zod.enum(["step", "stop"]), name: label(200), action: label(200).nullable(), since: timestamp,
+  /** The step stands although commits after the last review round were not reviewed. */
+  laterCommits: zod.literal(true).optional(),
 }).strict();
 const boardProjectFields = { itemId: itemIdSchema, name: zod.string() };
 /** Each step beside what the host saw on its ticket while the step was in force, open steps first and then the newest. It says nothing about whether the two belong together. */
 export const boardAfterSchema = zod.object({
   /** `until` is null while the step is in force. */
   steps: zod.array(zod.object({ ticket: label(200), step: label(200), about: zod.string().max(1000), firstSeen: timestamp, until: timestamp.nullable(),
+    laterCommits: zod.literal(true).optional(),
     /** The step ended in a gap of the record, so `until` is the latest it can have ended. */
     untilAtLatest: zod.boolean(),
     seen: zod.array(zod.object({ at: timestamp, what: label(200), about: label(1000) }).strict()),
@@ -720,13 +724,15 @@ type BoardEntryRow = Extract<BoardList["projects"][number], { named: true }>["en
 type BoardStepRow = BoardAfter["steps"][number];
 type FormatTime = (timestamp: string) => string;
 
-export const boardEntryText = ({ kind, name }: BoardEntryRow): string =>
-  kind === "step" ? `Step: ${boardWords(BOARD_STEP_WORDS, name)}` : `Stop: ${boardWords(BOARD_STOP_WORDS, name)}`;
+const boardStepName = (name: string, laterCommits: true | undefined): string =>
+  `${boardWords(BOARD_STEP_WORDS, name)}${laterCommits ? ", later commits not reviewed" : ""}`;
+export const boardEntryText = ({ kind, name, laterCommits }: BoardEntryRow): string =>
+  kind === "step" ? `Step: ${boardStepName(name, laterCommits)}` : `Stop: ${boardWords(BOARD_STOP_WORDS, name)}`;
 export const boardClearText = ({ action }: BoardEntryRow): string | null => action === null ? null : `To clear: ${boardWords(BOARD_ACTION_WORDS, action)}`;
 export const boardRecordedText = ({ recordedMs, recordedPercent }: Readonly<{ recordedMs: number; recordedPercent: number }>): string =>
   `Recorded ${durationText(recordedMs, "down")} of the last ${BOARD_WINDOW_DAYS} days (${recordedPercent}%)`;
-export const boardStepText = ({ step, about, firstSeen, until, untilAtLatest }: BoardStepRow, formatTime: FormatTime): string =>
-  `${boardWords(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}${untilAtLatest ? " at the latest" : ""}`;
+export const boardStepText = ({ step, about, firstSeen, until, untilAtLatest, laterCommits }: BoardStepRow, formatTime: FormatTime): string =>
+  `${boardStepName(step, laterCommits)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}${untilAtLatest ? " at the latest" : ""}`;
 export const boardSeenText = ({ at, what, about }: BoardStepRow["seen"][number], formatTime: FormatTime): string => `${formatTime(at)}  ${boardWords(BOARD_SEEN_WORDS, what)}: ${about}`;
 export const boardNotReadText = ({ source, on, lastRead }: BoardStepRow["notRead"][number], formatTime: FormatTime): string =>
   `${boardWords(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read${lastRead === null ? "" : ` since ${formatTime(lastRead)}`}`;
