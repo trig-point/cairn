@@ -21,6 +21,10 @@ type Runtime = Readonly<{
   say?: (text: string) => void;
   /** Takes the line about an agent setup goes on without; `say` when left out. */
   note?: (text: string) => void;
+  /** Says why a Claude Code version is too old, or which one setup needs. The bootstrap runs without packages, so each caller passes the contract's rule. */
+  claudeRefusal: (version: string | undefined) => string | undefined;
+  /** Set where Claude Code already has Cairn's tools, so an old one is only named. */
+  updating?: Readonly<{ warn: (line: string) => void }> | undefined;
   clock?: typeof installProgressClock;
 }>;
 
@@ -58,6 +62,14 @@ async function windowsDockerLine(runtime: Runtime): Promise<string | undefined> 
   // The version answers without the docker group. A query that fails to run proves nothing about the group.
   const info = await runtime.run("wsl.exe", ["--exec", "docker", "info", "--format", "{{.ServerVersion}}"]).catch((error: unknown) => ({ output: String(error) }));
   return wslDockerPermissionHint(info.output);
+}
+
+function tooOldClaude({ claudeRefusal, updating }: Runtime, version: string): string[] {
+  const old = claudeRefusal(version.split(" ")[0]);
+  if (old === undefined) return [];
+  if (updating === undefined) return [`${old}. ${AGENT_SOURCES.claude}`];
+  updating.warn(`${old}, or it can't review.`);
+  return [];
 }
 
 export async function missingPrerequisites(runtime: Runtime): Promise<string[]> {
@@ -116,8 +128,11 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
   const required = requiredAgentKinds(runtime.selection.agents);
   const optional: string[] = [];
   for (const agent of new Set(runtime.selection.agents)) {
-    await check(SETUP_AGENTS[agent].name, SETUP_AGENTS[agent].command, ["--version"], output => AGENT_VERSIONS[agent].test(output), AGENT_SOURCES[agent],
-      required.includes(agent) ? missing : optional);
+    let version = "";
+    const { name, command } = SETUP_AGENTS[agent], source = AGENT_SOURCES[agent];
+    const installed = await check(name, command, ["--version"], output => { version = output; return AGENT_VERSIONS[agent].test(output); },
+      agent === "claude" ? `${runtime.claudeRefusal(undefined)!}. ${source}` : source, required.includes(agent) ? missing : optional);
+    if (installed && agent === "claude") missing.push(...tooOldClaude(runtime, version));
   }
   optional.forEach(line => note?.(`Continuing without ${line}`));
   if (runtime.selection.gateway) {

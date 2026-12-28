@@ -3,6 +3,7 @@ import { takePrivateRunLock, withSharedPowerShell } from "@cairn/host-service";
 import { setupGitConfig } from "./support/setup-git-config.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
+import { madeUpEnvironment } from "../../../test-support/made-up-environment.mts";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { chmodSync } from "node:fs";
@@ -151,7 +152,19 @@ const START = ["node-version", "setup-answers", "setup-parts-started"];
 // Test contract corrected because: setup now runs the check-only webhook route plan before the tunnel step.
 const CLOUDFLARE = ["cloudflare-token", "cloudflare-account", "cloudflare-zone", "cloudflare-organization", "cloudflare-identity-provider", "cloudflare-webhook-route", "cloudflare-tunnel",
   "cloudflare-dns-browserHostname", "cloudflare-dns-uplinkHostname", "cloudflare-access", "cloudflare-install-arguments"];
-const HOST_CORPUS = ["host-config", "corpus-init"];
+const HOST_CORPUS = ["host-config", "corpus-init", "review-activation"];
+/** `cairn setup agents` after a finished install. Windows reads the parts record only with its own file rights, so there the full run covers the line. */
+async function checkAgentsPart(role: "host" | "member", file: string, options: Parameters<typeof runSetupCommand>[1] & { lines: string[] }, check: () => void): Promise<void> {
+  if (options.platform !== "darwin" || process.platform === "win32") return;
+  const path = setupPartsPath(options.environment), finished = { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" };
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify({ version: 1, parts: { install: finished, ...(role === "host" ? { connect: finished } : {}) } }), { mode: 0o600 });
+  options.lines.length = 0;
+  assert.equal(await runSetupCommand(["agents", "--answers", file], options), 0, options.lines.join("\n"));
+  check();
+  await rm(path);
+}
+
 for (const role of ["host", "member"] as const) for (const platform of ["darwin", "win32"] as const) {
   await test(`default ${platform} ${role} command runs its install and applicable corpus steps with no Mac signing or Screen Recording stop`, { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
     const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-command-flows-"));
@@ -165,7 +178,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
     observed = [];
     const lines: string[] = [];
-    const environment = { ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), ...windowsChildVariables(process.env) };
+    const environment = { ...madeUpEnvironment(root), ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), ...windowsChildVariables(process.env) };
     const options = { docker: ABSENT_DOCKER, environment, platform, windowsTokenRunner: standardUser, repositoryRoot: root, print: (line: string) => { lines.push(line); } };
     if (role === "host" && platform === "darwin") {
       await saveSetupSelection({ role, nodeId: "old", agents: ["codex"], modelGatewayMachine: null }, environment, process.platform);
@@ -177,21 +190,24 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
         await mkdir(setupSelectionPath(environment)); assert.equal((await step.check(nativeContext, signal)).state, "done-and-ours");
       };
     }
+    const reviewsLine = () => lines[lines.indexOf("Setup complete.") + 1], notActive = "Reviews are not active. Run cairn review-panel activate.";
     assert.equal(await runSetupCommand(["--answers", file], options), 0, lines.join("\n"));
     assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
+    assert.equal(reviewsLine(), notActive);
     afterSteps = undefined;
     // Today's plain order, written out by hand because the nightly install runs prove it; each part is recorded after its last step.
     const readiness = platform === "win32" ? ["readiness-openssh"] : [];
     assert.deepEqual(observed, role === "host" ? [...START, "setup-probe-directory", "tool-herdr", "tool-cloudflared", ...readiness, ...CLOUDFLARE, ...HOST_CORPUS, "host-install", "install-finished", "host-reachability",
       "connect-finished", "setup-mcp-codex", "agents-finished"]
-      : [...START, "setup-probe-directory", "tool-herdr", ...readiness, "member-install", "member-corpus-read", "member-legacy-snapshots", "install-finished", "setup-mcp-codex", "agents-finished"]);
+      : [...START, "setup-probe-directory", "tool-herdr", ...readiness, "member-install", "member-corpus-read", "member-legacy-snapshots", "review-activation", "install-finished", "setup-mcp-codex", "agents-finished"]);
     if (role === "member") {
       assert.deepEqual(lines.slice(-2), ["To finish, run this on the host:", "cairn setup check --machine test-member"]);
       delete answers.destination.corpusRepository;
       await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
       assert.equal(await runSetupCommand(["--answers", file], options), 0, lines.join("\n"));
-      assert.deepEqual(observed, [...START, "setup-probe-directory", "tool-herdr", ...readiness, "member-install", "member-corpus-read", "member-legacy-snapshots", "install-finished", "setup-mcp-codex", "agents-finished"]);
+      assert.deepEqual(observed, [...START, "setup-probe-directory", "tool-herdr", ...readiness, "member-install", "member-corpus-read", "member-legacy-snapshots", "review-activation", "install-finished", "setup-mcp-codex", "agents-finished"]);
     }
+    await checkAgentsPart(role, file, { ...options, lines }, () => { assert.equal(reviewsLine(), notActive); });
     if (platform === "darwin" && process.platform === "darwin") {
       runCompletionSteps = true;
       context.after(() => { runCompletionSteps = false; });
@@ -201,6 +217,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
         assert.equal(await runSetupCommand([...invocation, "--answers", file], options), 0, lines.join("\n"));
         assert.ok((await readSetupParts(setupContext)).parts.agents);
         assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
+        assert.equal(reviewsLine(), notActive);
       }
       if (role === "host" && process.getuid?.() !== 0) {
         const directory = dirname(setupPartsPath(environment));

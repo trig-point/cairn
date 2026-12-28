@@ -27,6 +27,18 @@ export function setupSelectionPath(environment: NodeJS.ProcessEnv): string {
   return join(root, "cairn", "setup-selection.json");
 }
 
+/** Whether Claude Code already has Cairn's tools. `cairn mcp install` goes by Cairn's own record on a Mac host; elsewhere setup reads Claude's config. */
+export async function hasClaudeRegistration(role: "host" | "member", platform: string, environment: NodeJS.ProcessEnv): Promise<boolean> {
+  const home = (platform === "win32" ? environment.USERPROFILE : environment.HOME) || homedir();
+  const ownRecord = role === "host" && platform === "darwin";
+  const path = ownRecord ? join(environment.XDG_STATE_HOME || join(home, ".local", "state"), "cairn", "mcp-registration.json")
+    : join(environment.CLAUDE_CONFIG_DIR || home, ".claude.json");
+  const saved = await readFile(path, "utf8").then(content => JSON.parse(content) as { owned?: unknown; mcpServers?: Record<string, unknown> } | null)
+    .catch((error: unknown) => ({ unreadable: error }));
+  if (saved === null || "unreadable" in saved) return false;
+  return (ownRecord ? saved.owned : saved.mcpServers?.["cairn-corpus"]) !== undefined;
+}
+
 type InstalledConfig = { modelRelay?: { balancers?: unknown[]; gatewayNodeId?: unknown }; tunnel?: { relayHostname?: string }; fleet?: { reviewResearchHostNodeId?: unknown } } & { tunnel?: { webhookHostname?: unknown } };
 async function readInstalledConfig(environment: NodeJS.ProcessEnv): Promise<InstalledConfig | undefined> {
   const config = await readFile(join(dirname(setupSelectionPath(environment)), "config.json"), "utf8")

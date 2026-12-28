@@ -29,7 +29,7 @@ void test("registration resolves Claude with the shared login-shell resolver and
   const home = await mkdtemp(join(tmpdir(), "registration-agent-cli-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const { executable, environment } = await loginShellAgent(home, "claude", `console.log(process.argv[2] === "--version"
-    ? "2.1.303 (Claude Code)" : "Added stdio MCP server cairn-corpus to user config");`);
+    ? "2.1.331 (Claude Code)" : "Added stdio MCP server cairn-corpus to user config");`);
   const parked = `${executable}.parked`;
   await rename(executable, parked);
   await assert.rejects(claudeWriter(environment), /Claude executable missing; use PATH or --claude-executable/u);
@@ -56,12 +56,12 @@ void test("writes require the exact operation acknowledgement and empty stderr",
         { stdout: expected, stderr: "\n" },
         { stdout: removed.replace(sample.environment.CLAUDE_CONFIG_DIR, "/different"), stderr: "" },
       ]) {
-        await sample.plan({ stdout: "2.1.303 (Claude Code)" }, response);
+        await sample.plan({ stdout: "2.1.331 (Claude Code)" }, response);
         const writer = await claudeWriter(sample.environment, sample.executable);
         assert.equal(await writer(operation, definition), response.stdout === expected && response.stderr === "" ? "ok" : "unknown");
       }
     }
-    await sample.plan({ stdout: "2.1.303 (Claude Code)" }, {
+    await sample.plan({ stdout: "2.1.331 (Claude Code)" }, {
       stdout: `Removed MCP server cairn-corpus from user config\nFile modified: ${sample.home}/.claude.json\n`, stderr: "" });
     const writer = await claudeWriter({ HOME: sample.home }, sample.executable);
     assert.equal(await writer("remove", definition), "ok");
@@ -72,19 +72,19 @@ void test("old, empty, malformed and failed version probes refuse before any reg
   const sample = await fixture();
   try {
     for (const [probe, found] of [
-      [{ stdout: "2.1.301 (Claude Code)" }, "2.1.301"],
+      [{ stdout: "2.1.329 (Claude Code)" }, "2.1.329"],
       [{ stdout: "2.0.999 (Claude Code)" }, "2.0.999"],
       [{ stdout: "1.9.999 (Claude Code)" }, "1.9.999"],
       [{ stdout: "" }, "unknown"],
-      [{ stdout: "2.1.303-beta (Claude Code)" }, "unknown"],
-      [{ stdout: "2.1.303 (Other Client)" }, "unknown"],
-      [{ stdout: "2.1.303 (Claude Code)\nextra" }, "unknown"],
-      [{ stdout: "2.1.303 (Claude Code)", stderr: "warning" }, "2.1.303"],
-      [{ stdout: "2.1.303 (Claude Code)", exit: 1 }, "2.1.303"],
+      [{ stdout: "2.1.331-beta (Claude Code)" }, "unknown"],
+      [{ stdout: "2.1.331 (Other Client)" }, "unknown"],
+      [{ stdout: "2.1.331 (Claude Code)\nextra" }, "unknown"],
+      [{ stdout: "2.1.331 (Claude Code)", stderr: "warning" }, "2.1.331"],
+      [{ stdout: "2.1.331 (Claude Code)", exit: 1 }, "2.1.331"],
     ] as const) {
       await sample.plan(probe);
       await assert.rejects(claudeWriter(sample.environment, sample.executable),
-        { message: `Claude Code ${found} found; requires clean version output >= 2.1.302` });
+        { message: `Claude Code ${found} found; requires clean version output >= 2.1.330` });
       assert.deepEqual((await sample.calls()).map(call => call.args), [["--version"]]);
     }
     await assert.rejects(claudeWriter(sample.environment, "claude"), /executable must be absolute/u);
