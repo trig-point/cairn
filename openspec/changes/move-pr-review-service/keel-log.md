@@ -76,3 +76,10 @@
 - 2026-12-28 | 10.127 | removed | operator | CAI-7512 was canceled: CAI-7472 in the readiness ledger's plan does its work.
 - 2026-12-28 | 5.20, 21.6 | removed | operator | A ticket that nobody works on until something happens stands only in the Linear project Known issues: CAI-7513 waits for 1.0.0, CAI-7565 for a second failure in CI.
 - 2026-12-28 | 19.18 | added | bug | With both judges set, every round went to Claude, because the Codex accounts reported no five-hour figure.
+- 2026-12-28 | 11.6 | added | bug | A pull request that only added a picture to the documentation got a full review.
+- 2026-12-28 | 11.7, 11.8 | added | split | Two parts of 11.5: the board, and the review launcher in agent-config.
+- 2026-12-28 | 11.9 | added | operator | A trial beside the risk score, without a vote.
+- 2026-12-28 | 13.19, 13.20 | added | operator | GLM 5.4 takes the place of 5.3 in the same seat; 13.20 is its agent-config part.
+- 2026-12-28 | 19.19 | added | bug | On a loaded machine the judge ran out of time before it started.
+- 2026-12-28 | 5.20 | added | missed | The trial of cheaper reviews needs the effort beside each stored answer.
+- 2026-12-28 | 6.26 | added | bug | The review launcher ignored `--leave-out` and sent the whole patch.
