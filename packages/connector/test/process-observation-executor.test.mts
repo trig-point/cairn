@@ -269,7 +269,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
-  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true };
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -317,6 +317,7 @@ async function switchEndFixture(context: test.TestContext, options: {
         sent.push((params as { text: string }).text);
         return Promise.resolve({});
       }
+      if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) clock.advance(SWITCH_STOP_DEADLINE_MS);
       if (method === "pane.read" && options.agy !== undefined) return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys) } });
       if (method === "pane.read") {
         clock.advance(2_000);
@@ -2380,6 +2381,12 @@ void test("nothing ends where the folder of a Gemini start is not trusted", asyn
 void test("the switch of a gateway conversation is saved as a gateway one", async (context) => {
   const fixture = await switchEndFixture(context, { agy: { gateway: true } });
   assert.equal((await fixture.saved())?.expectedRoute?.label, GEMINI_GATEWAY_ROUTE_LABEL);
+});
+
+void test("no key reaches agy after the switch's time to write is over", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { slowBox: true, stays: true } });
+  await fixture.end();
+  assert.deepEqual([fixture.sent, fixture.keys], [["/exit"], []]);
 });
 
 void test("a question at agy's last look is named, and nothing is sent", async (context) => {

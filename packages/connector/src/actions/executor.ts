@@ -5167,18 +5167,18 @@ export class ActionExecutor {
     dispatch(tree === undefined ? undefined : latestWriteAtMs);
     entry.sent = true;
     if (tree === undefined) return this.signalSwitchClaude(entry, target.pid);
-    return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs, gemini);
+    return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs, gemini, latestWriteAtMs);
   }
 
   private async endSwitchTreeOnWindows(entry: PendingAction, saved: SavedSwitch,
-    targets: readonly WindowsProcessIdentity[], deadlineAtMs: number, gemini: boolean): Promise<boolean | "endLate"> {
+    targets: readonly WindowsProcessIdentity[], deadlineAtMs: number, gemini: boolean, latestWriteAtMs: number): Promise<boolean | "endLate"> {
     const { process: target } = saved;
     // A killed Claude leaves the pane's terminal in its own input modes, so on Windows it is first asked to leave.
     if (this.wallClock().getTime() >= deadlineAtMs) {
       entry.sent = false;
       return "endLate";
     }
-    if (gemini) return await this.endSwitchGeminiOnWindows(entry, saved, targets);
+    if (gemini) return await this.endSwitchGeminiOnWindows(entry, saved, targets, latestWriteAtMs);
     await this.askSwitchClaudeToLeave(entry, saved);
     const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
     // A Claude that stays and is not idle may be asking about its background work.
@@ -5203,8 +5203,8 @@ export class ActionExecutor {
 
   /** A hard end leaves the pane's keys broken for good, so an agy that stays is left alone. */
   private async endSwitchGeminiOnWindows(entry: PendingAction, saved: SavedSwitch,
-    targets: readonly WindowsProcessIdentity[]): Promise<true> {
-    await this.askSwitchGeminiToLeave(entry, saved);
+    targets: readonly WindowsProcessIdentity[], latestWriteAtMs: number): Promise<true> {
+    await this.askSwitchGeminiToLeave(entry, saved, latestWriteAtMs);
     const { pid } = saved.process;
     if (this.processAlive(pid)) throw switchRefusal("endUnconfirmed");
     return this.endLeftBySwitchClaude(entry, targets, pid);
@@ -5243,8 +5243,11 @@ export class ActionExecutor {
   }
 
   /** /exit, and Enter only once the box is read holding exactly that. */
-  private async askSwitchGeminiToLeave(entry: PendingAction, { home, process: target }: SavedSwitch): Promise<void> {
+  private async askSwitchGeminiToLeave(entry: PendingAction, { home, process: target }: SavedSwitch,
+    latestWriteAtMs: number): Promise<void> {
     const send = async (method: "pane.send_text" | "pane.send_keys", params: Record<string, unknown>) => {
+      // Past the time the switch allows for writing, the pane may already be someone else's.
+      if (this.wallClock().getTime() >= latestWriteAtMs) throw switchRefusal("endLate");
       await this.requestDaemon(entry, method, { pane_id: home.paneId, ...params }, "ok", undefined, { readOnly: true });
     };
     const wait = () => Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
