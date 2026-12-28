@@ -1,3 +1,4 @@
+import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
@@ -348,6 +349,8 @@ export type ActionExecutorOptions = Readonly<{
   workspaceEnvironment?: typeof prepareWindowsLaneEnvironment;
   githubLaneCommands?: string | undefined;
   githubLaneReady?: (() => boolean) | undefined;
+  /** Every agent start runs inside this, from its request until it is settled, whatever its route. */
+  countStart?: ((start: () => Promise<void>) => Promise<void>) | undefined;
   /** connector.githubForAgentsWithoutRepository, read at each start. */
   readGithubWithoutRepository?: (() => Promise<string | undefined>) | undefined;
   /** The refusal for a gh or git that the lane command install did not find. */
@@ -1022,7 +1025,7 @@ const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
-  if ("cause" in reason && reason.cause === SWITCH_WORDS.open) return reason.cause;
+  if ("cause" in reason && (reason.cause === SWITCH_WORDS.open || reason.cause === GATEWAYS_MOVING)) return reason.cause;
   if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT
     || reason.cause?.startsWith("Paid key "))) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
@@ -1089,6 +1092,7 @@ export class ActionExecutor {
   private readonly workspaceEnvironment: typeof prepareWindowsLaneEnvironment;
   private readonly githubLaneCommands: ActionExecutorOptions["githubLaneCommands"];
   private readonly githubLaneReady: ActionExecutorOptions["githubLaneReady"];
+  private readonly countStart: ActionExecutorOptions["countStart"];
   private readonly readGithubWithoutRepository: ActionExecutorOptions["readGithubWithoutRepository"];
   private readonly githubCommandMissing: string | undefined;
   private readonly verifySpawnProfile: ActionExecutorOptions["verifySpawnProfile"];
@@ -1193,6 +1197,7 @@ export class ActionExecutor {
     this.workspaceEnvironment = options.workspaceEnvironment ?? prepareWindowsLaneEnvironment;
     this.githubLaneCommands = options.githubLaneCommands;
     this.githubLaneReady = options.githubLaneReady;
+    this.countStart = options.countStart;
     this.readGithubWithoutRepository = options.readGithubWithoutRepository;
     this.githubCommandMissing = options.githubCommandMissing;
     this.verifySpawnProfile = options.verifySpawnProfile;
@@ -1456,6 +1461,11 @@ export class ActionExecutor {
       "cause" in reason ? reason.cause : undefined);
   }
 
+  private async runCounted(entry: PendingAction): Promise<void> {
+    if (entry.request.action !== "agent.start" || this.countStart === undefined) return await this.run(entry);
+    return await this.countStart(async () => { await this.run(entry); });
+  }
+
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
   public receive(request: ConnectorActionRequestFrame, link: ActionControlLink): void {
     if (!this.accepting) {
@@ -1549,7 +1559,7 @@ export class ActionExecutor {
     this.pending.set(request.requestId, entry);
     this.armDeadline(entry);
     const release = request.action === "agent.start" ? this.restoredWorkspaces?.hold(request.payload.paneId) : undefined;
-    const running = this.run(entry);
+    const running = this.runCounted(entry);
     if (request.action === "agent.start") this.runningStarts.set(entry, running.finally(() => {
       this.runningStarts.delete(entry);
       release?.();
@@ -1812,7 +1822,7 @@ export class ActionExecutor {
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
     const port = accounts[request.balancer];
-    if (port === undefined) return { status: "unavailable", reason: "not-configured" };
+    if (port === undefined) return { status: "unavailable", reason: "not-in-gateway" };
     if (request.op === "list") return await port.list(signal);
     if (request.op === "usage") return await accounts.gemini!.usage(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
@@ -1844,7 +1854,7 @@ export class ActionExecutor {
     }
     // Storing writes this machine's own key file, not a gateway.
     if (request.action !== "gateway.key.store" && await this.gatewaysMoving?.()) {
-      throw new ActionRefusalError("busy", "Gateways are moving");
+      throw new ActionRefusalError("busy", GATEWAYS_MOVING);
     }
     switch (request.action) {
       case "gateway.key.issue": {
@@ -6104,8 +6114,7 @@ export class ActionExecutor {
       if (error instanceof ActionRefusalError) throw error;
       this.onDiagnostic("Pinned Claude resume failed.", error);
       if (written && error instanceof AggregateError) throw error;
-      const cause = "Claude resume could not be verified.";
-      throw new ActionRefusalError(written ? "daemon-refused" : "profile-unverified", cause, cause);
+      throw pinnedResumeRefusal(error, written);
     } finally {
       await this.finishGitHubWorktree(finishGit, written);
       this.startingClaudeSessions.delete(held.sessionId);
@@ -9214,11 +9223,20 @@ async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void>
 }
 
 function launchRouteRefusal(route: Extract<LaunchRouteOutcome, { accepted: false }>, restoring: boolean): ActionRefusalError {
+  // Kept as the cause on every path: a saved switch doesn't count this refusal.
+  if (route.reason === GATEWAYS_MOVING && route.code !== undefined) return new ActionRefusalError(route.code, GATEWAYS_MOVING, GATEWAYS_MOVING);
   if (restoring && route.code === "gateway-unreachable" && !route.geminiGateway) {
     const cause = route.gatewayFailure === "configuration" ? GATEWAY_CONFIGURATION_CAUSE : GATEWAY_UNAVAILABLE_CAUSE;
     return new ActionRefusalError(route.code, cause, cause);
   }
   return new ActionRefusalError(route.code ?? "invalid-payload", route.reason, route.startCause ?? route.reason);
+}
+
+function pinnedResumeRefusal(error: unknown, written: boolean): ActionRefusalError {
+  // The launch's route check throws the refusal's reason.
+  const moving = error instanceof Error && error.message === GATEWAYS_MOVING;
+  const cause = moving ? GATEWAYS_MOVING : "Claude resume could not be verified.";
+  return new ActionRefusalError(moving ? "gateway-unreachable" : written ? "daemon-refused" : "profile-unverified", cause, cause);
 }
 
 function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {

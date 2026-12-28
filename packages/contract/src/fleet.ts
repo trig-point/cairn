@@ -123,6 +123,7 @@ export {
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
+  GATEWAYS_MOVING,
   GEMINI_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,
