@@ -9,14 +9,14 @@ import { repositoryOf } from "./repository-of.ts";
 import { atomicWriteReviewText, resolveReviewRunsRoot } from "./run-state.ts";
 
 /** Leaves room in the frame for the request around the write. */
-export const PANEL_WRITE_LIMIT = MAX_REVIEW_HISTORY_FRAME_BYTES - 1024 * 1024;
+const PANEL_WRITE_LIMIT = MAX_REVIEW_HISTORY_FRAME_BYTES - 1024 * 1024;
 /** One limit for this run and every waiting one, so a slow host delays a command only this long. */
 const DELIVERY_LIMIT_MILLISECONDS = 20_000;
 // Not ending in ".json", so no run ID can name a waiting file like a set-aside one.
 const REFUSED = ".json.refused";
 
 // Beside review-runs, not inside it: `activate` stops at an unknown folder there.
-export const unsentRunsRoot = () => join(dirname(resolveReviewRunsRoot()), "review-unsent");
+const unsentRunsRoot = () => join(dirname(resolveReviewRunsRoot()), "review-unsent");
 
 const warn = (line: string) => process.stderr.write(`cairn review-panel: ${line}\n`);
 const words = (error: unknown) => error instanceof Error ? error.message : String(error);
