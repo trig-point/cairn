@@ -35,10 +35,10 @@ const SYSTEMS: readonly Readonly<{ system: string; target: ServiceTarget; paired
 
 for (const { system, target, paired, sole } of SYSTEMS) {
   const pairing = paired ? { antigravityPaths: { binary: "/opt/agy/bin/agy" } } : {};
-  const common = { target, homeDirectory: "/home/person", logPath: "/home/person/service.log", ...pairing };
+  const common = { target, homeDirectory: "/srv/person", logPath: "/srv/person/service.log", ...pairing };
   const herdr = headlessHerdrServiceSpec({ ...common, daemon: {}, herdrProgram: "/opt/herdr/herdr", nodeDirectory: "/opt/node/bin" });
-  const connector = connectorServiceSpec({ ...common, nodeProgram: "/opt/node/bin/node", repositoryRoot: "/opt/cairn", configHome: "/home/person/.config",
-    stateHome: "/home/person/.local/state", installedAgentKinds: ["gemini"] });
+  const connector = connectorServiceSpec({ ...common, nodeProgram: "/opt/node/bin/node", repositoryRoot: "/opt/cairn", configHome: "/srv/person/.config",
+    stateHome: "/srv/person/.local/state", installedAgentKinds: ["gemini"] });
 
   void test(`on ${system} a service with agy alone ${paired ? "takes its folder from the verified path" : "looks agy up for its PATH"}`, () => {
     for (const service of [herdr, connector]) {

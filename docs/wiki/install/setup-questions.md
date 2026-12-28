@@ -23,9 +23,11 @@ To check one member alone, run `cairn setup check --machine <node ID>` on the ho
 
 The node ID is this machine's permanent name in your fleet. It defaults to the machine's short host name. Use up to 64 letters, digits, dots, dashes and underscores, starting with a letter or digit. You can't change it later, and don't rename the machine afterwards either.
 
-## Claude Code and Codex
+## Claude Code, Codex and Gemini
 
-Setup asks `Use Claude Code here?` and `Use Codex here?`. You need at least one. If setup can't find an agent, the question says `(not found)` and Enter means no. If you answer yes, setup lists the agent as missing and stops until you install it. If neither is found and you answer no to both, setup stops and shows where to get them.
+Setup asks `Use Claude Code here?`, `Use Codex here?` and `Use Gemini here?`. You need at least one. Gemini is Google's `agy` command. If setup can't find an agent, the question says `(not found)` and Enter means no. If you answer yes, setup lists the agent as missing and stops until you install it. If none is found and you answer no to all three, setup stops and shows where to get them.
+
+If you answer no to Gemini, setup doesn't check for `agy`. If it's installed, you can still start Gemini agents on this machine.
 
 ## Model gateway
 

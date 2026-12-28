@@ -1,10 +1,14 @@
 import type { AgentCliResolution, createDockerBackendSelector } from "@cairn/host-service";
 import { installProgressClock, installStep, installWait, type ProgressContext } from "./install-progress.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
+import { SETUP_AGENTS, setupAgents, type SetupAgent } from "./setup-agent-types.ts";
 
-type PrerequisiteSelection = Readonly<{ agents: readonly ("claude" | "codex")[]; gateway: boolean }>;
+type PrerequisiteSelection = Readonly<{ agents: readonly SetupAgent[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
-export const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" } as const;
+export const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/",
+  gemini: "https://antigravity.google/docs/cli" } as const satisfies Record<SetupAgent, string>;
+const AGENT_VERSIONS = { claude: /^\d+\.\d+\.\d+ \(Claude Code\)$/u, codex: /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u,
+  gemini: /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u } as const satisfies Record<SetupAgent, RegExp>;
 const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
   platform: string;
@@ -69,7 +73,7 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
     source: string,
   ): Promise<boolean> => {
     let result: Result;
-    const agent = command === "claude" || command === "codex";
+    const agent = setupAgents.some(kind => SETUP_AGENTS[kind].command === command);
     const started = clock.now();
     const showProgress = agent && progress !== undefined;
     const run = async () => {
@@ -107,9 +111,7 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
     ? "https://git-scm.com/download/win (winget install --id Git.Git)" : "https://git-scm.com/download/mac");
   else missing.push("Git: requires Command Line Tools. https://git-scm.com/download/mac");
   for (const agent of new Set(runtime.selection.agents)) {
-    await check(agent === "claude" ? "Claude Code" : "Codex", agent, ["--version"], output => agent === "claude"
-      ? /^\d+\.\d+\.\d+ \(Claude Code\)$/u.test(output) : /^codex-cli \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/u.test(output),
-    AGENT_SOURCES[agent]);
+    await check(SETUP_AGENTS[agent].name, SETUP_AGENTS[agent].command, ["--version"], output => AGENT_VERSIONS[agent].test(output), AGENT_SOURCES[agent]);
   }
   if (runtime.selection.gateway) {
     if (runtime.platform === "win32") {
@@ -122,18 +124,18 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
 }
 
 /** The agents confirmed missing. A lookup that fails says nothing about its agent, so that one is left out. */
-export async function readAbsentAgents(resolve: Runtime["resolveAgentCli"], context: ProgressContext & { signal: AbortSignal }): Promise<("claude" | "codex")[]> {
-  const lookup = async (agent: "claude" | "codex"): Promise<AgentCliResolution> => {
-    try { return await resolve(agent); }
-    catch (error) { context.signal.throwIfAborted(); return { found: false, command: agent, detail: String(error) }; }
+export async function readAbsentAgents(resolve: Runtime["resolveAgentCli"], context: ProgressContext & { signal: AbortSignal }): Promise<SetupAgent[]> {
+  const lookup = async (agent: SetupAgent): Promise<AgentCliResolution> => {
+    const { command } = SETUP_AGENTS[agent];
+    try { return await resolve(command); }
+    catch (error) { context.signal.throwIfAborted(); return { found: false, command, detail: String(error) }; }
   };
-  const agents = ["claude", "codex"] as const;
-  const found = await installWait(context, "looking for Claude Code and Codex", installProgressClock, () => Promise.all(agents.map(lookup)));
-  return agents.filter((_agent, index) => { const answer = found[index]!; return !answer.found && answer.absent === true; });
+  const found = await installWait(context, "looking for Claude Code, Codex and Gemini", installProgressClock, () => Promise.all(setupAgents.map(lookup)));
+  return setupAgents.filter((_agent, index) => { const answer = found[index]!; return !answer.found && answer.absent === true; });
 }
 
 export function requireOneAgent(): never {
-  throw new Error(`Install one of these, then rerun:\n  - Claude Code: missing. ${AGENT_SOURCES.claude}\n  - Codex: missing. ${AGENT_SOURCES.codex}`);
+  throw new Error(`Install one of these, then rerun:${setupAgents.map(agent => `\n  - ${SETUP_AGENTS[agent].name}: missing. ${AGENT_SOURCES[agent]}`).join("")}`);
 }
 
 export function requirePrerequisites(missing: readonly string[]): void {

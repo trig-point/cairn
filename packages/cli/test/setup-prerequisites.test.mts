@@ -9,6 +9,8 @@ import os, { tmpdir } from "node:os";
 import { test } from "node:test";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
 import { AGENT_SOURCES, missingPrerequisites, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
+import { SETUP_AGENTS, setupAgents } from "../src/setup-agent-types.ts";
+import { agentCliExecutableFor, SETUP_AGENT_KINDS } from "@cairn/contract";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
@@ -41,13 +43,33 @@ void test("macOS checks pass silently, skip unselected tools, and avoid Apple's 
 });
 
 void test("each agent has its own install page", () => {
-  assert.deepEqual(AGENT_SOURCES, { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" });
+  assert.deepEqual(AGENT_SOURCES, { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/",
+    gemini: "https://antigravity.google/docs/cli" });
+});
+
+void test("setup's table of agents names every kind of the contract with the contract's program", () => {
+  assert.deepEqual(SETUP_AGENTS, { claude: { name: "Claude Code", command: "claude" }, codex: { name: "Codex", command: "codex" }, gemini: { name: "Gemini", command: "agy" } });
+  assert.deepEqual(setupAgents.map(kind => [kind, SETUP_AGENTS[kind].command]), SETUP_AGENT_KINDS.map(kind => [kind, agentCliExecutableFor(kind)]));
+});
+
+void test("a chosen Gemini is checked as agy, and a missing one is listed like a missing Codex without an install", async () => {
+  const check = async (code: number, output: string) => {
+    const commands: string[][] = [];
+    const missing = await missingPrerequisites({ resolveAgentCli, platform: "linux", selection: { agents: ["gemini"], gateway: false },
+      run: () => Promise.resolve({ code: 0, output: "git version 2" }),
+      runAgent: ({ command }, args) => { commands.push([command, ...args]); return Promise.resolve({ code, output, ...(code === 127 ? { missing: true } : {}) }); } });
+    return [missing, commands];
+  };
+  const asked = [["agy", "--version"]];
+  assert.deepEqual(await check(0, "1.6.4\n"), [[], asked]);
+  assert.deepEqual(await check(127, ""), [["Gemini: missing. https://antigravity.google/docs/cli"], asked]);
+  assert.deepEqual(await check(0, "agy help"), [["Gemini: unexpected version (agy help). https://antigravity.google/docs/cli"], asked]);
 });
 
 void test("only a confirmed absence counts as not installed, and a cancel ends the lookup", async () => {
   const absent = (command: string) => ({ found: false, command, absent: true, detail: "not there" }) as const;
   const read = (codex: () => ReturnType<Parameters<typeof readAbsentAgents>[0]>, signal = new AbortController().signal) =>
-    readAbsentAgents(command => command === "claude" ? resolveAgentCli(command) : codex(), { signal });
+    readAbsentAgents(command => command === "codex" ? codex() : resolveAgentCli(command), { signal });
   assert.deepEqual(await read(() => Promise.resolve(absent("codex"))), ["codex"]);
   assert.deepEqual(await read(() => resolveAgentCli("codex")), []);
   assert.deepEqual(await read(() => Promise.resolve({ found: false, command: "codex", timedOut: true, detail: "took over 15 s" })), []);

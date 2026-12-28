@@ -26,7 +26,8 @@ function runPowerShell(command: string, argumentsList: string[], options: SpawnS
   return spawnSync(command, argumentsList, { ...options, windowsHide: true });
 }
 
-const bothAgents = () => (command: string) => Promise.resolve({ found: true as const, command, directory: tmpdir(), executable: join(tmpdir(), command), environment: {} });
+const bothAgents = () => (command: string) => Promise.resolve(command === "agy" ? { found: false as const, command, absent: true as const, detail: "not there" }
+  : { found: true as const, command, directory: tmpdir(), executable: join(tmpdir(), command), environment: {} });
 
 function runMacBootstrap(source: string, env: NodeJS.ProcessEnv, argumentsList: string[] = [], cwd = source) {
   return spawnSync("/bin/sh", [join(source, "install.sh"), ...argumentsList], { cwd, env, encoding: "utf8" });
@@ -137,20 +138,21 @@ void test("bootstrap --join with the host's address selects a member with the ho
   const { root } = fixture(context);
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const destination = { hostNodeId: "host", uplinkUrl: `wss://${UPLINK}/connector`, reviewResearchHost: "host", modelGatewayMachine: "gateway" };
-  const replies = ["member", "", ""];
+  const replies = ["member", "", "", ""];
   const selection = await bootstrapSelection(["--join", UPLINK], new AbortController().signal, () => {}, bothAgents, environment,
     () => Promise.resolve(replies.shift()!), value => Promise.resolve(value === UPLINK ? destination : undefined));
   assert.deepEqual(selection, { role: "member", nodeId: "member", agents: ["claude", "codex"], modelGatewayMachine: "gateway", join: setupJoinPayload(destination) });
 });
 
-void test("on a new computer with only Claude, Enter through the bootstrap's questions takes Claude and no gateway", async context => {
+for (const [name, installed, kind] of [["Claude", "claude", "claude"], ["Gemini", "agy", "gemini"]] as const) void test(`on a new computer with only ${name}, Enter through the bootstrap's questions takes ${name} and no gateway`, async context => {
   const { root } = fixture(context), questions: string[] = [];
-  const resolver = (command: string) => Promise.resolve(command === "codex" ? { found: false as const, command, absent: true as const, detail: "not there" }
+  const resolver = (command: string) => Promise.resolve(command !== installed ? { found: false as const, command, absent: true as const, detail: "not there" }
     : { found: true as const, command, directory: root, executable: join(root, command), environment: {} });
   const selection = await bootstrapSelection([], new AbortController().signal, () => {}, () => resolver, { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") },
     question => { questions.push(question); return Promise.resolve(""); });
-  assert.deepEqual([selection.role, selection.agents, selection.gatewayKinds, selection.modelGatewayMachine], ["host", ["claude"], [], null]);
-  assert.deepEqual(questions.slice(2), ["Use Claude Code here?", "Use Codex here? (not found)", "Which model gateways (claude, codex, gemini or none)?"]);
+  assert.deepEqual([selection.role, selection.agents, selection.gatewayKinds, selection.modelGatewayMachine], ["host", [kind], [], null]);
+  assert.deepEqual(questions.slice(2), [`Use Claude Code here?${kind === "claude" ? "" : " (not found)"}`, "Use Codex here? (not found)",
+    `Use Gemini here?${kind === "gemini" ? "" : " (not found)"}`, "Which model gateways (claude, codex, gemini or none)?"]);
 });
 
 void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has installed", async context => {
@@ -169,8 +171,8 @@ void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has 
   assert.deepEqual((await rerun([""])).gatewayKinds, ["claude", "codex", "gemini"]);
   assert.deepEqual(questions, ["Use these answers?"]);
   assert.ok(lines.includes("Gateway agents: claude, codex, gemini"), lines.join("\n"));
-  assert.deepEqual((await rerun(["n", "", "", "", "", "", ""])).gatewayKinds, ["claude", "codex", "gemini"]);
-  assert.deepEqual((await rerun(["n", "", "", "", "", "claude, codex", ""])).gatewayKinds, ["claude", "codex"]);
+  assert.deepEqual((await rerun(["n", "", "", "", "", "", "", ""])).gatewayKinds, ["claude", "codex", "gemini"]);
+  assert.deepEqual((await rerun(["n", "", "", "", "", "", "claude, codex", ""])).gatewayKinds, ["claude", "codex"]);
 });
 
 void test("an update's bootstrap checks the tools with good saved answers and asks about a newer choice or a bad path", { skip: process.platform === "win32" }, async context => {

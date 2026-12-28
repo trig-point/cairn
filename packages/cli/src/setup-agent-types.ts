@@ -1,2 +1,14 @@
-// Type only: the bootstrap loads this file before any package is installed.
-export type { SetupAgentKind as SetupAgent } from "@cairn/contract";
+import type { SetupAgentKind } from "@cairn/contract";
+
+export type SetupAgent = SetupAgentKind;
+/**
+ * The name setup shows and the program it looks up. The bootstrap loads this file before any package is installed,
+ * so the list cannot be imported from the contract; the type fails the build when they differ.
+ */
+export const SETUP_AGENTS = {
+  claude: { name: "Claude Code", command: "claude" },
+  codex: { name: "Codex", command: "codex" },
+  gemini: { name: "Gemini", command: "agy" },
+} as const satisfies Record<SetupAgentKind, Readonly<{ name: string; command: string }>>;
+export const isSetupAgent = (kind: unknown): kind is SetupAgent => typeof kind === "string" && Object.hasOwn(SETUP_AGENTS, kind);
+export const setupAgents: readonly SetupAgent[] = Object.keys(SETUP_AGENTS).filter(isSetupAgent);

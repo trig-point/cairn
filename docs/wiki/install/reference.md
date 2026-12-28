@@ -11,7 +11,7 @@ accepts, and what it prints. The install pages link here for details.
 
 - `install` puts Cairn on the machine. On the host it also makes the [corpus](corpus.md).
 - `connect` sets up [Cloudflare](cloudflare.md) and waits for the host's tunnel. Only the host has this part.
-- `agents` adds Cairn's MCP server to the agents you chose for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to Claude Code and Codex yourself on every machine before you run the final check.
+- `agents` adds Cairn's MCP server to Claude Code and Codex if you chose them for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to each agent yourself on every machine before you run the final check.
 - `check` is the [final check](final-check.md). Plain `cairn setup` never runs it. You run it on the host once every member has joined.
 
 ## Gateway sign-in

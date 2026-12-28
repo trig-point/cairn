@@ -5,7 +5,7 @@ import { lstat, mkdir, open, readFile, rename, rmdir, unlink } from "node:fs/pro
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { ModelBalancerId } from "@cairn/contract/config";
-import type { SetupAgent } from "./setup-agent-types.ts";
+import { isSetupAgent, SETUP_AGENTS, setupAgents, type SetupAgent } from "./setup-agent-types.ts";
 import { requireOneAgent } from "./setup-prerequisites.ts";
 
 export type SetupSelection = Readonly<{
@@ -185,7 +185,7 @@ export function readSetupSelection(raw: unknown): SetupSelection {
   const value = raw as SetupSelection;
   if (Array.isArray(value.agents) && value.agents.length === 0) throw new Error("Choose at least one agent.");
   if ((value.role !== "host" && value.role !== "member") || typeof value.nodeId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(value.nodeId)
-    || !Array.isArray(value.agents) || value.agents.length === 0 || value.agents.some(agent => agent !== "claude" && agent !== "codex")
+    || !Array.isArray(value.agents) || value.agents.length === 0 || !value.agents.every(isSetupAgent)
     || new Set(value.agents).size !== value.agents.length
     || (value.modelGatewayMachine !== null && typeof value.modelGatewayMachine !== "string")
     || (value.join !== undefined && typeof value.join !== "string")) throw new Error("Invalid setup selection.");
@@ -281,11 +281,11 @@ export async function askAddedGateway(prompt: Prompt, signal: AbortSignal, saved
 async function askAgents(prompt: Prompt, signal: AbortSignal, saved: SetupSelection | undefined, readAbsentAgents: AbsentAgentsReader | undefined): Promise<SetupAgent[]> {
   const absent = saved === undefined ? await readAbsentAgents?.() ?? [] : [];
   const agents: SetupAgent[] = [];
-  for (const [agent, name] of [["claude", "Claude Code"], ["codex", "Codex"]] as const) {
-    const question = `Use ${name} here?${absent.includes(agent) ? " (not found)" : ""}`;
+  for (const agent of setupAgents) {
+    const question = `Use ${SETUP_AGENTS[agent].name} here?${absent.includes(agent) ? " (not found)" : ""}`;
     if (await askSelectionYesNo(prompt, question, saved?.agents.includes(agent) ?? !absent.includes(agent), signal)) agents.push(agent);
   }
-  if (agents.length === 0 && absent.length === 2) requireOneAgent();
+  if (agents.length === 0 && absent.length === setupAgents.length) requireOneAgent();
   return agents;
 }
 

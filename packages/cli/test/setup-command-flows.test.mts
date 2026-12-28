@@ -677,7 +677,7 @@ await test("an update asks again and saves answers when the original answers are
       await chmod(path, mode);
     }
     if (contents !== undefined) await saveSetupSelection(selection, environment, process.platform);
-    const asked = adoptPrompt({ "Use these answers?": "y", "Host or member?": "member", "Node ID": updateMember.nodeId,
+    const asked = adoptPrompt({ "Use these answers?": "y", "Host or member?": "member", "Node ID": updateMember.nodeId, "Use Gemini": "n",
       "Host's uplink address": selection.join, [SCHEDULED_QUESTION]: "tester/review-runtime", "Continue with host": "y" });
     const lines: string[] = [];
     afterSteps = async (steps, setupContext) => {
