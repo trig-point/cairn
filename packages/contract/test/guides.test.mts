@@ -12,8 +12,11 @@ function privateShapes(text: string): string[] {
 void test("the start text fits its limits and says the essentials first", () => {
   const text = agentInstructions();
   assert.ok(text.length <= INSTRUCTIONS_LIMIT, `${text.length} characters`);
+  const first = text.split("\n")[0]!;
+  assert.ok(first.length <= 240, `${first.length} characters in the first line`);
+  for (const phrase of ["`guide_read`", "`plan` before you write code or tickets", "`ask` before you ask them"]) assert.ok(first.includes(phrase), `not in the first line: ${phrase}`);
   const head = text.slice(0, INSTRUCTIONS_HEAD_LIMIT);
-  const places = ["Cairn is the tool", "Post a question when", "Read `guide_read` with `ask` first", "ask that agent", "Read `guide_read` with `plan` first", "own rules and skills come first"]
+  const places = ["Cairn runs and watches", "`plan` before", "`ask` before", "even if they seem to be away", "ask that agent", "own rules and skills come first"]
     .map(phrase => head.indexOf(phrase));
   assert.ok(places.every(place => place >= 0), `missing from the first ${INSTRUCTIONS_HEAD_LIMIT} characters: ${places.join()}`);
   assert.deepEqual(places, [...places].sort((left, right) => left - right));
