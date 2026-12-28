@@ -24,3 +24,5 @@
 - 2026-12-28 | 6.6 | removed | moved | Past Gemini conversations are work of the provider plan.
 - 2026-12-28 | 9.2, 10.1, 10.2 | added | moved | Their tickets are in this project; the rows stood in the plan of the lanes.
 - 2026-12-28 | 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11 | added | operator | Agents that stand still: the operator asked for a fixed script that finds and cures the usual reasons.
+- 2026-12-28 | 7.7a, 7.7b | added | split | The work of 7.7 became three pull requests: the send on condition, the tries, and the one notice.
+- 2026-12-28 | 7.8, 7.9, 7.10, 7.11 | dependency | split | They need the one notice, which is 7.7b now.

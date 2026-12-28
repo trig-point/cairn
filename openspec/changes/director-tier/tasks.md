@@ -46,6 +46,8 @@ The roles and launches that wait for the trigger of CAI-5156, and what else wait
 - [x] 7.2 CAI-5912: moving a lane, starting one without a named parent, and the Fleet groups read the director's stored role instead of guessing it from the name
 - [x] 7.3 CAI-6653: the operator sets an agent's role (director, orchestrator or lane) from its menu in the agent list. The first real post with such a role is shown in 3.1 (merged: #366)
 - [ ] 7.4 CAI-7610: a role set on a running agent says that a restart is needed, and a resume from the page starts the agent with that role
+- [ ] 7.5 CAI-7620: "Restart to apply" is a button: it restarts a Claude or Gemini agent with its new role, in the same permission mode
+- [ ] 7.6 CAI-7783: "Restart to apply" works for a Codex agent too: it ends and comes back in the same conversation with its new role (depends on: 7.5)
 
 ## Keel
 
@@ -82,7 +84,9 @@ The roles and launches that wait for the trigger of CAI-5156, and what else wait
     { "task": "7.1", "ticket": "CAI-6169", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.2", "ticket": "CAI-5912", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "7.3", "ticket": "CAI-6653", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "7.4", "ticket": "CAI-7610", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" }
+    { "task": "7.4", "ticket": "CAI-7610", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" },
+    { "task": "7.5", "ticket": "CAI-7620", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" },
+    { "task": "7.6", "ticket": "CAI-7783", "noPr": null, "dependsOn": ["7.5"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
