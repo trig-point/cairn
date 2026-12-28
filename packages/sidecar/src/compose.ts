@@ -2312,6 +2312,8 @@ async function composeStartedSidecar(
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
+    // A map read under way needs the names in Tracked work's store.
+    await repositoryMaps?.stop();
     await trackedWork.stop();
     await uplink?.close();
     router.close();
@@ -2408,6 +2410,8 @@ async function composeStartedSidecar(
         await provenBuilds?.stop();
         stopActionsPoll();
         await sidecar.close().finally(async () => {
+          // A map read under way needs the names in Tracked work's store.
+          await repositoryMaps?.stop();
           await trackedWork.stop();
           gatewayKeys?.stop();
           removeGatewayKeyReadiness();

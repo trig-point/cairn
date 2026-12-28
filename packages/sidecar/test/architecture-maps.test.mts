@@ -827,7 +827,7 @@ void test("a read under way when the links change saves no map under a name that
 });
 
 void test("a lookup under way when the links change leaves no waiting time and no learned move", async context => {
-  for (const answer of [{ kind: "moved", repository: "third-owner/repo" }, { kind: "could-not-check", reason: "rate-limited" }] as const) {
+  for (const answer of [{ kind: "moved", repository: "third-owner/repo" }, UNSEEN] as const) {
     const { maps, store, source, remote, at } = await setup(context);
     const gate = Promise.withResolvers<void>();
     const answered = source.pulls;
@@ -840,6 +840,7 @@ void test("a lookup under way when the links change leaves no waiting time and n
     gate.resolve();
     await maps.settled();
     remote.links = [];
+    assert.deepEqual(remote.asked, [], answer.kind);
     Object.assign(source, { pulls: answered });
     store.record(REPOSITORY, at(5000));
     assert.deepEqual(await rows(maps), [[MOVED, at(0)], [REPOSITORY, at(5000)]], answer.kind);
@@ -850,12 +851,15 @@ void test("a lookup under way when the links change leaves no waiting time and n
 void test("a rename recorded and forgotten with no page read in between leaves nothing under the lost name", async context => {
   const { maps, store, remote, refreshed } = await setup(context);
   await refreshed(0);
+  // A layout chosen in the moment the rename is filed goes to the present name.
+  const saving = maps.setLayout(REPOSITORY, "force");
   remote.links = renamed(MOVED, REPOSITORY, MOVED);
   maps.refile();
+  assert.equal(await saving, "saved");
   remote.links = [];
   maps.refile();
   await store.written();
-  assert.deepEqual([...(await store.maps())!.keys()], [MOVED]);
+  assert.deepEqual([[...(await store.maps())!.keys()], [...(await store.layouts())!.keys()]], [[MOVED], [MOVED]]);
 });
 
 void test("of two names' stored maps the newer accepted copy stays, and a bare failure replaces nothing", async context => {

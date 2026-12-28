@@ -326,7 +326,7 @@ export class RepositoryMaps {
     const { repository, known } = await this.#known(asked);
     if (known === undefined) return "unreadable";
     if (!known) return "unknown";
-    return await this.#options.store.saveLayout(repository, layout) ? "saved" : "unwritten";
+    return await this.#options.store.saveLayout(this.#renames().target(repository), layout) ? "saved" : "unwritten";
   }
 
   /** Resolves once no lookup or refresh is running. */
@@ -474,6 +474,8 @@ export class RepositoryMaps {
     { renames, seen }: Readonly<{ renames: Renames; seen: number }>,
   ): Promise<void> {
     for (const [index, repository] of batch.entries()) {
+      // Before other owners are asked about a batch that would be thrown away.
+      if (this.#discards(seen)) return;
       const wasMoved = moved.has(repository);
       // GitHub's own redirect teaches nothing about a repository whose rename is recorded.
       const answer = wasMoved || renames.linked(repository) ? answers[index]! : await this.#followed(source, repository, answers[index]!);
