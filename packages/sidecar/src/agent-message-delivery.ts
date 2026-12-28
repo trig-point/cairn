@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PromptSender } from "@cairn/contract";
+import type { PromptSender, ServerMessage } from "@cairn/contract";
 import { readCompletionReport } from "@cairn/contract/fleet";
 
 import { NOTHING_TYPED } from "./agent-command.ts";
@@ -292,24 +292,51 @@ export class AgentMessageDelivery {
     return this.#options.holdsOperatorView(holder.ownerId) ? { takeover: true } : undefined;
   }
 
+  /** Whether the agent's screen is worth reading now, noting when it was. */
+  #dueForRead(message: SavedAgentMessage, { nodeId, sessionId, occurrenceId, working }: Found, idleOnly: boolean): boolean {
+    if ((idleOnly && working) || this.#access(nodeId, sessionId) === undefined) return false;
+    const where = `${nodeId}:${occurrenceId}:${sessionId}`;
+    const looked = this.#looked.get(message.targetKey);
+    if (looked !== undefined && looked.where === where && this.#now() < looked.until) return false;
+    this.#looked.set(message.targetKey, { where, until: this.#now() + OCCUPIED_LINE_RETRY_MS });
+    return true;
+  }
+
+  /** What held before the read may not now. From here to the claim nothing is awaited. */
+  #readyAfterRead(message: SavedAgentMessage, found: Found, idleOnly: boolean): Readonly<{ takeover: boolean }> | undefined {
+    const still = this.#find(message);
+    if (typeof still !== "object" || "gone" in still || still.nodeId !== found.nodeId || still.occurrenceId !== found.occurrenceId
+      || still.sessionId !== found.sessionId || still.terminalId !== found.terminalId || (idleOnly && still.working)) return undefined;
+    return this.#access(found.nodeId, found.sessionId);
+  }
+
+  /** Records what the try's answer says. True when the message ended. */
+  #conclude(message: SavedAgentMessage, { occurrenceId }: Found, idleOnly: boolean, answer: ServerMessage, nothingTyped: boolean): boolean {
+    const { store } = this.#options;
+    if (answer.type !== "error") {
+      store.move(message.id, "proven");
+      this.#settle(message, "written", occurrenceId);
+    } else if (nothingTyped || NOTHING_TYPED.has(answer.code)) {
+      // A machine that can't queue for this agent refuses before typing; it is typed at rest instead.
+      if (!idleOnly && [DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT].some(text => answer.message.includes(text))) this.#idleOnly.add(message.id);
+      store.move(message.id, "untyped");
+      return false;
+    } else {
+      this.#unproven(message, occurrenceId);
+    }
+    this.#looked.delete(message.targetKey);
+    return true;
+  }
+
   /** True when the message ended, so the next one of its target can go. */
   async #try(message: SavedAgentMessage, found: Found): Promise<boolean> {
     const { store, input, leases } = this.#options;
     const { nodeId, sessionId, occurrenceId } = found;
     const idleOnly = this.#idleOnly.has(message.id) || !["claude", "codex", "gemini"].includes(found.agentKind);
-    if (idleOnly && found.working) return false;
-    if (this.#access(nodeId, sessionId) === undefined) return false;
-    const where = `${nodeId}:${occurrenceId}:${sessionId}`;
-    const looked = this.#looked.get(message.targetKey);
-    if (looked !== undefined && looked.where === where && this.#now() < looked.until) return false;
-    this.#looked.set(message.targetKey, { where, until: this.#now() + OCCUPIED_LINE_RETRY_MS });
+    if (!this.#dueForRead(message, found, idleOnly)) return false;
     // Reading takes no lease, so waiting never takes the agent from anybody.
     if (await input.occupiedLine({ nodeId, sessionId, occurrenceId }, { whileWorking: true, atRest: idleOnly }) !== undefined) return false;
-    // What held before the read may not now. From here to the claim nothing is awaited.
-    const still = this.#find(message);
-    if (typeof still !== "object" || "gone" in still || still.nodeId !== nodeId || still.occurrenceId !== occurrenceId
-      || still.sessionId !== sessionId || still.terminalId !== found.terminalId || (idleOnly && still.working)) return false;
-    const access = this.#access(nodeId, sessionId);
+    const access = this.#readyAfterRead(message, found, idleOnly);
     if (access === undefined) return false;
     const requestId = randomUUID();
     const ownerId = `agent.message.${requestId}`;
@@ -347,19 +374,7 @@ export class AgentMessageDelivery {
           ...(idleOnly ? { canDispatch: rests } : {}), ...way },
       );
       if (this.#closing.signal.aborted) return false;
-      if (answer.type !== "error") {
-        store.move(message.id, "proven");
-        this.#settle(message, "written", occurrenceId);
-      } else if (nothingTyped || NOTHING_TYPED.has(answer.code)) {
-        // A machine that can't queue for this agent refuses before typing; it is typed at rest instead.
-        if (!idleOnly && [DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT].some(text => answer.message.includes(text))) this.#idleOnly.add(message.id);
-        store.move(message.id, "untyped");
-        return false;
-      } else {
-        this.#unproven(message, occurrenceId);
-      }
-      this.#looked.delete(message.targetKey);
-      return true;
+      return this.#conclude(message, found, idleOnly, answer, nothingTyped);
     } finally {
       leases.release(key, ownerId, lease.epoch, requestId);
     }

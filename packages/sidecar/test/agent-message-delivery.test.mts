@@ -269,7 +269,7 @@ void test("a sender hears an end once, also told pending while a try ran or cut 
       agent(lane);
       if (cut === "during a try") {
         const { delivery, store } = start();
-        let answer = (_: "unknown") => undefined as void;
+        let answer: (value: "unknown") => void = () => undefined;
         world.answers = [new Promise<"unknown">((resolve) => { answer = resolve; })];
         const submitted = delivery.submit(message("a"));
         await drainMicrotasks();
@@ -323,7 +323,7 @@ void test("a message whose try ended unproven is answered so, though the next on
   const { world, agent, start } = host(context);
   agent();
   const { delivery } = start();
-  let answer = (_: "unknown") => undefined as void;
+  let answer: (value: "unknown") => void = () => undefined;
   world.answers = [new Promise<"unknown">((resolve) => { answer = resolve; }), "hangs"];
   const first = delivery.submit(message("a"));
   await drainMicrotasks();

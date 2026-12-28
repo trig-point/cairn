@@ -959,12 +959,20 @@ function skipsQueueBaseline(message: SessionPromptMessage, origin: InputOrigin, 
   return message.delivery === "queue" && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender });
 }
 
+/** The text to type, with its sender line; undefined when that line is required and no sender was recorded. */
+function typedPrompt(prompt: string, claim: ClaimedDelivery | undefined, senderLine: SessionPromptContext["senderLine"]): string | undefined {
+  if (claim === undefined) return senderLine === undefined ? prompt : undefined;
+  if (senderLine === undefined) return prependPromptSenderLine(prompt, claim.sender, claim.deliveryId, claim.notice);
+  // Also before a "/" text, so another agent's text can never run as a command.
+  return `${formatPromptSenderLine(claim.sender, claim.deliveryId, claim.notice, senderLine.answerNeeded)}\n${prompt}`;
+}
+
 /**
  * What the machine checks before it types. Reports and answers (automation to a named occurrence) are typed at
  * once like herdr agent prompt, busy or not; a command is typed only over an idle, empty composer.
  */
-function screenCheck(admission: InputAdmission, requestId: string, idleEmpty: SessionPromptContext["idleEmpty"]) {
-  if (idleEmpty !== undefined) return { requireIdleEmpty: idleEmpty, requestId };
+function screenCheck(admission: InputAdmission, requestId: string, idleEmpty: SessionPromptContext["idleEmpty"], proof?: true) {
+  if (idleEmpty !== undefined) return { requireIdleEmpty: idleEmpty, requestId, ...(proof ? { requireSubmissionProof: true } : {}) };
   return sendsAtOnce(admission) ? { requestId } : { composerGuard: admission.origin !== "operator", requestId };
 }
 
@@ -2268,7 +2276,8 @@ export class SessionInputHandler {
     try {
       // The first delivery of this ID decides, so a repeat never reads as a refusal of it.
       if (claim === "taken") return createError(message.requestId, "delivery-unconfirmed", "Message already sent");
-      if (senderLine !== undefined && claim === undefined) {
+      const typed = typedPrompt(message.prompt, claim, senderLine);
+      if (typed === undefined) {
         onPromptNotTyped?.(false);
         return createError(message.requestId, "internal", "Prompt not typed: the sender could not be recorded");
       }
@@ -2278,11 +2287,9 @@ export class SessionInputHandler {
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
       const askImages = message.attachments !== undefined && sender?.kind === "operator" && sender.via === "ask";
-      const baseOptions = screenCheck(admission, message.requestId, idleEmpty);
-      const proof = submissionProof === true ? { requireSubmissionProof: true } : {};
+      const baseOptions = screenCheck(admission, message.requestId, idleEmpty, submissionProof);
       const options = {
         ...baseOptions,
-        ...proof,
         ...(message.delivery === undefined ? {} : { delivery: message.delivery }),
         ...(askImages ? { requireImageSubmission: true } : {}),
       };
@@ -2292,10 +2299,7 @@ export class SessionInputHandler {
         await this.#port.submitPrompt(
           message.nodeId,
           admission.paneId,
-          claim === undefined ? message.prompt : senderLine === undefined
-            ? prependPromptSenderLine(message.prompt, claim.sender, claim.deliveryId, claim.notice)
-            // Also before a "/" text, so another agent's text can never run as a command.
-            : `${formatPromptSenderLine(claim.sender, claim.deliveryId, claim.notice, senderLine.answerNeeded)}\n${message.prompt}`,
+          typed,
           typeof claim !== "object" ? admissionValidator : { ...admissionValidator,
             // A refusal can arrive after the answer, so the row goes then too.
             onLateNotTyped: () => { this.#endClaim(claim.deliveryId, false, imagesSaved); admissionValidator.onLateNotTyped?.(); } },
