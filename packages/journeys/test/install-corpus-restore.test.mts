@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { cp, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { digestFolder, proveCorpusRestore, writeCorpusBackup } from "../support/install-corpus-restore.mts";
+import { commandEnd } from "../support/install-download.mts";
 import { HANG_CEILING_MS } from "../support/processes.mts";
 
 /** Answers like the installed corpus server, from the folder named by AIDB_CORPUS_CONFIG, and ignores a polite stop. */
@@ -48,7 +50,7 @@ async function withMachine(body: (machine: Machine) => Promise<void>, { source =
     await mkdir(dirname(publisher), { recursive: true });
     await writeFile(serverPath, source);
     await writeFile(publisher, JSON.stringify({ canonical: { authoringRoot: corpus } }));
-    await writeFile(configPath, JSON.stringify({ corpus: { authoringRoot: corpus }, connector: { corpusMcpHost: { nodePath, serverPath } } }));
+    await writeFile(configPath, JSON.stringify({ sidecar: { authToken: "made-up-token" }, corpus: { authoringRoot: corpus }, connector: { corpusMcpHost: { nodePath, serverPath } } }));
     writeCorpusBackup(root);
     await body({ corpus, backup: join(root, "corpus-backup"), lines, setups, prove: (restore, setup) => proveCorpusRestore({
       drivers: root, configPath, environment: { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home") },
@@ -96,3 +98,18 @@ void test("a restore that doesn't keep its promise fails the stage by name", { t
   ];
   for (const { name, says, restore = honest, setup, server } of cases) await context.test(name, () => withMachine(({ prove }) => assert.rejects(prove(restore, setup), { message: says }), server));
 });
+
+void test("a restore that is stopped leaves its printed lines, without the token, and its own error", { timeout: HANG_CEILING_MS }, () => withMachine(async ({ lines, setups, prove }) => {
+  const stop = new AbortController();
+  const failure = await prove(async (folder, corpus) => {
+    if ((await digestFolder(corpus))["_inbox/in-the-way.md"] !== undefined) return REFUSED;
+    // Prints one line and then hangs, as a restore does at its limit.
+    const child = spawn(process.execPath, ["-e", 'console.error("Copying 6 files, made-up-token"); setInterval(() => {}, 60_000)'], { stdio: ["ignore", "pipe", "pipe"], signal: stop.signal, windowsHide: true });
+    const ended = commandEnd(child);
+    child.stderr.once("data", () => { stop.abort(); });
+    return { code: 0, output: (await ended).output };
+  }).then(() => assert.fail("a stopped restore passed"), (error: unknown) => error as Error);
+  assert.deepEqual([failure.name, failure.message], ["AbortError", "The operation was aborted"]);
+  assert.deepEqual(lines, [REFUSED.output, "Copying 6 files, [REDACTED]"]);
+  assert.deepEqual(setups, []);
+}));
