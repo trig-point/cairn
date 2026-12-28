@@ -2524,6 +2524,12 @@ export type AgentFeedStatusMessage = {
       };
     };
   } | undefined;
+  build?: string | undefined;
+  corpusTools?: {
+    claude?: "registered" | "missing" | undefined;
+    codex?: "registered" | "missing" | undefined;
+    gemini?: "registered" | "missing" | undefined;
+  } | undefined;
   updateCommand?: string | undefined;
   updateBuild?: string | undefined;
   updateBlocked?: "mac-password" | "no-terminal" | "updating" | undefined;

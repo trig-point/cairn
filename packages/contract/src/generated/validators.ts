@@ -2569,6 +2569,12 @@ export const agentFeedStatusSchema = zod.object({
       }).strip(),
     }).strip(),
   }).strip().optional(),
+  "build": zod.string().min(1).optional(),
+  "corpusTools": zod.object({
+    "claude": zod.enum(["registered", "missing"]).optional(),
+    "codex": zod.enum(["registered", "missing"]).optional(),
+    "gemini": zod.enum(["registered", "missing"]).optional(),
+  }).strip().optional(),
   "updateCommand": zod.string().min(1).optional(),
   "updateBuild": zod.string().min(1).optional(),
   "updateBlocked": zod.enum(["mac-password", "no-terminal", "updating"]).optional(),
