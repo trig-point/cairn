@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import { ActiveRunReader, activeRunDirectory } from "../src/active-runs.ts";
@@ -60,6 +60,13 @@ async function listedPane(context: TestContext, setup: Setup): Promise<{ snapsho
   assert.equal(stamped.event, "agent.list");
   return { snapshot: stamped.agents[0]!, diagnostics };
 }
+
+void test("the run directory on each system, with and without XDG_STATE_HOME", () => {
+  for (const home of ["/fixture/mac", "/fixture/linux", "/fixture/windows"]) {
+    assert.equal(activeRunDirectory({}, home), normalize(`${home}/.local/state/cairn/run-and-notify`));
+    assert.equal(activeRunDirectory({ XDG_STATE_HOME: "/moved/state" }, home), normalize("/moved/state/cairn/run-and-notify"));
+  }
+});
 
 void test("a live run within its ceiling stamps the pane with its label and start", async (context) => {
   const { snapshot } = await listedPane(context, { record: runnerRecord() });

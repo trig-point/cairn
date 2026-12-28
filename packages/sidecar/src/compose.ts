@@ -37,6 +37,7 @@ import { createHostMoveRoute } from "./host-move.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -105,6 +106,7 @@ import {
 } from "@cairn/connector";
 import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
+import { gatewayMoveAgentsDisposition } from "./gateway-move-agents.ts";
 import { readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
@@ -911,7 +913,8 @@ const agentConfigHeadSource = (uplink: unknown, github: GitHubMergeReader | unde
 function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | undefined, uplink: ConnectorUplinkServer | undefined,
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
   if (vault === undefined) return undefined;
-  const routes = new GitHubAccessRoutes(config.sidecar, vault);
+  const routes = new GitHubAccessRoutes(config.sidecar, vault, fetch,
+    configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname));
   uplink?.useGitHubAccess(owner => routes.readToken(owner), admittedGeneration);
   return routes;
 }
@@ -1927,6 +1930,11 @@ async function composeStartedSidecar(
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     onError: error => diagnostics(error),
   });
+  const workflowChanges = workflowChangeDisposition({
+    path: `${statePath}.workflow-changes.sqlite`,
+    hosted: configuredUplink !== undefined, feed: consumer, identities: senderIdentity,
+    onError: error => diagnostics(error),
+  });
   readDesignatedDirector = () => asks.readDirectorDesignation();
   startupAsks.current = startupAsksFor(configuredUplink !== undefined, {
     feed: consumer, asks, reports: reportPrompts, timer: options.fenceReadinessTimer,
@@ -1981,6 +1989,7 @@ async function composeStartedSidecar(
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
+      "workflow-change.request": workflowChanges,
       "operator.ask.request": asks,
       ...askRuns.dispositions,
       ...updates.dispositions,
@@ -2009,6 +2018,8 @@ async function composeStartedSidecar(
         onError: error => diagnostics(error),
       }),
       "gateway.pause.request": gatewayPauseDisposition({ pause: gatewayPause, onError: error => diagnostics(error) }),
+      "gateway.move.agents.request": gatewayMoveAgentsDisposition({ feed: consumer, routesFor: nodeId => uplink?.launchRoutesFor(nodeId),
+        members: () => fleetStateReadable ? [hostNodeId, ...machineRegistry.admittedGenerations().keys()] : undefined }),
       "director.gateway.request": directorGatewayDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         dispatch: providerEndpoints,
@@ -2234,6 +2245,7 @@ async function composeStartedSidecar(
     });
   } catch (error: unknown) {
     inbox.close();
+    workflowChanges.close();
     rulings.close();
     askRuns.close();
     updates.close();
@@ -2323,6 +2335,7 @@ async function composeStartedSidecar(
         router.closeConnections();
         acceptingUsage = false;
         inbox.close();
+        workflowChanges.close();
         rulings.close();
         askRuns.close();
         updates.close();
