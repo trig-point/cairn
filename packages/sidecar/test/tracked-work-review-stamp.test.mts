@@ -35,10 +35,16 @@ function stamps(store: () => TrackedWorkStore, ready: ReadonlySet<string> = NONE
   return { last, next: () => { tick!(); return last(); } };
 }
 
+/** The store lists items by ID, so a project registered later is listed first. */
+function fallingItemIds() {
+  let next = 9;
+  return () => `00000000-0000-4000-8000-00000000000${next--}`;
+}
+
 /** A tracked project with one started ticket, CAI-1, linked to pull request 798. */
 function tracked(context: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-review-stamp-"));
-  const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"), { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
+  const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"), { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform, newItemId: fallingItemIds() });
   assert.ok(opened.kind === "opened");
   const { store } = opened;
   context.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
@@ -246,4 +252,33 @@ void test("a store that can't be read clears what was said about finished ticket
   broken = true;
   stamped.next();
   assert.equal(stamped.finished(), undefined);
+});
+
+void test("a project registered and never read takes nothing from the others", (context) => {
+  const run = tracked(context);
+  run.commitMembers([done, member("CAI-1")], NOW);
+  run.pullRequest("open");
+  assert.equal(run.store.register({ projectRef: { connectionId: "linear", externalId: "new" }, words: "new", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  const agents = lanes(context, { builder: "CAI-41" });
+  context.after(startReviewStamps({ staleAfterMs, store: () => run.store, ready: () => NONE, feed: agents.consumer, now: () => NOW, onError: assert.ifError,
+    timer: () => () => undefined }));
+  assert.equal(agents.finished().builder, true);
+  assert.deepEqual(stamps(() => run.store).last(), [["CAI-1", 798]]);
+});
+
+void test("a connection with no known limit, and a key that two issues hold, say nothing about finished", (context) => {
+  const run = tracked(context);
+  run.commitMembers([done], NOW);
+  const agents = lanes(context, { builder: "CAI-41" });
+  let limit: number | null = null;
+  let tick: (() => void) | undefined;
+  context.after(startReviewStamps({ staleAfterMs: () => limit, store: () => run.store, ready: () => NONE, feed: agents.consumer, now: () => NOW, onError: assert.ifError,
+    timer: (callback) => { tick = callback; return () => undefined; } }));
+  assert.equal(agents.finished().builder, undefined);
+  limit = STALE_AFTER_MS;
+  tick!();
+  assert.equal(agents.finished().builder, true);
+  run.commitMembers([done, { ...member("CAI-41"), issueRef: { connectionId: "linear", externalId: "another-issue" } }], NOW);
+  tick!();
+  assert.equal(agents.finished().builder, undefined);
 });

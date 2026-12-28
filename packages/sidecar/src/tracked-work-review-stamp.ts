@@ -4,7 +4,7 @@ import { refKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, REVIEW_STAMP_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { newestReads } from "./tracked-work-plan-reading.ts";
 import { confirmedPrStatus, presentMembers, ticketPrReads, withReadPullRequests } from "./tracked-work-pr-status.ts";
-import { isCurrentRead, isOpen } from "./tracked-work-state.ts";
+import { isCurrentRead, isOpen, type ItemEvidence } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** The number of a pull request that is open, draft or not, and read recently enough to trust. */
@@ -17,17 +17,21 @@ function inReviewNumber(prRef: ExternalRef, row: Observation<"pr-status">, now: 
 }
 
 type KeptMember = Readonly<{ issueRef: ExternalRef; category: string; key: string }>;
-type ParsedProject = Readonly<{ sequence: number | undefined; membership: Observation<"membership">; members: readonly KeptMember[] }>;
+type ParsedProject = Readonly<{ sequence: number | undefined; rows: ItemEvidence["membership"]; members: readonly KeptMember[] }>;
+/** The board's limit for a connection's reads; null or undefined while none is known. */
+type StaleAfter = (connectionId: string) => number | null | undefined;
 /** By ticket key: its open pull request, and whether it is done or canceled. A ticket that is not known has no entry. */
 export type TicketStamps = Readonly<{ reviewPullRequests: ReadonlyMap<string, number>; finished: ReadonlyMap<string, boolean> }>;
 const NO_STAMPS: TicketStamps = { reviewPullRequests: new Map(), finished: new Map() };
 
 function parsedProject(store: TrackedWorkStore, project: ExternalRef, sequence: number | undefined): ParsedProject {
+  // A project never read has no row, as the board's readers see it.
   const membership = store.readObservation(project, { role: "membership" });
+  const rows = "latest" in membership ? [membership] : [];
   return {
     sequence,
-    membership,
-    members: presentMembers(membership).map(({ issueRef, category, identifier }) => ({ issueRef, category, key: identifier.toUpperCase() })),
+    rows,
+    members: rows.flatMap(presentMembers).map(({ issueRef, category, identifier }) => ({ issueRef, category, key: identifier.toUpperCase() })),
   };
 }
 
@@ -35,7 +39,7 @@ function parsedProject(store: TrackedWorkStore, project: ExternalRef, sequence: 
  * Answers, from stored reads only, which open pull request each started or ready ticket has and which tickets are finished. A project's membership is
  * slow to parse, so it is kept until the store holds another attempt to read it.
  */
-function ticketStampReader(staleAfterMs: (connectionId: string) => number | null):
+function ticketStampReader(staleAfterMs: StaleAfter):
   (store: TrackedWorkStore, ready: ReadonlySet<string>, now: number) => TicketStamps {
   let parsedFrom: TrackedWorkStore | undefined;
   let projects = new Map<string, ParsedProject>();
@@ -46,23 +50,32 @@ function ticketStampReader(staleAfterMs: (connectionId: string) => number | null
     }
     const kept = new Map<string, ParsedProject>();
     const byTicket = new Map<string, number>();
-    const entries: Readonly<{ item: TrackedItem; evidence: Readonly<{ membership: readonly [Observation<"membership">] }> }>[] = [];
+    const entries: Readonly<{ item: TrackedItem; evidence: Pick<ItemEvidence, "membership"> }>[] = [];
     for (const item of store.listItems()) {
       const { projectRef } = item;
       const sequence = store.membershipSequence(projectRef);
       const earlier = projects.get(refKey(projectRef));
       const project = earlier !== undefined && earlier.sequence === sequence ? earlier : parsedProject(store, projectRef, sequence);
       kept.set(refKey(projectRef), project);
-      entries.push({ item, evidence: { membership: [project.membership] } });
+      entries.push({ item, evidence: { membership: project.rows } });
       for (const member of withReadPullRequests(project.members, ready)) addOpenPullRequests(byTicket, store, member, now);
     }
     // The board's own two rules: which read of a ticket counts, and when that read is too old.
-    const current = new Set(entries.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], now, staleAfterMs(item.projectRef.connectionId)))
-      .map(({ item }) => item.itemId));
+    const current = new Set(entries.filter(({ item, evidence }) => {
+      const limit = staleAfterMs(item.projectRef.connectionId);
+      return limit !== null && limit !== undefined && isCurrentRead(evidence.membership[0], now, limit);
+    }).map(({ item }) => item.itemId));
     const finished = new Map<string, boolean>();
-    for (const { member, itemId } of newestReads(entries).values()) {
-      if (current.has(itemId)) finished.set(member.identifier.toUpperCase(), !isOpen(member.category));
+    const issues = new Map<string, string>();
+    const shared = new Set<string>();
+    for (const [ref, { member, itemId }] of newestReads(entries)) {
+      const key = member.identifier.toUpperCase();
+      // A lane carries only the key, so a key that two issues hold says nothing about it.
+      if ((issues.get(key) ?? ref) !== ref) shared.add(key);
+      issues.set(key, ref);
+      if (current.has(itemId)) finished.set(key, !isOpen(member.category));
     }
+    for (const key of shared) finished.delete(key);
     projects = kept;
     return { reviewPullRequests: byTicket, finished };
   };
@@ -80,8 +93,7 @@ export function startReviewStamps({ store, ready, staleAfterMs, feed, timer, now
   store: () => TrackedWorkStore | undefined;
   /** The refresher's ready tickets, whose pull requests it reads along with the started ones. */
   ready: () => ReadonlySet<string>;
-  /** The board's limit for a connection's reads; null never ages one. */
-  staleAfterMs: (connectionId: string) => number | null;
+  staleAfterMs: StaleAfter;
   feed: Readonly<{ setTicketStamps(stamps: TicketStamps): void }>;
   timer?: FenceReadinessTimer | undefined;
   now?: () => number;
