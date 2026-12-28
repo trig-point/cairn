@@ -96,7 +96,8 @@ try {
 		assert.deepEqual([...(schema.required ?? [])].sort(), [...required].sort(), `${name}: required fields`);
 		for (const field of required) {
 			const fieldType = field === "operator_confirmed" ? "boolean"
-				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object" : "string";
+				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object"
+				: name === "pull_request_agent" && field === "number" ? "integer" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");
