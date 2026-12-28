@@ -3,7 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isSafeLaneSkillName, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -66,6 +66,8 @@ export type AgentIdentityRecord = Readonly<{
   githubRepo?: string;
   /** The current launch checked githubRepo; if absent, only the resume check reads it. */
   githubRepoVerified?: true;
+  /** Skills hidden at this lane's start, kept across resumes even if machine settings change. */
+  hiddenSkills?: readonly string[];
   /** The agent was running in this folder, and complete lists have not shown it gone since. */
   attached?: AttachedMark;
   /** The one open permission switch, or a closed one until it is dismissed. */
@@ -276,26 +278,7 @@ export async function registerAgentIdentity(
     const owner = owners[0];
     if (owner !== undefined) {
       const [cairnAgentId, record] = owner;
-      if (record.herdrSession !== candidate.herdrSession || record.agentKind !== candidate.agentKind) {
-        throw new Error("Session belongs to another Herdr session or agent kind.");
-      }
-      if (candidate.launchSettings === undefined) throw new Error("Launch settings unavailable for this pane.");
-      const { launchProcess } = record;
-      const sameLaunch = observedLaunchId !== undefined && observedLaunchId === record.launchId
-        && candidate.launchTerminalId === record.launchTerminalId
-        && launchProcess !== undefined && launchProcess.pid === observedPid;
-      const launch = { ...launchFieldsOf(candidate) };
-      delete launch.launchProcess;
-      delete launch.githubRepoVerified;
-      // A paid key is the launch's own: another launch of this conversation does not take it over.
-      const { paidKey, ...earlier } = record.launchSettings ?? {};
-      const refreshed = replaceLaunchFields(record, {
-        ...launch, launchSettings: { ...earlier, ...(sameLaunch && paidKey !== undefined ? { paidKey } : {}),
-          ...candidate.launchSettings },
-        ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
-          ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
-        ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
-      });
+      const refreshed = refreshRegisteredRecord(record, candidate, observedLaunchId, observedPid);
       registered = { ...refreshed, cairnAgentId };
       records.set(cairnAgentId, refreshed);
       return true;
@@ -305,6 +288,35 @@ export async function registerAgentIdentity(
     return true;
   }, reason => { throw new Error(`Identity store is unreadable (${reason}).`); });
   return registered;
+}
+
+function refreshRegisteredRecord(
+  record: StoredRecord,
+  candidate: AgentIdentityRecord,
+  observedLaunchId: string | undefined,
+  observedPid: number | undefined,
+): StoredRecord {
+  if (record.herdrSession !== candidate.herdrSession || record.agentKind !== candidate.agentKind) {
+    throw new Error("Session belongs to another Herdr session or agent kind.");
+  }
+  if (candidate.launchSettings === undefined) throw new Error("Launch settings unavailable for this pane.");
+  const { launchProcess } = record;
+  const sameLaunch = observedLaunchId !== undefined && observedLaunchId === record.launchId
+    && candidate.launchTerminalId === record.launchTerminalId
+    && launchProcess !== undefined && launchProcess.pid === observedPid;
+  const launch = { ...launchFieldsOf(candidate) };
+  delete launch.launchProcess;
+  delete launch.githubRepoVerified;
+  // A paid key is the launch's own: another launch of this conversation does not take it over.
+  const { paidKey, ...earlier } = record.launchSettings ?? {};
+  return replaceLaunchFields(record, {
+    ...launch, launchSettings: { ...earlier, ...(sameLaunch && paidKey !== undefined ? { paidKey } : {}),
+      ...candidate.launchSettings },
+    ...(candidate.hiddenSkills === undefined && record.hiddenSkills !== undefined ? { hiddenSkills: record.hiddenSkills } : {}),
+    ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
+      ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
+    ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
+  });
 }
 
 /** The fields that describe a record's latest launch; a resume rewrites them and nothing else. */
@@ -318,6 +330,7 @@ type LaunchFields = Readonly<{
   launchProcess?: ProcessIdentity;
   permissionMode?: "bypass";
   githubRepoVerified?: true;
+  hiddenSkills?: readonly string[];
 }>;
 
 export type RelaunchIdentityRequest = Readonly<{
@@ -334,7 +347,7 @@ export type RelaunchIdentityOutcome =
   | Readonly<{ kind: "changed" }>
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
-const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "launchedAtMs", "permissionMode", "launchSettings", "githubRepoVerified"] as const;
+const LAUNCH_FIELD_NAMES = ["herdrSession", "launchPaneId", "launchTerminalId", "launchId", "launchProcess", "launchedAtMs", "permissionMode", "launchSettings", "githubRepoVerified", "hiddenSkills"] as const;
 
 function replaceLaunchFields(record: StoredRecord, launch: LaunchFields): StoredRecord {
   const kept = Object.fromEntries(Object.entries(record).filter(([key]) => !(LAUNCH_FIELD_NAMES as readonly string[]).includes(key)));
@@ -352,6 +365,7 @@ function launchFieldsOf(record: StoredRecord): LaunchFields {
     ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }),
     ...(record.permissionMode === undefined ? {} : { permissionMode: record.permissionMode }),
     ...(record.githubRepoVerified === undefined ? {} : { githubRepoVerified: record.githubRepoVerified }),
+    ...(record.hiddenSkills?.length ? { hiddenSkills: record.hiddenSkills } : {}),
   };
 }
 
@@ -803,7 +817,8 @@ function sameFileIdentity(left: FileIdentity | "missing", right: FileIdentity | 
 
 function storedOf(record: AgentIdentityRecord): StoredRecord {
   return Object.fromEntries(
-    Object.entries(record).filter(([key]) => key !== "cairnAgentId"),
+    Object.entries(record).filter(([key, value]) =>
+      key !== "cairnAgentId" && !(key === "hiddenSkills" && Array.isArray(value) && value.length === 0)),
   ) as StoredRecord;
 }
 
@@ -860,15 +875,15 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     || !isText(value.herdrSession) || !isText(value.agentKind)) {
     return undefined;
   }
-  const hints = ["launchPaneId", "lastBoundTerminalId", "lastBoundPaneId", "lastName", "launchTerminalId", "launchId"] as const;
-  if (hints.some((hint) => value[hint] !== undefined && !isText(value[hint]))) {
-    return undefined;
-  }
+  const hintFields = storedHintFields(value);
+  if (hintFields === undefined) return undefined;
   if (value.permissionMode !== undefined && value.permissionMode !== "bypass") {
     return undefined;
   }
   const sessionFields = savedSessionFields(value, tuple.agent);
   if (sessionFields === undefined) return undefined;
+  const hiddenSkillsField = storedHiddenSkillsField(value.hiddenSkills);
+  if (hiddenSkillsField === undefined) return undefined;
   const launchProcess = value.launchProcess === undefined ? undefined : parseProcessIdentity(value.launchProcess);
   if (value.launchProcess !== undefined && launchProcess === undefined) {
     return undefined;
@@ -880,21 +895,39 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     herdrSession: value.herdrSession,
     agentKind: value.agentKind,
     tuple: { agent: tuple.agent, source: tuple.source, kind: tuple.kind, value: tuple.value },
-    ...(value.launchPaneId === undefined ? {} : { launchPaneId: value.launchPaneId as string }),
-    ...(value.lastBoundTerminalId === undefined ? {} : { lastBoundTerminalId: value.lastBoundTerminalId as string }),
-    ...(value.lastBoundPaneId === undefined ? {} : { lastBoundPaneId: value.lastBoundPaneId as string }),
-    ...(value.lastName === undefined ? {} : { lastName: value.lastName as string }),
-    ...(value.launchTerminalId === undefined ? {} : { launchTerminalId: value.launchTerminalId as string }),
-    ...(value.launchId === undefined ? {} : { launchId: value.launchId as string }),
+    ...hintFields,
     ...storedLaunchSettings(value, value.agentKind),
     ...(launchProcess === undefined ? {} : { launchProcess }),
     ...storedLaunchedAt(value),
     ...(value.permissionMode === undefined ? {} : { permissionMode: "bypass" as const }),
     ...sessionFields,
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
+    ...hiddenSkillsField,
     ...storedAttached(value),
     ...saved,
   };
+}
+
+const HINT_FIELDS = ["launchPaneId", "lastBoundTerminalId", "lastBoundPaneId", "lastName", "launchTerminalId", "launchId"] as const;
+
+function storedHintFields(value: Record<string, unknown>): Pick<
+  AgentIdentityRecord,
+  "launchPaneId" | "lastBoundTerminalId" | "lastBoundPaneId" | "lastName" | "launchTerminalId" | "launchId"
+> | undefined {
+  const result: Partial<Record<(typeof HINT_FIELDS)[number], string>> = {};
+  for (const hint of HINT_FIELDS) {
+    const field = value[hint];
+    if (field === undefined) continue;
+    if (!isText(field)) return undefined;
+    result[hint] = field;
+  }
+  return result;
+}
+
+function storedHiddenSkillsField(value: unknown): Readonly<{ hiddenSkills?: readonly string[] }> | undefined {
+  if (value === undefined) return {};
+  if (!Array.isArray(value) || !value.every(isSafeLaneSkillName)) return undefined;
+  return value.length === 0 ? {} : { hiddenSkills: value };
 }
 
 /** Never dropped alone: a lost switch would leave its agent away with nothing said. */
