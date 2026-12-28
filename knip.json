@@ -213,6 +213,7 @@
         "src/cliproxy-paid-keys.ts", // The connector loads it on first use, through the package export.
         "src/cliproxy-page-asset.ts", // The CLI loads it through the package export.
         "src/workflow-change-checkout.ts", // The CLI and the MCP server load it through the package export.
+        "src/move-pipe-client.ts", // CAI-7651 loads it through the package export.
         "src/pull-request-agent-client.ts", // The CLI, the connector and the MCP server load it through the package export.
         "scripts/**/*.mts",
         "test/**/*.test.mts",

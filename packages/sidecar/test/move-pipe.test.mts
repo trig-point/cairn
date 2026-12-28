@@ -13,7 +13,7 @@ import { movePipeTarget } from "@cairn/contract/host-move";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
-import { loadMovePipeEndpoint, MovePipeRefused, openMovePipe, type MovePipeEnd } from "@cairn/host-service";
+import { loadMovePipeEndpoint, MovePipeRefused, openMovePipe, type MovePipeEnd } from "@cairn/host-service/move-pipe-client";
 import WebSocket from "ws";
 import type { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
