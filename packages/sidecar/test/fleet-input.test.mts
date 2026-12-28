@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { UplinkActionName, UplinkRefusalCode } from "@cairn/contract/fleet";
+import { CANCEL_CALL_DEADLINE_MILLISECONDS } from "@cairn/contract";
 import {
   createNodeRoutedPaneObserver,
   NodeRoutedPaneObserver,
@@ -353,4 +354,22 @@ void test("remote refusal codes preserve the input handler's existing error voca
       refusalCase.reason,
     );
   }
+});
+
+void test("a Cancel gets its own call deadline, and a refused one says so in our words", async () => {
+  let budget = 0;
+  const remote = new RemoteInputPort({
+    authority: {
+      dispatch: (...args: unknown[]) => {
+        budget = (args[4] as { deadline: { remainingMs(): number } }).deadline.remainingMs();
+        return { kind: "refused" as const, reason: "invalid-payload" as const };
+      },
+    },
+    capabilitiesFor: () => [...REMOTE_CAPABILITIES],
+    callDeadlineMs: 500,
+    clock: () => 12,
+  });
+  const admission = { ...inputAdmission(OWNER_ID, 1), cancelSendIds: ["send-a"], expectedTerminalId: "term-a" };
+  await assert.rejects(remote.sendKeys(HARNESS_NODE_ID, PANE_ID, ["up"], admission), { message: "Not sent" });
+  assert.equal(budget, CANCEL_CALL_DEADLINE_MILLISECONDS);
 });

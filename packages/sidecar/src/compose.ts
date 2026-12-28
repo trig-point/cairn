@@ -97,8 +97,6 @@ import {
   stampAgentReadings,
   type AgentReadings,
   machineLoadSampler,
-  pushCheckSampler,
-  type ReadPushChecks,
   mergeDispatchRoster,
   resolveAgentIdentitiesPath,
   resolveAgentParentLinksPath,
@@ -294,7 +292,6 @@ export type ComposeSidecarOptions = Readonly<{
   commitCount?: number | undefined;
   /** Overrides the requests for proof files. */
   buildsRequest?: ((url: string, init: RequestInit) => Promise<Response>) | undefined;
-  readPushChecks?: ReadPushChecks;
   signInPair?: NonNullable<ConnectorUplinkServerOptions["signInPair"]>["pair"];
   laneLoadAllowsStart?: ReservationPolicy["loadAllowsStart"];
   /** Ends the shutdown drain window; absent uses the real SIDECAR_DRAIN_MS timer. */
@@ -2186,14 +2183,6 @@ async function composeStartedSidecar(
   const sampleHostLoad = machineLoadSampler();
   const hostLoad = () => ({ sessionId: sidecarIncarnation, sample: sampleHostLoad(), receivedAt: performance.now() });
   let lastHostLoad = hostLoad();
-  const hostPushChecks = pushCheckSampler(options.readPushChecks);
-  const pushCheckReadings = () => {
-    const local = hostPushChecks.current();
-    return [
-      ...(local === undefined ? [] : [[hostNodeId, { ...local, sessionId: sidecarIncarnation }] as const]),
-      ...(uplink?.pushCheckReadings() ?? []).filter(([nodeId]) => nodeId !== hostNodeId),
-    ];
-  };
   const actionsActivity = new GitHubActionsActivity(config.sidecar.githubActions, undefined, undefined,
     (repository, at) => repositories?.record(repository, at));
   const readOccupancy = (maxLoadAgeMs = loadFreshness): FleetOccupancyReport => {
@@ -2202,7 +2191,6 @@ async function composeStartedSidecar(
       [[hostNodeId, lastHostLoad], ...(uplink?.machineLoads() ?? []).filter(([nodeId]) => nodeId !== hostNodeId)],
       performance.now(), config.feed.heartbeatSilenceMilliseconds,
       Number.isFinite(maxLoadAgeMs) && maxLoadAgeMs >= 0 ? Math.min(maxLoadAgeMs, loadFreshness) : 0,
-      pushCheckReadings(), loadFreshness,
     );
     const actions = actionsActivity.read(Object.keys(occupancy.nodes));
     return {
@@ -2295,7 +2283,6 @@ async function composeStartedSidecar(
   // Only once the start has succeeded, since a refused start closes no store. In the background, so a slow access list on
   // Windows does not delay the host.
   void sentImages?.open();
-  void hostPushChecks.refresh();
   const recoverLaunches = composeLaunchRecovery(reservations, consumer, machineRegistry, launchGeneration, checkStartPane, () => acceptingUsage);
   const recoverLaneReservations = () => { void recoverReservations().then(recoverLaunches).catch(diagnostics); };
   reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
@@ -2303,7 +2290,6 @@ async function composeStartedSidecar(
   const loadTimer = setInterval(() => {
     recoverLaneReservations();
     lastHostLoad = hostLoad();
-    void hostPushChecks.refresh();
     sessionTickets.record(readLanes(), Date.now());
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
@@ -2367,7 +2353,6 @@ async function composeStartedSidecar(
         senderIdentity.close();
         terminalRecord.close();
         clearInterval(loadTimer);
-        hostPushChecks.close();
         await provenBuilds?.stop();
         stopActionsPoll();
         await sidecar.close().finally(async () => {

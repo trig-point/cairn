@@ -3,6 +3,7 @@ import { linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSyn
 import { dirname, join } from "node:path";
 import { parse, TomlError } from "smol-toml";
 import { isResumeSessionId } from "@cairn/contract";
+import { CODEX_PROFILE_FOLDER_NAME } from "@cairn/contract/config";
 import { agentProfileIdentitySchema, type AgentProfileIdentity } from "@cairn/contract/fleet";
 import { profileDigest } from "./agent-profile.ts";
 import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
@@ -242,7 +243,7 @@ export function prepareCodexProfileLaunch(options: CodexProfileOptions, ready: R
   const executable = realpathSync(options.executable);
   const cwd = realpathSync(options.cwd);
   const flags = options.configArgs ?? [];
-  const owner = join(ordinary, ".cairn-profile");
+  const owner = join(ordinary, CODEX_PROFILE_FOLDER_NAME);
   const snapshot = join(owner, key);
   const view = join(owner, "homes", key);
   const root = journalRoot(options.stateRoot, options.nodeId);
@@ -348,7 +349,7 @@ export async function codexResumeIsLegacy(options: Readonly<{
   const root = journalRoot(options.stateRoot, options.nodeId);
   if (stat(join(root, options.sessionId)) !== undefined) return false;
   const cutoff = join(root, "cutover");
-  if (stat(cutoff) === undefined) return stat(join(options.home, ".cairn-profile")) === undefined && stat(root) === undefined
+  if (stat(cutoff) === undefined) return stat(join(options.home, CODEX_PROFILE_FOLDER_NAME)) === undefined && stat(root) === undefined
     && readVerifiedAgentProfile(options.stateRoot, options.nodeId).status === "absent";
   const value = read(cutoff, 16).toString("utf8");
   if (!/^\d{10}$/u.test(value)) return false;

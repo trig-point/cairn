@@ -1,4 +1,4 @@
-import type { DaemonAgentStatus, MachineLoadSample, PushCheckObservation } from "@cairn/contract/fleet";
+import type { DaemonAgentStatus, MachineLoadSample } from "@cairn/contract/fleet";
 import type { GitHubActionsActivity } from "../github-actions.ts";
 import type { ReviewCapacityReport } from "../connector-uplink/review-capacity.ts";
 import {
@@ -201,8 +201,6 @@ export function readFleetOccupancy(
   now: number,
   maxInventoryAge: number,
   maxLoadAge: number,
-  pushChecks: readonly (readonly [string, PushCheckObservation])[] = [],
-  maxPushCheckAge = maxLoadAge,
 ) {
   const fresh = (entry: OccupancyInventory): boolean => entry.complete && inventoryIsFresh(entry.receivedAt, now, maxInventoryAge);
   const rows = inventory.flatMap((entry) => fresh(entry) ? entry.agents.map((agent) => laneRow(entry.nodeId, agent)) : []);
@@ -235,15 +233,11 @@ export function readFleetOccupancy(
     }
   }
   const loadsByNode = new Map(loads);
-  const pushChecksByNode = new Map(pushChecks);
-  const nodeIds = new Set([...readings.keys(), ...loadsByNode.keys(), ...pushChecksByNode.keys()]);
+  const nodeIds = new Set([...readings.keys(), ...loadsByNode.keys()]);
   const nodes = Object.fromEntries([...nodeIds].map((nodeId) => {
     const observation = loadsByNode.get(nodeId);
     const ageMs = observation === undefined ? null : now - observation.receivedAt;
     const load = freshLoad(observation, ageMs, maxLoadAge);
-    const pushCheck = pushChecksByNode.get(nodeId);
-    const pushCheckAgeMs = pushCheck === undefined ? null : now - pushCheck.receivedAt;
-    const recentPushChecks = pushCheckAgeMs !== null && pushCheckAgeMs <= maxPushCheckAge ? pushCheck?.sample : undefined;
     const { liveLanes = null, liveAgents = null, activeAgents = null, blockedAgents = null, activitySequence = null, idleLanes = null, slotOccupancy = null, launchCredits = [] } = readings.get(nodeId) ?? {};
     return [nodeId, {
       liveLanes, liveAgents, activeAgents, blockedAgents, activitySequence, idleLanes,
@@ -251,11 +245,6 @@ export function readFleetOccupancy(
       launchCredits: conflicting.has(nodeId) ? [] : launchCredits,
       load, loadAgeMs: ageMs, loadSessionId: observation?.sessionId ?? null, loadSequence: observation?.sample.sequence ?? null,
       loadUnavailable: load !== null ? null : observation === undefined ? "missing" : "expired",
-      runningPushChecks: recentPushChecks?.count ?? null,
-      pushCheckUnavailable: recentPushChecks === undefined ? (pushCheck === undefined ? "missing" : "expired") : recentPushChecks.unavailable,
-      pushCheckAgeMs,
-      pushCheckSequence: pushCheck?.sample.sequence ?? null,
-      pushCheckSessionId: pushCheck?.sessionId ?? null,
     }];
   }));
   return { nodes, versions, launchRevision: inventory[0]?.launchRevision ?? 0 };
