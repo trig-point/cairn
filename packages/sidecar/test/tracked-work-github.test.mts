@@ -5,6 +5,7 @@ import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_GRAPHQL_ENDPOINT } from "@cair
 import { sourceSnapshotSchemas, type ExternalRef } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "../src/github-access.ts";
 import { RATE_LIMIT_FALLBACK_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "../src/tracked-work-limits.ts";
+import { WORKFLOW_RUNS_KEPT_MS } from "../src/github-workflow-runs.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { refKey } from "../src/tracked-work-state.ts";
 import { blob, KEEL_EXPRESSION, KEEL_ROWS, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
@@ -386,6 +387,74 @@ void test("an answer with a run still going is read again while the counts show 
     return [result.outcome === "read" ? result.snapshot.checks : result.outcome, sent];
   };
   assert.deepEqual([await read(), await read(), await read()], [["pending", 1], ["passed", 2], ["passed", 2]]);
+});
+
+const fixtureRuns = readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8");
+/** A reader whose every pull request is refused its checks and counts a failure; `runs` answers each run read. */
+function refusedSetup(runs: (sent: number) => Response | Promise<Response>) {
+  const sent = { runs: 0 };
+  const built = setup({ respond: (call) => call.query === undefined ? runs(++sent.runs) : Response.json(answer(call, (body) => {
+    body.errors = [];
+    for (const [index, alias] of Object.keys(body.data).filter((key) => key.startsWith("pr")).entries()) {
+      body.data[alias] = structuredClone(CAPTURED_ENTRIES[2710]!.entry);
+      pull(body, alias).number = call.variables[`number${index}`] as number;
+      const head = String(call.variables[`number${index}`]).padStart(40, "0");
+      Object.assign(pull(body, alias), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: {
+        state: "FAILURE", contexts: { totalCount: 28, nodes: [null], checkRunCountsByState: [{ state: "SUCCESS", count: 25 }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
+      } } }] } });
+      body.errors.push({ type: "FORBIDDEN", message: "Resource not accessible by personal access token",
+        path: [alias, "pullRequest", "commits", "nodes", 0 as unknown as string, "commit", "statusCheckRollup", "contexts", "nodes", 0 as unknown as string] });
+    }
+    return body;
+  })) });
+  const read = async (...numbers: number[]) => {
+    const targets = numbers.map(cairn);
+    const { reads } = await built.reader.readPrStatuses(targets, new AbortController().signal);
+    return targets.map((target) => {
+      const { result } = reads.get(refKey(target))!;
+      return result.outcome === "read" ? [result.snapshot.checks, result.snapshot.checksUnread] : [result.outcome];
+    });
+  };
+  return { ...built, sent, read };
+}
+
+void test("the run reads of one status read share one time limit, and what misses it is not read", async () => {
+  const slow = refusedSetup(() => {
+    slow.clock.now += REQUEST_TIMEOUT_MS / 2;
+    return new Response(fixtureRuns);
+  });
+  const got = await slow.read(1, 2, 3, 4, 5);
+  const [read, missed] = [["passed", undefined], ["failed", "workflow runs time-limit"]];
+  assert.deepEqual([slow.sent.runs, got], [2, [read, read, missed, missed, missed]]);
+});
+
+void test("a refused run read is not sent again on the next poll, and is after the kept time", async () => {
+  const refused = refusedSetup(() => new Response("{}", { status: 404 }));
+  const unread = [["failed", "workflow runs http-404"]];
+  assert.deepEqual([await refused.read(2710), await refused.read(2710), refused.sent.runs], [unread, unread, 1]);
+  refused.clock.now += WORKFLOW_RUNS_KEPT_MS;
+  await refused.read(2710);
+  assert.equal(refused.sent.runs, 2);
+});
+
+void test("kept runs are read again after their time although the counts are the same", async () => {
+  const kept = refusedSetup(() => new Response(fixtureRuns));
+  await kept.read(2710);
+  kept.clock.now += WORKFLOW_RUNS_KEPT_MS - 1;
+  await kept.read(2710);
+  assert.equal(kept.sent.runs, 1);
+  kept.clock.now += 1;
+  await kept.read(2710);
+  assert.equal(kept.sent.runs, 2);
+});
+
+void test("a 403 without retry-after pauses the owner's run reads for the secondary limit minimum", async () => {
+  const limited = refusedSetup((sent) => sent === 1 ? new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "4000" } }) : new Response(fixtureRuns));
+  await limited.read(2710);
+  limited.clock.now += SECONDARY_LIMIT_MINIMUM_MS - 1;
+  assert.deepEqual([await limited.read(2708), limited.sent.runs], [[["failed", "workflow runs rate-limited"]], 1]);
+  limited.clock.now += 1;
+  assert.deepEqual([await limited.read(2708), limited.sent.runs], [[["passed", undefined]], 2]);
 });
 
 void test("status reads stop at their sub-cap while merge reads can still use the owner share", async () => {

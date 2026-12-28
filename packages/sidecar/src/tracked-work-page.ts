@@ -867,11 +867,25 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
 }
 
 /** The project's failed reads, each named by its ticket, PR or change. Absent when there are none. */
-function failedReadsOf({ item, byRef, startedPrRows }: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
-  const pulls = new Map([...startedPrRows.values()].flat().map(({ prRef }) => [refKey(prRef), prRef]));
+function failedReadsOf({ item, byRef, present, keel }: Selection, derived: Derived, input: PageInput): Pick<ProjectDetail, "failedReads"> {
+  const { connectionId } = item.projectRef;
+  const outside: OutsideEntries = input.outsideTickets?.(connectionId) ?? new Map();
+  // The tickets whose pull requests the status read asks about: started ones, and ready ones from the board or outside it.
+  const tickets = [
+    ...(present ?? []).map(({ issueRef, category }) => ({ issueRef, started: category === "started" })),
+    ...(keel?.tasks ?? []).flatMap(({ ticket }) => {
+      const found = ticket?.where === "external" ? outsideMemberOf(outside, connectionId, ticket.identifier.toUpperCase()) : undefined;
+      return found === undefined ? [] : [{ issueRef: found.issueRef, started: false }];
+    }),
+  ];
+  const pulls = new Map(tickets.flatMap(({ issueRef, started }) => {
+    const read = input.openTicketReads?.(issueRef);
+    if (read === undefined || !(started || read.ready) || !("latest" in read.links)) return [];
+    return (read.links.confirmed?.snapshot?.links ?? []).map(({ prRef }) => [refKey(prRef), prRef] as const);
+  }));
   const unreadChecks = [...pulls.values()].flatMap((subject) => {
-    const failure = input.prStatusOf === undefined ? undefined : confirmedPrStatus(input.prStatusOf(subject))?.snapshot.checksUnread;
-    return failure === undefined ? [] : [{ role: "checks" as const, subject, failure }];
+    const status = input.prStatusOf === undefined ? undefined : confirmedPrStatus(input.prStatusOf(subject))?.snapshot;
+    return status?.state !== "open" || status.checksUnread === undefined ? [] : [{ role: "checks" as const, subject, failure: status.checksUnread }];
   });
   const reads = [...failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts)), ...unreadChecks];
   if (reads.length === 0) return {};

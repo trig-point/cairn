@@ -792,12 +792,17 @@ void test("CAI-5415: the page and the summary name each failed read by its ticke
 });
 
 void test("a pull request whose workflow runs were not read is listed among the failed reads", () => {
-  const prRef = ref("trig-point/cairn#7", "github");
-  const status = row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"), state: "open", draft: false, checks: "failed", headOid: "a".repeat(40),
+  const status = (state: "open" | "merged") => row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("trig-point/cairn", "github"), state, draft: false, checks: "failed", headOid: "a".repeat(40),
     checksUnread: "workflow runs http-403" });
-  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: item("a"), evidence: evidence([member("CAI-1", "doing")]) }],
-    policyFor: () => policy, neglectWindowMs: new Map(), claims: [], startedPrReads: new Map([[JSON.stringify(["linear", "CAI-1"]), [{ prRef, row: status }]]]), prStatusOf: () => status });
-  assert.deepEqual(detail(built).failedReads, [{ read: "checks", subject: "trig-point/cairn#7", failure: "workflow runs http-403" }]);
+  const links = (number: number) => row<"open-links">({ role: "open-links" }, { links: [{ prRef: ref(`trig-point/cairn#${number}`, "github") }] });
+  const members = [member("CAI-1", "doing"), member("CAI-2", "todo"), member("CAI-3", "todo"), member("CAI-4", "doing")];
+  const numbers = new Map(members.map(({ issueRef }, index) => [issueRef.externalId, index + 1]));
+  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: item("a"), evidence: evidence(members) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [],
+    openTicketReads: (issueRef) => ({ ready: issueRef.externalId === members[1]!.issueRef.externalId, links: links(numbers.get(issueRef.externalId)!) }),
+    prStatusOf: ({ externalId }) => status(externalId.endsWith("#4") ? "merged" : "open") });
+  // Listed: the started ticket's and the ready one's. Not listed: a ticket not ready yet, and a merged pull request.
+  assert.deepEqual(detail(built).failedReads, [1, 2].map((number) => ({ read: "checks", subject: `trig-point/cairn#${number}`, failure: "workflow runs http-403" })));
   assert.equal(encodeTrackedWorkPage(built).ok, true);
 });
 

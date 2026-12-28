@@ -29,6 +29,7 @@ void test("CAI-5415: every read and note code has its own line, written out", ()
   const name = () => "CAI-1";
   assert.deepEqual((["project", "membership", "keel"] as const).map((read) => failedReadText({ read, subject: read === "keel" ? "tracked-work-items" : null, failure: "timeout" })),
     ["Project not read: timeout", "Issue list not read: timeout", "Keel tracked-work-items not read: timeout"]);
+  assert.equal(failedReadText({ read: "checks", subject: "example-org/app#7", failure: "workflow runs http-403" }), "Checks for example-org/app#7 not read: workflow runs http-403");
   assert.deepEqual([
     noteText({ code: "review-state-not-set", subject: issue }, name),
     noteText({ code: "keel-check-unavailable", read: "membership", reason: "stale", failure: null }, name),
