@@ -1,5 +1,5 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { removeHostMove, removeMoveYes } from "@cairn/contract/host-move";
+import { removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes } from "@cairn/contract/host-move";
 import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
 import { canStillStartASide, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -143,6 +143,9 @@ async function endMove({ environment, print, warn, now = Date.now }: Context, gi
   if (run !== undefined) for (const line of describe(run)) print(line);
   const yes = await removeMoveYes(environment);
   const plan = await removeHostMove(environment);
+  // A program that died while it asked leaves its question, which the next move would serve.
+  await removeMoveQuestion(environment);
+  await removeMoveAnswer(environment);
   // Last, so that an end that broke off still shows the move.
   const journal = await removeProgramRun(ROLE_MOVE_RUN, environment);
   print(yes || plan || journal ? "Ended." : "No move is running.");

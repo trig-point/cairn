@@ -33,8 +33,8 @@ export function remoteRecordCopy(machine: string, environment: ConfigEnvironment
     machine,
     read: () => ask(null),
     async save(target, { role, number }) {
-      const entries = await ask({ role, number });
-      if (!isDeepStrictEqual(followRecord(entries, target, { role, number }), entries)) throw new Error("it didn't save the host's record.");
+      const entries = await ask({ role, number, entries: [...target] });
+      if (!isDeepStrictEqual(followRecord(entries, target, { role, number }), entries)) throw new Error("it didn't save the record.");
     },
   };
 }

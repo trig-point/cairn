@@ -5,10 +5,12 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import type { RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { MOVE_RECORD_PATH, readMoveAnswer, saveMoveQuestion, writeHostMove } from "@cairn/contract/host-move";
-import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
-import { openProgramRun, readProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
+import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
+import { openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
+import { continueRoleMove, localRecordCopy, remoteRecordCopy, roleMoveSteps, type RoleMoveParts } from "@cairn/host-service";
 import WebSocket from "ws";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { createMoveRecordRoute } from "../src/move-record-route.ts";
@@ -60,14 +62,15 @@ void test("after done the two machines still confirm until the journal ends, and
   assert.deepEqual(await admitted(), []);
 });
 
-void test("only the asked machine gets the question, with the host's entries for a save, and only until it answered", async (context) => {
+void test("only the asked machine gets the question, with the program's entries for a save, and only until it answered", async (context) => {
   const { environment, record } = await host(context);
   await record([ENTRY]);
-  await saveMoveQuestion({ question: 41, machine: "new", save: { role: "gateways", number: 7 } }, environment);
+  const wanted: HostRecordEntry = { ...ENTRY, outcome: "done" };
+  await saveMoveQuestion({ question: 41, machine: "new", save: { role: "gateways", number: 7, entries: [wanted] } }, environment);
   const route = createMoveRecordRoute(environment);
   assert.deepEqual((await route("old"))?.message, { question: null });
   const turn = await route("new");
-  assert.deepEqual(turn?.message, { question: 41, save: { role: "gateways", number: 7 }, entries: [ENTRY] });
+  assert.deepEqual(turn?.message, { question: 41, save: { role: "gateways", number: 7 }, entries: [wanted] });
   await assert.rejects(turn.take(JSON.stringify({ question: 40, entries: [ENTRY] })), /another question/u);
   assert.equal(await readMoveAnswer(environment), undefined);
   await turn.take(JSON.stringify({ question: 41, entries: [ENTRY] }));
@@ -93,6 +96,39 @@ void test("a journal that can't be read is a fault and not a closed move", async
   await record([ENTRY]);
   await writeFile(resolveProgramRunPath("role-move", environment), "{");
   await assert.rejects(createMoveRecordRoute(environment)("new"), /Can't read/u);
+});
+
+void test("a move of the host reaches done, with the new machine told before the host", async (context) => {
+  const { environment } = await host(context);
+  await writeHostMove({ plan: { ...PLAN, role: "host" }, seenAt: ENTRY.at }, environment);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-new-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const newMachine = { HOME: root };
+  const entry: HostRecordEntry = { ...ENTRY, role: "host" };
+  const move = { role: entry.role, number: entry.number };
+  const route = createMoveRecordRoute(environment);
+  /** The new machine's side, each time the program waits for it. */
+  const clock: RetryClock = { now: () => 0, wait: async (milliseconds, signal) => {
+    // The runner's own sign of life waits on this clock too, until the run ends.
+    if (milliseconds === PROGRAM_RUN_SEEN_EVERY_MILLISECONDS) {
+      if (!signal.aborted) await new Promise<void>((resolve) => { signal.addEventListener("abort", () => { resolve(); }, { once: true }); });
+      return;
+    }
+    const turn = await route("new");
+    if (turn === undefined || turn.message.question === null) return;
+    const { question, save, entries } = turn.message;
+    if (save !== null) await saveRecordCopy(entries ?? [], save, newMachine);
+    await turn.take(JSON.stringify({ question, entries: await readRecordEntries(newMachine) }));
+  } };
+  const own = localRecordCopy("old", environment);
+  const ran = () => Promise.resolve();
+  const parts: RoleMoveParts = { copies: { host: own, old: own, new: remoteRecordCopy("new", environment, clock) }, reference: move,
+    entry: () => Promise.resolve(entry), prepare: [], startOldAgain: ran, move: [], start: [], isOldGivenUp: () => Promise.resolve(false), forgetPlan: ran,
+    report: () => undefined };
+  await removeProgramRun("role-move", environment);
+  await openProgramRun({ run: "role-move", id: "host-7", steps: roleMoveSteps(parts).map(({ name }) => name) }, environment);
+  assert.equal(await continueRoleMove(parts, { environment, clock }), "completed");
+  for (const machine of [environment, newMachine]) assert.deepEqual((await readRecordEntries(machine)).map(({ outcome }) => outcome), ["done"]);
 });
 
 void test("the uplink serves a move only to its machines by their credential, and takes the answer on the same socket", async (context) => {

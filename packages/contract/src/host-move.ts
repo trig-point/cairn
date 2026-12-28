@@ -74,7 +74,9 @@ export const moveQuestionMessageSchema = z.union([
 export const moveAnswerMessageSchema = z.strictObject(answered).refine(isOneAnswer, "either entries or a failure");
 export type MoveQuestionMessage = z.infer<typeof moveQuestionMessageSchema>;
 
-const questionSchema = z.strictObject({ version: z.literal(1), question: questionNumberSchema, machine: z.string().min(1), save: saveSchema });
+/** A save keeps the entries the program wants saved: a machine that is told first is ahead of the host's own record. */
+const questionSchema = z.strictObject({ version: z.literal(1), question: questionNumberSchema, machine: z.string().min(1),
+  save: saveSchema.unwrap().extend({ entries: entriesSchema }).nullable() });
 const answerSchema = z.strictObject({ version: z.literal(1), machine: z.string().min(1), ...answered }).refine(isOneAnswer, "either entries or a failure");
 export type MoveQuestion = Omit<z.infer<typeof questionSchema>, "version">;
 export type MoveAnswer = Omit<z.infer<typeof answerSchema>, "version">;

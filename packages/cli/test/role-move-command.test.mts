@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, movePlanDigest, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
+import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { openProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
@@ -40,9 +40,10 @@ async function machine(context: TestContext) {
   const folder = dirname(resolveHostRecordPaths(environment).recordPath);
   const plan = join(folder, HOST_MOVE_FILE_NAME);
   const yes = join(folder, HOST_MOVE_YES_FILE_NAME);
+  const exchange = [MOVE_QUESTION_FILE_NAME, MOVE_ANSWER_FILE_NAME].map((name) => join(folder, name));
   const left = () => [journal, plan, yes].map((path) => existsSync(path));
   const programSeen = (secondsAgo: number) => utimes(journal, new Date(at(secondsAgo)), new Date(at(secondsAgo)));
-  return { environment, run, lines, warnings, command, journal, plan, yes, left, programSeen };
+  return { environment, run, lines, warnings, command, journal, plan, yes, exchange, left, programSeen };
 }
 
 void test("role-move status names the step, what comes next and the reason, and an unreadable journal is no \"none\"", async (context) => {
@@ -78,14 +79,17 @@ void test("role-move status names the step, what comes next and the reason, and 
   assert.match(warnings[1], /^See https:.*troubleshooting\.md#no-move-can-start$/u);
 });
 
-void test("role-move end removes the journal, the plan and the yes, also when one is damaged, and can be repeated", async (context) => {
+void test("role-move end removes the journal, the plan, the yes and a question left behind, also when one is damaged, and can be repeated", async (context) => {
   for (const damaged of ["nothing", "journal", "plan"] as const) {
     const made = await machine(context);
-    const { lines, command, left } = made;
+    const { lines, command, left, exchange } = made;
+    // As a program leaves them that died while it asked.
+    for (const path of exchange) await writeFile(path, "{}");
     if (damaged !== "nothing") await writeFile(made[damaged], "{");
     await made.programSeen(31);
     assert.equal(await command("end"), 0, damaged);
     assert.deepEqual(left(), [false, false, false], damaged);
+    assert.deepEqual(exchange.map((path) => existsSync(path)), [false, false], damaged);
     assert.equal(lines.at(-1), "Ended.");
     assert.equal(await command("end"), 0);
     assert.equal(lines.at(-1), "No move is running.");

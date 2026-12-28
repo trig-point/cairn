@@ -54,9 +54,9 @@ void test("another machine's answer doesn't count for the machine that was asked
 void test("a save returns only once the machine confirms the host's entry", async (context) => {
   const confirmed = await program(context, (question) => answer(question, [ENTRY]));
   await confirmed.copy.save([ENTRY], ENTRY);
-  assert.deepEqual(confirmed.asked.map(({ save }) => save), [{ role: "gateways", number: 7 }]);
+  assert.deepEqual(confirmed.asked.map(({ save }) => save), [{ role: "gateways", number: 7, entries: [ENTRY] }]);
   const unchanged = await program(context, (question) => answer(question, []));
-  await assert.rejects(unchanged.copy.save([ENTRY], ENTRY), /didn't save the host's record/u);
+  await assert.rejects(unchanged.copy.save([ENTRY], ENTRY), /didn't save the record/u);
 });
 
 void test("a machine that says why it can't answer is reached", async (context) => {

@@ -1,6 +1,5 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { moveAnswerMessageSchema, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
-import { readRecordEntries } from "@cairn/contract/host-record";
 
 export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; take(answer: string): Promise<void> }>;
 /** Undefined for a machine that takes no part in an open move. */
@@ -15,12 +14,13 @@ export function createMoveRecordRoute(environment: ConfigEnvironment): MoveRecor
     if (asked?.machine !== nodeId || (await readMoveAnswer(environment))?.question === asked.question) return nothingAsked;
     const { question, save } = asked;
     return {
-      message: { question, save, ...save === null ? {} : { entries: [...await readRecordEntries(environment)] } },
+      message: save === null ? { question, save } : { question, save: { role: save.role, number: save.number }, entries: save.entries },
       async take(answer) {
         const parsed = moveAnswerMessageSchema.parse(JSON.parse(answer));
         if (parsed.question !== question) throw new Error("The answer is to another question.");
         // A late answer must not replace the one to the question asked since.
         if ((await readMoveQuestion(environment))?.question !== question) return;
+        // A still later question between these two lines costs the program one unanswered question, which it asks again.
         await saveMoveAnswer({ ...parsed, machine: nodeId }, environment);
       },
     };
