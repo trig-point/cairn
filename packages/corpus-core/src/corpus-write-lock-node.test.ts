@@ -382,4 +382,18 @@ describe("the lost update the lock exists to prevent", () => {
 	it("keeps both edits when both writers take the lock", async () => {
 		expect(await runInterleavedAppend("locked")).toBe("ABC");
 	}, CORPUS_CORE_TEST_HANG_CEILING_MS);
+
+	it("refuses a writer that doesn't wait while another holds the lock, and leaves the file as it was", async () => {
+		const target = join(dir, "target.txt");
+		writeFileSync(target, "A");
+		const holder = startChild(["read-modify-write", RESOURCE, target, "B", "locked"]);
+		const holderEnd = endOf(holder);
+		await waitForLine(holder, "READ");
+		const refused = startChild(["append", RESOURCE, target, "C", "locked"], {CAIRN_TEST_BUSY_TIMEOUT_MS: "0"});
+		expect(await endOf(refused)).toMatch(/^exit 1: [^]*another writer held the corpus write lock/u);
+		expect(readFileSync(target, "utf8")).toBe("A");
+		holder.stdin.write("CONTINUE\n");
+		expect(await holderEnd).toBe("exit 0");
+		expect(readFileSync(target, "utf8")).toBe("AB");
+	}, CORPUS_CORE_TEST_HANG_CEILING_MS);
 });
