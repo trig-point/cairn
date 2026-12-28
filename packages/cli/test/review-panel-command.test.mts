@@ -3037,6 +3037,21 @@ void test("one request ID keeps its first panel when the level changes", posix, 
   assert.match(errors.join(""), /Request ID was used for a different review/u);
 });
 
+void test("a repeated request ID gives its finished quick panel after one of its reviewers was paused", posix, async context => {
+  const { auto, asked, quickSeats, head, args, execution } = await autoFixture(context);
+  const quick = await auto("paused-later", {}, "--expected-head", head);
+  assert.deepEqual([quick.status, quick.seats], ["passed", quickSeats]);
+  asked.length = 0;
+  const paused = pausedSeatIds as string[];
+  paused.push(reviewPanelRoster.find(seat => seat.id === "sonnet")!.callerId);
+  context.after(() => { paused.pop(); });
+  const again = await auto("paused-later", {}, "--expected-head", head);
+  assert.deepEqual([again.exitCode, again.output, asked], [0, quick.output, []], again.said);
+  const shipped: string[] = [];
+  await runShipReviewCommand(["run", ...args("paused-later", "--panel", "auto", "--expected-head", head)], line => shipped.push(line), execution);
+  assert.equal((JSON.parse(shipped[0]!) as { kind: string }).kind, "review", shipped[0]);
+});
+
 void test("the full panel runs when no panel can't be stored, the checkout is dirty, a quick reviewer is missing or no answer comes in time", posix, async context => {
   const { auto, says, answers, asked, full, repo, execution } = await autoFixture(context);
   const text = { level: "none", reasons: ["harmless-text"] };

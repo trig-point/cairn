@@ -431,8 +431,12 @@ export function withPanelChoice(options: PanelOptions, choice: PanelChoice | und
   if (!choice || choice.panel === "none") return options;
   const chosen = { ...options, ...(choice.said && { panelChoice: { panel: choice.panel, ...choice.said } }) };
   if (choice.panel === "full") return chosen;
-  const seats = quickPanelSeats(choice.seats);
-  if (typeof seats === "string") throw new Error(`Stored quick panel cannot run: ${seats}`);
+  // Whether they can run was asked when the choice was made; asking again would hide a finished result after a pause.
+  const seats = choice.seats.map(id => {
+    const seat = reviewPanelRoster.find(known => known.id === id);
+    if (!seat) throw new Error(`Stored quick panel names an unknown reviewer: ${id}`);
+    return seat;
+  });
   // The quick panel is exactly its reviewers, so no second model joins it.
   return { ...chosen, seats, aloneSeats: [] };
 }
