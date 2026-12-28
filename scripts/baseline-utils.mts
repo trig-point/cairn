@@ -1,6 +1,15 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
+
+export const ESLINT_BASELINE_PATH = "scripts/eslint-baseline.json";
+
+export const repositoryPath = (root: string, filePath: string) => relative(root, filePath).split(sep).join("/");
+
+/** A warning's row in the ESLint baseline. */
+export function warningSignature(root: string, filePath: string, message: { ruleId: string | null; message: string }): string {
+  return `${repositoryPath(root, filePath)} :: ${message.ruleId ?? "unclassified"} :: ${message.message.replace(/\s+/gu, " ").trim()}`;
+}
 
 export type BaseSignatures =
   | { kind: "present"; signatures: string[] }

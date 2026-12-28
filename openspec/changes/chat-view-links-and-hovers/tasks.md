@@ -74,6 +74,8 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   Its box closes then, and the focus drops to the top of the page. Start it with the next change to the link or its box. Tests: the focus is on the name after its address changed.
 - [x] 4.8 A hover card in the chat is only as tall as what it shows (CAI-6758) (merged: #507)
   Asked for by the operator on Dec 23. The card keeps its side of the link when the facts arrive. Tests: no empty height in any kind or state; the same side and gap while it loads and after.
+- [ ] 4.9 Hovering a Cairn command or a Cairn term shows what Cairn itself says about it, not a model's guess (CAI-7756)
+  Tests: a command, a term and its other forms show Cairn's own text; no request for a definition leaves the page for them.
 
 ## 5. Messages to an agent, and their pictures
 
@@ -110,7 +112,7 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
   A message that Claude took back out of its queue is shown as canceled.
 - [x] 5.31 A sent message that the agent hasn't received yet can be canceled in the chat, and comes back into the message box (CAI-7274) (merged: #1171)
   Follows 5.30.
-- [ ] 5.32 A waiting message can be canceled in the chat of a Gemini agent too (CAI-7396)
+- [x] 5.32 A waiting message can be canceled in the chat of a Gemini agent too (CAI-7396)
   Follows 5.31.
 - [x] 5.33 A refused message always comes back into the message box, text and images, and never becomes the answer to a new question (CAI-7093) (merged: #1070)
   A message that was refused is held and given back.
@@ -168,6 +170,7 @@ Each checkbox maps to one implementation PR. After 1.4, sections 2 and 3 can run
     { "task": "4.6", "ticket": "CAI-6532", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
     { "task": "4.7", "ticket": "CAI-6674", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
     { "task": "4.8", "ticket": "CAI-6758", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none" },
+    { "task": "4.9", "ticket": "CAI-7756", "noPr": null, "dependsOn": ["4.5"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-3553", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-5979", "noPr": null, "dependsOn": ["5.22", "5.25"], "complexity": "judgment", "gate": "none" },
     { "task": "5.10", "ticket": "CAI-3253", "noPr": null, "dependsOn": ["6.1", "5.16"], "complexity": "judgment", "gate": "none" },
