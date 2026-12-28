@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { AmbiguousRepoError, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
+import { readRepoLinks } from "./repository-links.ts";
 import { canonicalReviewSeatId } from "./round/payload.ts";
 import { roundVerdicts, type RoundVerdict } from "./round/format.ts";
 import type { DispositionFilters, RoundFilters } from "@cairn/contract/review-history-tools";
@@ -10,7 +11,7 @@ import { accountTable, accountTableExists, choiceTable, choiceTableExists, hostJ
 import { isPrNumber } from "./round/format.ts";
 
 export function selectRepo(database: DatabaseSync, repo: string): readonly string[] {
-  const result = resolveRepoSpellings(repo, [...storedRepoCounts(database).keys()]);
+  const result = resolveRepoSpellings(repo, [...storedRepoCounts(database).keys()], readRepoLinks(database));
   if (!result.ok) throw new AmbiguousRepoError(result.basename, result.owners);
   return result.spellings;
 }

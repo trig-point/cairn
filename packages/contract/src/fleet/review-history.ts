@@ -1,6 +1,6 @@
 import { z as zod } from "zod";
 import { judgePreflightInput, judgeTerminalReceipt, reviewJudgeRoundResult, subscriptionTerminalReceipt } from "../judge-history.ts";
-import { backfillMode, isJudgeCredentialReference, judgeRoundInput, type ReviewsInput } from "../review-tool-input.ts";
+import { backfillMode, isJudgeCredentialReference, judgeRoundInput, type RepositoryLinkInput, type ReviewsInput } from "../review-tool-input.ts";
 import { isGatewayKeyNodeId } from "./gateway-keys.ts";
 
 export const REVIEW_HISTORY_PROTOCOL_VERSION = 40;
@@ -87,7 +87,10 @@ const operationSchema = zod.discriminatedUnion("name", [
 
 /** The host's own read. Only the frame the sidecar sends to the data host allows it, so no connector or command can ask for it. */
 const HOST_REVIEWS = "host_reviews";
-const serveOperationSchema = zod.union([operationSchema, zod.strictObject({ name: zod.literal(HOST_REVIEWS), arguments: jsonObject })]);
+/** The host's write of a rename it has checked with GitHub, held to the host the same way. */
+const HOST_REPOSITORY_LINK = "host_repository_link";
+const hostOnlyNames = zod.enum([HOST_REVIEWS, HOST_REPOSITORY_LINK]);
+const serveOperationSchema = zod.union([operationSchema, zod.strictObject({ name: hostOnlyNames, arguments: jsonObject })]);
 
 const reviewRequestSchema = zod.union([
   operationSchema,
@@ -119,12 +122,13 @@ const replyFields = { requestId: idSchema, name: operationNameSchema, operationI
 const REQUEST_TYPE = "connector.review-history.request";
 const requestSchema = zod.strictObject({ type: zod.literal(REQUEST_TYPE), ...requestFields });
 
-/** What the host reads from the review store for itself. */
+/** What the host asks of the review store for itself. */
 export type HostReviewOperation =
   | Readonly<{ name: "review_report"; arguments: { date: string } }>
-  | Readonly<{ name: typeof HOST_REVIEWS; arguments: ReviewsInput }>;
+  | Readonly<{ name: typeof HOST_REVIEWS; arguments: ReviewsInput }>
+  | Readonly<{ name: typeof HOST_REPOSITORY_LINK; arguments: RepositoryLinkInput }>;
 
-/** The host's own read-only request, in the shape a connector sends. */
+/** The host's own request, in the shape a connector sends. */
 export function hostReviewRequest(requestId: string, dataHostNodeId: string, operation: HostReviewOperation) {
   return { type: REQUEST_TYPE, requestId, dataHostNodeId, operation } as const;
 }
@@ -133,7 +137,7 @@ const serveSchema = zod.strictObject({ type: zod.literal("connector.review-histo
   largeReply: zod.literal(true).optional() });
 const replySchema = zod.strictObject({ type: zod.literal("connector.review-history.reply"), ...replyFields });
 const dataReplySchema = zod.strictObject({ type: zod.literal("connector.review-history.serve.reply"), ...replyFields,
-  name: zod.union([operationNameSchema, zod.literal(HOST_REVIEWS)]) });
+  name: zod.union([operationNameSchema, hostOnlyNames]) });
 const fromConnectorSchema = zod.discriminatedUnion("type", [requestSchema, dataReplySchema]);
 const fromSidecarSchema = zod.discriminatedUnion("type", [serveSchema, replySchema]);
 

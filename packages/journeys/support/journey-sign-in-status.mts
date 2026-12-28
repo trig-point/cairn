@@ -26,7 +26,7 @@ export function captureSignInCommand(program: string, args: string[], env: NodeJ
 }
 
 /** Killing only `cmd.exe` left the `claude.exe` it started running (CAI-6081), so Windows stops the whole tree. */
-function stopProcessTree(child: ChildProcess): void {
+export function stopProcessTree(child: ChildProcess): void {
   if (process.platform !== "win32" || child.pid === undefined) { child.kill(); return; }
   execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, error => { if (error) child.kill(); });
 }

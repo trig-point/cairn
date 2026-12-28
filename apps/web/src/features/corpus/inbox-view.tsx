@@ -8,6 +8,7 @@ import {toast} from "sonner";
 import {Check, RefreshCcw, Trash2} from "lucide-react";
 import {useReaderFontSize} from "./adapters/use-reader-font-size.ts";
 import {MarkdownView} from "./markdown-view.tsx";
+import {UpdateDiff} from "../../shared/ui/update-diff.tsx";
 import {
 	promoteResultFromReply,
 	selectPromotionNotices,
@@ -46,41 +47,6 @@ function stagedRefusalMessage(error: unknown): string | undefined {
 	if (error.message === "Corpus is busy. Try again.") return error.message;
 	if (error.message.startsWith("[STAGED_DOC_CONFLICT] ")) return "Refresh and review the changed entry.";
 	return undefined;
-}
-
-/*
- * C27.4: a staged UPDATE will overwrite an existing live doc, so the review
- * surface is a line diff (live → what-will-be-written) rather than a preview.
- * The canonical machine computes the rows; the web only renders them.
- */
-function UpdateDiff({rows}: {rows: NonNullable<CorpusInboxEntry["diff"]>}) {
-	return (
-		// A div instead of the desktop's pre: preflight's pre rule reads mono font tokens no stylesheet defines.
-		<div className="overflow-x-auto font-mono text-[12px] leading-relaxed">
-			{rows.map((row, rowIndex) => (
-				<div
-					key={rowIndex}
-					className={cn(
-						"whitespace-pre-wrap px-2",
-						row.type === "add" && "bg-[var(--diff-add-bg)]",
-						row.type === "del" && "bg-[var(--diff-remove-bg)]",
-					)}
-				>
-					<span
-						className={cn(
-							"mr-2 select-none",
-							row.type === "add" && "text-[var(--diff-add-fg)]",
-							row.type === "del" && "text-[var(--diff-remove-fg)]",
-							row.type === "ctx" && "text-muted-foreground/40",
-						)}
-					>
-						{row.type === "add" ? "+" : row.type === "del" ? "−" : " "}
-					</span>
-					{row.text || " "}
-				</div>
-			))}
-		</div>
-	);
 }
 
 const PLANE_SOURCE_PREFIX = "cairn-plane:";

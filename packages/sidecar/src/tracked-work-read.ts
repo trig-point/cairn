@@ -27,7 +27,7 @@ import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { readBoardAfter, type AfterSources } from "./tracked-work-board-after.ts";
 import type { BoardListDraft } from "./tracked-work-board-record.ts";
-import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput } from "./tracked-work-page.ts";
+import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, readyOrderOf } from "./tracked-work-page.ts";
 import { buildRowReader } from "./tracked-work-build-tokens.ts";
 import { reviewTokensList } from "./tracked-work-review-tokens.ts";
 import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
@@ -290,6 +290,10 @@ function firstBefore(key: string, input: PageInput): ReadyAnswer["first"] {
     const { selection } = buildTrackedWorkSummary({ ...input, request: { ...EVERY_PROJECT, project: item.itemId } });
     const next = selection.kind === "project" ? selection.detail.nextStep : null;
     if (next === null || next === undefined || refKey(next.issueRef) === refKey(wait.issueRef)) return undefined;
+    // The page's next step passes over a ticket that could not be judged; "comes first" may not.
+    const { evidence } = input.items.find((entry) => entry.item.itemId === item.itemId)!;
+    const order = readyOrderOf(item, evidence, input, input.readyWaits!.get(item.itemId)!);
+    if (typeof order === "string" || order[0]?.issue === null) return undefined;
     const title = input.items.flatMap(({ evidence }) => confirmedMembers(evidence) ?? []).find(({ issueRef }) => refKey(issueRef) === refKey(next.issueRef))?.title;
     return title ? { ticket: next.identifier, title } : undefined;
   }
