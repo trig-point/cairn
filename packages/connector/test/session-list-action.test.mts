@@ -63,7 +63,7 @@ function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverF
   });
 }
 
-function listRequest(workingDirectory: string, kind: "claude" | "codex" | "muse" = "claude"): ConnectorActionRequestFrame {
+function listRequest(workingDirectory: string, kind: "claude" | "codex" | "muse" | "gemini" = "claude"): ConnectorActionRequestFrame {
   return {
     type: "connector.action.request",
     requestId: "list-1",
@@ -97,6 +97,14 @@ void test("the directory is resolved first, and the lister gets its realpath and
   assert.equal(requests[0]?.resolvedDirectory, "/private/tmp/project");
   assert.ok(requests[0]?.aliases.includes("/private/tmp/project"));
   assert.ok(requests[0]?.aliases.includes("/tmp/project"));
+});
+
+void test("a Gemini list reaches the lister, and a Muse list is still refused", async () => {
+  const { lister, requests } = listerReturning(() => Promise.resolve(LIST_RESULT));
+  const executor = executorWith({ resolver: resolverFor({ absolutePath: "/p" }), lister });
+  const gemini = await replyTo(executor, listRequest("/p", "gemini"));
+  const muse = await replyTo(executor, { ...listRequest("/p", "muse"), requestId: "list-2" });
+  assert.deepEqual([gemini.outcome, muse.outcome, requests.map((request) => request.kind)], ["ok", "refused", ["gemini"]]);
 });
 
 void test("a directory outside the root is refused before any store is read", async () => {

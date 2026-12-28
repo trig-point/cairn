@@ -2273,7 +2273,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.list" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
       workingDirectory: nonEmptyStringField,
     },
   },
@@ -3458,7 +3458,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.listed" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
       workingDirectory: nonEmptyStringField,
       entries: {
         kind: "array",

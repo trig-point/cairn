@@ -81,13 +81,14 @@ async function requireGatewayFolder(executable: string, env: NodeJS.ProcessEnv, 
   if (!await prepareGeminiAcpFolder(env, onDiagnostic, windowsPrivacy)) throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["agy-settings-unwritten"]);
 }
 
-/** One short-lived `agy acp` client for a conversation create or find, in that session's directory. */
+/** One short-lived `agy acp` client for a conversation create, find or list, in that session's directory. */
 export async function createGeminiAcpClient(
   cwd: string,
   onDiagnostic: (message: string, error?: unknown) => void,
   environment: NodeJS.ProcessEnv,
   route: GeminiGatewayLaunchRoute | undefined,
   seams: Readonly<{ platform?: NodeJS.Platform; readHelp?: typeof readAgyAcpHelp; resolveAgy?: WindowsAgyResolver | undefined; windowsPrivacy?: AcpFolderPrivacy;
+    listing?: boolean;
     startChild?: (args: readonly string[], env: NodeJS.ProcessEnv, executable: string) => MuseServeChild }> = {},
 ): Promise<MuseServeClient> {
   const platform = seams.platform ?? process.platform;
@@ -101,9 +102,11 @@ export async function createGeminiAcpClient(
     executablePath = gatewayAgy;
   }
   const env = route === undefined ? environment : childEnvironment(environment, route.childEnv.set, route.childEnv.unset);
-  if (route !== undefined) await requireGatewayFolder(executablePath, env, onDiagnostic, seams.readHelp ?? readAgyAcpHelp, seams.windowsPrivacy);
+  // A list has no route. Cairn's folder lets agy read the saved conversations with no sign-in.
+  const ownFolder = route !== undefined || seams.listing === true;
+  if (ownFolder) await requireGatewayFolder(executablePath, env, onDiagnostic, seams.readHelp ?? readAgyAcpHelp, seams.windowsPrivacy);
   // agy takes the route's flags only ahead of the subcommand, and the folder only after it.
-  const commandArgs = route === undefined ? ["acp"] : [...route.flags, "acp", GEMINI_ACP_FOLDER_ARGUMENT];
+  const commandArgs = ownFolder ? [...(route?.flags ?? []), "acp", GEMINI_ACP_FOLDER_ARGUMENT] : ["acp"];
   const clientVersion = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic);
   return new MuseServeClient({
     executablePath,

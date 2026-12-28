@@ -1895,8 +1895,8 @@ export class ActionExecutor {
     if (kind === "claude" && sessionId !== undefined) {
       return await this.answerResume(entry, sessionId, workingDirectory);
     }
-    if (kind === "muse" || kind === "gemini") {
-      throw new ActionRefusalError("unsupported-action", `This connector lists no past ${kind} conversations`);
+    if (kind === "muse") {
+      throw new ActionRefusalError("unsupported-action", "This connector lists no past muse conversations");
     }
     const resolved = await this.resolveDirectory(entry, workingDirectory);
     this.assertRunnable(entry);

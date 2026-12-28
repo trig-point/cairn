@@ -15,7 +15,7 @@ import {
   type ResumeIdentityRequest,
 } from "../src/launch-identity.ts";
 import { MuseSessionError, newMuseSessionId, openGeminiSession, openMuseSession, type MuseSessionServer } from "../src/muse-session.ts";
-import { findGeminiSession, findMuseSession } from "../src/sessions/muse.ts";
+import { findGeminiSession, findMuseSession, listGeminiSessions } from "../src/sessions/muse.ts";
 import { SessionListRefusal } from "../src/sessions/types.ts";
 import { MuseServeClient, MuseServeError, type MuseServeChild } from "../src/transcript/muse/serve-client.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -484,4 +484,42 @@ void test("findGeminiSession matches exact conversation IDs across Windows URI-s
   assert.equal(await runFind(SESSION_ID.slice(0, 8)), false);
   assert.equal(await runFind(CAIRN_ID), false);
   await assert.rejects(runFind(SESSION_ID, false), SessionListRefusal);
+});
+
+void test("a Gemini list reads every page, keeps the folder's own newest first and counts past the cap", async () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 9, 7, 0, minute)).toISOString();
+  const saved = Array.from({ length: 25 }, (_, minute) => ({ sessionId: `thread-${String(minute)}`, cwd: "/spawn/project", title: `Turn ${String(minute)}`, updatedAt: at(minute) }));
+  const others = [{ sessionId: "elsewhere", cwd: "/spawn/other", title: "Other", updatedAt: at(40) }, { sessionId: "undated", cwd: "/spawn/project" },
+    { sessionId: "untitled-thread", cwd: "/spawn/project", updatedAt: at(30) }];
+  const asked: unknown[] = [];
+  const stopped = { count: 0 };
+  const list = async (pages: readonly unknown[], endless = false) => await listGeminiSessions({
+    ...findOptions({
+      call: (request) => {
+        asked.push(request.params);
+        const page = asked.length - 1;
+        return Promise.resolve({ sessions: pages[page] ?? [], ...(endless || page + 1 < pages.length ? { nextCursor: `page-${String(page + 1)}` } : {}) });
+      },
+      stopAndWaitForExit: () => { stopped.count += 1; return Promise.resolve(true); },
+    }),
+  });
+
+  const result = await list([saved.slice(0, 10), [...saved.slice(10), ...others]]);
+  assert.deepEqual(asked, [{ cwd: "/spawn/project" }, { cwd: "/spawn/project", cursor: "page-1" }]);
+  assert.deepEqual(result.entries.slice(0, 2), [{ sessionId: "untitled-thread", title: "untitled", lastActiveAt: at(30) },
+    { sessionId: "thread-24", title: "Turn 24", lastActiveAt: at(24) }]);
+  assert.deepEqual([result.entries.length, result.olderCount, result.complete, result.unreadable], [20, 6, true, 1]);
+
+  asked.length = 0;
+  const cut = await list([], true);
+  assert.deepEqual([asked.length, cut.complete, cut.entries.length, stopped.count], [16, false, 0, 2]);
+});
+
+void test("a Gemini list that cannot ask agy is refused, never empty", async () => {
+  const stopped = { count: 0 };
+  const startFails = { ...findOptions(findServer({ sessions: [] }, stopped)), startServer: () => Promise.reject(new Error("no agy")) };
+  for (const options of [startFails, findOptions(findServer(new Error("refused"), stopped)), findOptions(findServer({}, stopped))]) {
+    await assert.rejects(listGeminiSessions(options), { name: "SessionListRefusal", message: "gemini conversations could not be read" });
+  }
+  assert.equal(stopped.count, 2);
 });

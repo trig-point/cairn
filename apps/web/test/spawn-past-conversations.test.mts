@@ -6,10 +6,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentSessionsListedMessage } from "@cairn/contract";
 import {
   PastConversationsStore,
+  isSessionListKind,
   machineListsSessions,
   pastConversationsView,
   type PastConversationsState,
 } from "../src/features/spawn/pastConversations.ts";
+import { SpawnStateStore } from "../src/features/spawn/state.ts";
 import type { MachineFeed } from "../src/shared/fleet/model.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -73,6 +75,16 @@ void test("a list in flight when the connection drops, or never sent, says so in
   store.markConnectionLost();
   assert.deepEqual(store.get("mac", "claude", "/p"), { kind: "unknown", message: "Connection lost while listing" });
   assert.deepEqual(store.get("mac", "claude", "/q"), { kind: "unknown", message: "Not connected" });
+});
+
+void test("Gemini gets the dropdown as Claude and Codex do", () => {
+  assert.deepEqual(["claude", "codex", "gemini", "muse"].map(isSessionListKind), [true, true, true, false]);
+});
+
+void test("a resumed Gemini conversation goes to the chosen machine as a plain spawn, which names no route", () => {
+  const draft = { machine: "mac", kind: "gemini", name: "again", workingDirectory: "/p", parentAgentId: null, parentNodeId: null, model: "", effort: "", resumeSessionId: "session-a" };
+  const sent = new SpawnStateStore().prepareRequest(draft, "request-1") as Readonly<{ type: string; resumeSessionId?: string; placement?: unknown; expectedRoute?: unknown }>;
+  assert.deepEqual([sent.type, sent.resumeSessionId, sent.placement, sent.expectedRoute], ["agent.spawn", "session-a", undefined, undefined]);
 });
 
 void test("only a live machine that advertises the list gets the dropdown", () => {

@@ -53,8 +53,8 @@ export type SessionLister = Readonly<{
 export class SessionListRefusal extends Error {
   public readonly code = "reader-unavailable";
 
-  public constructor(message: string) {
-    super(message);
+  public constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "SessionListRefusal";
   }
 }

@@ -1094,6 +1094,27 @@ function managedProfileSpawn(context: TestContext, approved: boolean, saved: Rea
     offer ? request : { ...request, placement }, requester, undefined, undefined, true) };
 }
 
+void test("a Gemini start from a machine's form names no route, new or resumed, on either route", async () => {
+  const rows = (["none", "gateway"] as const).flatMap(route => ([undefined, "22222222-2222-4222-8222-222222222222"] as const).map(resumed => [route, resumed] as const));
+  for (const [route, resumeSessionId] of rows) {
+    const name = `${route} ${resumeSessionId ?? "new"}`;
+    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+      managedRouteFor: () => route === "none" ? undefined : { label: "Gemini gateway", revision: "a".repeat(64) },
+      geminiRouteFor: () => route === "none" ? { route: "none" } : { route: "configured", label: "Gemini gateway" } });
+    // The refusal ends the start at once; what was sent is all this reads.
+    harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "source-held", cause: "enough" } });
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+      resumeFor: () => true, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, parentRoster: () => [{ nodeId: SPAWN_NODE_ID, agentId: "parent-agent",
+        name: "parent-orch", parentAgentId: null, role: "orchestrator" }],
+      startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+    await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", args: [],
+      ...(resumeSessionId === undefined ? {} : { resumeSessionId }) }, { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
+    const sent = harness.dispatcher.payloads[harness.dispatcher.actions.indexOf("agent.start")] as Readonly<{ expectedRoute?: unknown }> | undefined;
+    assert.ok(sent !== undefined, `${name}: the start was sent`);
+    assert.equal(sent.expectedRoute, undefined, name);
+  }
+});
+
 void test("a browser profile refusal keeps the reservation outcome when the create lacked a receipt", async context => {
   const { harness, launch } = managedProfileSpawn(context, true);
   const result = await launch();

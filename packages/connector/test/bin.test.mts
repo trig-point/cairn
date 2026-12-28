@@ -2571,6 +2571,21 @@ void test("a gateway Gemini ACP child gets the route's flags ahead of the subcom
   assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), ["acp", "--cli_dir_name=cairn-acp"]);
 });
 
+void test("a Gemini list client reads from Cairn's own agy folder, with no route and no key", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-list-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const started: (readonly string[])[] = [];
+  const client = await createGeminiAcpClient(root, () => {}, { HOME: root }, undefined, { listing: true,
+    readHelp: () => Promise.resolve("--cli_dir_name"),
+    startChild: (args) => { started.push(args); throw new Error("no child in this test"); } });
+  await assert.rejects(client.call({ method: "session/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+    signal: context.signal }));
+  await client.stopAndWaitForExit();
+  assert.deepEqual(started, [["acp", "--cli_dir_name=cairn-acp"]]);
+});
+
 void test("Gemini ACP preserves the route change refusal before creating a child", {
   skip: process.platform !== "darwin" && process.platform !== "linux",
 }, async () => {

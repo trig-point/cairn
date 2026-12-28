@@ -897,6 +897,8 @@ export async function buildConnector(
       startMuseServer: () => createMuseServeClient(homedir(), onDiagnostic),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
         onDiagnostic, environment, request.gatewayRoute, { resolveAgy: resolveWindowsAgy }),
+      startGeminiListServer: (directory) => createGeminiAcpClient(directory, onDiagnostic, environment, undefined,
+        { resolveAgy: resolveWindowsAgy, listing: true }),
     }),
     releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     daemonClient,
