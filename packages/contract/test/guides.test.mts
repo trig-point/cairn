@@ -32,6 +32,14 @@ void test("the list holds the ask guide, the plan guide and then the review guid
   ]);
 });
 
+void test("the review guide sends a repair after a passed review to its own check, and one after a held review to a second review", () => {
+  const repair = GUIDES[2].text.split("## Repair")[1]!;
+  const lines = repair.split("\n");
+  assert.match(lines.find(line => line.includes("held"))!, /review the repaired commit once more/u);
+  const passed = lines.find(line => line.startsWith("If it passed"))!;
+  for (const part of ["cairn review-repair", "--head <full commit>", "--author for every model", "full name", "pass, fail or not-checked"]) assert.ok(passed.includes(part), part);
+});
+
 void test("each guide is under 40 lines", () => {
   for (const guide of GUIDES) assert.ok(guide.text.trimEnd().split("\n").length < 40, guide.name);
 });

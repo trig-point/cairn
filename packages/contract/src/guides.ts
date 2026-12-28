@@ -128,6 +128,7 @@ A review reads commits only. Never commit, stash or move the person's work for i
 ## Repair only a change you wrote yourself in this session, or one you were asked to repair
 Asked only to review: stop here, edit nothing and push nothing. Otherwise repair what you accepted, push, and say which findings you
 did not accept and why. If the review was held, review the repaired commit once more. If it is held again, ask the person.
+If it passed, don't review again. Run: cairn review-repair --repo "<project folder>" --pr <number> --pr-repo <owner/name> --head <full commit> --author <model> --request-id <new ID>. Repeat --author for every model that wrote part of the repair, by its full name. The result is pass, fail or not-checked: tell the person which, and why.
 `;
 
 export const GUIDES = [
