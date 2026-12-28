@@ -59,6 +59,8 @@ import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
 import { sameCodexHome, type codexAppServerFromConfig } from "../transcript/codex/app-server.ts";
+import { runLaneCopyAction } from "../lane-copies/action.ts";
+import type { LaneCopies } from "../lane-copies/lane-copies.ts";
 import { codexConfigurationPath } from "../trust/codex-trust.ts";
 import { noHookTrustBypass, type checkCodexHookTrust, type CodexHookLaunchContext } from "./codex-hook-trust.ts";
 import {
@@ -69,7 +71,7 @@ import {
   monotonicNowMs,
   readCodexStopScreen,
   type DaemonRequestOptions,
-  type MonotonicClock,
+  type MonotonicClock, isInsideRoot,
 } from "@cairn/herdr-client";
 import {
   attachmentPromptText,
@@ -170,6 +172,8 @@ import {
   type UplinkRefusalReason,
   type WorkspaceCreateActionResult,
   type StartAttemptActionResult,
+  type LaneCopyActionPayload,
+  type LaneCopyActionResult,
   type BulkMoveHoldResult,
   type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
@@ -432,6 +436,7 @@ export type ActionExecutorOptions = Readonly<{
   corpusApprovalVerifier?: AccessTokenVerifier;
   supportedActions?: readonly UplinkActionName[];
   startAttempts?: StartAttempts;
+  laneCopies?: LaneCopies;
   startProcessReader?: AgentProcessReader | undefined;
   unroutedGemini?: UnroutedGemini | undefined;
   hasGeminiChildEnvironment?: typeof hasGeminiChildEnvironment;
@@ -651,6 +656,7 @@ type ActionResult =
   | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
+  | LaneCopyActionResult
   | GatewayKeyIssueActionResult
   | ProviderAccountsResult
   | ProviderEndpointsResult
@@ -946,6 +952,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   Record<UplinkActionName, ReadonlyMap<string, UplinkRefusalCode>>
 > = {
   "agent.start.attempt": new Map(),
+  "lane.copy": new Map(),
   "bulk-move.hold": new Map(),
   "workspace.create": new Map(),
   "agent.start": new Map([
@@ -1120,6 +1127,7 @@ function resumedPaidKey({ target, ranHere, settings }: LocalResumeAttempt): stri
 
 export class ActionExecutor {
   private readonly startAttempts: StartAttempts | undefined;
+  private readonly laneCopies: LaneCopies | undefined;
   private readonly localResumes = new Map<string, LocalResumeAttempt>();
   private readonly claimedStartAttempts = new Set<string>();
   private readonly managedLaunchLegs = new WeakMap<ActionControlLink, string>();
@@ -1318,11 +1326,13 @@ export class ActionExecutor {
     this.supportsStartLaunchProof = options.supportsStartLaunchProof;
     this.fence = options.fence;
     this.startAttempts = options.startAttempts;
+    this.laneCopies = options.laneCopies;
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
         (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
+        && (actionName !== "lane.copy" || this.laneCopies !== undefined)
         && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
@@ -1760,6 +1770,8 @@ export class ActionExecutor {
         return await this.executeBulkMoveHold(entry, entry.request.payload.operationId);
       case "agent.start.attempt":
         return await this.readStartAttempt(entry, entry.request);
+      case "lane.copy":
+        return await this.executeLaneCopy(entry, entry.request.payload);
       case "workspace.create":
       case "agent.start": {
         const earlier = this.earlierStarts(entry);
@@ -4349,6 +4361,46 @@ export class ActionExecutor {
     return { operationId, inventory: { kind: "unknown", reason: attempts.inventoryReason() } };
   }
 
+  private async executeLaneCopy(entry: PendingAction, payload: LaneCopyActionPayload): Promise<LaneCopyActionResult> {
+    if (this.laneCopies === undefined) throw new ActionRefusalError("internal", "lane.copy is not served here");
+    this.requireAdmittedCopy(entry);
+    return await runLaneCopyAction(this.laneCopies, payload, {
+      signal: entry.abort.signal,
+      inUse: async root => {
+        // A settled or fenced action has been answered as refused, so nothing may go after it.
+        const givenUp = () => entry.cancelled || entry.settled || entry.deadline.expired() || !this.isCurrentLink(entry.link)
+          || this.admit(entry).kind !== "ok";
+        const line = "The host no longer waits for this.";
+        if (givenUp()) return line;
+        if (this.startAttempts?.launchMayBeWritten(payload.attemptId) === true) return "An agent may have started there.";
+        const listed = await this.requestDaemon(entry, "pane.list", {}, "pane_list", undefined, { readOnly: true });
+        if (!Array.isArray(listed.panes)) throw new ActionRefusalError("internal", "pane.list named no panes");
+        const standing = listed.panes.some(value => {
+          const pane = requireRecord(value, "pane.list");
+          return [pane.cwd, pane.foreground_cwd].some(folder => typeof folder === "string" && isInsideRoot(root, folder));
+        });
+        if (standing) return "A terminal is still open there.";
+        if (givenUp()) return line;
+        entry.sent = true;
+        return undefined;
+      },
+      trustCodex: async folder => {
+        const outcome = await this.seedTrust?.({ kind: "codex", workingDirectory: folder });
+        return outcome === "seeded" || outcome === "already-trusted";
+      },
+      onRefusal: (line, cause) => { this.onDiagnostic(line, cause); },
+    });
+  }
+
+  private requireAdmittedCopy(entry: PendingAction): void {
+    if (this.fence === undefined || !this.isAdmittedLink?.(entry.link)) {
+      throw new ActionRefusalError("unsupported-action", "Lane copies require an admitted control leg");
+    }
+    const verdict = this.admit(entry);
+    if (verdict.kind !== "ok") throw new ActionRefusalError(refusalCodeForAdmission(verdict.kind), "Lane copy failed fence admission");
+    this.assertRunnable(entry);
+  }
+
   private observeManagedStarts(generation: number | undefined, agents: readonly RawAgentSnapshot[]): void {
     if (generation === undefined || this.startAttempts === undefined) return;
     try { this.startAttempts.observeLaunches(generation, agents); }
@@ -6126,12 +6178,18 @@ export class ActionExecutor {
     }
   }
 
-  /** A wire role wins; a resume with none takes its saved role, and an unknown one uses the name rule. */
+  /** A resume takes the role set for its conversation's agent; then the wire role, the saved role and the name rule. */
   private async placeRole(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
     resume: ResumeTarget | undefined): Promise<void> {
     entry.startRole = payload.agentRole;
-    if (payload.agentRole !== undefined || resume === undefined) return;
+    if (resume === undefined || (payload.agentRole !== undefined && payload.resumeRoles === undefined)) return;
     const saved = await this.savedRole(resume);
+    if (payload.resumeRoles !== undefined && saved.cairnAgentId !== undefined) {
+      // The roles were read, so none for this agent means it was never set or was taken back.
+      entry.startRole = payload.resumeRoles[saved.cairnAgentId] ?? payload.agentRole ?? null;
+      return;
+    }
+    if (payload.agentRole !== undefined) return;
     if (saved.kind === "role") entry.startRole = saved.agentRole;
     const missing = saved.kind === "unknown" ? `Saved role unavailable for ${payload.name} (${saved.reason})`
       : saved.agentRole === null ? `No role was recorded for ${payload.name} at launch` : undefined;
@@ -6173,20 +6231,27 @@ export class ActionExecutor {
     this.onDiagnostic(`laneHiddenSkills: Claude Code skillOverrides does not hide plugin skills (${colonSkills.join(", ")}).`);
   }
 
-  private async savedRole(resume: ResumeTarget): Promise<Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>> {
+  private async savedRole(resume: ResumeTarget): Promise<Readonly<{ cairnAgentId?: string }>
+    & (Readonly<{ kind: "role"; agentRole: AgentRole | null }> | Readonly<{ kind: "unknown"; reason: string }>)> {
     if (this.identities === undefined) return { kind: "unknown", reason: "no identity store" };
     const stored = await this.identities.read();
     if (stored.kind !== "ok") return { kind: "unknown", reason: "store unreadable" };
     const [record, ...others] = sessionRecords(stored.records, resume);
     if (record === undefined) return { kind: "unknown", reason: "unrecorded" };
     if (others.length > 0) return { kind: "unknown", reason: "ambiguous record" };
+    const { cairnAgentId } = record;
     const agentRole = record.launchSettings?.agentRole;
-    if (agentRole === undefined) return { kind: "unknown", reason: record.launchSettings === undefined ? "no settings" : "not saved" };
-    return { kind: "role", agentRole };
+    if (agentRole === undefined) return { cairnAgentId, kind: "unknown", reason: record.launchSettings === undefined ? "no settings" : "not saved" };
+    return { cairnAgentId, kind: "role", agentRole };
   }
 
   private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string }>): AgentStartEnvironment {
     return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
+  }
+
+  private startedRole(entry: PendingAction, payload: Readonly<{ name: string }>): Pick<SavedLaunchSettings, "startedRole"> {
+    const role = this.startEnvironment(entry, payload).CAIRN_AGENT_KIND;
+    return role === undefined ? {} : { startedRole: role };
   }
 
   /** The folder a resume runs in when its command names none: the one the pane's shell is in. */
@@ -7703,6 +7768,7 @@ export class ActionExecutor {
         : entry.paidKey === undefined ? {} : { attemptTerminalId: await this.readPaneTerminalId(entry, request.payload.paneId) }),
       ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
         permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
+        ...this.startedRole(entry, request.payload),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }),
       } }),
       identities,
@@ -7932,7 +7998,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),

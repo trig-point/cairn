@@ -37,7 +37,7 @@ type Round = ReturnType<typeof smallRounds>[number];
 function spellingNames({ repository, earlierNames }: Change, rounds: readonly Round[]) {
   const stored = [...new Set(rounds.map((round) => round.repo))];
   return new Map([repository, ...earlierNames].flatMap((name) => {
-    const resolution = resolveRepoSpellings(name, stored);
+    const resolution = resolveRepoSpellings(name, stored, []);
     if (!resolution.ok) throw new Error("Repository name is ambiguous");
     return resolution.spellings.map((spelling) => [spelling, name.trim().toLowerCase()] as const);
   }));
