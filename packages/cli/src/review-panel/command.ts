@@ -45,7 +45,10 @@ interface PreparedStart {
   /** For a result that counts only once it is stored: stores it and returns what to print. */
   storeFirst?: ((result: ReviewRequestResult) => Promise<ReviewRequestResult>) | undefined;
   patchRefusal?: ((signal: AbortSignal) => ReturnType<typeof patchRefusal>) | undefined;
-  run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void, deadline: number) => Promise<PanelRun>;
+  /** Asks the host who works on the pull request; unset where a round has none. */
+  whoWorks?: ((signal: AbortSignal) => ReturnType<typeof askWhoWorks>) | undefined;
+  run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void, deadline: number,
+    pullRequestAgent?: PullRequestAgentRecord) => Promise<PanelRun>;
 }
 interface RepairRound { mode: "repair"; requestId: string; timeoutMs: number; start: PreparedStart }
 type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string }) | RepairRound;
