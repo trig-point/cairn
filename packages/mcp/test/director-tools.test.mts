@@ -728,7 +728,7 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	const sidecar = await host(context, commandPlane({type: ["director", "role", "result"].join("."), outcome: "done"}, []));
 	const request = {name: "director_role_set", arguments: {agent: "lane-one", action: "set"}};
 	const {call} = await machine(context, sidecar.port);
-	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its MCP tools only after a new start.", isError: false});
+	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its hooks and MCP tools wait for a restart.", isError: false});
 	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1),
 		{type: "director.role.request", paneId: PANE, operation: {action: "set", nodeId: "member", occurrenceId: "occurrence-one"}});
 	const connected = sidecar.connections.length;

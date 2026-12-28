@@ -5577,6 +5577,11 @@ export class ActionExecutor {
     return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
   }
 
+  private startedRole(entry: PendingAction, payload: Readonly<{ name: string }>): Pick<SavedLaunchSettings, "startedRole"> {
+    const role = this.startEnvironment(entry, payload).CAIRN_AGENT_KIND;
+    return role === undefined ? {} : { startedRole: role };
+  }
+
   /** The folder a resume runs in when its command names none: the one the pane's shell is in. */
   private async paneFolder(paneId: string): Promise<string> {
     const generation = this.currentLaunchConnection?.()?.generation;
@@ -7085,6 +7090,7 @@ export class ActionExecutor {
         : entry.paidKey === undefined ? {} : { attemptTerminalId: await this.readPaneTerminalId(entry, request.payload.paneId) }),
       ...(kind !== "claude" && kind !== "codex" && kind !== "gemini" ? {} : { settings: {
         permissionMode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...role,
+        ...this.startedRole(entry, request.payload),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }),
       } }),
       identities,
@@ -7311,7 +7317,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),

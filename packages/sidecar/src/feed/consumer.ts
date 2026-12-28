@@ -2738,6 +2738,7 @@ export function sameAgentState(
     && sameParentRef(previousMessage.parentRef, currentMessage.parentRef)
     && previousMessage.parentLabel === currentMessage.parentLabel
     && previousMessage.role === currentMessage.role
+    && previousMessage.startedRole === currentMessage.startedRole
     && previousMessage.agentKind === currentMessage.agentKind
     && previousMessage.harness === currentMessage.harness
     && previousMessage.model === currentMessage.model

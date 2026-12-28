@@ -22,7 +22,7 @@ async function run(args: readonly string[], reply: Partial<DirectorRoleResultMes
 
 void test("director role sends the caller's pane and says rights change now and MCP tools after a new start", async () => {
   const done = await run(["set", "crew-orch"]);
-  assert.deepEqual([done.code, done.printed], [0, ["crew-orch is an orchestrator. Its rights change now; its MCP tools only after a new start."]]);
+  assert.deepEqual([done.code, done.printed], [0, ["crew-orch is an orchestrator. Its rights change now; its hooks and MCP tools wait for a restart."]]);
   assert.partialDeepStrictEqual(done.sent, [{ paneId: "w1:p1", operation: { action: "set", nodeId: HERE, occurrenceId: "occurrence-crew" } }]);
   assert.deepEqual((await run(["clear", "crew-orch"], { reason: "no role to take back" })).printed, ["No role to take back for crew-orch."]);
   const refusal = await run(["clear", "crew-orch"], { outcome: "refused", reason: "the operator set this role" });

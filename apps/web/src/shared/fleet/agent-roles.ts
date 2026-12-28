@@ -36,3 +36,8 @@ export function storedRoleEntry(refs: readonly AgentRoleRef[], entries: readonly
   }
   return undefined;
 }
+
+// Both roles must be known: a wrong note is worse than none.
+export function roleAwaitsRestart({ role, startedRole, feed }: Pick<AgentRow, "role" | "startedRole" | "feed">): boolean {
+  return feed === "live" && role !== undefined && startedRole !== undefined && role !== startedRole;
+}

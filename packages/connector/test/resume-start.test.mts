@@ -2117,6 +2117,8 @@ const ROLE_MODEL = { model: "opus", effort: "high" } as const;
 const roleRows: ReadonlyArray<readonly [string, RoleRow]> = [
   ["a wire role wins over the saved one", { saved: { agentRole: "orchestrator" }, wire: { agentRole: "director" }, kind: "director",
     record: { agentRole: "director" } }],
+  ["a resume with a new role replaces the role the session was started with", { saved: { agentRole: "lane", startedRole: "lane" },
+    wire: { agentRole: "orchestrator" }, kind: "orchestrator", record: { agentRole: "orchestrator" } }],
   ["a null wire role is none and uses the name rule", { saved: { agentRole: "director" }, wire: { agentRole: null }, kind: "lane",
     record: { agentRole: null } }],
   ["an absent wire role takes the saved one", { saved: { agentRole: "director" }, wire: {}, kind: "director", record: { agentRole: "director" } }],
@@ -2148,7 +2150,7 @@ for (const [title, row] of roleRows) {
     const kind = /export CAIRN_AGENT_KIND='?([\w-]*)'?;/u.exec(script)?.[1] ?? (/\bunset CAIRN_AGENT_KIND;/u.test(script) ? "unset" : undefined);
     const [record] = await harness.records();
     assert.deepEqual({ kind, settings: record?.launchSettings, diagnostics: harness.diagnostics.filter(line => /^(?:Saved role|No role was recorded)/u.test(line)) },
-      { kind: row.kind, settings: { permissionMode: "default", ...ROLE_MODEL, ...row.record }, diagnostics: row.diagnostic === undefined ? [] : [row.diagnostic] });
+      { kind: row.kind, settings: { permissionMode: "default", ...ROLE_MODEL, ...row.record, ...(row.kind === "unset" ? {} : { startedRole: row.kind }) }, diagnostics: row.diagnostic === undefined ? [] : [row.diagnostic] });
   });
 }
 
@@ -2249,7 +2251,7 @@ void test("a member upgrade takes no saved effort from a record saved without a 
     legacySettings: { model: "gpt-running", permissionMode: "default" } }, 0);
   const args = JSON.stringify(harness.daemon.starts[0]?.args);
   assert.ok(args.includes('"--model","gpt-running"') && !args.includes("--effort"), args);
-  assert.deepEqual((await harness.records())[0]?.launchSettings, { model: "gpt-running", permissionMode: "default" });
+  assert.deepEqual((await harness.records())[0]?.launchSettings, { model: "gpt-running", permissionMode: "default", startedRole: "lane" });
 });
 
 const paneSettings = { permissionMode: "bypass", model: "opus", effort: "high" } as const;

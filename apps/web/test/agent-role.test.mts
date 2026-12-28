@@ -4,7 +4,7 @@ import { PROTOCOL_VERSION_MIN, type AgentRolesRequestMessage, type ServerMessage
 import { chromium, type Browser, type Page } from "playwright";
 
 import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
-import type { AgentRoleEntry } from "../src/shared/fleet/agent-roles.ts";
+import { roleAwaitsRestart, type AgentRoleEntry } from "../src/shared/fleet/agent-roles.ts";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -215,4 +215,14 @@ void test("the fleet connection lists roles once a menu needs them, and drops th
   assert.deepEqual(bridge.agentRoles.view(), { kind: "signed-out" });
   bridge.callbacks.onClose({} as CloseEvent);
   assert.deepEqual(bridge.agentRoles.view(), { kind: "unavailable" });
+});
+
+void test("a restart is awaited only where the role differs from a known start role", () => {
+  const rows = [
+    ["differs", { role: "orchestrator", startedRole: "lane" }, true],
+    ["agrees, as after a start with the new role", { role: "orchestrator", startedRole: "orchestrator" }, false],
+    ["start role unknown", { role: "orchestrator" }, false],
+    ["role unknown", { startedRole: "lane" }, false],
+  ] as const;
+  for (const [label, row, awaited] of rows) assert.equal(roleAwaitsRestart({ feed: "live", ...row }), awaited, label);
 });

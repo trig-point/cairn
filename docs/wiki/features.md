@@ -138,7 +138,12 @@ director inbox at once. It can give only **Orchestrator**, never to itself.
   still succeeds and says `started, role not set`.
 - On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
   it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
-  command to run instead. The agent's rights change at once, and its MCP tools only after a new start.
+  command to run instead. The agent's rights change at once. Its hooks and MCP tools count it as its
+  old role until it restarts.
+
+When a running agent's role differs from the one it was started with, its row says **Restart to apply**.
+Nothing restarts by itself. To restart a Claude or agy agent with the new role, switch its permissions.
+An agent whose starting role Cairn does not know shows no note.
 
 Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
 **Use name** removes your choice, so the director may set the role again. A role the director set says
