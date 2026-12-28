@@ -1370,14 +1370,14 @@ void test("a paid start Cairn places says why no machine took it", async () => {
 void test("an automatic start no machine can take names each reason once with its machines", async () => {
   const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "muse" };
   void nodeId;
-  const reasons: Readonly<Record<string, string>> = { m1: "Muse is not installed on this machine",
-    um870: "Muse is not installed on this machine", m5: "Launch route unavailable (route-missing)" };
+  const reasons = new Map([["m1", "Muse is not installed on this machine"],
+    ["um870", "Muse is not installed on this machine"], ["m5", "Launch route unavailable (route-missing)"]]);
   const pool = LaneReservations.open(":memory:", { ceilings: {}, loadAllowsStart: () => true },
     () => ({ nodes: {} }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
   const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
     reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
-    placement: { nodes: () => Object.keys(reasons), read: node => reasons[node]! } });
+    placement: { nodes: () => reasons.keys(), read: node => reasons.get(node)! } });
   try {
     const response = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".",
       placement: { mode: "automatic", version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcc" } },
