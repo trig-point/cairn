@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { parseBuildProof } from "../packages/contract/src/build-proof.ts";
 import { nativeRun } from "./bootstrap-tools.mts";
 import { factsFromCapabilities, privateRuns, proveBuild, readArchiveFacts } from "./build-proof.mts";
+import { KEEP_BUILDS } from "./release-builds.mts";
 import { addBuild, addProof, commit, digest, fakeGitHub, november, proofOf } from "./test-fixtures/fake-builds-release.mts";
 
 const OPS = "trig-point/cairn-install-ops", HARNESS = "c".repeat(40);
@@ -190,6 +191,20 @@ void test("a build older than the 10 kept proofs is not proven again", async () 
   assert.equal(await job.prove(), undefined);
   await assert.rejects(job.prove(commit(2)), /10 newer builds are already proven/u);
   assert.equal(job.published().length, 10);
+});
+
+void test("a build is proven while fewer than 150 newer ones are published, 30 before the clean-up may delete it", async () => {
+  const runs = [privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)];
+  const newest = setUp(runs), old = setUp(runs);
+  for (let index = 11; index <= 160; index += 1) {
+    if (index < 160) addBuild(newest.fake, index, 3);
+    addBuild(old.fake, index, 3);
+  }
+  assert.equal(await newest.prove(), commit(2));
+  assert.equal(await old.prove(), undefined);
+  assert.deepEqual(old.lines, [`Nothing to prove. ${commit(2).slice(0, 9)}: 150 newer builds are published, so it may be deleted.`]);
+  await assert.rejects(old.prove(commit(2)), /150 newer builds are published/u);
+  assert.deepEqual([old.published(), KEEP_BUILDS], [[], 180]);
 });
 
 void test("private runs or proofs that cannot be read fail the job and write nothing", async () => {

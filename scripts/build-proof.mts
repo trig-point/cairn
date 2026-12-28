@@ -13,7 +13,7 @@ import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
 import { archiveName, bootstrapName } from "./archive-names.mts";
 import { isMainModule } from "./main-module.mts";
-import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readMainRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
+import { KEEP_PROVEN, PROVABLE_BUILDS, buildDate, buildsToDelete, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readMainRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
 
 const INSTALL: PrivateWorkflow = { file: INSTALL_WORKFLOW, platforms: ["windows", "macos"] };
 const CI_WORKFLOW = "ci.yml";
@@ -102,6 +102,12 @@ function installFinder(sources: ProofSources, files: readonly ReleaseFile[]): (c
   };
 }
 
+/** The CI run that passed for a build, or why the build cannot be proven. */
+async function passedCi(github: GitHub, files: readonly ReleaseFile[], commit: string) {
+  if (buildsToDelete(files, new Set(), PROVABLE_BUILDS, github.author).some(build => build.commit === commit)) return `${PROVABLE_BUILDS} newer builds are published, so it may be deleted`;
+  return (await readMainRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success") ?? "CI has not passed";
+}
+
 /** Writes one proof and returns its build. Undefined when there is nothing to prove; a requested build that cannot be proven throws. */
 export async function proveBuild(sources: ProofSources, requested?: string): Promise<string | undefined> {
   const { github, report } = sources;
@@ -121,8 +127,8 @@ export async function proveBuild(sources: ProofSources, requested?: string): Pro
   const installOf = installFinder(sources, files);
   const reasons: [commit: string, reason: string][] = [];
   for (const [commit, start] of [...startOf].toSorted(([left], [right]) => buildDate(files, right) - buildDate(files, left))) {
-    const ci = (await readMainRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success");
-    if (ci === undefined) { reasons.push([commit, "CI has not passed"]); continue; }
+    const ci = await passedCi(github, files, commit);
+    if (typeof ci === "string") { reasons.push([commit, ci]); continue; }
     const install = await installOf(commit);
     if (install === undefined) { reasons.push([commit, "no install run of this build passed on both Windows and macOS"]); continue; }
     const { needs, commitCount } = await sources.readFacts(await downloadBuildArchive(github, files, commit), commit);

@@ -17,6 +17,8 @@ import { isMainCiRun } from "./main-ci-runs.mts";
 
 /** The newest builds that stay. Counted by main merges, it covers the longest install run several times over. */
 export const KEEP_BUILDS = 180;
+/** Only builds this new are proven: fewer than 30 merges land while a proof job runs, so no clean-up lists a build that is being proven. */
+export const PROVABLE_BUILDS = KEEP_BUILDS - 30;
 /** Builds of the newest `v*` tags stay too: hosts, members and bundles of a real release download them here. */
 const KEEP_RELEASES = 30;
 /** The newest proven builds stay with their proof, whatever their age. With the two above this fills at most 890 files; each nightly tag holds four more. */
