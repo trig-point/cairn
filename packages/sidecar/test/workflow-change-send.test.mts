@@ -14,7 +14,7 @@ const [CODE, VERIFIER, CLIENT_SECRET, RIGHT, RENEWAL] = SECRETS as [string, stri
 const blob = (text: string) => createHash("sha1").update(`blob ${String(Buffer.byteLength(text))}\0${text}`).digest("hex");
 
 const input: WorkflowSendInput = {
-  code: CODE, codeVerifier: VERIFIER, callback: "https://cairn.example/callback", app: { clientId: "Iv1.client", clientSecret: CLIENT_SECRET },
+  code: CODE, codeVerifier: VERIFIER, callback: "http://127.0.0.1/callback", app: { clientId: "Iv1.client", clientSecret: CLIENT_SECRET },
   accountId: 4242, repository: "trig-point/tare", repositoryNumber: 9, branch: "agent/ci", head: HEAD,
   commitMessage: "Run CI\n\nBecause.\n\nTicket: CAI-1",
   files: [{ path: PATH, change: "changed", text: TEXT }, { path: GONE, change: "deleted" }],
