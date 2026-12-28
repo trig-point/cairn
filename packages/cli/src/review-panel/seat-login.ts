@@ -97,6 +97,13 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "g
     ? `Nobody has signed in to ${program} on this machine` : `${program} is not installed`;
 }
 
+/** What this computer can say about each of these reviewers, by the same check that names one as not set up. */
+export function reviewersSetUp(seats: readonly ReviewPanelSeat[], config: ReviewConfig, codexCommand?: string) {
+  const login = readSeatLogin(seats, config);
+  return seats.map(seat => ({ seatId: seat.id, state: login.kind === "unreadable" ? "unknown" as const
+    : seatNotSetUp(seat, login, codexCommand) === undefined ? "set-up" as const : "not-set-up" as const }));
+}
+
 function company(seat: ReviewPanelSeat): string {
   if (seat.kind === "gateway") return seat.provider;
   if (usesClaude(seat)) return "anthropic";

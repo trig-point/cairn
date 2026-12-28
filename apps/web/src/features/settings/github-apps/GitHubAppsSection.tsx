@@ -8,7 +8,7 @@ import { Button } from "../../../shared/ui/button.tsx";
 import {
   ChangeNotice, CredentialSection, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
 } from "../github-access/credentialSection.tsx";
-import { forgetGitHubAppReturn, githubAppReturn, rememberStartedApp, startedApp, type GitHubAppReturn } from "./githubAppReturn.ts";
+import { forgetGitHubAppReturn, githubAppReturn, rememberStartedApp, type GitHubAppReturn } from "./githubAppReturn.ts";
 import { githubAppKeys } from "./queries/queryKeys.ts";
 
 const SECTION_ID = "github-apps";
@@ -27,6 +27,7 @@ const knownErrors = new Set([
 const kindText: Readonly<Record<GitHubApp["kind"], string>> = {
   checks: "Sends checks that a GitHub rule can require", "workflow-push": "Sends changes to workflow files",
 };
+const INSTALL_HINT = "Install it on GitHub, only on the repositories it is for";
 const statusText: Readonly<Record<GitHubAppStatus["status"], string>> = {
   "not-installed": "Not installed", all: "Installed on all repositories", selected: "Installed on chosen repositories",
   suspended: "Suspended on GitHub", unverified: "Status not confirmed",
@@ -60,19 +61,36 @@ function ReturnNote({ sending, returned, apps, statuses, onRetry }: Readonly<{
   if (sending) return <p className="m-0 text-ink-2" role="status">Saving the GitHub app</p>;
   const note = returned?.note;
   if (note === undefined) return null;
-  if (note.saved) return <p className="m-0 text-ink-2" role="status">GitHub app saved</p>;
-  const started = startedApp();
-  const savedId = apps?.find(app => app.kind === "checks" && app.owner === started?.owner)?.appId;
+  const kindLine = note.app === undefined ? null : <p className="m-0 text-step--1 text-ink-2">{kindText[note.app.kind]}</p>;
+  if (note.saved) return <div><p className="m-0 text-ink-2" role="status">GitHub app saved</p>{kindLine}</div>;
+  const started = returned?.started;
+  const savedId = apps?.find(app => app.kind === started?.kind && app.owner === started?.owner)?.appId;
   const savedPage = statuses?.find(status => status.appId === savedId)?.url;
   return (
     <div className="grid justify-items-start gap-2">
       <p className="m-0 text-ink-2" role="alert">The app may already exist on GitHub</p>
+      {kindLine}
       {note.reason === undefined ? null : <p className="m-0 text-step--1 text-ink-2">{note.reason}</p>}
       <a className="underline" href={savedPage ?? started?.settings ?? `${GITHUB_WEB_ORIGIN}/settings/apps`} rel="noreferrer" target="_blank">
         {savedPage === undefined ? "Open GitHub app settings" : "Open the app on GitHub"}
       </a>
       {returned?.code !== undefined && savedId === undefined ? <Button type="button" variant="outline" onClick={onRetry}>Try again</Button> : null}
     </div>
+  );
+}
+
+function CreateForm({ kind, disabled, onSubmit }: Readonly<{
+  kind: GitHubApp["kind"]; disabled: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}>): React.JSX.Element {
+  return (
+    <form aria-label={kindText[kind]} onSubmit={onSubmit} className="grid gap-3 border-t border-border pt-4">
+      <div>
+        <p className="m-0 font-medium">{kindText[kind]}</p>
+        {kind === "workflow-push" ? <p className="m-0 text-step--1 text-ink-2">{INSTALL_HINT}</p> : null}
+      </div>
+      <label className="grid gap-1 text-step--1">Owner <input className={inputClass} name="owner" required maxLength={39} spellCheck={false} autoCapitalize="none" /></label>
+      <Button type="submit" className="justify-self-start" disabled={disabled}>Create GitHub app</Button>
+    </form>
   );
 }
 
@@ -92,7 +110,7 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
   const list = useQuery({ queryKey, queryFn: async ({ signal }) => githubAppListSchema.parse(await get(GITHUB_APPS_PATH, signal)), retry: false, gcTime: 0 });
   const apps = list.isError ? undefined : list.data?.apps;
   // An app of an unreadable vault is missing from the list, so an empty list says nothing.
-  const unreadable = (list.data?.unreadable?.length ?? 0) > 0;
+  const unreadable = list.data?.unreadable ?? [];
   const statuses = useQuery({
     queryKey: githubAppKeys.statuses(apps?.map(app => app.appId) ?? []),
     queryFn: async ({ signal }) => githubAppStatusListSchema.parse(await get(GITHUB_APP_STATUS_PATH, signal)).statuses,
@@ -113,13 +131,13 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
       try {
         const { app } = githubAppSavedSchema.parse(await post({ operation: "finish", state: held.state, code: held.code! }));
         held.code = undefined;
-        held.note = { saved: true, owner: app.owner };
+        held.note = { saved: true, app };
         await readListAgain();
       } catch (error) {
         console.warn("GitHub app not saved", error);
         const reason = error instanceof Error && knownErrors.has(error.message) ? error.message : undefined;
         if (usedUpReturns.has(reason ?? "")) held.code = undefined;
-        held.note = { saved: false, reason, owner: startedApp()?.owner };
+        held.note = { saved: false, reason, app: held.started };
         // A save whose answer was lost shows up in the list.
         await readListAgain();
       }
@@ -135,15 +153,15 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
   const [starting, setStarting] = useState(false);
   const notice = list.isError ? knownErrors.has(list.error.message) ? list.error.message : "Could not load GitHub apps" : saveNotice;
 
-  async function create(event: FormEvent<HTMLFormElement>): Promise<void> {
+  async function create(kind: GitHubApp["kind"], event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const owner = new FormData(event.currentTarget).get("owner");
     if (typeof owner !== "string") return;
     setStarting(true);
     setNotice(undefined);
     try {
-      const { action, manifest } = githubAppBeginSchema.parse(await post({ operation: "begin", kind: "checks", owner }));
-      rememberStartedApp(owner, action);
+      const { action, manifest } = githubAppBeginSchema.parse(await post({ operation: "begin", kind, owner }));
+      rememberStartedApp(kind, owner, action);
       sendToGitHub(action, manifest);
     } catch (error) {
       console.warn("GitHub app not started", error);
@@ -160,8 +178,13 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
         onRetry={() => { void finishing.refetch(); }}
       />
       {list.isPending ? <p className="m-0 text-ink-2">Loading GitHub apps</p> : null}
-      {apps !== undefined && unreadable ? <p className="m-0 text-ink-2" role="status">GitHub app credential store unavailable</p> : null}
-      {apps?.length === 0 && !unreadable ? <p className="m-0 text-ink-2">No GitHub apps</p> : null}
+      {apps === undefined ? null : unreadable.map(kind => (
+        <div key={kind} role="status">
+          <p className="m-0 text-ink-2">GitHub app credential store unavailable</p>
+          <p className="m-0 text-step--1 text-ink-2">{kindText[kind]}</p>
+        </div>
+      ))}
+      {apps?.length === 0 && unreadable.length === 0 ? <p className="m-0 text-ink-2">No GitHub apps</p> : null}
       <ul className="m-0 grid list-none p-0">
         {apps?.map(app => {
           const status = statuses.data?.find(row => row.appId === app.appId);
@@ -171,12 +194,13 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
                 <p className="m-0 break-words font-medium">{app.name}</p>
                 <p className="m-0 text-step--1 text-ink-2">{app.owner}</p>
                 <p className="m-0 text-step--1 text-ink-2">{kindText[app.kind]}</p>
-                <p className="m-0 text-step--1 text-ink-2" role="status">
-                  {statuses.isFetching ? "Checking status" : statusText[statuses.isError ? "unverified" : status?.status ?? "unverified"]}
+                {/* The host keeps no key of the workflow app, so it can never learn where it is installed. */}
+                <p className="m-0 text-step--1 text-ink-2" role={app.kind === "checks" ? "status" : undefined}>
+                  {app.kind === "workflow-push" ? INSTALL_HINT : statuses.isFetching ? "Checking status" : statusText[statuses.isError ? "unverified" : status?.status ?? "unverified"]}
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-3">
                   {status?.url === undefined ? null : <a className="underline" href={`${status.url}/installations/new`} rel="noreferrer" target="_blank">Install on GitHub</a>}
-                  <Button type="button" variant="outline" disabled={statuses.isFetching} onClick={() => { void statuses.refetch(); }}>Check again</Button>
+                  {app.kind === "checks" || statuses.isError ? <Button type="button" variant="outline" disabled={statuses.isFetching} onClick={() => { void statuses.refetch(); }}>Check again</Button> : null}
                 </div>
               </div>
               <div className="grid content-start gap-2">
@@ -185,7 +209,7 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
                   onRemove={() => setRemoving(app.appId)} onCancel={() => setRemoving(undefined)}
                   onConfirm={() => { void save(true, async () => {
                     const rest = githubAppListSchema.parse(await post({ operation: "remove", appId: app.appId }));
-                    forgetGitHubAppReturn(app.owner);
+                    forgetGitHubAppReturn(app);
                     return rest;
                   }); }}
                 />
@@ -200,13 +224,10 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
           );
         })}
       </ul>
-      <form onSubmit={(event) => { void create(event); }} className="grid gap-3 border-t border-border pt-4">
-        <label className="grid gap-1 text-step--1">Owner <input className={inputClass} name="owner" required maxLength={39} spellCheck={false} autoCapitalize="none" /></label>
-        <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={starting || locked}>Create GitHub app</Button>
-          <p className="m-0 text-step--1 text-ink-2">Sign in to GitHub with an account that may add apps there</p>
-        </div>
-      </form>
+      {(["checks", "workflow-push"] as const).map(kind => (
+        <CreateForm key={kind} kind={kind} disabled={starting || locked} onSubmit={(event) => { void create(kind, event); }} />
+      ))}
+      <p className="m-0 text-step--1 text-ink-2">Sign in to GitHub with an account that may add apps there</p>
       <ChangeNotice notice={notice} pending={pending} onReload={() => { void reloadListing(() => list.refetch()); }} />
     </CredentialSection>
   );

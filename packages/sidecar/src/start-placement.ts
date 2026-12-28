@@ -27,7 +27,7 @@ export function boundCairnAgentId(identity: IdentityRead): string | undefined {
   return identity.status === "bound" && typeof identity.cairnAgentId === "string" ? identity.cairnAgentId : undefined;
 }
 
-export function rowIdentity(row: Pick<RawAgentSnapshot, "cairn_agent_id" | "cairn_agent_id_status">): IdentityRead {
+function rowIdentity(row: Pick<RawAgentSnapshot, "cairn_agent_id" | "cairn_agent_id_status">): IdentityRead {
   return { status: row.cairn_agent_id_status, cairnAgentId: row.cairn_agent_id };
 }
 
