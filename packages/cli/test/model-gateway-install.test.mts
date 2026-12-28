@@ -4777,7 +4777,7 @@ function fakeNewContainerNetwork(t: TestContext, adapter: FakeDockerAdapter) {
     if (name === undefined) return run(argumentsList, outputMode);
     if (argumentsList[0] === "run") {
       network.starts.push(argumentsList);
-      const server = createServer((socket) => socket.on("error", () => undefined).end(network.publishes ? argumentsList.at(-1) : ""));
+      const server = createServer((socket) => socket.on("error", () => undefined).end(network.publishes ? argumentsList.at(-1)! : ""));
       await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
       network.probes.set(name, server);
     }
