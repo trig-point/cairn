@@ -1810,6 +1810,7 @@ export type AgentSpawnMessage = {
   numberTakenName?: boolean | undefined;
   setupCheck?: boolean | undefined;
   paidKey?: string | undefined;
+  ticket?: string | undefined;
 };
 
 export type AgentSpawnManagedMessage = {
@@ -1859,6 +1860,7 @@ export type AgentSpawnManagedMessage = {
     nodeId: string;
   });
   paidKey?: string | undefined;
+  ticket?: string | undefined;
 };
 
 export type AgentSpawnReleaseMessage = {

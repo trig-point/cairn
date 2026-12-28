@@ -2104,3 +2104,44 @@ void test("a terminal that took the start's time gets no agent, and the person h
   assert.match((response as { message: string }).message, /No time was left to start an agent/u);
   assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
 });
+
+void test("a browser start with a ticket keeps a row without a capacity policy, copies once however often it is sent, and a refused team starts nothing", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-web-ticket-"));
+  const databasePath = join(folder, "lanes.sqlite");
+  const reservations = LaneReservations.open(databasePath, undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(async () => {
+    reservations.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const harness = spawnHarness();
+  for (const capability of ["lane.copy", "agent.start.attempt"] as const) harness.capabilities.add(capability);
+  harness.offered.add("lane.copy");
+  harness.dispatcher.queue("lane.copy", { outcome: "ok", result: { kind: "as-today", line: "No own copy: not a main checkout." } });
+  harness.dispatcher.onDispatch = action => { if (action === "agent.start") harness.records.emit(harness.observation()); };
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+    reservations, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: REMOTE_START_TIMEOUT_MS,
+    readinessTimeoutMs: REMOTE_READINESS_TIMEOUT_MS, daemonCallTimeoutMs: REMOTE_DAEMON_CALL_TIMEOUT_MS });
+  const request = { ...spawnMessage(), parentAgentId: null, ticket: "CAI-1" };
+  const requester = { ...SPAWN_REQUESTER, admissionOwner: "browser:operator", ticket: "CAI-1" };
+
+  const refused = await spawn.handleClientMessage({ ...request, requestId: "refused-team" },
+    { ...requester, ticketRefusal: () => Promise.resolve("No connected Linear workspace has the team CAI") });
+  assert.partialDeepStrictEqual(refused, { type: "error", code: "validation-failed", fieldPath: "ticket" });
+  assert.deepEqual(harness.dispatcher.actions, []);
+
+  const first = await spawn.handleClientMessage(request, requester);
+  assert.partialDeepStrictEqual(first, { type: "agent.spawned", ownCopyLine: "No own copy: not a main checkout." });
+  const actions = [...harness.dispatcher.actions];
+  const repeated = await spawn.handleClientMessage(request, { ...requester, ticketRefusal: () => assert.fail("a held start is not asked again") });
+  assert.equal(repeated.type, "agent.spawned", JSON.stringify(repeated));
+  assert.deepEqual(harness.dispatcher.actions, actions);
+  assert.equal(actions.filter(action => action === "lane.copy").length, 1);
+
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const row = database.prepare("SELECT state FROM lane_attempts WHERE request_id = ?").get(request.requestId);
+    assert.partialDeepStrictEqual(JSON.parse(String(row?.state)), { ticket: "CAI-1" });
+  } finally {
+    database.close();
+  }
+});

@@ -455,6 +455,9 @@ const managedPlacementField = {
     explicit: { ...placementFields, nodeId: nodeIdField },
   },
 } as const;
+// The start's Linear ticket, under the check `cairn lane start --ticket` makes.
+const spawnTicketField = { kind: "string", pattern: LANE_TICKET_PATTERN, optional: true } as const;
+
 const spawnLaunchFields = {
   name: requiredIdentifier,
   kind: requiredIdentifier,
@@ -2522,6 +2525,7 @@ export const wireMessageTable = {
       ...spawnLaunchFields,
       setupCheck: { kind: "boolean", optional: true },
       paidKey: paidKeyField,
+      ticket: spawnTicketField,
     },
   },
   "agent.spawn.managed": {
@@ -2532,6 +2536,7 @@ export const wireMessageTable = {
       ...spawnLaunchFields,
       placement: managedPlacementField,
       paidKey: paidKeyField,
+      ticket: spawnTicketField,
     },
   },
   "agent.spawn.release": {

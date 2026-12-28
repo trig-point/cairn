@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
+import { isLaneTicketKey } from "@cairn/contract/fleet";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
 import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
@@ -85,6 +86,8 @@ export interface SpawnFormProps {
   readonly paidKeysSwitchedOn?: readonly string[] | undefined;
   /** Called with a chosen kind that has paid keys, so that its list is read. */
   readonly onPaidKindChosen?: ((kind: PaidKeyKind) => void) | undefined;
+  /** Opens the started agent, where the page stayed to show why it has no copy. */
+  readonly onOpenAgent?: (() => void) | undefined;
 }
 
 function fieldError(record: SpawnRecord | undefined, fieldName: SpawnDraftField): string | null {
@@ -135,6 +138,7 @@ function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
     ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
+    ...(ticketKey(draft.ticket) === "" ? {} : { ticket: ticketKey(draft.ticket) }),
   };
 }
 
@@ -487,6 +491,27 @@ function withModelEffort(draft: SpawnDraft, feed: Pick<MachineFeed, "launchModel
   return usesGeminiModelEffort(draft.kind, draft.model.trim(), feed) ? { ...draft, effort: "" } : draft;
 }
 
+/** A key may be typed in small letters; the host takes capitals only. */
+const ticketKey = (typed: string | undefined): string => typed?.trim().toUpperCase() ?? "";
+
+const TICKET_REFUSAL = "Not a ticket key, such as ABC-123.";
+
+function TicketField({ value, refusal, onChange }: Readonly<{ value: string; refusal: string | null; onChange: (value: string) => void }>): React.JSX.Element {
+  const [left, setLeft] = useState(false);
+  const typed = ticketKey(value);
+  // A half-typed key is not an error yet.
+  const shown = refusal ?? (left && typed !== "" && !isLaneTicketKey(typed) ? TICKET_REFUSAL : null);
+  return (
+    <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-ticket">
+      Ticket
+      <input data-walk="spawn-ticket" id="spawn-ticket" className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+        value={value} autoComplete="off" spellCheck={false} aria-invalid={shown !== null}
+        onBlur={() => setLeft(true)} onChange={(changeEvent) => { setLeft(false); onChange(changeEvent.currentTarget.value); }} />
+      {shown === null ? null : <span className="text-step--1 text-caution" role="alert">{shown}</span>}
+    </label>
+  );
+}
+
 function prepareSpawnDraft(
   draft: SpawnDraft,
   snapshot: FleetSnapshot,
@@ -501,6 +526,7 @@ function prepareSpawnDraft(
   const machineRefusal = normalized.machine === "" ? null : machineSelectionError(machine);
   if (machineRefusal !== null) return machineRefusal;
   if (!kindAvailable) return "Choose an installed agent type.";
+  if (normalized.ticket !== undefined && !isLaneTicketKey(normalized.ticket)) return TICKET_REFUSAL;
   const refusal = bypassSubmitRefusal(normalized, bypass) ?? oneShotSubmitRefusal(normalized)
     ?? launchRouteView(normalized.kind, machine?.feed, normalized.resumeSessionId)?.refusal ?? null;
   if (refusal !== null) return refusal;
@@ -540,7 +566,8 @@ export function templateHandlers({ formLocked, draft, snapshot, machineOptions, 
 }>): Readonly<{ start: (template: SavedLaneTemplate) => void; save: ((id: string) => void) | undefined }> {
   const start = (template: SavedLaneTemplate): void => {
     if (formLocked) return;
-    const templateDraft = draftFromTemplate(template);
+    // A saved setup holds no ticket, so the typed one goes with it.
+    const templateDraft = { ...draftFromTemplate(template), ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }) };
     const prepared = prepareTemplateStart(templateDraft, snapshot, machineOptions);
     showDraft(templateDraft);
     setLocalError(typeof prepared === "string" ? prepared : null);
@@ -609,6 +636,16 @@ function SpawnStatusNotices({
           {trustNotice}
         </p>
       )}
+    </div>
+  );
+}
+
+function OwnCopyNotice({ line, onOpenAgent }: Readonly<{ line: string | undefined; onOpenAgent: (() => void) | undefined }>): React.JSX.Element | null {
+  if (line === undefined) return null;
+  return (
+    <div className="grid justify-items-start gap-2 border border-border bg-bg-sunk px-3 py-2">
+      <p className="m-0 text-step--1 text-caution" role="status">{line}</p>
+      {onOpenAgent === undefined ? null : <button className="button-quiet" type="button" onClick={onOpenAgent}>Open agent</button>}
     </div>
   );
 }
@@ -683,6 +720,7 @@ export function SpawnForm({
   paidKeysKind,
   paidKeysSwitchedOn,
   onPaidKindChosen,
+  onOpenAgent,
 }: SpawnFormProps): React.JSX.Element {
   const [draft, setDraft] = useState<SpawnDraft>(() => ({
     ...emptySpawnDraft,
@@ -839,7 +877,8 @@ export function SpawnForm({
         <h1 className="m-0 text-step-3 font-semibold tracking-tight text-ink">Spawn an agent</h1>
       </header>
 
-      <SpawnStatusNotices {...spawnNotices(pendingRecord, snapshot, localError)} />
+      <SpawnStatusNotices {...spawnNotices(pendingRecord, snapshot, localError === TICKET_REFUSAL ? null : localError)} />
+      <OwnCopyNotice line={pendingRecord?.status === "acknowledged" ? pendingRecord.spawnedAgent?.ownCopyLine : undefined} onOpenAgent={onOpenAgent} />
 
       <form className="grid grid-cols-[minmax(0,1fr)] gap-4" onSubmit={handleSubmit} aria-busy={isPending}>
         <fieldset className="contents" disabled={formLocked}>
@@ -995,6 +1034,12 @@ export function SpawnForm({
           onChange={(checked) => {
             editDraft((currentDraft) => ({ ...currentDraft, oneShot: checked }));
           }}
+        />
+
+        <TicketField
+          value={draft.ticket ?? ""}
+          refusal={localError === TICKET_REFUSAL ? TICKET_REFUSAL : fieldError(pendingRecord, "ticket")}
+          onChange={(ticket) => updateDraft("ticket", ticket)}
         />
 
         <MachineFeedSubmissionCaveat selectedMachineOption={selectedMachineOption} />

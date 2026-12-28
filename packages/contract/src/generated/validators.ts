@@ -1733,6 +1733,7 @@ export const agentSpawnSchema = zod.object({
   "numberTakenName": zod.boolean().optional(),
   "setupCheck": zod.boolean().optional(),
   "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
+  "ticket": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")).optional(),
 }).strip();
 export const agentSpawnManagedSchema = zod.object({
   "type": zod.literal("agent.spawn.managed"),
@@ -1781,6 +1782,7 @@ export const agentSpawnManagedSchema = zod.object({
     "nodeId": zod.string().min(1),
   }).strict()]),
   "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
+  "ticket": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")).optional(),
 }).strip();
 export const agentSpawnReleaseSchema = zod.object({
   "type": zod.literal("agent.spawn.release"),

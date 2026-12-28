@@ -4,10 +4,10 @@ import test, { before } from "node:test";
 
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { parseServerMessage } from "@cairn/contract";
+import { parseClientMessage, parseServerMessage } from "@cairn/contract";
 
 import { launchRouteView, type LaunchRouteView } from "../src/features/spawn/launchRoute.ts";
-import { emptySpawnDraft, listSpawnMachineOptions, updateSpawnDraft } from "../src/features/spawn/state.ts";
+import { agentSpawnMessage, emptySpawnDraft, listSpawnMachineOptions, readStoredSpawnDraft, updateSpawnDraft, writeSpawnDraft, type SpawnDraft } from "../src/features/spawn/state.ts";
 import type { SpawnFormProps } from "../src/features/spawn/components/SpawnForm.tsx";
 import { reduceFleetMessage, type FleetFeedMessage } from "../src/shared/fleet/liveMapper.ts";
 import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
@@ -287,4 +287,45 @@ void test("a Gemini route's refusal key reads as its sentence", () => {
 
   assert.equal(view("kinds-unreadable")?.route.value, "Unusable: Gateway agent kinds are unreadable.");
   assert.equal(view("kinds-unreadable")?.refusal, "Gateway agent kinds are unreadable.");
+});
+
+void test("a start with a ticket sends it in capitals in both message types, and refuses a wrong one before sending", async () => {
+  const [formModule] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as [typeof import("../src/features/spawn/components/SpawnForm.tsx")];
+  const snapshot = snapshotWith({ agentCliPresence: { codex: "present" } });
+  const sent: SpawnDraft[] = [];
+  const errors: (string | null)[] = [];
+  const startWith = (ticket: string | undefined): void => formModule.templateHandlers({
+    formLocked: false, draft: { ...emptySpawnDraft, ...(ticket === undefined ? {} : { ticket }) }, snapshot,
+    machineOptions: listSpawnMachineOptions(snapshot), onSubmit: (draft) => { sent.push(draft); }, onSaveTemplate: undefined,
+    setLocalError: (error) => { errors.push(error); }, showDraft: () => undefined, confirmBypass: () => undefined,
+  }).start({ id: "lane", machine: "mac", kind: "codex", folder: "/workspace" });
+
+  startWith(" cai-7561 ");
+  startWith(undefined);
+  startWith("  ");
+  startWith("7561");
+  assert.deepEqual(sent.map((draft) => draft.ticket), ["CAI-7561", undefined, undefined]);
+  assert.deepEqual(errors, [null, null, null, "Not a ticket key, such as ABC-123."]);
+
+  const [ticketed, plain] = sent as [SpawnDraft, SpawnDraft];
+  for (const draft of [ticketed, { ...ticketed, kind: "gemini" }]) {
+    const message = parseClientMessage(agentSpawnMessage(draft, "request-ticket"));
+    assert.equal(message.type === "agent.spawn" || message.type === "agent.spawn.managed" ? message.ticket : null, "CAI-7561");
+  }
+  assert.equal("ticket" in agentSpawnMessage(plain, "request-plain"), false);
+  assert.throws(() => parseClientMessage({ ...agentSpawnMessage(ticketed, "request-wrong"), ticket: "cai-7561" }));
+});
+
+void test("the ticket survives a change of machine and is never kept over a reload", () => {
+  const stored = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => { stored.set(key, value); },
+    removeItem: (key: string) => { stored.delete(key); },
+  };
+  const typed = updateSpawnDraft({ ...emptySpawnDraft, name: "lane" }, "ticket", "CAI-7561");
+  assert.equal(updateSpawnDraft(typed, "machine", "m5").ticket, "CAI-7561");
+  writeSpawnDraft(typed, storage);
+  assert.equal([...stored.values()].join("").includes("CAI-7561"), false);
+  assert.equal(readStoredSpawnDraft(storage).name, "lane");
 });

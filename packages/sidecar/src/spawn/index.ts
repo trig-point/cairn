@@ -176,6 +176,8 @@ export type SpawnRequester = Readonly<{
   codexResumeSessionId?: string;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
   ticket?: string;
+  /** Why this ticket may not start; asked only for a start the host does not already hold. */
+  ticketRefusal?: () => Promise<string | undefined>;
   oneShot?: boolean;
   readApprovedProfile?: () => Promise<AgentProfileIdentity | null | "unavailable">;
   onPaneCreated?: (pane: CreatedPane) => void;
@@ -1127,7 +1129,7 @@ export class SpawnHandler {
   /** What to say when no machine can take an automatic start; a machine's own reason speaks only when all gave one. */
   #fleetRefusal(checked: readonly unknown[]): ErrorMessage | undefined {
     const refusals = checked.filter((entry): entry is ErrorMessage => typeof entry === "object" && entry !== null && "code" in entry);
-    const shared = refusals.find(entry => entry.fieldPath === "parentAgentId" || isNoAccountRefusal(entry.message)
+    const shared = refusals.find(entry => entry.fieldPath === "parentAgentId" || entry.fieldPath === "ticket" || isNoAccountRefusal(entry.message)
       || this.#paidRefusals.get(entry) === "start");
     const everyMachines = refusals.length === checked.length && refusals.every(entry => this.#paidRefusals.get(entry) === "machine");
     return shared ?? (everyMachines ? refusals[0] : undefined);
@@ -1608,6 +1610,8 @@ export class SpawnHandler {
     ReadySpawn
     | Readonly<{ kind: "error"; response: ErrorMessage }>
   > {
+    const refusedTicket = await requester.ticketRefusal?.();
+    if (refusedTicket !== undefined) return { kind: "error", response: this.preSendError(message, "validation-failed", refusedTicket, "ticket") };
     let machineConnected: boolean;
     try {
       machineConnected = this.#machines.isConnected(message.nodeId);
