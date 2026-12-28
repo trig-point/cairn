@@ -102,7 +102,7 @@ void test("can't tell has its own word where a quick seat gave no review or only
 });
 
 void test("two rounds of one pull request are one change, and a later serious finding turns right into too little", (context) => {
-  const { round, answer, risk } = store(context);
+  const { round, answer, risk, report } = store(context);
   answer(1, "quick");
   round({ pr: 1 });
   assert.deepEqual(risk().day.map((change) => change.look), ["right, the full panel found no more"]);
@@ -110,6 +110,11 @@ void test("two rounds of one pull request are one change, and a later serious fi
   round({ pr: 1, at: noon("2026-12-23"), label: "backfill:owner/repo#1:codex", commit: commitOf(98) });
   assert.deepEqual(risk().day.map((change) => [change.look, change.rounds.length]), [["too little", 2]]);
   assert.equal(risk("2026-12-23").day.length, 0);
+  assert.match(report().markdown, /\*\*1\*\* .*, quick: a serious fault \(found by sonnet, only in a later round\)/u);
+  answer(2, "quick");
+  round({ pr: 2, found: [{ by: "sonnet" }] });
+  round({ pr: 2, at: noon("2026-12-23"), commit: commitOf(97), found: [{ by: "sonnet" }] });
+  assert.equal(risk().day.find((change) => change.pr === 2)!.look, "right, a quick reader found it");
 });
 
 void test("the round of a change is chosen as the replay chooses it", (context) => {

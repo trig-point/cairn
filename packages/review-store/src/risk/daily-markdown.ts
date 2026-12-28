@@ -1,4 +1,4 @@
-import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract";
 import { missedByQuick, ranFull, RISK_REPLAY, type Change, type RiskDaily } from "./daily.ts";
 import { SCORE_VERSION } from "./score.ts";
 import { RISK_RULES, type ReviewReason } from "./decide.ts";
@@ -49,6 +49,12 @@ function found(change: Change): string {
   const later = rest.reduce((total, round) => total + round.serious.length, 0);
   const counted = first.found === 0 ? "nothing" : `${first.found} finding${first.found === 1 ? "" : "s"}, ${first.serious.length} serious`;
   return `${ranFull(first) ? "full" : "quick"} panel: ${counted}${later ? `; a later round: ${later} serious` : ""}`;
+}
+
+function seriousLine(change: Change): string {
+  const shown = change.shown!;
+  const later = change.rounds[0]!.serious.includes(shown) ? "" : ", only in a later round";
+  return `${named(change)}, ${levelName(change)}: ${shown.text} (found by ${shown.by.join(", ")}${later})`;
 }
 
 function outcomes(risk: RiskDaily): string[] {
@@ -115,8 +121,7 @@ export function riskMarkdown(risk: RiskDaily | "unreadable"): string[] {
   return [...head, "The risk service looks at a change before review and chooses: no review, a quick one (three reviewers), or the full panel. " +
     "So far it only logs its choice. Every review ran as before, and nothing was skipped.", "",
     `Quick seats, rules version ${RISK_RULES.version}: ${RISK_RULES.quickSeats.join(", ")}.`, ...countLines(risk), ...outcomes(risk),
-    ...list("Look at these first: too little, all days", risk.tooLittle.map((change) =>
-      `${named(change)}, ${levelName(change)}: ${change.shown!.text} (found by ${change.shown!.by.join(", ")})`), "None."),
+    ...list("Look at these first: too little, all days", risk.tooLittle.map(seriousLine), "None."),
     ...list("Could not decide, all days", [
       ...risk.undecided.map((change) => `${named(change)}: ${why(change)}`),
       ...risk.unreadable.length === 0 ? [] : [`This computer can't read the repository of: ${risk.unreadable.map((change) => change.number ?? change.pr).join(", ")}`],

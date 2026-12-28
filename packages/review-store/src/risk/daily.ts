@@ -59,7 +59,9 @@ type Looked = Readonly<{ look: string; shown?: Finding | undefined }>;
 function quickLook(first: Round, later: readonly Finding[]): Looked {
   const missed = first.serious.filter((finding) => missedByQuick(first, finding));
   const known = missed.length > 0 && !quickSeatMissing(first) ? missed[0] : undefined;
-  if (known ?? later[0]) return { look: "too little", shown: known ?? later[0] };
+  // A first round with a serious finding goes on to a second one anyway, so only a clean one is missed later.
+  const missedLater = first.serious.length === 0 ? later[0] : undefined;
+  if (known ?? missedLater) return { look: "too little", shown: known ?? missedLater };
   if (missed.length > 0) return { look: "can't tell, a quick reviewer gave no review", shown: missed[0] };
   if (first.serious.length > 0) return { look: "right, a quick reader found it" };
   return { look: ranFull(first) ? "right, the full panel found no more" : "can't tell, only a quick panel ran" };
