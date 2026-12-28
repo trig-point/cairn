@@ -373,9 +373,10 @@ async function askCompanies(operation: ReviewHistoryOperation, signal: AbortSign
 
 export type CompaniesRead = (runId: string, signal: AbortSignal) => Promise<CompaniesNow>;
 
-/** The read of one run carries the state now, stored run or not, whatever machine is named. */
+/** The read must name a machine, but its `companies` field is the same for any: this command doesn't know its own ID. */
+const ANY_MACHINE = "-";
 export const readCompaniesNow: CompaniesRead = (runId, signal) =>
-  askCompanies({ name: "review_run_read", arguments: { machine: "-", runId } }, signal);
+  askCompanies({ name: "review_run_read", arguments: { machine: ANY_MACHINE, runId } }, signal);
 
 export type SetUpRecord = (reviewers: NonNullable<PanelRunWrite["setUp"]>, signal: AbortSignal,
   environment: NodeJS.ProcessEnv) => Promise<CompaniesNow>;
