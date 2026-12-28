@@ -2,7 +2,7 @@ import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 import type { SetupHandoffs } from "./setup-handoffs.ts";
 import { createSetupFinalRuntime } from "./setup-final-runtime.ts";
-import { parseSetupPlaneReport, SETUP_PROBE_DIRECTORY, type SetupCheckExpectation, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
+import { parseSetupPlaneReport, SETUP_PROBE_DIRECTORY, SETUP_TOOL_REPORT_WAIT_MS, type SetupCheckExpectation, type SetupCheckMachines, type SetupFinalRuntime, type SetupPlaneReport } from "./setup-final-types.ts";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { inspectNativeFile, planPrivateDirectory, protectPrivateDirectory } from "@cairn/host-service";
@@ -133,7 +133,7 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupCheckMachine
   const wait = <Result>(label: string, operation: (endLine: () => void) => Promise<Result>) => installWait({ progress, signal, heartbeat: options.heartbeat === true }, label, options.clock ?? admissionClock, operation);
   try {
     report = parseSetupPlaneReport(await wait("checking plane agents", endLine => runtime.plane(signal, options.machine, options.expect,
-      () => { endLine(); progress?.write("cairn: waiting up to 30s for the machines' tool reports\n"); })),
+      () => { endLine(); progress?.write(`cairn: waiting up to ${SETUP_TOOL_REPORT_WAIT_MS / 1_000}s for the machines' tool reports\n`); })),
       options.machine === undefined ? [context.answers.nodeId, context.answers.destination.hostNodeId] : [options.machine]);
     for (const notice of report.notices ?? []) options.print(notice);
     if (!report.ok) {

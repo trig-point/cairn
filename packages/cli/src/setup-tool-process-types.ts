@@ -21,6 +21,6 @@ export type ToolProcessOptions = {
   /** Close stdin on cancellation, then force after grace. Windows uses a job or immediate taskkill fallback. */
   cancelViaStdin?: boolean;
   onResult?: (result: ToolProcessResult) => void;
-  /** With `cancelViaStdin` only: hears standard output as it arrives. */
+  /** Hears standard output as it arrives. */
   onStdout?: (text: string) => void;
 };

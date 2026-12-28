@@ -241,10 +241,11 @@ await test("the screen says once that the check waits for the tool reports, whil
   const environment = { ...world.context.environment, ...(process.platform === "win32" ? { SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) } : {}) };
   const runtime = createSetupFinalRuntime({ ...world.context, environment });
   const shown: string[] = [];
-  const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, clock: { now: () => 0, schedule: () => () => undefined },
-    progress: { isTerminal: true, write: text => { shown.push(text); } } }, new AbortController().signal);
+  let now = 0, tick: (() => void) | undefined;
+  const passed = await runSetupPlaneProbe(world.context, { ...world.options, runtime: () => runtime, clock: { now: () => now, schedule: callback => { tick = callback; return () => undefined; } },
+    progress: { isTerminal: true, write: text => { shown.push(text); if (text.includes("tool reports")) { now = 5_000; tick!(); } } } }, new AbortController().signal);
   assert.deepEqual(passed, report(), world.lines.join("\n"));
-  assert.deepEqual(shown.slice(0, 3), ["cairn: checking plane agents (0s)", "\n", "cairn: waiting up to 30s for the machines' tool reports\n"]);
+  assert.deepEqual(shown.slice(0, 4), ["cairn: checking plane agents (0s)", "\n", "cairn: waiting up to 30s for the machines' tool reports\n", "cairn: checking plane agents (5s)"]);
   assert.equal(shown.filter(text => text.includes("tool reports")).length, 1);
 });
 
