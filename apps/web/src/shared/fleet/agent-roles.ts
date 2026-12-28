@@ -1,7 +1,7 @@
 import { stableAgentRef, type AgentRolesSnapshotMessage } from "@cairn/contract";
 import { createContext } from "react";
 
-import type { AgentRow } from "./model.ts";
+import { realAgentName, type AgentRow } from "./model.ts";
 
 export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
 export type AgentRoleRef = AgentRoleEntry["ref"];
@@ -29,12 +29,23 @@ export function agentRoleRefs(row: AgentRow): readonly AgentRoleRef[] {
   return [stable, session].filter((ref) => ref !== undefined);
 }
 
+const sameRef = (left: AgentRoleRef, right: AgentRoleRef): boolean =>
+  left.kind === right.kind && left.node === right.node && left.value === right.value;
+
 export function storedRoleEntry(refs: readonly AgentRoleRef[], entries: readonly AgentRoleEntry[]): AgentRoleEntry | undefined {
   for (const ref of refs) {
-    const found = entries.find(({ ref: held }) => held.kind === ref.kind && held.node === ref.node && held.value === ref.value);
+    const found = entries.find(({ ref: held }) => sameRef(held, ref));
     if (found !== undefined) return found;
   }
   return undefined;
+}
+
+/** Who set the role. A director goes by its name of now: the entry keeps the one it had then. */
+export function roleSetter({ setByDirector }: Pick<AgentRoleEntry, "setByDirector">, agents: readonly AgentRow[]): string {
+  if (setByDirector === undefined) return "you";
+  const director = agents.find((agent) => agentRoleRefs(agent).some((ref) => sameRef(ref, setByDirector.ref)));
+  const name = director === undefined ? undefined : realAgentName(director);
+  return name === undefined ? "the director" : `director ${name}`;
 }
 
 // Both roles must be known: a wrong note is worse than none.
