@@ -192,6 +192,7 @@ void test("a named default mode starts no bypass whatever the settings say", asy
   const user = join(claudeHome, "settings.json");
   await writeFile(user, JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }));
   assert.equal(await claudeSettingsBypass(["claude", "--permission-mode", "default"], projectDirectory, { claudeHome }), "none");
+  assert.equal(await claudeSettingsBypass(["claude", "--permission-mode", "auto"], projectDirectory, { claudeHome }), "none");
   await rm(user, { force: true });
 });
 
