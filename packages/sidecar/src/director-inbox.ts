@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
-  DIRECTOR_MESSAGE_MAX_BYTES, directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, validateDirectorReport,
+  DIRECTOR_MESSAGE_MAX_BYTES, directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, validateDirectorReport,
   type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorMessage, type DirectorReport,
 } from "@cairn/contract";
 import { readCompletionReport } from "@cairn/contract/fleet";
@@ -212,6 +212,8 @@ function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: A
     return refuse("invalid", checked.kind === "message"
       ? "This message is too large once quoted for the inbox. Shorten it, or use cairn director post" : "Entry exceeds unread limit");
   }
+  // A stored entry that the schema refuses would fail every later read.
+  if (!entrySchema.safeParse(entry).success) return refuse("invalid", "A message needs a text, and its sender's name and machine");
   db.prepare("INSERT INTO entries (id, director, crew, ask_key, record) VALUES (?, ?, ?, ?, ?)")
     .run(id, directorKeys[0], crew ?? null, askKey, JSON.stringify(entry));
   return entryResult(entry);
@@ -263,7 +265,10 @@ function announceStored(attempts: ReportAttemptSource, { id, text, report }: Dir
 }
 
 export function directorInboxDisposition(options: Options): Handler & DirectorInboxWaiting & {
-  /** Puts a message into the named director's inbox. Stored counts as delivered; nothing is typed. */
+  /**
+   * Puts a message into the named director's inbox. Stored counts as delivered; nothing is typed.
+   * It does not check the sender's crew or right to write: the caller does.
+   */
   postMessage(message: DirectorInboxMessage): Result;
   close(): void;
 } {
@@ -272,6 +277,16 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   const now = options.now ?? (() => new Date());
   const store = () => db ??= openInbox(options.path);
   const listeners = new Set<(change: "changed" | "read") => void>();
+  // Memory only: after a restart a repeat announces again.
+  const announced = new Set<string>();
+
+  /** Whether the target is the director whose inbox holds the entry. */
+  const holds = ({ director }: Entry, { nodeId, sessionId, occurrenceId }: NoticeTarget) => {
+    const rows = options.feed.getRoster({ completedOnly: true })
+      .filter(row => row.nodeId === nodeId && row.message.occurrenceId === occurrenceId && row.message.sessionId === sessionId)
+      .map(row => ({ ...row.message, nodeId: row.nodeId }));
+    return resolveFleetParentRef(rows, fleetParentRefFromWire(director)) !== undefined;
+  };
 
   /** Posting goes by the sender's role, never by who the named director is. */
   function checkPoster(node: string, paneId: string): Refusal | { kind: "poster"; ref: AgentRoleRef; director: AgentRoleRef; crew: string | undefined } {
@@ -375,7 +390,11 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       if (result.kind !== "entry") return result;
       for (const listener of listeners) listener("changed");
       // A repeat announces again: the host may have stopped between storing and answering.
-      if (options.attempts !== undefined) announceStored(options.attempts, message);
+      if (options.attempts !== undefined && message.report !== undefined && !announced.has(message.id)
+        && holds(result.entry, message.report.target)) {
+        announced.add(message.id);
+        announceStored(options.attempts, message);
+      }
       return result;
     },
     close() { closed = true; db?.close(); db = undefined; },

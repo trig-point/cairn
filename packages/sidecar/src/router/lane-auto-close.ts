@@ -50,6 +50,8 @@ type Candidate = {
   name: string;
   parent: NoticeTarget;
   headline: string;
+  /** Why it stays open, told only once the try of a message has typed it. */
+  refused?: string | undefined;
   state: CloseState;
 };
 
@@ -92,11 +94,16 @@ export class LaneAutoClose {
   }
 
   private follow(source: Pick<ReportPrompts, "onReportAttempts">, repeats: boolean): () => void {
-    return source.onReportAttempts({ queued: report => this.queued(report), written: (id, occurrence) => this.written(id, occurrence),
+    return source.onReportAttempts({ queued: report => this.queued(report, repeats), written: (id, occurrence) => this.written(id, occurrence),
       settled: (id, outcome) => {
         const lane = this.pending.get(id);
         this.pending.delete(id);
-        if (lane === undefined || outcome === "written") return;
+        if (lane === undefined) return;
+        if (outcome === "written") {
+          const refused = lane.candidate?.refused;
+          if (refused !== undefined) this.clear(lane, "skip", refused);
+          return;
+        }
         this.clear(lane, "skip", repeats && outcome === "not-written" ? "not-typed" : "report-unconfirmed");
       } });
   }
@@ -152,7 +159,7 @@ export class LaneAutoClose {
     this.clear(lane, "cancel", "later-turn");
   }
 
-  private queued(report: QueuedReport): void {
+  private queued(report: QueuedReport, repeats: boolean): void {
     const { sender, target, completionHeadline } = report;
     if (sender?.sessionId === undefined) return;
     const lane = this.forLane(sender.nodeId, sender.occurrenceId);
@@ -175,7 +182,9 @@ export class LaneAutoClose {
     const saved = this.options.reservations?.autoCloseAttempt(sender.nodeId, source);
     if (saved?.kind !== "reopenable") {
       if (saved?.kind === "unsupported-kind") lane.stopped = "unsupported-kind";
-      return this.clear(lane, "skip", saved?.kind ?? "not-one-shot");
+      const reason = saved?.kind ?? "not-one-shot";
+      if (!repeats) return this.clear(lane, "skip", reason);
+      lane.candidate.refused = reason;
     }
     this.pending.set(report.attemptId, lane);
   }
@@ -183,7 +192,7 @@ export class LaneAutoClose {
   private written(id: string, occurrenceId: string): void {
     const lane = this.pending.get(id);
     const candidate = lane?.candidate;
-    if (lane === undefined || candidate?.state.kind !== "awaiting-report") return;
+    if (lane === undefined || candidate?.state.kind !== "awaiting-report" || candidate.refused !== undefined) return;
     if (occurrenceId !== candidate.parent.occurrenceId) return this.clear(lane, "skip", "parent-changed");
     candidate.state = { kind: "awaiting-turn" };
     this.arm(lane);

@@ -37,9 +37,10 @@ function easternStamp(at: Date, now: Date): string {
 const key = (...parts: readonly (string | undefined)[]): string => JSON.stringify(parts);
 const targetKey = ({ nodeId, sessionId }: Readonly<{ nodeId: string; sessionId: string }>): string => key(nodeId, sessionId);
 
-type Report = { state: "pending" | ReportOutcome; readonly target: string; readonly completionSendId: string | undefined; readonly queued: number };
-/** A report surely not written is as if never sent, unless it carried a completion whose send ID the parent can use. */
-const dropped = ({ state, completionSendId }: Report): boolean => state === "not-written" && completionSendId === undefined;
+type Report = { state: "pending" | ReportOutcome; readonly target: string; readonly completionSendId: string | undefined; readonly queued: number; readonly repeats: boolean };
+/** A report surely not written is as if never sent, unless it carried a completion whose send ID the parent can use.
+ * A message's try is repeated, so it never counts. */
+const dropped = ({ state, completionSendId, repeats }: Report): boolean => state === "not-written" && (repeats || completionSendId === undefined);
 /** When a report with no resolved sender was last queued to each target, by target key. */
 type Marks = Map<string, Date>;
 /** A lane's last finished turn. */
@@ -138,7 +139,7 @@ export class LaneFinishedNotices {
         if (message.type !== "agent.feed.status" && message.type !== "agent.gone") this.statusShown(nodeId, message.occurrenceId);
       }),
       ...[options.reports, ...options.messageSources ?? []].map(source => source.onReportAttempts({
-        queued: report => this.queued(report), settled: (id, outcome, closing) => this.settled(id, outcome, closing) })),
+        queued: report => this.queued(report, source !== options.reports), settled: (id, outcome, closing) => this.settled(id, outcome, closing) })),
     ];
   }
 
@@ -261,7 +262,7 @@ export class LaneFinishedNotices {
     for (const state of [...this.lanes.values()]) if (state.lane?.parentRef?.node === nodeId) this.decide(state);
   }
 
-  private queued({ attemptId, sendId, completionHeadline, senderNodeId, sender, target }: QueuedReport): void {
+  private queued({ attemptId, sendId, completionHeadline, senderNodeId, sender, target }: QueuedReport, repeats: boolean): void {
     const at = this.now();
     const queued = ++this.events;
     for (const state of this.lanes.values()) {
@@ -272,7 +273,7 @@ export class LaneFinishedNotices {
       return;
     }
     const state = this.laneFor(sender.nodeId, sender);
-    const report: Report = { state: "pending", target: targetKey(target), completionSendId: completionHeadline === undefined ? undefined : sendId, queued };
+    const report: Report = { state: "pending", target: targetKey(target), completionSendId: completionHeadline === undefined ? undefined : sendId, queued, repeats };
     state.open.push(report);
     this.attempts.set(attemptId, { lane: state.key, report });
     state.lastReport = { id: attemptId, at, before: state.lastReport?.at };

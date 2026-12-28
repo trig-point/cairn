@@ -19,11 +19,12 @@ const row = (name: string, extra: object = {}) => ({ name, agentId: name, occurr
 const parent = { kind: "name", node: NODE, value: "director" } as const;
 
 /** The composed pair: an inbox that announces what it stores, and the close that listens. */
-function world(context: TestContext) {
+function world(context: TestContext, saved = "reopenable") {
   const directory = mkdtempSync(join(tmpdir(), "lane-auto-close-"));
   const director = row("director", { role: "director" });
   const lanes = ["lane-a", "lane-b"].map(name => row(name, { parentRef: parent }));
-  const rows = [director, ...lanes];
+  const rows = [director, row("director-2", { role: "director" }), ...lanes];
+  let named: { kind: "session"; node: string; value: string } = DIRECTOR;
   const listeners: Parameters<Options["feed"]["onAuthoritativeList"]>[0][] = [];
   const closed: string[] = [];
   const notices: string[] = [];
@@ -42,7 +43,7 @@ function world(context: TestContext) {
     feed: feed as unknown as Options["feed"],
     reports: { onReportAttempts: () => () => undefined, submitNotice: (_target, text) => { notices.push(text); } },
     messageSources: [messages],
-    reservations: { autoCloseAttempt: () => ({ kind: "reopenable", key: "key", command: "reopen", permissionMode: "default" }), settleAutoClose: () => true } as unknown as Options["reservations"],
+    reservations: { autoCloseAttempt: () => ({ kind: saved, key: "key", command: "reopen", permissionMode: "default" }), settleAutoClose: () => true } as unknown as Options["reservations"],
     leases: { claim: () => ({ type: "lease.granted", epoch: 1 }), release: () => undefined, authorizeSessionMutation: () => ({ ok: true }) } as unknown as Options["leases"],
     input: { runInAgentOrder: (_node, _session, _occurrence, run) => run() },
     port: { closePane: (request: { paneId: string }) => { closed.push(request.paneId); return Promise.resolve({ kind: "accepted" }); } } as unknown as Options["port"],
@@ -50,7 +51,7 @@ function world(context: TestContext) {
   });
   const inbox = () => directorInboxDisposition({ path: join(directory, "inbox.sqlite"), hosted: true, attempts: messages,
     feed: feed as unknown as Inbox["feed"], identities: { alternateRef: () => undefined } as unknown as Inbox["identities"],
-    asks: { readDirectorDesignation: () => ({ ref: DIRECTOR }) } as unknown as Inbox["asks"], crewFor: () => undefined, onError: error => { throw error; } });
+    asks: { readDirectorDesignation: () => ({ ref: named }) } as unknown as Inbox["asks"], crewFor: () => undefined, onError: error => { throw error; } });
   const opened = [inbox()];
   let closer = autoClose();
   context.after(() => {
@@ -64,6 +65,12 @@ function world(context: TestContext) {
     message, notices, messages,
     post: (sent: DirectorInboxMessage) => opened.at(-1)!.postMessage(sent),
     restart() { closer.close(); opened.at(-1)!.close(); closer = autoClose(); opened.push(inbox()); },
+    /** The human names another director, and the lane moves under it. */
+    moveToNewDirector() {
+      named = { ...DIRECTOR, value: JSON.stringify(["claude", "session-director-2"]) };
+      lanes[0]!.parentRef = { ...parent, value: "director-2" };
+    },
+    moreWork() { closer.inputWritten(NODE, "lane-a", true); },
     moveLane() { lanes[0]!.parentRef = { ...parent, value: "lane-b" }; },
     /** Every lane ends its turn, then whatever was scheduled runs. */
     async finish() {
@@ -108,4 +115,37 @@ void test("a try of a message that typed nothing does not tell the parent that t
     sender: { nodeId: NODE, sessionId: "session-lane-a", occurrenceId: "lane-a" }, target, completionHeadline: "DONE" }));
   live.messages.announce(listener => listener.settled(attemptId, "not-written", false));
   assert.deepEqual(live.notices, []);
+});
+
+void test("a repeat does not close a lane for a director whose inbox does not hold its message", async context => {
+  const live = world(context);
+  const sent = live.message(DONE);
+  live.post(sent);
+  live.restart();
+  live.moveToNewDirector();
+  live.post({ ...sent, report: { ...sent.report!, target: { nodeId: NODE, sessionId: "session-director-2", occurrenceId: "director-2" } } });
+  assert.deepEqual(await live.finish(), []);
+});
+
+void test("an old DONE repeated while the host runs does not close a lane that got more work", async context => {
+  const live = world(context);
+  const sent = live.message(DONE);
+  live.post(sent);
+  live.moreWork();
+  live.post(sent);
+  assert.deepEqual(await live.finish(), []);
+});
+
+void test("the parent hears that a lane stays open only after its message was typed", context => {
+  const live = world(context, "not-reopenable");
+  const tryMessage = (attemptId: string, outcome: "written" | "not-written") => {
+    live.messages.announce(listener => listener.queued({ attemptId, sendId: attemptId, senderNodeId: NODE,
+      sender: { nodeId: NODE, sessionId: "session-lane-a", occurrenceId: "lane-a" }, target, completionHeadline: "DONE" }));
+    assert.deepEqual(live.notices, []);
+    live.messages.announce(listener => listener.settled(attemptId, outcome, false));
+  };
+  tryMessage("try-1", "not-written");
+  assert.deepEqual(live.notices, []);
+  tryMessage("try-2", "written");
+  assert.deepEqual(live.notices, ["Automated notice: one-shot lane lane-a stays open: it could not be reopened."]);
 });

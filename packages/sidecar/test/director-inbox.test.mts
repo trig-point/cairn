@@ -685,3 +685,11 @@ void test("no request can post a message entry", () => {
   const parsed = directorInboxRequestSchema.safeParse(frame);
   assert.match(parsed.error?.issues[0]?.message ?? "", /^kind: Use decision, blocked, or named-result\./u);
 });
+
+void test("a message without a text or a sender name is not stored and the inbox still reads", { timeout }, async context => {
+  const { postMessage, request } = await fixture(context);
+  const refused = { kind: "error", code: "invalid", detail: "A message needs a text, and its sender's name and machine" };
+  assert.deepEqual(postMessage(message("")), refused);
+  assert.deepEqual(postMessage({ ...message(), name: "" }), refused);
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries, []);
+});

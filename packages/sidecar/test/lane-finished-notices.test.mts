@@ -1200,3 +1200,16 @@ void test("a delivered message of the lane counts as its report", () => {
     assert.deepEqual(live.texts(), []);
   } finally { live.close(); }
 });
+
+void test("a try of a DONE message that typed nothing is no report", () => {
+  const messages = new ReportAttemptSource(error => { throw error; });
+  const live = world({ messageSources: [messages] });
+  try {
+    live.list(busy);
+    const attemptId = "message-1";
+    messages.announce(listener => listener.queued({ attemptId, sendId: attemptId, senderNodeId: LANE_NODE, sender: reportSender, target: PARENT, completionHeadline: "DONE" }));
+    messages.announce(listener => listener.settled(attemptId, "not-written", false));
+    live.list(turn(40));
+    assert.deepEqual(live.texts(), ["Automated notice: lane agent-lane on lane-machine finished its turn at 7:20 AM ET and no report from it has arrived."]);
+  } finally { live.close(); }
+});
