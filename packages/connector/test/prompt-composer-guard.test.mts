@@ -743,9 +743,9 @@ void test("a menu that draws late and ignores its keys is closed with Escape and
   assert.deepEqual(keys, ["down", "escape", "escape", "escape"]);
 });
 
-// Which reply is lost, and the keys that then reach the pane.
-for (const [lost, keys] of [["/model", ["escape"]], ["down", ["down", "escape"]]] as const) {
-  void test(`a lost reply after ${lost} still closes the menu, with Escape only`, hang, async () => {
+void test("a lost reply still closes the menu, with Escape only", hang, async () => {
+  // Which reply is lost, and the keys that then reach the pane.
+  for (const [lost, keys] of [["/model", ["escape"]], ["down", ["down", "escape"]]] as const) {
     const pane = switching();
     if (lost === "/model") pane.daemon.promptFailure = new Error("reply lost");
     pane.daemon.onKey = (key) => {
@@ -753,10 +753,10 @@ for (const [lost, keys] of [["/model", ["escape"]], ["down", ["down", "escape"]]
       if (key === lost) throw new Error("reply lost");
       pane.daemon.screen = fixture("idle-suggestion-ansi");
     };
-    assert.deepEqual(receipt(await sendPrompt(pane.daemon, false, SWITCH_OPTIONS)), { accepted: true, sessionCommand: "unknown" });
-    assert.deepEqual(pane.keys, keys);
-  });
-}
+    assert.deepEqual(receipt(await sendPrompt(pane.daemon, false, SWITCH_OPTIONS)), { accepted: true, sessionCommand: "unknown" }, lost);
+    assert.deepEqual(pane.keys, keys, lost);
+  }
+});
 
 void test("with only the closing reserve left a switch presses nothing but Escape", hang, async () => {
   const { daemon, keys } = switching();
