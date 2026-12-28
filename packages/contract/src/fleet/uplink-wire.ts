@@ -3616,6 +3616,8 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
     ...parseSwitchAim(payload, context),
     ...(payload.expectedRoute === undefined ? {} : { expectedRoute: managedRouteSchema.parse(payload.expectedRoute) }),
     ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+    ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
+    ...(payload.forRole === true ? { forRole: true as const } : {}),
   };
 }
 
@@ -3649,6 +3651,7 @@ export function parseAgentSwitch(value: unknown): AgentSwitch {
     ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
     ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
     ...(record.launch === undefined ? {} : { launch: parseSwitchLaunch(record.launch) }),
+    ...(record.forRole === true ? { forRole: true as const } : {}),
   };
 }
 

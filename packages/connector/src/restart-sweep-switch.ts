@@ -11,6 +11,13 @@ import { geminiPair, sameGeminiPair } from "./gemini-session-launch.ts";
 import { agentProcessId, claudeArgvBypass, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd } from "./launch-readback.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 
+/** A switch to default says so. A restart for the role names what ran, and nothing where that was unread. */
+function namedMode({ permissionMode, forRole, keptMode }: SavedSwitch): Pick<LocalResume, "sayDefaultMode" | "keptMode"> {
+  if (permissionMode !== "default") return {};
+  if (forRole !== true || keptMode === "default") return { sayDefaultMode: true };
+  return keptMode === undefined ? {} : { keptMode };
+}
+
 export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
 
 export type SwitchStartOptions = Readonly<{
@@ -323,8 +330,9 @@ export class SwitchStarts {
         name: record.lastName!, paneId, terminalId,
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
-        ...(claude && saved.permissionMode === "default" ? { sayDefaultMode: true } : {}),
+        ...(claude ? namedMode(saved) : {}),
         ...(saved.launch === undefined ? {} : { launch: saved.launch.to }),
+        ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),
         ...way,
         // No list proves what is in a terminal now; only this reading, right before each line, does.
         readyLine: async () => {

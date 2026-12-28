@@ -94,10 +94,10 @@ export function usePaidKeys(operator: boolean) {
   return { ...paidKeyChoices(read.data, read.isError, kind), paidKeysKind: kind, readPaidKeys: setKind };
 }
 
-/** A start with no copy says why on the form, so the page waits for the person to open the agent. */
-function useStayForCopyLine(spawned: Readonly<{ ownCopyLine?: string | undefined; occurrenceId: string }> | undefined, canOpen: boolean) {
+/** A start with something to say stays on the form until the person opens the agent. */
+function useStayForCopyLine(spawned: Readonly<{ ownCopyLine?: string | undefined; orchestratorRole?: "not-set" | undefined; occurrenceId: string }> | undefined, canOpen: boolean) {
   const [openedAgent, setOpenedAgent] = useState<string>();
-  const staysForLine = spawned?.ownCopyLine !== undefined && openedAgent !== spawned.occurrenceId;
+  const staysForLine = (spawned?.ownCopyLine !== undefined || spawned?.orchestratorRole !== undefined) && openedAgent !== spawned.occurrenceId;
   const onOpenAgent = staysForLine && canOpen ? () => setOpenedAgent(spawned.occurrenceId) : undefined;
   return { staysForLine, onOpenAgent };
 }
@@ -165,7 +165,7 @@ export function SpawnPage(): React.JSX.Element {
 
   useEffect(() => {
     // A start that says why it has no copy was read as started, so a later close is no failed start.
-    if (!handoverIsDeparted || requestId === null || spawnedAgent?.ownCopyLine !== undefined) {
+    if (!handoverIsDeparted || requestId === null || spawnedAgent?.ownCopyLine !== undefined || spawnedAgent?.orchestratorRole !== undefined) {
       return;
     }
     spawnTransport.store.markSpawnedAgentDeparted(

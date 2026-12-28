@@ -277,6 +277,7 @@ function world(options: Readonly<{
   expectedRouteFor?: RestartHandlerOptions["expectedRouteFor"];
   onDiagnostic?: (error: unknown) => void;
   forgetLaunchModel?: RestartHandlerOptions["forgetLaunchModel"];
+  storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
   feed.apply(options.snapshot ?? agent());
@@ -304,6 +305,7 @@ function world(options: Readonly<{
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     ...(options.forgetLaunchModel === undefined ? {} : { forgetLaunchModel: options.forgetLaunchModel }),
+    ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     ...WAITS,
     schedule: timers.schedule,
@@ -766,6 +768,57 @@ void test("a second browser's click during a switch takes no control, and the fi
   release("held");
   await first;
   assert.equal(switchSteps(target.port).length, 1);
+});
+
+const orchestratorSet = () => ({ cairnRef: "orchestrator" as const });
+const savedPayloads = (port: FakePort) => port.calls.flatMap((call) => call.write === "switch" && call.payload.step === "save" ? [call.payload] : []);
+
+async function clicked(target: ReturnType<typeof world>, overrides: Partial<AgentRestartMessage>) {
+  const reply = await target.handler.handle(restartMessage(overrides), OPERATOR, "operator", operatorCurrent);
+  return { reply, saved: savedPayloads(target.port).map(({ agentRole, forRole, permissionMode }) => ({ agentRole, forRole, permissionMode })) };
+}
+
+void test("a switch of either kind carries the role that is set now, and one with unread roles goes on without it", async () => {
+  for (const [snapshot, storedRoleFor, agentRole] of [
+    [claudeAgent({ live_permission_mode: "default" }), orchestratorSet, "orchestrator"],
+    [agent(), orchestratorSet, "orchestrator"],
+    [agent(), () => ({ cairnRef: null, sessionRef: null }), null],
+    [claudeAgent({ live_permission_mode: "default" }), () => "unreadable" as const, undefined],
+  ] as const) {
+    const { saved } = await clicked(world({ snapshot, storedRoleFor }), { permissionMode: "bypass" });
+    assert.deepEqual(saved, [{ agentRole, forRole: undefined, permissionMode: "bypass" }]);
+  }
+});
+
+void test("a model switch starts with the role that is set now, as no restart for the role", async () => {
+  const target = world({ snapshot: agent({ started_role: "lane" }), storedRoleFor: orchestratorSet });
+  switching(target.port);
+  await target.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent);
+  assert.deepEqual(savedPayloads(target.port).map(({ agentRole, forRole }) => [agentRole, forRole]),
+    [["orchestrator", undefined], ["orchestrator", undefined]]);
+});
+
+void test("a restart for the role leaves the mode to the machine, and goes out where the row lists none", async () => {
+  for (const snapshot of [claudeAgent({ live_permission_mode: "auto", started_role: "lane" }), claudeAgent(), agent({ started_role: "lane" })]) {
+    // The host's own checks would refuse this mode: the machine is what reads it.
+    const { saved } = await clicked(world({ snapshot, storedRoleFor: orchestratorSet, bypass: "not-allowed" }),
+      { forRole: true, permissionMode: "bypass" });
+    assert.deepEqual(saved, [{ agentRole: "orchestrator", forRole: true, permissionMode: "bypass" }]);
+  }
+});
+
+void test("a restart for the role is refused without a new set role or readable roles", async () => {
+  const claude = claudeAgent({ live_permission_mode: "default", started_role: "lane" });
+  for (const [options, answer] of [
+    [{ snapshot: claude, storedRoleFor: () => ({ cairnRef: "lane" as const }) }, "same-mode"],
+    [{ snapshot: claude, storedRoleFor: () => ({ cairnRef: null, sessionRef: null }) }, "same-mode"],
+    [{ snapshot: claude, storedRoleFor: () => "unreadable" as const }, "Saved roles unreadable"],
+  ] as const) {
+    const target = world(options);
+    const { reply } = await clicked(target, { forRole: true, permissionMode: "default" });
+    assert.equal(reply.type === "agent.restart.result" ? reply.outcome : errorOf(reply).message, answer);
+    assert.deepEqual(target.port.writes(), [], answer);
+  }
 });
 
 void test("a second browser's first click takes control, waits for the new fence and switches once", async (context) => {

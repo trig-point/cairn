@@ -3996,6 +3996,17 @@ void test("a switch's resume knows its folder in a Windows pane that names it wi
   }
 });
 
+void test("a muse resume is refused while the terminal of its record lists a Muse with no conversation yet", async (t) => {
+  const harness = await world(t, { platform: "darwin", museProof: { held: () => Promise.resolve(false), paneRuns: () => Promise.resolve(false) } });
+  await recordAgentIdentity(harness.path, keptIdentity("muse", { launchPaneId: "w9:p1", launchTerminalId: "term-old",
+    launchId: KEPT_ID, launchedAtMs: 1 }), []);
+  harness.daemon.listed = [{ terminal_id: "term-old", pane_id: "w9:p1", agent: "muse" }];
+  harness.receive(resumePayload("muse"));
+  await harness.replied();
+  assert.equal(harness.reply().reason?.code, "session-live");
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
 const otherAgy = (cwd: string) => ({ terminal_id: "term-other", pane_id: "w9:p1", agent: "agy", name: "gem-one", cwd }) as ListedAgent;
 
 for (const [platform, folder, expected] of [
@@ -4042,4 +4053,20 @@ void test("a picked Gemini resume is refused when the agent list cannot be read"
   assert.equal(harness.reply(1).outcome === "ok", false);
   assert.equal(harness.log.includes("find") || harness.log.includes("gemini-open"), false, "refused before the conversation is looked up");
   assert.deepEqual(harness.daemon.starts, []);
+});
+
+void test("a restart for the role starts with it in the kept mode, and leaves a chosen default as it was", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  await recordLaunch(harness.path, "claude", undefined, { defaultModeSession: SESSION, switch: { id: "switch-1", permissionMode: "default", state: "starting", sessionId: SESSION,
+    forRole: true, keptMode: "accept-edits", process: { pid: 1, startedAtMs: 1 }, deadlineAtMs: 1,
+    home: { paneId: "w1:p1", terminalId: "term-old", cwd: harness.directory } } });
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...claudeResumeTarget(harness.directory), switchId: "switch-1", permissionMode: "default",
+    agentRole: "orchestrator", keptMode: "accept-edits" }, 0);
+  const started = JSON.stringify(harness.daemon.starts);
+  assert.match(started, /"--permission-mode","acceptEdits"/u);
+  assert.equal((await harness.records())[0]?.launchSettings?.startedRole, "orchestrator");
+  await completeAgentSwitch(harness.path, "switch-1", { paneId: "w1:p1", terminalId: "term-old", process: { pid: 2, startedAtMs: 2 } });
+  const stored = await readAgentIdentities(harness.path);
+  assert.deepEqual(stored.kind === "ok" && stored.records.map((entry) => [entry.switch, entry.defaultModeSession]), [[undefined, SESSION]]);
 });
