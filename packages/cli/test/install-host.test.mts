@@ -613,23 +613,13 @@ void test("an install that cannot save the first host entry says why and leaves 
 
 void test("an install refuses before writing when the record or a fault names another machine", () => sandbox(async fixture => {
   await installed(fixture);
-  await writeHostFault("other-node", 1, fixture.context.environment);
-  const before = await treeBytes(fixture.root);
-  const outcome = await runInstall(rerun, fixture.context);
-  assert.equal(outcome.status, "refused");
-  assert.match(outcome.status === "refused" ? outcome.reason : "", /^Stopped: other-node answers as host .*nothing was written$/u);
-  assert.deepEqual(await treeBytes(fixture.root), before);
-}));
-
-void test("a host install or its check refuses before the first change while a move is open, also one opened before it had the lock, and runs again after it", () => sandbox(async fixture => {
-  await installed(fixture);
   const { environment } = fixture.context;
   const { recordPath } = resolveHostRecordPaths(environment);
   const calm = await readFile(recordPath, "utf8");
   const move = await recordOpenMove({ role: "gateways", machine: "studio", previousMachine: request.nodeId, by: "operator", how: "button" }, environment);
   const moving = await readFile(recordPath, "utf8");
   const refused = { status: "refused", reason: "Gateways are moving to studio. See: cairn role-move status" };
-  const before = await treeBytes(fixture.root);
+  let before = await treeBytes(fixture.root);
   assert.deepEqual(await runInstall(rerun, fixture.context), refused);
   assert.deepEqual(await runHostInstall(rerun, fixture.context, "check"), refused);
   assert.deepEqual(await treeBytes(fixture.root), before);
@@ -644,6 +634,12 @@ void test("a host install or its check refuses before the first change while a m
   if (lock.kind === "held") lock.lock.release();
   await recordMoveOutcome(move, "went-back", environment);
   assert.equal((await runInstall(rerun, fixture.context)).status, "written");
+  await writeHostFault("other-node", 1, environment);
+  before = await treeBytes(fixture.root);
+  const outcome = await runInstall(rerun, fixture.context);
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.status === "refused" ? outcome.reason : "", /^Stopped: other-node answers as host .*nothing was written$/u);
+  assert.deepEqual(await treeBytes(fixture.root), before);
 }));
 
 void test("a configuration-only host run writes the switch and leaves Herdr restoring", () => sandbox(async fixture => {
