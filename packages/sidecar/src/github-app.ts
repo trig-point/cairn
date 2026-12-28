@@ -2,15 +2,16 @@ import { createPrivateKey, randomBytes, randomInt } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import {
-  GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema, githubAppDetailSchema,
+  GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema, githubAppDetailSchema,
+  githubWorkflowAppConversionSchema, githubWorkflowAppVaultSchema,
   CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema,
-  type GitHubApp, type GitHubAppChange, type GitHubAppStatus, type GitHubAppVaultRow,
+  type GitHubApp, type GitHubAppChange, type GitHubAppStatus, type GitHubAppVaultRow, type GitHubWorkflowAppVaultRow,
 } from "@cairn/contract";
 import { GITHUB_API_ORIGIN, type CairnConfig } from "@cairn/contract/config";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import { SignJWT } from "jose";
 import type { AccessAssertionVerifier } from "./access/index.ts";
-import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
+import { mayHoldEntry, readCredentialVault, type CredentialVault, type VaultRowsSchema } from "./credential-vault.ts";
 import { replySettings, serveSettingsRoute, type SettingsChangeContext } from "./settings-http.ts";
 
 const GITHUB_APP_REQUEST_LIMIT_MS = 7000;
@@ -24,6 +25,8 @@ const PROJECT_PAGE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`;
 const APP_PERMISSIONS = {
   checks: "write", statuses: "write", metadata: "read", pull_requests: "read", contents: "read", actions: "read",
 } as const;
+/** Sends workflow changes. The host keeps no private key of it, so it can act only while the operator authorizes it. */
+const WORKFLOW_PUSH_PERMISSIONS = { contents: "write", workflows: "write", metadata: "read" } as const;
 const INSTALLATION_PAGES = 10;
 
 export type GitHubAppDependencies = Readonly<{
@@ -40,15 +43,24 @@ const nativeDependencies: GitHubAppDependencies = {
   diagnostics: (message) => process.stderr.write(`${message}\n`),
 };
 
+type Kind = GitHubApp["kind"];
+type Row = GitHubAppVaultRow | GitHubWorkflowAppVaultRow;
+type Store = Readonly<{ vault: CredentialVault; probe: CredentialVault }>;
+export type GitHubAppStores = Readonly<Record<Kind, Store>>;
+/** The rows of every vault that could be read, and the kinds of those that could not. */
+type SavedApps = Readonly<{ rows: readonly Row[]; unreadable: readonly Kind[] }>;
+
+const VAULT_SCHEMAS: Readonly<Record<Kind, VaultRowsSchema<Row[]>>> = { checks: githubAppVaultSchema, "workflow-push": githubWorkflowAppVaultSchema };
+
 type Pending = {
-  kind: GitHubApp["kind"];
+  kind: Kind;
   owner: string;
   accountId: number;
   origin: string;
   expiresAt: number;
   attempts: number;
-  /** Set once GitHub has handed over the key, so a failed save needs no second exchange. */
-  row?: GitHubAppVaultRow;
+  /** Set once GitHub has handed over the app, so a failed save needs no second exchange. */
+  row?: Row;
 };
 
 type Reply = Readonly<{ code: number; body: object }>;
@@ -57,12 +69,42 @@ const SIGN_IN = refusal(403, "Operator sign-in required");
 const START_AGAIN = refusal(409, "Start the GitHub app again");
 const ALREADY_SAVED = refusal(409, "An app for this account is already saved");
 
-const publicApp = ({ kind, appId, name, owner }: GitHubAppVaultRow): GitHubApp => ({ kind, appId, name, owner });
+const publicApp = ({ kind, appId, name, owner }: Row): GitHubApp => ({ kind, appId, name, owner });
+const listed = ({ rows, unreadable }: SavedApps) => ({ apps: rows.map(publicApp), ...(unreadable.length === 0 ? {} : { unreadable }) });
 
-function appName(owner: string): string {
+function appName(prefix: string, owner: string): string {
   const suffix = randomInt(36 ** 4).toString(36).padStart(4, "0");
-  const fixed = `Tidewaiter  ${suffix}`;
-  return `Tidewaiter ${owner.slice(0, NAME_MAX - fixed.length).replace(/-+$/u, "")} ${suffix}`;
+  const fixed = `${prefix}  ${suffix}`;
+  return `${prefix} ${owner.slice(0, NAME_MAX - fixed.length).replace(/-+$/u, "")} ${suffix}`;
+}
+
+function manifest(kind: Kind, owner: string, origin: string): object {
+  const rights = kind === "checks"
+    ? { name: appName("Tidewaiter", owner), default_permissions: APP_PERMISSIONS }
+    : {
+      name: appName("Tidewaiter push", owner), default_permissions: WORKFLOW_PUSH_PERMISSIONS,
+      callback_urls: [`${origin}${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}`],
+    };
+  return {
+    ...rights, url: PROJECT_PAGE, public: false, redirect_url: `${origin}/settings`, default_events: [],
+    // GitHub calls a webhook active unless told otherwise, and refuses one without a url.
+    hook_attributes: { url: PROJECT_PAGE, active: false },
+  };
+}
+
+/** The row to keep, built only from the fields this kind's schema reads; undefined for an unreadable answer. */
+function convertedRow(pending: Pending, converted: unknown): Readonly<{ accountId: number; row: Row }> | undefined {
+  const saved = { owner: pending.owner, accountId: pending.accountId };
+  if (pending.kind === "checks") {
+    const app = githubAppConversionSchema.safeParse(converted);
+    if (!app.success) return undefined;
+    const { id, name, client_id, pem, owner } = app.data;
+    return { accountId: owner.id, row: { kind: "checks", appId: id, name, ...saved, clientId: client_id, privateKey: pem } };
+  }
+  const app = githubWorkflowAppConversionSchema.safeParse(converted);
+  if (!app.success) return undefined;
+  const { id, name, client_id, client_secret, owner } = app.data;
+  return { accountId: owner.id, row: { kind: "workflow-push", appId: id, name, ...saved, clientId: client_id, clientSecret: client_secret } };
 }
 
 function githubHeaders(authorization?: string): Record<string, string> {
@@ -79,18 +121,19 @@ async function appSignature(row: GitHubAppVaultRow, now: number): Promise<string
 }
 
 /** The vault's rows, an empty list when there is no entry. A vault that cannot be read throws its fixed string. */
-async function savedApps(vault: CredentialVault): Promise<GitHubAppVaultRow[]> {
-  const reading = await readCredentialVault(vault, githubAppVaultSchema);
+async function savedRows<Saved>(vault: CredentialVault, schema: VaultRowsSchema<Saved[]>): Promise<Saved[]> {
+  const reading = await readCredentialVault(vault, schema);
   if (reading.kind === "rows") return reading.rows;
-  if (reading.kind === "missing") return [];
-  throw new Error(reading.reason);
+  if (reading.kind !== "missing") throw new Error(reading.reason);
+  if (await mayHoldEntry(vault)) throw new Error(`${vault.label} credential store unreadable`);
+  return [];
 }
 
 export type RepositoryToken =
   | Readonly<{ kind: "token"; token: string; expiresAt: string }>
   | Readonly<{ kind: "no-app" | "not-installed" | "unverified" }>;
 
-/** A short-lived key for one repository with exactly these rights. Nothing is kept. */
+/** A short-lived key for one repository with exactly these rights, from the checks app's vault. Nothing is kept. */
 export async function createRepositoryToken(
   vault: CredentialVault, repository: string, permissions: Readonly<Record<string, "read" | "write">>,
   dependencies: GitHubAppDependencies = nativeDependencies,
@@ -99,7 +142,7 @@ export async function createRepositoryToken(
   if (name === "" || extra !== undefined) return { kind: "no-app" };
   const signal = dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS);
   try {
-    const rows = await savedApps(vault);
+    const rows = await savedRows<GitHubAppVaultRow>(vault, githubAppVaultSchema);
     // GitHub frees a login after a rename, so the newest app saved under it is the right one.
     let row = rows.findLast(candidate => candidate.owner === owner.toLowerCase());
     if (row === undefined) {
@@ -138,14 +181,12 @@ export class GitHubAppRoutes {
   readonly #state = { saving: false };
   readonly #pending = new Map<string, Pending>();
   readonly #config: CairnConfig["sidecar"];
-  readonly #vault: CredentialVault;
-  readonly #probe: CredentialVault;
+  readonly #stores: GitHubAppStores;
   readonly #dependencies: GitHubAppDependencies;
 
-  constructor(config: CairnConfig["sidecar"], vault: CredentialVault, probe: CredentialVault, dependencies: Partial<GitHubAppDependencies> = {}) {
+  constructor(config: CairnConfig["sidecar"], stores: GitHubAppStores, dependencies: Partial<GitHubAppDependencies> = {}) {
     this.#config = config;
-    this.#vault = vault;
-    this.#probe = probe;
+    this.#stores = stores;
     this.#dependencies = { ...nativeDependencies, ...dependencies };
   }
 
@@ -153,15 +194,16 @@ export class GitHubAppRoutes {
     const statuses = request.url === GITHUB_APP_STATUS_PATH;
     if (!statuses && request.url !== GITHUB_APPS_PATH) return false;
     serveSettingsRoute<GitHubAppChange>(request, response, verifier, {
-      label: "GitHub app", config: this.#config, vault: this.#vault, state: this.#state,
+      // One write lock for both vaults' changes.
+      label: "GitHub app", config: this.#config, vault: this.#stores.checks.vault, state: this.#state,
       invalidChange: "Invalid GitHub app request",
       parse: (body) => {
         const change = githubAppChangeSchema.safeParse(body);
         return statuses || !change.success ? undefined : change.data;
       },
       list: async (reply, live) => {
-        const rows = await savedApps(this.#vault);
-        const body = statuses ? { statuses: await this.#statuses(rows) } : { apps: rows.map(publicApp) };
+        const saved = await this.#saved();
+        const body = statuses ? { statuses: await this.#statuses(saved.rows) } : listed(saved);
         return live() ? replySettings(reply, 200, body) : replySettings(reply, SIGN_IN.code, SIGN_IN.body);
       },
       change: async (change, context) => {
@@ -177,14 +219,42 @@ export class GitHubAppRoutes {
     if (!context.live()) return SIGN_IN;
     if (change.operation === "begin") return this.#begin(change, context);
     if (change.operation === "finish") return this.#finish(change.state, change.code, context.request.headers.origin ?? "");
-    const rows = await savedApps(this.#vault);
-    const next = rows.filter(row => row.appId !== change.appId);
-    if (next.length === rows.length) return refusal(409, "Reload GitHub apps");
-    return await this.#save(next) ? { code: 200, body: { apps: next.map(publicApp) } } : refusal(503, "GitHub app not removed");
+    return this.#remove(change.appId);
+  }
+
+  #rows(kind: Kind): Promise<Row[]> {
+    return savedRows(this.#stores[kind].vault, VAULT_SCHEMAS[kind]);
+  }
+
+  /** One unreadable vault does not hide the other's apps; with neither readable, this throws. */
+  async #saved(): Promise<SavedApps> {
+    const kinds = ["checks", "workflow-push"] as const;
+    const readings = await Promise.allSettled(kinds.map(kind => this.#rows(kind)));
+    if (readings.every(reading => reading.status === "rejected")) throw readings[0]!.reason;
+    const unreadable = kinds.filter((kind, index) => {
+      const reading = readings[index]!;
+      if (reading.status === "fulfilled") return false;
+      // savedRows throws only fixed strings.
+      this.#dependencies.diagnostics(`GitHub app vault unreadable: ${kind}: ${(reading.reason as Error).message}`);
+      return true;
+    });
+    const rows = readings.flatMap(reading => reading.status === "fulfilled" ? reading.value : []);
+    return { rows: rows.sort((first, second) => first.owner.localeCompare(second.owner)), unreadable };
+  }
+
+  async #remove(appId: number): Promise<Reply> {
+    const saved = await this.#saved();
+    const found = saved.rows.find(row => row.appId === appId);
+    if (found === undefined) {
+      return saved.unreadable.length === 0 ? refusal(409, "Reload GitHub apps") : refusal(503, "GitHub app credential store unavailable");
+    }
+    const next = (await this.#rows(found.kind)).filter(row => row.appId !== appId);
+    if (!await this.#save(found.kind, next)) return refusal(503, "GitHub app not removed");
+    return { code: 200, body: listed({ rows: saved.rows.filter(row => row !== found), unreadable: saved.unreadable }) };
   }
 
   async #begin({ kind, owner }: Extract<GitHubAppChange, { operation: "begin" }>, { request, live, signal }: SettingsChangeContext): Promise<Reply> {
-    const rows = await savedApps(this.#vault);
+    const rows = await this.#rows(kind);
     const unanswered = refusal(503, "GitHub did not answer. Try again");
     let account;
     try {
@@ -201,7 +271,7 @@ export class GitHubAppRoutes {
     }
     if (rows.some(row => row.accountId === account.id)) return ALREADY_SAVED;
     if (rows.length >= GITHUB_APPS_MAX) return refusal(409, "GitHub app limit reached");
-    if (!await this.#storeTakes(rows)) return refusal(503, "This computer could not store a GitHub app key");
+    if (!await this.#storeTakes(kind, rows)) return refusal(503, "This computer could not store a GitHub app key");
     signal.throwIfAborted();
     if (!live()) return SIGN_IN;
 
@@ -217,27 +287,25 @@ export class GitHubAppRoutes {
       code: 200,
       body: {
         action: action.href,
-        manifest: {
-          name: appName(owner), url: PROJECT_PAGE, public: false, redirect_url: `${origin}/settings`,
-          default_permissions: APP_PERMISSIONS, default_events: [],
-          // GitHub calls a webhook active unless told otherwise, and refuses one without a url.
-          hook_attributes: { url: PROJECT_PAGE, active: false },
-        },
+        manifest: manifest(kind, owner, origin),
       },
     };
   }
 
   /** Stores, reads back and erases a value as long as the saved rows plus one, under the probe's own name. */
-  async #storeTakes(rows: readonly GitHubAppVaultRow[]): Promise<boolean> {
+  async #storeTakes(kind: Kind, rows: readonly Row[]): Promise<boolean> {
     const oneMore = rows.length === 0 ? 2400 : Math.ceil(JSON.stringify(rows).length / rows.length);
     const value = "x".repeat(JSON.stringify(rows).length + oneMore);
+    const { probe } = this.#stores[kind];
     try {
-      try {
-        await this.#probe.write(value);
-        return await this.#probe.read() === value;
-      } finally {
-        await this.#probe.write("[]");
-      }
+      return await this.#inVault(kind, async () => {
+        try {
+          await probe.write(value);
+          return await probe.read() === value;
+        } finally {
+          await probe.write("[]");
+        }
+      });
     } catch (error) {
       this.#dependencies.diagnostics(`GitHub app store check failed: ${error instanceof Error ? error.name : "unknown"}`);
       return false;
@@ -247,19 +315,20 @@ export class GitHubAppRoutes {
   async #finish(state: string, code: string, origin: string): Promise<Reply> {
     const pending = this.#pending.get(state);
     if (pending === undefined || pending.origin !== origin || pending.expiresAt <= this.#dependencies.now()) return START_AGAIN;
+    // Read first: an unreadable vault must not use up GitHub's code.
+    const rows = await this.#rows(pending.kind);
     if (pending.row === undefined) {
       const failed = await this.#exchange(state, pending, code);
       if (failed !== undefined) return failed;
     }
     const row = pending.row!;
-    const rows = await savedApps(this.#vault);
     if (rows.some(saved => saved.accountId === row.accountId)) {
       this.#pending.delete(state);
       return ALREADY_SAVED;
     }
     const next = [...rows, row].sort((first, second) => first.owner.localeCompare(second.owner));
     for (let attempt = 1; attempt <= SAVE_ATTEMPTS; attempt++) {
-      if (await this.#save(next)) {
+      if (await this.#save(row.kind, next)) {
         this.#pending.delete(state);
         return { code: 200, body: { app: publicApp(row) } };
       }
@@ -267,7 +336,7 @@ export class GitHubAppRoutes {
     return refusal(503, "GitHub app not saved. Try again");
   }
 
-  /** Keeps the key on `pending`, or returns why not. Neither the browser nor the sign-in can stop it. */
+  /** Keeps the row on `pending`, or returns why not. Neither the browser nor the sign-in can stop it. */
   async #exchange(state: string, pending: Pending, code: string): Promise<Reply | undefined> {
     pending.attempts++;
     const usedUp = () => { this.#pending.delete(state); };
@@ -294,25 +363,35 @@ export class GitHubAppRoutes {
       this.#dependencies.diagnostics(`GitHub app exchange failed: ${error instanceof Error ? error.name : "unknown"}`);
       return retry();
     }
-    const app = githubAppConversionSchema.safeParse(converted);
-    if (!app.success) {
+    const app = convertedRow(pending, converted);
+    if (app === undefined) {
       usedUp();
       return refusal(503, "GitHub's answer could not be read. Start again");
     }
-    if (app.data.owner.id !== pending.accountId) {
+    if (app.accountId !== pending.accountId) {
       usedUp();
       return refusal(409, "GitHub made this app for another account");
     }
-    pending.row = {
-      kind: pending.kind, appId: app.data.id, name: app.data.name, owner: pending.owner, accountId: pending.accountId,
-      clientId: app.data.client_id, privateKey: app.data.pem,
-    };
+    pending.row = app.row;
     return undefined;
   }
 
-  async #save(rows: readonly GitHubAppVaultRow[]): Promise<boolean> {
+  /** Taking a vault's own lock also makes its folder, which the write needs and uninstall looks for. */
+  async #inVault<Result>(kind: Kind, use: () => Promise<Result>): Promise<Result> {
+    // The route already holds the checks vault's lock.
+    if (kind === "checks") return use();
+    const lock = await this.#stores[kind].vault.takeWriteLock();
+    if (lock === undefined) throw new Error("GitHub app vault busy");
     try {
-      await this.#vault.write(JSON.stringify(rows));
+      return await use();
+    } finally {
+      lock.release();
+    }
+  }
+
+  async #save(kind: Kind, rows: readonly Row[]): Promise<boolean> {
+    try {
+      await this.#inVault(kind, () => this.#stores[kind].vault.write(JSON.stringify(rows)));
       return true;
     } catch (error) {
       const outcome = error instanceof ConfigPublicationError ? error.outcome : error instanceof Error ? error.name : "unknown";
@@ -321,9 +400,9 @@ export class GitHubAppRoutes {
     }
   }
 
-  #statuses(rows: readonly GitHubAppVaultRow[]): Promise<GitHubAppStatus[]> {
+  #statuses(rows: readonly Row[]): Promise<GitHubAppStatus[]> {
     return Promise.all(rows.map(async row => {
-      const [status, url] = await Promise.all([this.#status(row), this.#page(row)]);
+      const [status, url] = await Promise.all([this.#status(row), row.kind === "checks" ? this.#page(row) : undefined]);
       return { appId: row.appId, status, ...(url === undefined ? {} : { url }) };
     }));
   }
@@ -343,7 +422,9 @@ export class GitHubAppRoutes {
   }
 
   /** "not-installed" only once every page of GitHub's list was read and none is the account's. */
-  async #status(row: GitHubAppVaultRow): Promise<GitHubAppStatus["status"]> {
+  async #status(row: Row): Promise<GitHubAppStatus["status"]> {
+    // With no private key there is nothing to ask GitHub with.
+    if (row.kind !== "checks") return "unverified";
     const signal = this.#dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS);
     try {
       const headers = githubHeaders(await appSignature(row, this.#dependencies.now()));

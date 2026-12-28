@@ -52,11 +52,23 @@ import { VersionFooter } from "./VersionFooter.tsx";
 
 import { unavailablePublishApproval, type PublishApprovalControl } from "../../features/transport/index.ts";
 import { Button } from "../../shared/ui/button.tsx";
+import { WaitingDocuments } from "../../features/corpus/waiting-documents.tsx";
 
 const readUnavailableApproval = () => unavailablePublishApproval;
 const subscribeUnavailableApproval = () => () => undefined;
 
-function PublishApprovalSettings({ control }: { control?: PublishApprovalControl | undefined }): React.JSX.Element {
+function ReasonDetails({ reason }: { reason?: string | undefined }): React.JSX.Element | null {
+  return reason === undefined ? null : (
+    <details className="text-step--1 text-ink-2">
+      <summary>Details</summary>
+      <p className="m-0 wrap-anywhere">{reason}</p>
+    </details>
+  );
+}
+
+function PublishApprovalSettings({ control, waiting }: {
+  control?: PublishApprovalControl | undefined; waiting?: React.JSX.Element | undefined;
+}): React.JSX.Element {
   const reading = useSyncExternalStore(control?.subscribe ?? subscribeUnavailableApproval, control?.read ?? readUnavailableApproval);
   useEffect(() => control?.activate(), [control]);
   const notice = {
@@ -81,6 +93,14 @@ function PublishApprovalSettings({ control }: { control?: PublishApprovalControl
         <span>Require my approval before agent docs are published</span>
       </label>
       {notice === undefined ? null : <p className="m-0 text-step--1 text-ink-2" role="status">{notice}</p>}
+      {reading.kind === "ready" && reading.unproved !== undefined ? (
+        <>
+          <p className="m-0 text-step--1 text-ink-2" role="status">Documents still wait: Cairn couldn't confirm this setting.</p>
+          <ReasonDetails reason={reading.unproved} />
+        </>
+      ) : null}
+      {reading.kind === "failed" ? <ReasonDetails reason={reading.reason} /> : null}
+      {reading.kind === "ready" && !reading.approvalRequired ? waiting : null}
       {reading.kind === "failed" ? (
         <Button type="button" variant="outline" className="w-fit" onClick={control?.refresh}>Reload setting</Button>
       ) : null}
@@ -101,6 +121,7 @@ const intervalOptions = CHAT_REFRESH_INTERVALS_MS.map((interval) => ({
 export interface SettingsPageContentProps {
   readonly interval: ChatRefreshInterval;
   readonly publishApproval?: PublishApprovalControl | undefined;
+  readonly waitingDocuments?: React.JSX.Element | undefined;
   readonly storageAvailable: boolean;
   readonly onIntervalChange: (interval: ChatRefreshInterval) => void;
   readonly zoomPercent?: UiZoomPercent | undefined;
@@ -121,6 +142,7 @@ export interface SettingsPageContentProps {
 export function SettingsPageContent({
   interval,
   publishApproval,
+  waitingDocuments,
   storageAvailable,
   onIntervalChange,
   zoomPercent = DEFAULT_UI_ZOOM_PERCENT,
@@ -143,7 +165,7 @@ export function SettingsPageContent({
           <p className="mb-2 text-step--1 text-ink-2">Preferences</p>
           <h1 className="m-0 text-step-3 font-semibold tracking-tight">Settings</h1>
         </header>
-        <PublishApprovalSettings control={publishApproval} />
+        <PublishApprovalSettings control={publishApproval} waiting={waitingDocuments} />
         <section className="grid grid-cols-[minmax(0,1fr)] gap-6 border border-border-strong p-5 sm:p-7">
           <h2 className="m-0 text-step-1 font-semibold">Theme</h2>
           <fieldset className="m-0 grid gap-3 border-0 p-0">
@@ -279,6 +301,7 @@ export function SettingsPage(): React.JSX.Element {
   const settingsContent = (fleetSettings?: FleetSettingsView): React.JSX.Element => (
     <SettingsPageContent
       publishApproval={publishApproval}
+      waitingDocuments={<WaitingDocuments />}
       fleetSettings={fleetSettings}
       githubAccess={auth === null ? undefined : <GitHubAccessSection accessToken={accessToken} />}
       githubApps={auth === null ? undefined : <GitHubAppsSection accessToken={accessToken} />}

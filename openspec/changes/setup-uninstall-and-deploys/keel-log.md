@@ -173,3 +173,29 @@
 - 2026-12-27 | 15.7 | added | operator | Cairn has to work without a web address
 - 2026-12-27 | 15.8 | added | operator | Cairn has to work without a web address
 - 2026-12-27 | 15.9 | added | operator | Cairn has to work without a web address
+- 2026-12-27 | 1.7, 1.8, 1.9, 1.10 | renumbered | operator | Sorted by the work itself; was 7.7, 7.20, 8.3, 13.4
+- 2026-12-27 | 2.30, 2.31, 2.32, 2.33, 2.34, 2.35 | renumbered | operator | Sorted by the work itself; was 7.2, 7.4, 7.5, 4.3, 7.1, 7.12
+- 2026-12-27 | 3.15, 3.16, 3.17, 3.18, 3.19, 3.20, 3.21, 3.22 | renumbered | operator | Sorted by the work itself; was 7.8, 7.9, 7.10, 7.15, 13.3, 6.12, 6.21, 7.14
+- 2026-12-27 | 4.4 | renumbered | operator | Sorted by the work itself; was 2.21
+- 2026-12-27 | 10.16, 10.17 | renumbered | operator | Sorted by the work itself; was 8.1, 7.17
+- 2026-12-27 | 11.30, 11.31, 11.32, 11.33, 11.34, 11.35, 11.36, 11.37, 11.38, 11.39 | renumbered | operator | Sorted by the work itself; was 2.9, 2.11, 2.23, 2.25, 2.26, 2.27, 2.28, 2.29, 2.22, 8.7
+- 2026-12-27 | 12.23 | renumbered | operator | Sorted by the work itself; was 8.4
+- 2026-12-27 | 14.15, 14.16, 14.18 | renumbered | operator | Sorted by the work itself; was 13.1, 13.2, 8.10
+- 2026-12-27 | 15.10 | renumbered | operator | Sorted by the work itself; was 13.7
+- 2026-12-27 | 16.1, 16.2, 16.3, 16.4, 16.5, 16.6 | renumbered | operator | Sorted by the work itself; was 3.11, 7.11, 7.16, 3.13, 3.14, 7.6
+- 2026-12-27 | 17.1, 17.2, 17.3, 17.4, 17.5, 17.6, 17.7, 17.8 | renumbered | operator | Sorted by the work itself; was 5.2, 5.10, 5.3, 7.3, 2.17, 5.11, 5.12, 7.13
+- 2026-12-27 | 18.1, 18.2, 18.3 | renumbered | operator | Sorted by the work itself; was 6.5, 6.6, 6.13
+- 2026-12-27 | 19.1, 19.2, 19.3, 19.4, 19.5, 19.6, 19.7, 19.8, 19.9 | renumbered | operator | Sorted by the work itself; was 6.2, 6.3, 6.4, 6.9, 6.10, 6.14, 11.20, 6.16, 5.8
+- 2026-12-27 | 20.1, 20.2, 20.3, 20.4, 20.5, 20.6, 20.7, 20.8 | renumbered | operator | Sorted by the work itself; was 2.1, 2.24, 8.2, 8.8, 8.9, 6.7, 6.8, 11.27
+- 2026-12-27 | 21.1, 21.2, 21.3 | renumbered | operator | Sorted by the work itself; was 6.20, 12.1, 7.19
+- 2026-12-27 | 22.1, 22.2, 22.3, 22.4 | renumbered | operator | Sorted by the work itself; was 8.5, 8.6, 13.5, 13.6
+- 2026-12-27 | 23.1, 23.2, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9 | renumbered | operator | Sorted by the work itself; was 6.18, 6.26, 7.23, 6.25, 7.18, 7.21, 7.22, 7.24, 7.25
+- 2026-12-27 | 14.17 | added | missed | Taken out of the setup check's work, so that Gemini is tested like the others
+- 2026-12-27 | 12.21, 12.22 | added | split | Two halves of tasks for the host move that were too large for one pull request
+- 2026-12-27 | 23.10 | added | bug | The smoke test failed once without a word
+- 2026-12-27 | 21.2, 12.23, 12.11, 11.6, 11.10, 12.9, 12.20 | dependency | missed | The blockers that stood only on the tickets
+- 2026-12-28 | 2.5, 2.10, 2.34, 2.35, 3.22, 5.9, 6.11, 16.6, 17.6, 17.7, 17.8, 18.3, 19.6, 19.9, 21.3, 23.5, 23.6 | removed | operator | Its ticket stands in the project Known issues, which has no plan
+- 2026-12-28 | 1.9, 1.10, 2.20, 3.5, 5.7, 5.6, 5.14, 6.15, 11.39, 14.13, 14.18, 15.10, 18.1, 19.1, 19.2, 19.3, 19.4, 19.5, 19.8, 20.6, 20.7, 22.2, 23.8, 23.10, 5.4, 5.5 | removed | operator | It waits for an event, so its ticket moved to the project Known issues
+- 2026-12-28 | 11.23, 11.24 | removed | operator | It waits for version 1.0.0, so its ticket moved to the project Known issues
+- 2026-12-28 | 22.1 | dependency | missed | The Linux machine comes after the host move
+- 2026-12-28 | 18.2 | dependency | operator | Its helper 18.1 waits for an event and left the plan

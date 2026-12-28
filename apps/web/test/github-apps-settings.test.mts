@@ -19,7 +19,7 @@ const page = `${GITHUB_WEB_ORIGIN}/apps/renamed-on-github`;
 type Answer = Readonly<{ status: number; body: object; saves?: boolean }>;
 
 /** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
-async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean }) {
+async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][] }) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const tab = await browser.newPage();
@@ -42,7 +42,7 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     if (path === GITHUB_APP_STATUS_PATH) return host.statusFails ? json(503, {}) : json(200, { statuses: host.apps.map(({ appId }) => ({ appId, status: "selected", url: page })) });
     if (path === GITHUB_APPS_PATH) {
       if (request.method() === "GET") {
-        if (host.holdsFirstList !== true) return json(200, { apps: host.apps });
+        if (host.holdsFirstList !== true) return json(200, { apps: host.apps, ...(host.unreadable === undefined ? {} : { unreadable: host.unreadable }) });
         const before = { apps: [...host.apps] };
         host.holdsFirstList = false;
         answerFirstList = () => json(200, before);
@@ -270,5 +270,12 @@ void test("a list read that started before the save does not hide the saved app"
   await section.getByText("GitHub app saved").waitFor();
   await section.getByText(app.name).waitFor();
   assert.equal(await section.getByText(app.name).count(), 1);
+  assert.equal(await section.getByText("No GitHub apps").count(), 0);
+});
+
+void test("a list with an unreadable vault says so instead of having no apps", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, section } = await open(context, { apps: [], unreadable: ["checks"] });
+  await tab.goto(`${ORIGIN}/settings`);
+  await section.getByText("GitHub app credential store unavailable").waitFor();
   assert.equal(await section.getByText("No GitHub apps").count(), 0);
 });

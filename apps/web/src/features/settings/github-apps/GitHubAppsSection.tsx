@@ -24,7 +24,9 @@ const knownErrors = new Set([
   "Another GitHub app save is in progress", "GitHub did not answer. Try again", "No GitHub account has this name", "GitHub app limit reached",
   "This computer could not store a GitHub app key", "Reload GitHub apps", "GitHub app not removed", "GitHub app not saved. Try again",
 ]);
-const kindText: Readonly<Record<GitHubApp["kind"], string>> = { checks: "Sends checks that a GitHub rule can require" };
+const kindText: Readonly<Record<GitHubApp["kind"], string>> = {
+  checks: "Sends checks that a GitHub rule can require", "workflow-push": "Sends changes to workflow files",
+};
 const statusText: Readonly<Record<GitHubAppStatus["status"], string>> = {
   "not-installed": "Not installed", all: "Installed on all repositories", selected: "Installed on chosen repositories",
   suspended: "Suspended on GitHub", unverified: "Status not confirmed",
@@ -66,6 +68,8 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
   const queryKey = githubAppKeys.apps();
   const list = useQuery({ queryKey, queryFn: async ({ signal }) => githubAppListSchema.parse(await get(GITHUB_APPS_PATH, signal)), retry: false, gcTime: 0 });
   const apps = list.isError ? undefined : list.data?.apps;
+  // An app of an unreadable vault is missing from the list, so an empty list says nothing.
+  const unreadable = (list.data?.unreadable?.length ?? 0) > 0;
   const statuses = useQuery({
     queryKey: githubAppKeys.statuses(apps?.map(app => app.appId) ?? []),
     queryFn: async ({ signal }) => githubAppStatusListSchema.parse(await get(GITHUB_APP_STATUS_PATH, signal)).statuses,
@@ -129,7 +133,7 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
   const note = finishing.isFetching ? undefined : returned?.note;
   const failure = note?.saved === false ? note : undefined;
   const started = failure === undefined ? undefined : startedApp();
-  const savedId = apps?.find(app => app.owner === started?.owner)?.appId;
+  const savedId = apps?.find(app => app.kind === "checks" && app.owner === started?.owner)?.appId;
   const savedPage = statuses.data?.find(status => status.appId === savedId)?.url;
 
   return (
@@ -147,7 +151,8 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
         </div>
       )}
       {list.isPending ? <p className="m-0 text-ink-2">Loading GitHub apps</p> : null}
-      {apps?.length === 0 ? <p className="m-0 text-ink-2">No GitHub apps</p> : null}
+      {apps !== undefined && unreadable ? <p className="m-0 text-ink-2" role="status">GitHub app credential store unavailable</p> : null}
+      {apps?.length === 0 && !unreadable ? <p className="m-0 text-ink-2">No GitHub apps</p> : null}
       <ul className="m-0 grid list-none p-0">
         {apps?.map(app => {
           const status = statuses.data?.find(row => row.appId === app.appId);
@@ -178,7 +183,7 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
                 {removing !== app.appId ? null : (
                   <div className="text-step--1 text-ink-2">
                     <p className="m-0">The app stays on GitHub</p>
-                    <p className="m-0">New commits wait where a rule requires its check</p>
+                    {app.kind === "checks" ? <p className="m-0">New commits wait where a rule requires its check</p> : null}
                   </div>
                 )}
               </div>

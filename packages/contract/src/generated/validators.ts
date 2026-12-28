@@ -867,6 +867,7 @@ export const operatorAskResultSchema = zod.object({
       "deliveryInputLine": zod.object({
         "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
         "tooLong": zod.literal(true).optional(),
+        "unread": zod.literal(true).optional(),
         "clearable": zod.literal(false).optional(),
         "sessionId": zod.string().min(1).optional(),
         "occurrenceId": zod.string().min(1).optional(),
@@ -881,6 +882,7 @@ export const operatorAskResultSchema = zod.object({
         "deliveryInputLine": zod.object({
           "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
           "tooLong": zod.literal(true).optional(),
+          "unread": zod.literal(true).optional(),
           "clearable": zod.literal(false).optional(),
           "sessionId": zod.string().min(1).optional(),
           "occurrenceId": zod.string().min(1).optional(),
@@ -1625,6 +1627,9 @@ export const sessionKeysSchema = zod.object({
   "clearLine": zod.object({
     "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes"),
   }).strip().optional(),
+  "cancelWaiting": zod.object({
+    "sendIds": zod.array(zod.string()).max(32),
+  }).strip().optional(),
   "takeover": zod.boolean().optional(),
 }).strip();
 export const occurrenceKeysSchema = zod.object({
@@ -2014,6 +2019,7 @@ export const errorSchema = zod.object({
     "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
     "tooLong": zod.literal(true).optional(),
     "clearable": zod.literal(false).optional(),
+    "unread": zod.literal(true).optional(),
   }).strip().optional(),
   "operationId": zod.string().regex(new RegExp("^[A-Za-z0-9._:-]{8,128}$", "u")).optional(),
   "code": zod.enum(["validation-failed", "unauthorized", "forbidden-origin", "not-found", "machine-not-connected", "already-owned", "stale-owner", "no-lease", "input-overloaded", "question-stale", "answer-conflict", "feed-unavailable", "spawn-failed", "agent-name-taken", "target-not-found", "target-has-no-session", "kill-refused-by-daemon", "kill-not-sent", "resync-required", "delivery-unconfirmed", "session-command-menu-open", "version-mismatch", "unknown-message-type", "access-assertion-invalid", "not-implemented", "path-outside-root", "machine-not-local", "corpus-unavailable", "no-corpus", "corpus-write-refused", "knowledge-record-upgrade-required", "operation-conflict", "operation-capacity-exhausted", "not-canonical-machine", "canonical-unreachable", "corpus-inbox-refused", "operator-session-required", "too-soon", "reply-over-cap", "transcript-refused", "file-refused", "not-configured", "not-sent", "internal"]),
@@ -2658,7 +2664,7 @@ export const agentStateSchema = zod.object({
   }).strip().optional(),
   "effortObservation": zod.object({
     "value": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra"]),
-    "source": zod.enum(["live", "at-start"]),
+    "source": zod.enum(["live", "at-start", "unconfirmed"]),
   }).strip().optional(),
   "unknownReason": zod.enum(["screen-pending", "screen-unreadable", "screen-unparsed", "prompt-unrecognized", "not-observed", "background-unread", "record-unreadable", "record-unrecognized", "record-gap"]).optional(),
   "background": zod.boolean().optional(),
@@ -3149,6 +3155,7 @@ export const transcriptPageSchema = zod.object({
   }).strict()])),
   "cursor": zod.string().min(1),
   "reachedEnd": zod.boolean(),
+  "waiting": zod.array(zod.string()).max(32).optional(),
 }).strip();
 export const transcriptItemChunkSchema = zod.object({
   "type": zod.literal("transcript.item.chunk"),
@@ -3261,10 +3268,12 @@ const keysAcceptedValidator = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "deliveryNote": zod.string().min(1).optional(),
+  "cancel": zod.enum(["canceled", "partly", "already-received", "refused", "unknown"]).optional(),
   "inputLine": zod.object({
     "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
     "tooLong": zod.literal(true).optional(),
     "clearable": zod.literal(false).optional(),
+    "unread": zod.literal(true).optional(),
   }).strip().optional(),
   "sessionId": zod.string().min(1).optional(),
   "occurrenceId": zod.string().min(1).optional(),
@@ -3581,6 +3590,7 @@ export const corpusApprovalResultSchema = zod.object({
     "outcome": zod.literal("state"),
     "rootId": zod.string().min(1),
     "approvalRequired": zod.boolean(),
+    "unproved": zod.string().optional(),
   }).strict(), zod.object({
     "outcome": zod.literal("invalid-policy"),
   }).strict(), zod.object({
@@ -3591,6 +3601,7 @@ export const corpusApprovalResultSchema = zod.object({
     "outcome": zod.literal("wrong-root"),
   }).strict(), zod.object({
     "outcome": zod.literal("refused"),
+    "reason": zod.string().optional(),
   }).strict(), zod.object({
     "outcome": zod.literal("audit-failed"),
   }).strict(), zod.object({

@@ -65,7 +65,7 @@ type TeamClaudeRig = Readonly<{
 async function teamClaudeRig(proxy: Readonly<Record<string, unknown>> = { port: 3456, clientKeys: [OPERATOR] }): Promise<TeamClaudeRig> {
   const root = mkdtempSync(join(tmpdir(), "cairn-tc-script-"));
   const configPath = join(root, "teamclaude.json");
-  writeFileSync(configPath, JSON.stringify({ proxy, accounts: [] }));
+  writeFileSync(configPath, JSON.stringify({ proxy, accounts: [], cairnSetPoolQuotaHeaders: true }));
   let reloads = 0;
   const reload: Reload = { status: 200, body: { ok: true, added: 0 } };
   const server: Server = createServer((request, response) => {
@@ -195,6 +195,36 @@ void test("TeamClaude script: with a shared apiKey the list may empty, because t
   try {
     await rig.run({ op: "delete", names: [nameOf("beta", KEY)] });
     assert.deepEqual(clientKeys(rig.configPath), []);
+  } finally {
+    await rig.close();
+  }
+});
+
+void test("TeamClaude script: a list only reads and says the marker is missing, then pool-quota switches the headers on and marks the file, changing nothing else", options, async () => {
+  for (const before of [{ poolQuotaHeaders: false }, {}]) {
+    const rig = await teamClaudeRig();
+    try {
+      const original = JSON.stringify({ proxy: { port: 3456, clientKeys: [OPERATOR] }, accounts: [], switchThreshold: 1, ...before }, undefined, 2);
+      writeFileSync(rig.configPath, original);
+      assert.deepEqual(JSON.parse((await rig.run({ op: "list" })).stdout), { entries: [], poolQuotaUnmarked: true });
+      assert.equal(readFileSync(rig.configPath, "utf8"), original);
+      assert.deepEqual(JSON.parse((await rig.run({ op: "pool-quota" })).stdout), { done: true });
+      assert.deepEqual(JSON.parse(readFileSync(rig.configPath, "utf8")), { ...JSON.parse(original) as object, poolQuotaHeaders: true, cairnSetPoolQuotaHeaders: true });
+      assert.equal(rig.reloads(), 2);
+    } finally {
+      await rig.close();
+    }
+  }
+});
+
+void test("TeamClaude script: a marked file keeps a later false, and its list no longer says the marker is missing", options, async () => {
+  const rig = await teamClaudeRig();
+  try {
+    const switchedOff = { ...JSON.parse(readFileSync(rig.configPath, "utf8")) as object, poolQuotaHeaders: false, cairnSetPoolQuotaHeaders: true };
+    writeFileSync(rig.configPath, JSON.stringify(switchedOff));
+    assert.deepEqual(JSON.parse((await rig.run({ op: "list" })).stdout), { entries: [] });
+    await rig.run({ op: "pool-quota" });
+    assert.deepEqual(JSON.parse(readFileSync(rig.configPath, "utf8")), switchedOff);
   } finally {
     await rig.close();
   }

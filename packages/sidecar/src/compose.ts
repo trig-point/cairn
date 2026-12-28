@@ -8,7 +8,7 @@ import { GitHubAppRoutes } from "./github-app.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
-import { githubAccessVault, githubAppsProbeVault, githubAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
+import { githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
 import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
@@ -38,6 +38,8 @@ import { createHostMoveRoute } from "./host-move.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
+import { createWorkflowChangeRoute } from "./workflow-change-route.ts";
+import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
@@ -95,8 +97,6 @@ import {
   stampAgentReadings,
   type AgentReadings,
   machineLoadSampler,
-  pushCheckSampler,
-  type ReadPushChecks,
   mergeDispatchRoster,
   resolveAgentIdentitiesPath,
   resolveAgentParentLinksPath,
@@ -160,7 +160,7 @@ import {
   MachineAuthorityRegistry,
   type AuthorityDispatcherPort,
 } from "./connector-uplink/machine-authority.ts";
-import { SessionInputHandler, type PaneObserver } from "./input/index.ts";
+import { SessionInputHandler, type DaemonInputPort, type PaneObserver } from "./input/index.ts";
 import { createNodeRoutedPaneObserver } from "./input/node-routed-observer.ts";
 import { occupiedLineReason } from "./input/occupied-line.ts";
 import { feedSessionActivity } from "./input/session-activity.ts";
@@ -292,7 +292,6 @@ export type ComposeSidecarOptions = Readonly<{
   commitCount?: number | undefined;
   /** Overrides the requests for proof files. */
   buildsRequest?: ((url: string, init: RequestInit) => Promise<Response>) | undefined;
-  readPushChecks?: ReadPushChecks;
   signInPair?: NonNullable<ConnectorUplinkServerOptions["signInPair"]>["pair"];
   laneLoadAllowsStart?: ReservationPolicy["loadAllowsStart"];
   /** Ends the shutdown drain window; absent uses the real SIDECAR_DRAIN_MS timer. */
@@ -409,6 +408,11 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     };
   }
 
+  /** Keys go out through the host's connector, but its agents are read here, so this process has to hear of them. */
+  public effortKeySent(paneId: string): void {
+    this.#paneReaders?.launchReadback.effortKeySent(paneId);
+  }
+
   #stampTickets(event: RawFeedEvent): RawFeedEvent {
     const tickets = this.#laneTickets;
     return tickets === undefined ? event
@@ -443,7 +447,7 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     agentRoutes: connector.agentRoutes,
     claudeReader: claudePermissionModeReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
     claudeProcesses,
-    // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
+    // A second Codex app server here would be a new PowerShell start, so Codex session files are found by ID.
     codexServer: undefined,
     readProcessInfo: async (paneId) =>
       (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
@@ -459,7 +463,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
   timer?: HerdrSocketFeedSourceOptions["timer"];
   appliedPaneGeometry?: AppliedPaneGeometry;
   claudeSessionStatus?: ClaudeSessionStatusReader | undefined;
-}>): DaemonFeedSource {
+}>): LocalMetadataFeedSource {
   const daemonSource = new HerdrSocketFeedSource({
     nodeId: options.config.daemon.nodeId,
     stateFeedUrl: options.config.daemon.stateFeedUrl,
@@ -923,7 +927,11 @@ function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | 
 function createGitHubAppRoutes(config: CairnConfig, stateDirectory: string, diagnostics: (message: string) => void): GitHubAppRoutes | undefined {
   const vault = githubAppsVault(stateDirectory);
   const probe = githubAppsProbeVault(stateDirectory);
-  return vault === undefined || probe === undefined ? undefined : new GitHubAppRoutes(config.sidecar, vault, probe, { diagnostics });
+  const workflowVault = githubWorkflowAppsVault(stateDirectory);
+  const workflowProbe = githubWorkflowAppsProbeVault(stateDirectory);
+  if (vault === undefined || probe === undefined || workflowVault === undefined || workflowProbe === undefined) return undefined;
+  const stores = { checks: { vault, probe }, "workflow-push": { vault: workflowVault, probe: workflowProbe } };
+  return new GitHubAppRoutes(config.sidecar, stores, { diagnostics });
 }
 
 export async function composeSidecar(
@@ -1604,11 +1612,11 @@ async function composeStartedSidecar(
     occurrenceLocator: consumer,
     inputStateFor: (nodeId, sessionId) => consumer.inputStateForSession(nodeId, sessionId),
     inputStateForAgent: (nodeId, agentId) => consumer.inputStateForAgent(nodeId, agentId),
-    port: composedInputPort({
+    port: hearingEffortKeys(config.daemon.nodeId, source, composedInputPort({
       config,
       uplink,
       machineAuthority,
-    }),
+    })),
     observer: composedInputObserver({
       config,
       daemonClient,
@@ -2180,14 +2188,6 @@ async function composeStartedSidecar(
   const sampleHostLoad = machineLoadSampler();
   const hostLoad = () => ({ sessionId: sidecarIncarnation, sample: sampleHostLoad(), receivedAt: performance.now() });
   let lastHostLoad = hostLoad();
-  const hostPushChecks = pushCheckSampler(options.readPushChecks);
-  const pushCheckReadings = () => {
-    const local = hostPushChecks.current();
-    return [
-      ...(local === undefined ? [] : [[hostNodeId, { ...local, sessionId: sidecarIncarnation }] as const]),
-      ...(uplink?.pushCheckReadings() ?? []).filter(([nodeId]) => nodeId !== hostNodeId),
-    ];
-  };
   const actionsActivity = new GitHubActionsActivity(config.sidecar.githubActions, undefined, undefined,
     (repository, at) => repositories?.record(repository, at));
   const readOccupancy = (maxLoadAgeMs = loadFreshness): FleetOccupancyReport => {
@@ -2196,7 +2196,6 @@ async function composeStartedSidecar(
       [[hostNodeId, lastHostLoad], ...(uplink?.machineLoads() ?? []).filter(([nodeId]) => nodeId !== hostNodeId)],
       performance.now(), config.feed.heartbeatSilenceMilliseconds,
       Number.isFinite(maxLoadAgeMs) && maxLoadAgeMs >= 0 ? Math.min(maxLoadAgeMs, loadFreshness) : 0,
-      pushCheckReadings(), loadFreshness,
     );
     const actions = actionsActivity.read(Object.keys(occupancy.nodes));
     return {
@@ -2219,6 +2218,7 @@ async function composeStartedSidecar(
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      workflowChanges: createWorkflowChangeRoute({ origin: askOrigin, changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics }),
       githubAccess,
       githubApps: createGitHubAppRoutes(config, cairnStateDirectory, diagnostics),
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
@@ -2288,7 +2288,6 @@ async function composeStartedSidecar(
   // Only once the start has succeeded, since a refused start closes no store. In the background, so a slow access list on
   // Windows does not delay the host.
   void sentImages?.open();
-  void hostPushChecks.refresh();
   const recoverLaunches = composeLaunchRecovery(reservations, consumer, machineRegistry, launchGeneration, checkStartPane, () => acceptingUsage);
   const recoverLaneReservations = () => { void recoverReservations().then(recoverLaunches).catch(diagnostics); };
   reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
@@ -2296,7 +2295,6 @@ async function composeStartedSidecar(
   const loadTimer = setInterval(() => {
     recoverLaneReservations();
     lastHostLoad = hostLoad();
-    void hostPushChecks.refresh();
     sessionTickets.record(readLanes(), Date.now());
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
@@ -2360,7 +2358,6 @@ async function composeStartedSidecar(
         senderIdentity.close();
         terminalRecord.close();
         clearInterval(loadTimer);
-        hostPushChecks.close();
         await provenBuilds?.stop();
         stopActionsPoll();
         await sidecar.close().finally(async () => {
@@ -2542,7 +2539,7 @@ function composedInputPort(options: Readonly<{
   config: CairnConfig;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
-}>): import("./input/index.ts").DaemonInputPort {
+}>): DaemonInputPort {
   return createRemoteInputPort({
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
@@ -2554,6 +2551,22 @@ function composedInputPort(options: Readonly<{
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),
     callDeadlineMs: options.config.input.daemonCallDeadlineMilliseconds,
   });
+}
+
+/** Tells the host's own readings about an effort key that reached one of its panes. */
+export function hearingEffortKeys(
+  localNodeId: string,
+  local: Readonly<{ effortKeySent: (paneId: string) => void }>,
+  port: DaemonInputPort,
+): DaemonInputPort {
+  const send = port.sendKeys.bind(port);
+  const sendKeys: DaemonInputPort["sendKeys"] = async (nodeId, paneId, keys, admission) => {
+    const note = await send(nodeId, paneId, keys, admission);
+    if (nodeId === localNodeId && keys.some(key => key === "shift+up" || key === "shift+down")) local.effortKeySent(paneId);
+    return note;
+  };
+  // Replaced on the port itself: a copy would lose the methods its class holds.
+  return Object.assign(port, { sendKeys });
 }
 
 function composedInputObserver(options: Readonly<{

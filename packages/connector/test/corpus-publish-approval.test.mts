@@ -3,11 +3,11 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import {
-  bindPublishPolicy, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readDirectPublishAdmission, type PublishPrivacy,
+  aidbUpdate, aidbWrite, bindPublishPolicy, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readDirectPublishAdmission, type PublishPrivacy,
 } from "@cairn/corpus-core";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { createWindowsConfigWriteOperations, quote, runScript, securePrivateDirectory } from "@cairn/host-service";
@@ -37,7 +37,8 @@ async function fixture(context: TestContext, privacy?: PublishPrivacy) {
   const state = await service.read(caller, admitted);
   assert.equal(state.outcome, "state");
   const request = { ...caller, saveId: randomUUID(), rootId: state.rootId, approvalRequired: false };
-  return { directory, root, options, service, request, path: join(directory, PUBLISH_POLICY_FILENAME) };
+  const environment = options.environment;
+  return { directory, root, environment, options, service, request, path: join(directory, PUBLISH_POLICY_FILENAME) };
 }
 
 void test("refuses a save bound to a different root", { skip: unsupported }, async (context) => {
@@ -148,9 +149,9 @@ void test("a port that cannot prove privacy blocks approval off and leaves appro
   const guarded = new CanonicalCorpusApproval({ ...options, privacy: unproven });
   await writeFile(path, JSON.stringify({ version: 1, authoringRoot: root, approvalRequired: true }));
   assert.equal((await guarded.read(caller, admitted)).outcome, "state");
-  assert.deepEqual(await guarded.save(request, admitted, admitted), { outcome: "refused" });
+  assert.deepEqual(await guarded.save(request, admitted, admitted), { outcome: "refused", reason: "rights unproven" });
   assert.equal((await service.save({ ...request, saveId: randomUUID() }, admitted, admitted)).outcome, "state");
-  assert.deepEqual(await guarded.read(caller, admitted), { outcome: "invalid-policy" });
+  assert.deepEqual(await guarded.read(caller, admitted), { outcome: "state", rootId: request.rootId, approvalRequired: false, unproved: "rights unproven" });
   const binding = await bindPublishPolicy(root, options.environment, unproven);
   assert.deepEqual(await readBoundPublishPolicy(binding), { kind: "invalid-policy", reason: "rights unproven" });
 });
@@ -183,6 +184,128 @@ void test("a policy file swapped during the rights check means approval required
   };
   const binding = await bindPublishPolicy(root, options.environment, privacy);
   assert.deepEqual(await readBoundPublishPolicy(binding), { kind: "invalid-policy", reason: "The policy file changed" });
+});
+
+// The real owner, mode and link checks, plus a rights check the case controls.
+const failingRights = (reason: string): PublishPrivacy => trusting(() => Promise.reject(new Error(reason)));
+
+for (const reason of ["The policy directory is not private", "The rights check did not finish in time"]) {
+  void test(`turning approval on needs no rights check: ${reason}`, { skip: unsupported }, async (context) => {
+    const { root, options, request, path, directory } = await fixture(context);
+    await writeFile(path, JSON.stringify({ version: 1, authoringRoot: root, approvalRequired: false }));
+    const guarded = new CanonicalCorpusApproval({ ...options, privacy: failingRights(reason) });
+    assert.deepEqual(await guarded.read(caller, admitted), { outcome: "state", rootId: request.rootId, approvalRequired: false, unproved: reason });
+    const save = { ...request, approvalRequired: true };
+    assert.deepEqual(await guarded.save(save, admitted, admitted), { outcome: "state", rootId: request.rootId, approvalRequired: true });
+    assert.equal((await readAudit(directory, save.saveId)).old, null);
+    const passing = await bindPublishPolicy(root, options.environment, trusting(() => Promise.resolve()));
+    const policy = await readBoundPublishPolicy(passing);
+    assert.ok(policy.kind === "valid" && policy.approvalRequired, JSON.stringify(policy));
+  });
+}
+
+const brokenPolicies: ReadonlyArray<readonly [string, (path: string, root: string, directory: string) => Promise<void>]> = [
+  ["damaged", (path) => writeFile(path, "{")],
+  ["hard linked", async (path, root, directory) => {
+    await writeFile(path, JSON.stringify({ version: 1, authoringRoot: root, approvalRequired: false }));
+    await link(path, join(directory, "second"));
+  }],
+  ["for another root", (path, root) => writeFile(path, JSON.stringify({ version: 1, authoringRoot: join(root, "other"), approvalRequired: false }))],
+];
+
+for (const [name, damage] of brokenPolicies) {
+  void test(`turning approval on replaces a policy that is ${name}`, { skip: unsupported }, async (context) => {
+    const { root, service, request, path, directory } = await fixture(context);
+    await damage(path, root, directory);
+    const reading = await service.read(caller, admitted);
+    assert.ok(reading.outcome === "state" && !reading.approvalRequired && reading.unproved !== undefined, JSON.stringify(reading));
+    const off = { ...request, saveId: randomUUID() };
+    assert.notEqual((await service.save(off, admitted, admitted)).outcome, "state", "off is not stored over a broken policy");
+    const save = { ...request, saveId: randomUUID(), approvalRequired: true };
+    assert.deepEqual(await service.save(save, admitted, admitted), { outcome: "state", rootId: request.rootId, approvalRequired: true });
+    assert.equal((await readAudit(directory, save.saveId)).old, null);
+    assert.deepEqual(await service.read(caller, admitted), { outcome: "state", rootId: request.rootId, approvalRequired: true });
+  });
+}
+
+for (const [name, raw, shown] of [
+  ["a Windows path", String.raw`Another account can change D:\homes\ann smith`, "Another account can change [path redacted]"],
+  ["a macOS path", "The policy directory is not private: /Volumes/Ann Smith", "The policy directory is not private: [path redacted]"],
+  ["a system error", "ENOENT: no such file or directory, lstat '/Volumes/Ann Smith/policy'", "Filesystem operation failed."],
+  ["very long", "x".repeat(900), "x".repeat(200)],
+  ["empty", "", "No reason was given"],
+] as const) {
+  void test(`the page gets a reason without host details: ${name}`, { skip: unsupported }, async (context) => {
+    const privacy: PublishPrivacy = {
+      assertDirectory: () => Promise.resolve(),
+      assertFile: () => Promise.resolve(),
+      assertApprovalOff: () => Promise.reject(new Error(raw)),
+    };
+    const { service, request, path, root } = await fixture(context, privacy);
+    assert.deepEqual(await service.save(request, admitted, admitted), { outcome: "refused", reason: shown });
+    await writeFile(path, JSON.stringify({ version: 1, authoringRoot: await realpath(root), approvalRequired: false }), { mode: 0o600 });
+    const reading = await service.read(caller, admitted);
+    assert.equal(reading.outcome === "state" ? reading.unproved : JSON.stringify(reading), shown);
+  });
+}
+
+void test("an unsafe policy folder refuses turning approval on and says why", async (context) => {
+  let safe = true;
+  const privacy: PublishPrivacy = { ...trusting(() => Promise.resolve()),
+    assertDirectory: () => safe ? Promise.resolve() : Promise.reject(new Error("The policy directory is unsafe")) };
+  const { service, request, path } = await fixture(context, privacy);
+  safe = false;
+  const refused = { outcome: "refused", reason: "The policy directory is unsafe" };
+  assert.deepEqual(await service.read(caller, admitted), refused);
+  assert.deepEqual(await service.save({ ...request, approvalRequired: true }, admitted, admitted), refused);
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+});
+
+type SwitchFixture = Readonly<{
+  root: string; directory: string; environment: Readonly<{ AIDB_CORPUS_CONFIG: string }>; service: CanonicalCorpusApproval;
+  request: Parameters<CanonicalCorpusApproval["save"]>[0];
+}>;
+
+/** Saves the switch through the service, then writes as an agent does with the admission that follows. */
+async function assertSwitchGovernsWrites(context: TestContext, fixtureUnderTest: SwitchFixture, privacy?: PublishPrivacy) {
+  const { directory, environment, service, request } = fixtureUnderTest;
+  const root = await realpath(fixtureUnderTest.root);
+  const variables = { AIDB_CORPUS_CONFIG: environment.AIDB_CORPUS_CONFIG, CAIRN_CORPUS_WRITE_LOCK_DB: join(directory, "write-lock.db") };
+  for (const [name, value] of Object.entries(variables)) {
+    const prior = process.env[name];
+    process.env[name] = value;
+    context.after(() => {
+      if (prior === undefined) delete process.env[name];
+      else process.env[name] = prior;
+    });
+  }
+  const write = async (relativePath: string) => {
+    const admission = await readDirectPublishAdmission(root, privacy);
+    return await aidbWrite({ relativePath, content: "# Note\n\nfirst\n", source: "mcp:test", aidbRoot: root,
+      ...(admission === undefined ? {} : { directPublish: admission }) });
+  };
+
+  assert.equal((await service.save(request, admitted, admitted)).outcome, "state");
+  const written = await write("notes/direct.md");
+  assert.equal(written.publicationMode, "direct", written.topicWarning);
+  const admission = await readDirectPublishAdmission(root, privacy);
+  assert.ok(admission !== undefined);
+  const updated = await aidbUpdate({ relativePath: "notes/direct.md", mode: "replace", content: "# Note\n\nsecond\n", expectedSha256: written.contentSha256,
+    source: "mcp:test", aidbRoot: root, directPublish: admission });
+  assert.equal("publicationMode" in updated && updated.publicationMode, "direct");
+  assert.match(await readFile(join(root, "notes/direct.md"), "utf8"), /second/u);
+  await assert.rejects(readdir(join(root, "_inbox")), { code: "ENOENT" });
+
+  assert.equal((await service.save({ ...request, saveId: randomUUID(), approvalRequired: true }, admitted, admitted)).outcome, "state");
+  const staged = await write("notes/waits.md");
+  assert.equal(staged.publicationMode, "review");
+  assert.match(staged.stagedRelativePath, /^_inbox\//u);
+  await readFile(join(root, staged.stagedRelativePath), "utf8");
+  await assert.rejects(readFile(join(root, "notes/waits.md")), { code: "ENOENT" });
+}
+
+void test("the saved switch decides whether an agent's write goes live", { skip: unsupported }, async (context) => {
+  await assertSwitchGovernsWrites(context, await fixture(context));
 });
 
 const windowsOnly = process.platform !== "win32";
@@ -249,7 +372,7 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
     assert.deepEqual((await readdir(policyDirectory)).filter((name) => name.endsWith(".tmp")), []);
   });
 
-  await suite.test("on Windows the connector's service stays unsupported and admission stays refused", async (context) => {
+  await suite.test("on Windows a service given no rights check stays unsupported, while admission admits a stored off", async (context) => {
     const { root, options, environment, request, store, stored } = await windowsFixture(context);
     await store(false);
     assert.equal((await stored()).kind, "valid");
@@ -262,8 +385,47 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
       if (prior === undefined) delete process.env.AIDB_CORPUS_CONFIG;
       else process.env.AIDB_CORPUS_CONFIG = prior;
     });
-    assert.equal(await readDirectPublishAdmission(root, unhurried()), undefined);
+    assert.equal((await readDirectPublishAdmission(root, unhurried()))?.root, root);
   });
+
+  await suite.test("on Windows the saved switch decides whether an agent's write goes live", async (context) => {
+    await assertSwitchGovernsWrites(context, await windowsFixture(context), unhurried());
+  });
+
+  await suite.test("a Windows policy another account can change is replaced by turning approval on", async (context) => {
+    const { path, service, request, store, stored } = await windowsFixture(context);
+    await store(false);
+    await everyoneCanChange(path);
+    const reading = await service.read(caller, admitted);
+    assert.ok(reading.outcome === "state" && !reading.approvalRequired && reading.unproved !== undefined, JSON.stringify(reading));
+    assert.deepEqual(await service.save({ ...request, approvalRequired: true }, admitted, admitted),
+      { outcome: "state", rootId: request.rootId, approvalRequired: true });
+    const policy = await stored();
+    assert.ok(policy.kind === "valid" && policy.approvalRequired, JSON.stringify(policy));
+  });
+
+  for (const [name, interfere] of [
+    ["fails", () => { throw new ConfigPublicationError("confirmed-refused", "interrupted"); }],
+    ["meets a file somebody else put there", (target: string) => writeFile(target, "somebody else's file")],
+  ] as const) {
+    await suite.test(`turning approval on over a changeable Windows policy overwrites nothing when the new write ${name}`, async (context) => {
+      const { options, path, request, store, service: healthy } = await windowsFixture(context);
+      await store(false);
+      await everyoneCanChange(path);
+      const real = createWindowsConfigWriteOperations();
+      const service = new CanonicalCorpusApproval({ ...options, windowsWrites: { ...real,
+        async commitWithoutReplacing(temporary, target, baseline) {
+          if (basename(target) === PUBLISH_POLICY_FILENAME) await interfere(target);
+          return real.commitWithoutReplacing(temporary, target, baseline);
+        },
+      } });
+      assert.deepEqual(await service.save({ ...request, approvalRequired: true }, admitted, admitted), { outcome: "unknown" });
+      if (name === "fails") {
+        await assert.rejects(readFile(path), { code: "ENOENT" });
+        assert.deepEqual(await healthy.read(caller, admitted), { outcome: "state", rootId: request.rootId, approvalRequired: true });
+      } else assert.equal(await readFile(path, "utf8"), "somebody else's file");
+    });
+  }
 
   await suite.test("a Windows policy file another account can change means approval required", async (context) => {
     const { path, store, stored } = await windowsFixture(context);
@@ -277,7 +439,8 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
   await suite.test("a Windows folder above that another account can change means approval required", async (context) => {
     const { above, service, request, path, store, stored } = await windowsFixture(context);
     await everyoneCanChange(above);
-    assert.deepEqual(await service.save(request, admitted, admitted), { outcome: "refused" }, `save below ${above}`);
+    assert.deepEqual(await service.save(request, admitted, admitted),
+      { outcome: "refused", reason: "Another account can change a folder above the policy: [path redacted]" }, `save below ${above}`);
     await assert.rejects(readFile(path), { code: "ENOENT" });
     await store(false);
     await assertUnproven(stored(), `Another account can change a folder above the policy: ${above}`);
