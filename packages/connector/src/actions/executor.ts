@@ -5069,9 +5069,17 @@ export class ActionExecutor {
       const held = await this.switchCheck("conversationUnreadable", async () => await this.checkResume(entry, { kind: "gemini",
         sessionId, workingDirectory: folder, gatewayRoute: route.childEnv === undefined ? undefined : route }));
       if (!held) throw switchRefusal("conversationUnavailable");
+      await this.checkGeminiSwitchTrust(folder, permissionMode);
     } finally {
       route.release?.();
     }
+  }
+
+  /** The start of a saved switch is unasked, so it needs a folder agy already trusts. */
+  private async checkGeminiSwitchTrust(workingDirectory: string, permissionMode: SavedSwitch["permissionMode"]): Promise<void> {
+    const trust = await this.switchCheck("geminiTrust", async () => await this.seedTrust?.({ kind: "gemini", workingDirectory,
+      readTrusted: true, ...(permissionMode === "bypass" ? { permissionMode } : {}) }));
+    if (trust !== "seeded" && trust !== "already-trusted" && trust !== "not-applicable") throw switchRefusal("geminiTrust");
   }
 
   private async checkGeminiProgram(entry: PendingAction, route: Extract<LaunchRouteOutcome, { accepted: true }>): Promise<void> {
@@ -5156,11 +5164,11 @@ export class ActionExecutor {
       entry.sent = false;
       return "endLate";
     }
-    if (gemini) await this.askSwitchGeminiToLeave(entry, saved);
-    else await this.askSwitchClaudeToLeave(entry, saved);
-    const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved, gemini) : undefined;
-    // A Claude that stays and is not idle may be asking about its background work; no question of agy's is answered.
-    if (lookedAtMs === undefined && !gemini) await this.answerBackgroundWorkDialog(entry, saved);
+    if (gemini) return await this.endSwitchGeminiOnWindows(entry, saved, targets);
+    await this.askSwitchClaudeToLeave(entry, saved);
+    const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
+    // A Claude that stays and is not idle may be asking about its background work.
+    if (lookedAtMs === undefined) await this.answerBackgroundWorkDialog(entry, saved);
     if (!this.processAlive(target.pid)) return this.endLeftBySwitchClaude(entry, targets, target.pid);
     const hardDeadlineAtMs = Math.min((lookedAtMs ?? 0) + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs);
     // From the first key on, a Claude that stays now may still leave: never a refusal, and the mark stays.
@@ -5177,6 +5185,15 @@ export class ActionExecutor {
     const unconfirmed = targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
     if (unconfirmed.length > 0) this.onDiagnostic(`Claude end left descendants unconfirmed: ${unconfirmed.join(", ")}`);
     return true;
+  }
+
+  /** A hard end leaves the pane's keys broken for good, so an agy that stays is left alone. */
+  private async endSwitchGeminiOnWindows(entry: PendingAction, saved: SavedSwitch,
+    targets: readonly WindowsProcessIdentity[]): Promise<true> {
+    await this.askSwitchGeminiToLeave(entry, saved);
+    const { pid } = saved.process;
+    if (this.processAlive(pid)) throw switchRefusal("endUnconfirmed");
+    return this.endLeftBySwitchClaude(entry, targets, pid);
   }
 
   /** Claude is gone: what it left running is ended, within what the action has left. */
@@ -5303,11 +5320,11 @@ export class ActionExecutor {
   }
 
   /** When a look that showed this Claude idle and empty was begun, as a leaving one also reads; else undefined. */
-  private async switchClaudeStillIdle(entry: PendingAction, saved: SavedSwitch, gemini: boolean): Promise<number | undefined> {
+  private async switchClaudeStillIdle(entry: PendingAction, saved: SavedSwitch): Promise<number | undefined> {
     try {
       // The screen is as old as the request for it, however late the answer comes.
       const lookedAtMs = this.wallClock().getTime();
-      await this.requireSwitchIdleAndEmpty(entry, saved, gemini);
+      await this.requireSwitchIdleAndEmpty(entry, saved, false);
       return this.admit(entry).kind === "ok" ? lookedAtMs : undefined;
     } catch (error: unknown) {
       this.onDiagnostic("Claude did not leave", error instanceof ActionRefusalError ? error.message : safeErrorName(error));

@@ -421,3 +421,11 @@ void test("agy's turn shows by its spinner or footer, and not at rest or over a 
   assert.equal(geminiTurnShowing(screen("  done", "? for shortcuts             Gemini 4 · high",
     ["  ● [05:09:10] sleep 7171 running"])), false);
 });
+
+void test("agy's box is read with its slash menu under it", () => {
+  const rule = "─".repeat(40);
+  const screen = (marked: string) => [rule, "> /exit", rule, marked, "  /explain-adjacent  Explain a new field", "",
+    "  ↑/↓ Navigate · enter Select · tab Complete", "esc to cancel  Gemini 4 Neon"].join("\n");
+  assert.deepEqual(readDeliveryScreen("gemini", screen("> /exit              Exit the CLI")), { state: "draft", rows: ["/exit"] });
+  assert.notEqual(readDeliveryScreen("gemini", screen("> 1. Yes, run command")).state, "draft");
+});

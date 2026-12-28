@@ -254,7 +254,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
-  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted" };
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -304,8 +304,11 @@ async function switchEndFixture(context: test.TestContext, options: {
       }
       if (method === "pane.read" && options.agy !== undefined) {
         const rule = "─".repeat(40);
-        const box = sent.length === 0 ? "" : ` ${options.agy.box ?? sent[0]!}`;
-        return Promise.resolve({ read: { text: `  done\n${rule}\n>${box}\n${rule}\n? for shortcuts          Gemini 4 · high` } });
+        const box = sent.length === 0 || options.agy.emptiesOnEnter === true && keys.length > 0 ? "" : ` ${options.agy.box ?? sent[0]!}`;
+        const below = options.agy.menu === true && sent.length > 0 ? ["> /exit              Exit the CLI",
+          "  /explain-adjacent  Explain a new field to an expert", "", "  ↑/↓ Navigate · enter Select · tab Complete",
+          "esc to cancel  Gemini 4 Neon"].join("\n") : "? for shortcuts          Gemini 4 · high";
+        return Promise.resolve({ read: { text: `  done\n${rule}\n>${box}\n${rule}\n${below}` } });
       }
       if (method === "pane.read") {
         clock.advance(2_000);
@@ -326,7 +329,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       startMuseSessionServer: () => assert.fail("no Muse") }).port,
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
-    seedTrust: () => Promise.resolve("already-trusted"),
+    seedTrust: () => Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
     switchGeminiConversation: () => Promise.resolve(sessionId),
     sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
       : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
@@ -2354,6 +2357,26 @@ void test("a Windows end types /exit to agy and presses Enter only when the box 
   const other = await switchEndFixture(context, { agy: { box: "half a thought /exit", stays: true } });
   assert.equal((await other.end()).outcome, "unknown");
   assert.deepEqual([other.sent, other.keys, other.calls], [["/exit"], [], []]);
+});
+
+void test("nothing ends where the folder of a Gemini start is not trusted", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { stopsUntrusted: true } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.geminiTrust });
+  assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
+
+void test("a Windows agy that stays after /exit is never ended hard", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { stays: true, emptiesOnEnter: true } });
+  const reply = await fixture.end();
+  assert.deepEqual([reply.outcome, fixture.keys, fixture.calls], ["unknown", ["enter"], []]);
+});
+
+void test("a Windows end presses Enter where agy's slash menu stands under /exit", async (context) => {
+  const fixture = await switchEndFixture(context, { agy: { menu: true } });
+  assert.equal((await fixture.end()).outcome, "ok");
+  assert.deepEqual([fixture.sent, fixture.keys], [["/exit"], ["enter"]]);
 });
 
 for (const [conversation, words] of [["not held", AGENT_SWITCH_REFUSALS.conversationUnavailable],

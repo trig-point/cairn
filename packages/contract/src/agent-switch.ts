@@ -77,6 +77,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   launchUnreadable: "Could not recognize Claude in this pane",
   github: "GitHub worktree unavailable",
   trust: "Claude workspace trust unconfirmed",
+  geminiTrust: "Gemini workspace trust unconfirmed",
   busy: "Agent is busy",
   draft: "Input box is not empty",
   input: "Input box unreadable",

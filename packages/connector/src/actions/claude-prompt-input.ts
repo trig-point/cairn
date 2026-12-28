@@ -323,7 +323,8 @@ function readDeliveryScreenForKind(kind: string | undefined, screen: string): De
     const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
     return { state: tail.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line))) ? "blocked" : "unclear" };
   }
-  if (lines.slice(box.bottomRuleIndex + 1).some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
+  const below = lines.slice(box.bottomRuleIndex + 1).filter((line) => line.trim().length > 0);
+  if (!(family === "gemini" && isGeminiSlashMenu(below)) && below.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
     return { state: "blocked" };
   }
   const line = readMarkerBoxContent(lines, styled, box.topRuleIndex + 1, box.bottomRuleIndex, box.markerOffset);
@@ -363,6 +364,8 @@ function validBoxFooter(
   hasTaskStrip: boolean,
 ): boolean {
   const below = lines.slice(bottomRuleIndex + 1, lastNonEmpty + 1).filter((line) => line.trim().length > 0);
+  // agy's slash menu marks its chosen row like a box, and the box above still holds what was typed.
+  if (family === "gemini" && !hasTaskStrip && isGeminiSlashMenu(below)) return true;
   if (below.some((line) => /^\s*[›❯>]/u.test(line) || AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) return false;
   if (!hasTaskStrip) return below.length <= 3 && !below.some((line) => RULE_PATTERN.test(line));
   if (family !== "gemini" || below.length > 6) return false;
@@ -370,6 +373,11 @@ function validBoxFooter(
   if (stripRuleIndex < 1 || stripRuleIndex > 4 || below.slice(stripRuleIndex + 1).length > 2) return false;
   return below.slice(0, stripRuleIndex).every((line) => /^\s{2,}●\s/u.test(line))
     && !below.slice(stripRuleIndex + 1).some((line) => RULE_PATTERN.test(line));
+}
+
+function isGeminiSlashMenu(below: readonly string[]): boolean {
+  const keys = below.findIndex((line) => /^\s+↑\/↓ Navigate · enter Select · tab Complete$/u.test(line));
+  return keys > 0 && keys === below.length - 2 && below.slice(0, keys).every((line) => /^(?:> |\s{2})\/\S/u.test(line));
 }
 
 function boxMarkerOffset(contentLines: readonly string[], marker: string): number {
