@@ -10,7 +10,7 @@ export const DESIGN_DECISIONS_SCHEMA = "CREATE TABLE IF NOT EXISTS design_decisi
 const DAY_MS = 86_400_000;
 
 export type CheckedDesignDecision = Readonly<{ entry: StoredDesignDecision; check: Readonly<{ result: DesignDecisionCheck; at?: string | undefined }> }>;
-export type DesignDecisionsInForce = Readonly<{ kind: "read"; decisions: CheckedDesignDecision[] } | { kind: "unreadable" }>;
+type DesignDecisionsInForce = Readonly<{ kind: "read"; decisions: CheckedDesignDecision[] } | { kind: "unreadable" }>;
 
 const SELECT = "SELECT e.record, c.result, c.checked_at FROM design_decisions e LEFT JOIN design_decision_checks c ON c.id = e.id";
 
