@@ -13,5 +13,5 @@ An agent runs in a pane of Herdr, and Herdr's service holds its folder paths. Ma
 
 ## Risks
 
-- New installs would be the first to meet a fault in the new set. The nightly therefore tests both sets, and one computer in daily use gets the new names before 1.0.0.
+- New installs would be the first to meet a fault in the new set. The nightly install tests therefore run with both sets, and one computer in daily use gets the new names before 1.0.0.
 - Work on updates and host moves changes the same files. Tasks 1.3 and 1.4 wait for it.

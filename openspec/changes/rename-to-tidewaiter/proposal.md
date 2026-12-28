@@ -28,5 +28,5 @@ None.
 
 - packages/contract holds the owners of the names; connector, sidecar, cli, host-service and the review packages read them from there.
 - The installer, the updater, uninstall and the Windows service code change only after the open work on host updates and host moves is finished.
-- The nightly install tests run both sets of names.
+- The nightly install tests run with the new names once new installs use them, and with the old names until the last computer in use has its fresh install.
 - agent-config takes its paths from a Cairn command.
