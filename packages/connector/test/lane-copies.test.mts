@@ -219,6 +219,19 @@ void describe("a lane's own copy", () => {
     assert.equal(git(main, "branch", "--list", clean.branch), "");
   });
 
+  void test("half made with a file cut short is taken away, and with other content stays", async context => {
+    const { main, store, copies } = await fixture(context);
+    for (const [attemptId, content, removed] of [["empty", "", true], ["beginning", "on", true], ["other", "ox", false], ["longer", "one\nmore\n", false]] as const) {
+      const copy = await made(copies(), main, attemptId);
+      store.write({ ...copy, phase: "adding" });
+      await writeFile(join(copy.root, "sub", "file.txt"), content);
+      assert.equal((await copies().remove(attemptId, free, running())).removed, removed, attemptId);
+    }
+    const ready = await made(copies(), main, "ready");
+    await writeFile(join(ready.root, "sub", "file.txt"), "");
+    assert.equal((await copies().remove("ready", free, running())).removed, false);
+  });
+
   void test("half made without a HEAD log is taken away and made new", async context => {
     const { main, store, copies } = await fixture(context);
     const copy = await made(copies(), main);
