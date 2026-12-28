@@ -1,6 +1,6 @@
 import { earlierTasks } from "@cairn/contract/keel";
-import { scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
-import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { KEEL_NOT_FOUND, scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, issueKeyOf, refKey, type IssueKey, type ItemEvidence, type ResolvedTask, type ResolvePlan } from "./tracked-work-state.ts";
 import type { BlockerState } from "./tracked-work-readiness.ts";
 
 type KeelEvidence = Pick<ItemEvidence, "project" | "keel">;
@@ -13,10 +13,14 @@ export function keelObservation(item: TrackedItem, evidence: KeelEvidence): Obse
   return evidence.keel?.find((row) => scopeKey(row.scope) === wanted) ?? { outcome: "unread" };
 }
 
-/** The last accepted keel of the item's current source; a failed attempt leaves it in place. */
+/** A reply without an error said there is no such file at the ref. That is an answer, also after the file was read before. */
+export const isPlanMissing = (keel: Observation<"keel"> | undefined): boolean =>
+  keel !== undefined && "latest" in keel && keel.latest.outcome === "failed" && keel.latest.failure === KEEL_NOT_FOUND;
+
+/** The last accepted keel of the item's current source; a failed attempt leaves it in place, a missing file does not. */
 export function keelSnapshot(item: TrackedItem, evidence: KeelEvidence): StoredSnapshot<"keel"> | null {
   const observation = keelObservation(item, evidence);
-  return observation !== undefined && "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot : null;
+  return !isPlanMissing(observation) && observation !== undefined && "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot : null;
 }
 
 /**
@@ -34,10 +38,11 @@ export type KeelCheckInput = Readonly<{
   staleAfterMs: number | null;
   /** Whether the newest read that knows a link's blocker (by issue ID) shows it open, and its current key. */
   blockerState: BlockerState;
-  /** The plan's tickets that another tracked project holds, by uppercase key, each with that project's membership read. */
-  resolved?: ReadonlyMap<string, Readonly<{ member: Present; membership: Observation<"membership"> }>>;
-  /** Uppercase member keys named by another project's keel. */
-  namedElsewhere?: ReadonlySet<string>;
+  /** The plan's tickets that another tracked project holds, by issue, each with that project's membership read. */
+  resolved?: ReadonlyMap<IssueKey, Readonly<{ member: Present; membership: Observation<"membership"> }>>;
+  /** The issues of members that another project's keel names. */
+  namedElsewhere?: ReadonlySet<IssueKey>;
+  resolve: ResolvePlan;
 }>;
 
 type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
@@ -49,7 +54,7 @@ type Unavailable = Extract<KeelNote, { code: "keel-check-unavailable" }>;
  */
 export function checkKeel(input: KeelCheckInput): KeelNote[] {
   const reads = currentKeelReads(input);
-  return reads.kind === "current" ? compare(reads.keel.tasks, reads.present, input) : [...reads.notes];
+  return reads.kind === "current" ? compare(input.resolve(reads.keel, reads.present).tasks, reads.present, input) : [...reads.notes];
 }
 
 export type CurrentKeelReads =
@@ -77,6 +82,16 @@ export function currentKeelReads(input: Pick<KeelCheckInput, "keel" | "membershi
   return { kind: "current", keel: keel.snapshot, present };
 }
 
+/** `currentKeelReads` for judging tickets: a missing plan file is a current plan with no task. The keel notices keep their own reading. */
+export function planReads(input: Parameters<typeof currentKeelReads>[0]): ReturnType<typeof currentKeelReads> {
+  const { keel, membership, now, staleAfterMs } = input;
+  if (!isPlanMissing(keel) || !("latest" in keel)) return currentKeelReads(input);
+  const members = confirmedRead(membership);
+  const readAt = Math.min(Date.parse(keel.latest.readAt), members === null ? -Infinity : Date.parse(members.readAt));
+  if (members === null || "latest" in membership && membership.latest.outcome === "failed" || staleAfterMs !== null && now - readAt > staleAfterMs) return currentKeelReads(input);
+  return { kind: "current", keel: { sections: [], tasks: [] }, present: members.snapshot.members.filter((member): member is Present => member.presence === "present") };
+}
+
 function confirmedRead<Role extends "keel" | "membership">(observation: Observation<Role>) {
   return "latest" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed : null;
 }
@@ -92,14 +107,14 @@ function unavailableRead(read: Unavailable["read"], observation: Observation<"ke
   return null;
 }
 
-type KeelTask = StoredSnapshot<"keel">["tasks"][number];
-
 /** Task notes in file order, then open members the keel never names, in membership order. */
-function compare(tasks: readonly KeelTask[], present: readonly Present[], input: KeelCheckInput): KeelNote[] {
+function compare(tasks: readonly ResolvedTask[], present: readonly Present[], input: KeelCheckInput): KeelNote[] {
   const { resolved, namedElsewhere } = input;
-  const byIdentifier = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
   const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
-  const taskOf = new Map(tasks.flatMap(({ task, ticket }) => ticket === null ? [] : [[ticket.toUpperCase(), task] as const]));
+  const taskOfIssue = new Map(tasks.flatMap(({ task, issue, doubled }) => issue === null || doubled ? [] : [[refKey(issue), task] as const]));
+  const planned = new Set(tasks.flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
+  // A plan name nobody has asked Linear for yet may still be the one a blocker carries.
+  const unresolved = new Map(tasks.flatMap(({ task, name, issue }) => name === null || issue !== null ? [] : [[name.toUpperCase(), task] as const]));
   const dependsOn = (later: string, earlier: string) => earlierTasks(tasks, later).some(({ task }) => task === earlier);
   const readAt = (membership: Observation<"membership">) => Date.parse(confirmedRead(membership)!.readAt);
   const ownReadAt = readAt(input.membership);
@@ -111,27 +126,27 @@ function compare(tasks: readonly KeelTask[], present: readonly Present[], input:
       // The newest read that knows the blocker decides whether it is open and what key it has now.
       const own = ownReadAt >= linkReadAt ? byRef.get(refKey(link.issueRef)) : undefined;
       const state = input.blockerState(own ?? link, own === undefined ? linkReadAt : ownReadAt);
-      const blocker = taskOf.get(state.identifier.toUpperCase()) ?? taskOf.get(link.identifier.toUpperCase());
+      const blocker = taskOfIssue.get(refKey(link.issueRef)) ?? unresolved.get(state.identifier.toUpperCase()) ?? unresolved.get(link.identifier.toUpperCase());
       if (blocker === undefined || !state.open || dependsOn(task, blocker)) return [];
       return [{ code: "dependency-disagrees", task, ticket: member.identifier, blocker: state.identifier, planHasReverse: dependsOn(blocker, task) }];
     });
   };
   const notes = tasks.flatMap((task): KeelNote[] => {
-    if (task.ticket === null) return task.checked || task.noPr !== null || task.waitsFor !== undefined ? [] : [{ code: "task-without-ticket", task: task.task }];
-    const key = task.ticket.toUpperCase();
-    const member = byIdentifier.get(key);
-    const held = resolved?.get(key);
-    if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.ticket }] : dependencyNotes(task.task, held.member, held.membership);
+    if (task.name === null) return task.checked || task.noPr !== null || task.waitsFor !== undefined ? [] : [{ code: "task-without-ticket", task: task.task }];
+    if (task.doubled) return [];
+    const member = task.issue === null ? undefined : byRef.get(refKey(task.issue));
+    const held = task.issue === null ? undefined : resolved?.get(issueKeyOf(task.issue));
+    if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.name }] : dependencyNotes(task.task, held.member, held.membership);
     const stateNote: KeelNote[] = stateDisagrees(task, member) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
     return [...stateNote, ...dependencyNotes(task.task, member, input.membership)];
   });
-  const unkeeled = present.filter(({ identifier, category }) => !taskOf.has(identifier.toUpperCase())
-    && namedElsewhere?.has(identifier.toUpperCase()) !== true && category !== "triage" && category !== "completed" && category !== "canceled");
+  const unkeeled = present.filter(({ category, issueRef }) => !planned.has(refKey(issueRef))
+    && namedElsewhere?.has(issueKeyOf(issueRef)) !== true && category !== "triage" && category !== "completed" && category !== "canceled");
   return [...notes, ...unkeeled.map((member): KeelNote => ({ code: "ticket-not-in-keel", issueRef: member.issueRef }))];
 }
 
 /** A ticked task agrees only with a Done ticket and an open task only with an open one; a canceled ticket never agrees. */
-function stateDisagrees(task: KeelTask, member: Present): boolean {
+function stateDisagrees(task: ResolvedTask, member: Present): boolean {
   return member.category === "canceled" || task.checked !== (member.category === "completed");
 }
 

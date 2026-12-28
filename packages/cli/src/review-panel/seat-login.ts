@@ -1,7 +1,8 @@
+import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
+import { askGatewaysMoving, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
 import { createCredentialDirectory, credentialOwnerRoot, neonHostRefusal, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
   type GeminiGatewayRoute, type ReviewPanelSeat, type ReviewSetUpVariable, type SeatProviderRoute } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
@@ -178,13 +179,18 @@ async function geminiSeatLogin(login: SeatLogin, opening: ReturnType<typeof open
 export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
   const pool = login.kind === "pool" ? login.connector : undefined;
   const geminiRefusal = neonHostRefusal();
-  const claude = pool && seats.some(usesClaude) ? openReviewClaudeRoute(pool, { signal }) : undefined;
-  const codex = pool && seats.some(usesCodex) ? openReviewCodexRoute(pool, { signal }) : undefined;
+  // The panel doesn't hear the host; its connector does. No answer starts as before.
+  // Asked once: every seat's connector is this machine's one, and on Windows each question starts PowerShell.
+  let asked: ReturnType<typeof askGatewaysMoving> | undefined;
+  const unlessMoving = async <Route,>(connector: Parameters<typeof askGatewaysMoving>[0], open: () => Promise<Route>) =>
+    await (asked ??= askGatewaysMoving(connector, signal)) === "moving" ? { refusal: GATEWAYS_MOVING } : await open();
+  const claude = pool && seats.some(usesClaude) ? unlessMoving(pool, () => openReviewClaudeRoute(pool, { signal })) : undefined;
+  const codex = pool && seats.some(usesCodex) ? unlessMoving(pool, () => openReviewCodexRoute(pool, { signal })) : undefined;
   const geminiConnector = login.kind === "unreadable" ? undefined : login.gemini;
   const gemini = geminiConnector && geminiRefusal === undefined && seats.some(seat => seat.kind === "neon")
-    ? openReviewGeminiRoute(geminiConnector, { signal }) : undefined;
+    ? unlessMoving(geminiConnector, () => openReviewGeminiRoute(geminiConnector, { signal })) : undefined;
   const geminiSeat = geminiConnector && seats.some(seat => seat.kind === "gemini")
-    ? openGeminiSeatRoute(geminiConnector, signal) : undefined;
+    ? unlessMoving(geminiConnector, () => openGeminiSeatRoute(geminiConnector, signal)) : undefined;
   return {
     listens: claude !== undefined || codex !== undefined || gemini !== undefined,
     async for(seat) {

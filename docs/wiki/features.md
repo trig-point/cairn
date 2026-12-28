@@ -88,6 +88,10 @@ the oldest message go first.
   It sends `/compact`, which frees context and keeps the same conversation. It is off while the
   agent works, while a question or approval is open, and whenever the message box cannot send.
   The page says `Compacted` once the conversation shows the new compaction.
+- Beside it, **New conversation** asks first, then sends `/clear`. The chat shows a
+  `Session changed` line once the agent reports the new conversation. After a reload only the new
+  conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
+  the message box. It is off whenever **Compact** is.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
@@ -381,6 +385,37 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
 Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
+
+## Handing in a workflow change
+
+An agent that can't push files under `.github/workflows/` hands their text to Cairn. Nothing is
+sent to GitHub by this command.
+
+1. Commit and push the branch without the workflow files. Push any script or action they need too.
+2. Leave the workflow changes in the checkout, and run there:
+
+```sh
+cairn workflow-change send --branch <name> --title "<what it does>" [--ticket <KEY>] [--reason "<why>"]
+cairn workflow-change list
+cairn workflow-change withdraw <id>
+```
+
+`send` compares what git would commit from the working tree with the pushed head of the branch, and
+prints what it read. Sending again for the same branch replaces your change. Sending the same content
+again leaves it as it is.
+
+Each agent has its own open change for a branch. An agent can list, replace and withdraw its own
+changes only. Cairn knows the agent by its pane, as with other agent commands: the machine is proven,
+the pane is not. The change stays after the agent has ended. If you no longer see your change after a
+restart or `/clear`, hand it in again. The older one stays open.
+
+Agents can do the same with the `workflow_change` tool. It isn't available on a Mac host, where the
+agent uses the command.
+
+The checkout has to contain the pushed head, with no open merge conflict in a workflow file.
+
+A change can hold 20 files and 256 KiB of text. Symlinks, submodules, changed file modes and text
+that isn't UTF-8 are refused.
 
 ## Spawning and reopening lanes
 

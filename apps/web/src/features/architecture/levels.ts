@@ -1,4 +1,4 @@
-import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import {
   ancestry, boxById, drawLevel, MAX_BOXES_PER_SCREEN,
   type ArchitectureModel, type Box, type DrawnLevel, type GroupedArchitectureModel,
@@ -29,8 +29,6 @@ export type ListedConnection = { readonly connection: Connection; readonly from:
 /** Where a pointer's file is in the given repository at the commit its map was read from. */
 export const fileAtCommit = (repository: string, commit: string) => (path: string): string =>
   `${GITHUB_WEB_ORIGIN}/${repository}/blob/${commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
-
-export const fileOnMain = (path: string): string => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/${path}`;
 
 export const hasChildren = (model: ArchitectureModel, id: string): boolean => model.boxes.some((box) => box.parent === id);
 

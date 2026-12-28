@@ -30,6 +30,8 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 - [x] 3.5 CAI-6790: agent-config sends only the Cairn crews' questions to cairn-director; an orchestrator of any other project asks the operator itself (merged: agent-config#720)
 - [x] 3.6 CAI-6891: the operator picks on the asks page which orchestrators the director directs, and a listed name that no orchestrator has is shown as "Not found" (merged: #723)
 - [x] 3.7 CAI-6952: the director's crew list on the asks page shows only orchestrators that are open now, without the director itself (merged: #776)
+- [ ] 3.8 CAI-7315: the operator sees the director inbox on the director's page: who wrote, what it needs, the director's answer, and each orchestrator's last status. Waits for Web V1
+- [ ] 3.9 CAI-7610: a role set on a running agent says that a restart is needed, and a resume from the page starts the agent with that role
 
 ## 4. Management nodes
 
@@ -49,7 +51,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
 
 ## 6. GitHub write lockdown
 
-- [ ] 6.1 CAI-4803 (OPS, no PR): a repo's main is locked with GitHub's own rules, required checks for everyone and the operator's review on workflow changes
+- [x] 6.1 CAI-4803 (OPS, no PR): a repo's main is locked with GitHub's own rules, required checks for everyone and the operator's review on workflow changes
 - [ ] 6.2 CAI-4792 (container, no PR): main accepts changes only through PRs with green required checks, on any repo, with no merge bot
 - [x] 6.3 CAI-4904 (OPS, no PR): a lane on each machine pushes to the operator's personal repo with the Settings token, not the admin login
 - [ ] 6.4 CAI-4804 (OPS, no PR): every lane machine pushes with no-admin tokens, and the admin logins are revoked
@@ -90,6 +92,8 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "3.5", "ticket": "CAI-6790", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-6891", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-6952", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
+    { "task": "3.8", "ticket": "CAI-7315", "noPr": null, "dependsOn": ["3.1"], "waitsFor": "Web V1 is out.", "complexity": "standard", "gate": "none" },
+    { "task": "3.9", "ticket": "CAI-7610", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-4926", "noPr": "OPS", "dependsOn": ["1.5", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "3.2"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4927", "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.1a", "ticket": "CAI-6612", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
@@ -101,7 +105,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "5.3b", "ticket": "CAI-6956", "noPr": null, "dependsOn": ["5.3a"], "complexity": "standard", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-6649", "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-4803", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "6.2", "ticket": "CAI-4792", "noPr": "OPS", "dependsOn": ["6.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "6.2", "ticket": "CAI-4792", "noPr": "OPS", "dependsOn": ["6.1", "6.5"], "complexity": "judgment", "gate": "none" },
     { "task": "6.3", "ticket": "CAI-4904", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.4", "ticket": "CAI-4804", "noPr": "OPS", "dependsOn": ["6.3"], "complexity": "judgment", "gate": "none" },
     { "task": "6.5", "ticket": "CAI-4793", "noPr": "OPS", "dependsOn": ["6.4"], "complexity": "judgment", "gate": "none" },

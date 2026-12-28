@@ -141,7 +141,7 @@ void test("M1 fresh, managed, unmanaged, adoption and exact write argv", { ...op
     assert.equal((await lstat(sample.path)).mode & 0o777, 0o600);
     const calls = await sample.calls();
     assert.deepEqual(calls.map(call => call.args), [["--version"], ["mcp", "add-json", "--scope", "user", "cairn-corpus", JSON.stringify(sample.prior.registration)]]);
-    assert.deepEqual(Object.keys(calls[0]!.environment).sort(), ["CLAUDE_CONFIG_DIR", "HOME", "LANG", "LC_ALL", "PATH", ...(process.platform === "darwin" ? ["__CF_USER_TEXT_ENCODING"] : [])].sort());
+    assert.deepEqual(calls[0]!.environmentNames.sort(), ["CLAUDE_CONFIG_DIR", "HOME", "LANG", "LC_ALL", "PATH", ...(process.platform === "darwin" ? ["__CF_USER_TEXT_ENCODING"] : [])].sort());
     for (const [record, adopt, steps, operations] of [
       [owned, false, [ok, ok], ["remove", "add-json"]],
       [undefined, false, [duplicate], ["add-json"]],

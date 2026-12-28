@@ -1,14 +1,15 @@
-import { KEEL_CHANGES_PATH, KEEL_NOT_FOUND, scopeKey, type ExternalRef, type KeelSource, type TrackedItem } from "@cairn/contract/tracked-work";
+import { KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, scopeKey, type ExternalRef, type KeelSource, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { TicketAskState } from "./operator-asks.ts";
 import { keelFilePath } from "./tracked-work-github.ts";
 import type { NoticeReceipts, NoticeTarget, ReportOutcome, ReportPrompts } from "./router/report-prompts.ts";
 import { deriveAttention, type AssignmentClaim } from "./tracked-work-attention.ts";
 import { claimsFromRoster, findOrchestrator, ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type OrchestratorReading } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, neglectWindows, outsideKeel, type ConnectionPolicy, type OutsideKeel, type OutsideKeelMember } from "./tracked-work-page.ts";
+import { planResolver, ticketNaming, type ResolvePlan } from "./tracked-work-plan-reading.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import type { ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
-import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { keelSourceOf, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { KeelNoticeRow, TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** Projects with a notice queued or being written at once; the rest wait for a later pass. */
@@ -71,7 +72,8 @@ export type KeelNoticeInput = Readonly<{
 
 /** One evaluation round's fleet (read at most once) and claims (rebuilt only after a read lands), both only when an item has a ticket to announce, kept for the round. */
 export type KeelNoticePass = { fleet?: FleetReading | null; asks?: readonly TicketAskState[] | null; claims?: Readonly<{ stamp: number; claims: readonly AssignmentClaim[] }>;
-  keelTickets?: Map<string, Readonly<{ stamp: number; resolve: ReturnType<typeof buildKeelTicketResolver> }>> };
+  keelTickets?: Map<string, Readonly<{ stamp: number; resolve: ReturnType<typeof buildKeelTicketResolver> }>>;
+  items?: Map<string, Readonly<{ stamp: number; items: Parameters<typeof buildKeelTicketResolver>[0] }>> };
 
 /** A ticket a notice can name, with its row; a ready ticket nobody was told of has one that is not stored. `title` is null when another project holds the ticket. */
 type NoticeTicket = Readonly<{ row: KeelNoticeRow; key: string; title: string | null }>;
@@ -165,7 +167,7 @@ function unreadablePlan(item: TrackedItem, evidence: ItemEvidence): readonly Unr
   const linkUnreadable = item.keelSource == null && good?.keelLinkUnreadable === true;
   if (source === null && good !== undefined && !linkUnreadable) return [];
   const keel = source === null ? undefined : evidence.keel?.find((row) => scopeKey(row.scope) === scopeKey({ role: "keel", ...source }));
-  if (keel !== undefined && "latest" in keel && keel.latest.failure === KEEL_NOT_FOUND && keel.lastGood === null) return [];
+  if (keel !== undefined && "latest" in keel && (keel.latest.failure === KEEL_NOT_FOUND || keel.latest.failure === KEEL_REF_NOT_FOUND) && keel.lastGood === null) return [];
   const anyPlanRead = (evidence.keel ?? []).flatMap((row) => "lastGood" in row && row.lastGood !== null ? [row.lastGood.readAt] : []).sort().at(-1);
   const projectName = good?.name ?? item.words;
   const plan = source === null ? null : `${source.repository} ${keelFilePath(source)}${source.ref === undefined ? "" : ` on ${source.ref}`}`;
@@ -344,7 +346,7 @@ export class KeelNotices {
 
   #evaluate(input: KeelNoticeInput, pass: KeelNoticePass): void {
     const { item, evidence, evaluatedAt, policy } = input;
-    const outside = outsideKeel(item, evidence, evaluatedAt, policy.staleAfterMs, () => this.#namedElsewhere(input, pass));
+    const outside = outsideKeel(item, evidence, this.#resolverFor(input, pass), evaluatedAt, policy.staleAfterMs, () => this.#namedElsewhere(input, pass));
     if (outside.kind === "unconfirmed") return;
     const members = outside.kind === "confirmed" && !this.#logOnly ? outside.members : [];
     const rows = this.#reconcile(item.itemId, members, evaluatedAt);
@@ -384,11 +386,15 @@ export class KeelNotices {
     const answer = asks === null ? null : this.#read("ready tickets", () => ready.answer(item, policy.staleAfterMs));
     if (asks === null || answer === null) return [];
     const members = presentMembers(evidence.membership);
+    const { connectionId } = item.projectRef;
+    const naming = asks.length === 0 ? undefined : ticketNaming(this.#connectionItems({ item, evidence }, pass), connectionId,
+      this.#options.store.outsideTickets(connectionId), { now: evaluatedAt, staleAfterMs: policy.staleAfterMs, hasTeam: () => true });
     return answer.waits.flatMap(({ issueRef, planKey, since }) => {
       const member = members.get(refKey(issueRef));
       // While a ticket moves to another team, the plan can still name its old key.
       const key = member?.identifier ?? planKey;
-      const settled = asks.filter(({ ticket }) => ticket === key.toUpperCase() || ticket === planKey).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
+      // A question may have been asked under any name of the ticket.
+      const settled = asks.filter(({ ticket }) => naming!.isNameOf(issueRef, ticket) || ticket.toUpperCase() === planKey.toUpperCase()).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
       const owedFrom = Math.max(Date.parse(since), ...settled) + KEEL_NOTICE_FIRST_AFTER_MS;
       if (evaluatedAt < owedFrom || (member === undefined && this.#toldElsewhere(item, issueRef)) || hasMergedPullRequest(store, issueRef)) return [];
       const fresh: KeelNoticeRow = { kind: "ready", issueId: issueRef.externalId, outsideSince: since, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null };
@@ -405,14 +411,14 @@ export class KeelNotices {
       && (order(other) < order(item) || presentMembers(store.listObservations("membership", other.projectRef)).has(refKey(issueRef))));
   }
 
-  /** A fresh membership can change which tickets another keel names for the owner. */
-  #namedElsewhere({ item: owner, evidence, evaluatedAt, policy }: KeelNoticeInput, pass: KeelNoticePass): ReadonlySet<string> {
-    const connectionId = owner.projectRef.connectionId;
+  /** The connection's tracked projects, read once per pass until a membership read is stored. */
+  #connectionItems({ item: owner, evidence }: Pick<KeelNoticeInput, "item" | "evidence">, pass: KeelNoticePass) {
+    const { connectionId } = owner.projectRef;
     const { store } = this.#options;
     const stamp = store.membershipStamp();
-    const cache = (pass.keelTickets ??= new Map());
+    const cache = (pass.items ??= new Map());
     const cached = cache.get(connectionId);
-    if (cached?.stamp === stamp) return cached.resolve(owner).namedElsewhere;
+    if (cached?.stamp === stamp) return cached.items;
     const items = store.listItems().filter(({ projectRef }) => projectRef.connectionId === connectionId).map((item) => ({
       item, evidence: item.itemId === owner.itemId ? evidence : {
         project: store.listObservations("project", item.projectRef),
@@ -420,7 +426,31 @@ export class KeelNotices {
         keel: store.listObservations("keel", item.projectRef),
       },
     }));
-    const resolve = buildKeelTicketResolver(items, evaluatedAt, () => policy.staleAfterMs);
+    cache.set(connectionId, { stamp, items });
+    return items;
+  }
+
+  /**
+   * Plan names are resolved against every tracked ticket of the connection, as the page does. A plan that names only the
+   * project's own present keys needs none of the other projects, so they aren't read for it.
+   */
+  #resolverFor(input: KeelNoticeInput, pass: KeelNoticePass): ResolvePlan {
+    return (snapshot, listed) => {
+      const own = new Set((listed ?? []).map(({ identifier }) => identifier.toUpperCase()));
+      const entries = snapshot.tasks.every(({ ticket }) => ticket === null || own.has(ticket.toUpperCase())) ? [input] : this.#connectionItems(input, pass);
+      return planResolver(entries, (id) => this.#options.store.outsideTickets(id))(input.item)(snapshot, listed);
+    };
+  }
+
+  /** A fresh membership can change which tickets another keel names for the owner. */
+  #namedElsewhere(input: KeelNoticeInput, pass: KeelNoticePass): ReadonlySet<IssueKey> {
+    const { item: owner, evaluatedAt, policy } = input;
+    const { connectionId } = owner.projectRef;
+    const stamp = this.#options.store.membershipStamp();
+    const cache = (pass.keelTickets ??= new Map());
+    const cached = cache.get(connectionId);
+    if (cached?.stamp === stamp) return cached.resolve(owner).namedElsewhere;
+    const resolve = buildKeelTicketResolver(this.#connectionItems(input, pass), evaluatedAt, () => policy.staleAfterMs, (id) => this.#options.store.outsideTickets(id));
     cache.set(connectionId, { stamp, resolve });
     return resolve(owner).namedElsewhere;
   }
@@ -527,7 +557,7 @@ export class KeelNotices {
     const { store } = this.#options;
     const stamp = store.membershipStamp();
     if (pass.claims?.stamp !== stamp) {
-      const issueOf = ticketIndex(store.listItems().map((item) => ({ evidence: loadItemEvidence(store, item) })));
+      const issueOf = ticketIndex(store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) })));
       pass.claims = { stamp, claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf) };
     }
     return pass.claims.claims;
@@ -549,7 +579,7 @@ export class KeelNotices {
     if (item === undefined || item.abandonment !== null) return false;
     const now = { ...input, item, evidence: loadItemEvidence(this.#options.store, item), evaluatedAt: Math.max(input.evaluatedAt, this.#now()) };
     const pass = this.pass();
-    const outside = outsideKeel(item, now.evidence, now.evaluatedAt, input.policy.staleAfterMs, () => this.#namedElsewhere(now, pass));
+    const outside = outsideKeel(item, now.evidence, this.#resolverFor(now, pass), now.evaluatedAt, input.policy.staleAfterMs, () => this.#namedElsewhere(now, pass));
     if (outside.kind !== "confirmed") return false;
     const ready = named.some(({ row }) => row.kind === "ready") ? this.#readyTickets(now, pass, []) : [];
     const unchanged = ({ row, key, title }: NoticeTicket) => row.kind === "ready"

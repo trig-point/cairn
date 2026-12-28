@@ -13,7 +13,7 @@ type Task = NonNullable<Extract<BoardInput["plan"], { value: unknown }>["value"]
 type PullRequest = BoardInput["pullRequests"]["open"][number];
 type State = BoardInput["lanes"]["seen"][number]["state"];
 
-const ticket = (patch: Partial<Ticket> = {}) => ({ ticket: read<Ticket>({ category: "unstarted", classLabels: ["standard"], urgent: false, blockedBy: [], descriptionWait: null, ...patch }) });
+const ticket = (patch: Partial<Ticket> = {}) => ({ ticket: read<Ticket>({ category: "unstarted", classLabels: ["standard"], blockedBy: [], descriptionWait: null, ...patch }) });
 const STARTED = ticket({ category: "started" });
 const JUDGMENT = ticket({ classLabels: ["judgment"] });
 const DONE = ticket({ category: "completed" });
@@ -94,9 +94,8 @@ const RULES: readonly Row[] = [
   ["ready, and its closed pull request was read before the last work", "pull-requests-not-read", CLOSED_IN_DOUBT],
   ["the same, and the plan holds it", "waits-for-event", { ...CLOSED_IN_DOUBT, ...plan({ hold: { event: "a release" } }) }],
   ["the same, and a blocker is open", "waits-for-blocker", { ...CLOSED_IN_DOUBT, ...ticket({ blockedBy: ["CAI-9"] }) }],
-  ["the same, but not in the plan", "not-in-plan", { ...CLOSED_IN_DOUBT, ...plan() }],
-  ["the same, but Urgent and not in the plan, so no read follows", "pull-request-closed", { ...CLOSED_IN_DOUBT, ...ticket({ urgent: true }), ...plan() }],
-  ["the same, but in a project without a plan, so no read follows", "pull-request-closed", { ...CLOSED_IN_DOUBT, plan: read(null) }],
+  ["the same, but not in the plan", "pull-requests-not-read", { ...CLOSED_IN_DOUBT, ...plan() }],
+  ["the same, but in a project without a plan", "pull-requests-not-read", { ...CLOSED_IN_DOUBT, plan: read(null) }],
   ["an idle lane without a pull request", "lane-without-pull-request", { ...STARTED, ...IDLE }],
   ["started, and another machine is silent", "started-without-work", { ...STARTED, ...ELSEWHERE }],
   ["its lane was on a silent machine, findings open", "lane-not-visible", { ...pull(round("HOLD", "A", "high")), ...HIDDEN }],
@@ -111,8 +110,7 @@ const RULES: readonly Row[] = [
   ["its lane is idle here, and one was on a silent machine", "clear-to-merge", { ...pull(round("SHIP", "A", "none")), ...lanes(["waiting"], { lastSeenOn: ["host-b"] }) }],
   ["ready, no lane seen, and the lanes were not read", "lanes-not-read", lanes([], { doubt: "lanes-not-read" })],
   ["started, with nothing to see", "started-without-work", { ...STARTED, ...plan({ hold: { event: "a release" } }) }],
-  ["not in the project's plan", "not-in-plan", plan()],
-  ["Urgent and not in the plan", "start-build", { ...ticket({ urgent: true }), ...plan() }],
+  ["not in the project's plan", "start-build", plan()],
   ["a project without a plan", "start-build", { plan: read(null) }],
   ["one of two plans waits for a task", "waits-for-task", plan({}, { hold: { task: "1.0", ticket: "CAI-9" } })],
   ["waits for an event, pull requests never read", "waits-for-event", { ...plan({ hold: { event: "a release" } }), ...noPull({ doubt: "pull-requests-not-read" }) }],
@@ -188,7 +186,7 @@ void test("the steps and the stops, with each group and action, are exactly the 
 void test("each rule gives its one step or stop, and the rows reach every one of them", () => {
   assert.deepEqual(outcomes(RULES), expected(RULES));
   const reached = new Set([...RULES, ...REPLAY].map(([, name]) => name));
-  assert.deepEqual([...Object.keys(STEPS), ...Object.keys(STOPS)].filter((name) => !reached.has(name)), ["same-stop-again"]);
+  assert.deepEqual([...Object.keys(STEPS), ...Object.keys(STOPS)].filter((name) => !reached.has(name)), ["same-stop-again", "not-in-plan"]);
 });
 
 void test("the pull requests and tickets of Dec 24 get the step or stop that was right", () => {
@@ -270,8 +268,8 @@ const ended = (delivered: BoardInput["delivery"]): Change => (input) => ({ ...DO
 /** What can happen to a ticket, whatever its stop is. */
 const HAPPENS: Readonly<Record<string, Change>> = {
   finished: ended(read({ open: [], merged: "o/r#7" })), "merge-unread": ended({ doubt: "pending" }), "finished-open": ended(read({ open: ["o/r#21"], merged: null })),
-  started: ticketAs({ category: "started" }), triage: ticketAs({ category: "triage" }), blocked: ticketAs({ blockedBy: ["CAI-8"] }), urgent: ticketAs({ urgent: true }), "other-label": ticketAs({ classLabels: ["mechanical"] }),
-  outside: ticketAs({ classLabels: null, urgent: false, blockedBy: undefined, descriptionWait: undefined }), "ticket-unread": () => ({ ticket: { doubt: "failed" } }), "plan-unread": () => ({ plan: { doubt: "stale" } }), "questions-unread": () => ({ questions: { doubt: "failed" } }),
+  started: ticketAs({ category: "started" }), triage: ticketAs({ category: "triage" }), blocked: ticketAs({ blockedBy: ["CAI-8"] }), "other-label": ticketAs({ classLabels: ["mechanical"] }),
+  outside: ticketAs({ classLabels: null, blockedBy: undefined, descriptionWait: undefined }), "ticket-unread": () => ({ ticket: { doubt: "failed" } }), "plan-unread": () => ({ plan: { doubt: "stale" } }), "questions-unread": () => ({ questions: { doubt: "failed" } }),
   "approach-unread": () => ({ approach: { doubt: "failed" } }), "lanes-unread": ({ lanes: old }) => ({ lanes: { ...old, doubt: "lanes-not-read" } }), "links-unread": () => noPull({ doubt: "pull-requests-failed" }),
   "pulls-unread": ({ pullRequests: old }) => ({ pullRequests: { ...old, doubt: "pull-requests-failed" } }), "review-unread": pullsAs({ review: { doubt: "failed" } }), "checks-unread": pullsAs({ checks: "unknown" }),
   held: () => ({ unconfirmed: "held" }), sending: () => ({ unconfirmed: "sending" }), "starts-unread": () => ({ unconfirmed: "not-recorded" }), question: () => ({ questions: { value: ["ask-9"], readAt: null } }),
@@ -327,7 +325,6 @@ const ENDINGS: Readonly<Record<string, Ending>> = {
   "round-needs-operator": [pull(round("HOLD", "B", "critical", { number: 3 })), pull(round("HOLD", "B", "critical", { number: 4 })), `${OVER} new-round`],
   "step-needs-operator": [SHIPPED, DONE_ALONE, "finished"],
   draft: [pull(round("SHIP", "A", "none"), { draft: true }), withChecks("failed"), OVER],
-  "not-in-plan": [plan(), plan({ hold: "not-read" }), "finished second-task"],
   "no-pull-request-task": [plan({ noPr: true }), plan({}), "finished"],
   "no-class": [{ ...ticket({ classLabels: [] }), ...plan({ ticketClass: null }) }, plan({ ticketClass: "mechanical" }), "finished other-label"],
   "class-label-differs": [plan({ ticketClass: "judgment" }), JUDGMENT, "finished unplanned"],
@@ -346,7 +343,7 @@ const goneAfter = (given: Partial<BoardInput>, after: Partial<BoardInput>, setti
 
 void test("every stop is over once its own fact was read and says so, and nothing else that happens ends it", () => {
   const words = (list: string) => list.split(" ").filter((word) => word !== "").sort();
-  assert.deepEqual(Object.keys(ENDINGS).sort(), Object.keys(STOPS).filter((type) => type !== "same-stop-again").sort());
+  assert.deepEqual(Object.keys(ENDINGS).sort(), Object.keys(STOPS).filter((type) => type !== "same-stop-again" && type !== "not-in-plan").sort());
   for (const [type, [given, solved, gone]] of Object.entries(ENDINGS)) {
     const before = inputOf(given);
     const { type: stopped, cause } = stopFrom(given);
