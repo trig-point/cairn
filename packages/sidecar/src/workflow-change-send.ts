@@ -8,7 +8,7 @@ import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import type { GitHubAppDependencies } from "./github-app.ts";
 import { gitBlobId } from "./workflow-change-view.ts";
 
-export const WORKFLOW_SEND_REQUEST_LIMIT_MS = 7000;
+const WORKFLOW_SEND_REQUEST_LIMIT_MS = 7000;
 const COMMIT_LIMIT_MS = 20_000;
 const PAGES = 10;
 const COMMIT_MUTATION = `mutation SendWorkflowChange($input: CreateCommitOnBranchInput!) {
