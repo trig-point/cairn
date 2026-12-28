@@ -197,8 +197,20 @@ function recordWithin(database: DatabaseSync, input: ReviewRoundInput, timestamp
     if (problems.length > 0) return { ok: false, code: "INVALID_ROUND", problems };
   }
   insertReviewRound(database, projection, timestamp);
-  numberRoundWithin(database, repo, prNumber(round.pr ?? null, round.correlationId), round.correlationId);
+  numberRound(database, repo, round);
   return { ok: true, status: "recorded", roundKey: key, eventCount: events.length, ...supersedes };
+}
+
+// The record of a round never depends on its number, so a risk table this build doesn't know costs only that.
+function numberRound(database: DatabaseSync, repo: string, round: ReviewRoundInput): void {
+  database.exec("SAVEPOINT risk_number");
+  try {
+    numberRoundWithin(database, repo, prNumber(round.pr ?? null, round.correlationId), round.correlationId);
+  } catch (cause) {
+    console.error("Risk change was not numbered:", cause);
+    database.exec("ROLLBACK TO risk_number");
+  }
+  database.exec("RELEASE risk_number");
 }
 
 function writeReceipted(

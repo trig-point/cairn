@@ -1,5 +1,5 @@
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract";
-import { missedByQuick, ranFull, RISK_REPLAY, type Change, type RiskDaily } from "./daily.ts";
+import { missedByQuick, quickSeatMissing, ranFull, RISK_REPLAY, type Change, type RiskDaily } from "./daily.ts";
 import { SCORE_VERSION } from "./score.ts";
 import { RISK_RULES, type ReviewReason } from "./decide.ts";
 
@@ -99,7 +99,7 @@ function ranLines(risk: RiskDaily): string[] {
 function missedLines(risk: RiskDaily): string[] {
   return risk.day.flatMap((change) => {
     const first = change.rounds[0];
-    if (first === undefined) return [];
+    if (first === undefined || quickSeatMissing(first)) return [];
     return first.serious.filter((finding) => finding.accepted && missedByQuick(first, finding))
       .map((finding) => `${named(change)}: ${finding.text} (found by ${finding.by.join(", ")})`);
   });
@@ -107,7 +107,7 @@ function missedLines(risk: RiskDaily): string[] {
 
 function shortRounds(risk: RiskDaily): string[] {
   return risk.day.flatMap((change) => change.rounds.filter((round) => round.reviewed.length < round.selected)
-    .map((round) => `${named(change)}: ${round.selected} seats selected by ${round.label}, ${round.reviewed.length} finished`));
+    .map((round) => `${named(change)}: ${round.selected} seats selected by ${cell(round.label)}, ${round.reviewed.length} finished`));
 }
 
 function unreviewed(risk: RiskDaily): string[] {

@@ -65,7 +65,7 @@ async function presentHead(request: (endpoint: string) => Promise<unknown>, repo
 }
 
 export async function createReviewRisk(options: ReviewRiskOptions) {
-  const { assessReview, riskCausePasses, RISK_RULES, SCORE_VERSION } = await (options.load ?? (() => import("@cairn/review-store/risk")))();
+  const { assessReview, botRound, riskCausePasses, RISK_RULES, SCORE_VERSION } = await (options.load ?? (() => import("@cairn/review-store/risk")))();
   const now = options.now ?? (() => new Date());
   const waiting = new Map<string, Question>();
   const running = new Set<string>();
@@ -194,9 +194,9 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
         ...stored.answer, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, note: NOTE,
       };
     },
-    /** A round was recorded; the review-bot sweep's rounds are no panel and start nothing. */
+    /** A round was recorded; a review bot's rounds are no panel and start nothing. */
     recorded(round: Pick<ReviewRoundInput, "repo" | "correlationId" | "targetRef" | "pr">): void {
-      if (round.correlationId.startsWith("backfill:")) return;
+      if (botRound.test(round.correlationId)) return;
       const named = commitIn(round.targetRef);
       const ask = (commit: string, fromHead?: boolean) =>
         start({ key: keyOf(round.repo, commit), base: "", pr: round.pr, askedBy: "recording", ...(fromHead && { fromHead }) });
@@ -205,8 +205,8 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       if (pr === undefined) return options.report("Risk answer: unread, no commit", round.targetRef);
       const limit = (options.deadline ?? timer)(BUDGET_MS);
       void presentHead(github(repo.toLowerCase(), AbortSignal.any([limit.signal, closing.signal])), repo.toLowerCase(), pr)
-        .catch((cause: unknown) => options.report("The pull request's head was not read", cause))
-        .then((head) => head ? ask(head, true) : options.report("Risk answer: unread, no commit", round.targetRef))
+        .then((head) => head ? ask(head, true) : options.report("Risk answer: unread, no commit", round.targetRef),
+          (cause: unknown) => options.report("The pull request's head was not read", cause))
         .finally(() => limit.clear());
     },
     /** Asks again for answers that failed on something that can pass, the longest waiting first. */

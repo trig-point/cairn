@@ -101,7 +101,7 @@ const wrongDefinition = `CREATE TABLE ${wrong} (
 const present = (database: DatabaseSync, name: string, sql: string) => exactTableExists(database, name, sql, `${name} is incompatible`);
 
 /** Rows the replay leaves out: review-bot sweeps and relays are no panel. */
-export const botRound = /^(backfill:|bots-)|:bot|\(bot\)/u;
+export const botRound = /^(backfill:|bots-|bot-review:)|:bot|\(bot\)/u;
 
 export type Spell = (repository: string) => string;
 

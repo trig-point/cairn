@@ -13,6 +13,7 @@ export type { RiskMap, RiskMapEntry } from "./risk-map.ts";
 export { readPullFiles } from "./read-pull.ts";
 export type { GitHubRequest, PullMissing, PullReading, PullTarget } from "./read-pull.ts";
 export { parseRiskModel, riskScore, SCORE_VERSION } from "./score.ts";
+export { botRound } from "./answers.ts";
 export type { RiskAnswerKey, StoredRiskAnswer } from "./answers.ts";
 export type { RoundHistory } from "./score-pull.ts";
 export type { RiskFacts, RiskModel } from "./score.ts";

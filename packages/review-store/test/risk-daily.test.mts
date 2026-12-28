@@ -187,6 +187,12 @@ void test("a decision called wrong is shown, replaced and taken back, and an unk
   assert.doesNotMatch(markdown, /it moved the data/u);
   assert.match(markdown, /\| called WRONG \|/u);
   assert.equal(callWrong({ number: 7, level: "full", words: "no such line" }), true);
+  answer(1, "quick", { repository: "owner/other", commit: commitOf(50) });
+  assert.equal(callWrong({ number: 2, level: "full", words: "the other repository" }), false);
+  assert.match(report().markdown, /\*\*1\*\* .* should have been none: "only text moved"/u);
+  assert.equal(callWrong({ number: 2, takeBack: true }), false);
+  round({ pr: 1, label: "a|label", silent: ["sonnet"], seats: [gateway], commit: commitOf(51) });
+  assert.match(report().markdown, /selected by a\\\|label,/u);
   assert.equal(callWrong({ number: 1, takeBack: true }), false);
   assert.match(report().markdown, /None\. To call one wrong/u);
 });
@@ -256,6 +262,7 @@ void test("a change gets its number when its review is recorded, answer or not",
   answer(1, "quick", { pr: null });
   round({ pr: 5 });
   round({ pr: 6, label: "review (bot)" });
+  round({ pr: 7, label: "bot-review:owner/repo#7:abc:coderabbit" });
   assert.deepEqual(numbered(), [[1, "owner/repo", 5]]);
   assert.equal(callWrong({ number: 1, level: "full", words: "it moved the data" }), false);
   assert.deepEqual(risk().day.map((change) => [change.number, change.level]), [[1, "missing"]]);
@@ -322,4 +329,37 @@ void test("a correction without seat times is on the day of the round it correct
 
 void test("every level has its own look back", () => {
   assert.deepEqual(Object.entries(lookTable).map(([level, look]) => [level, look.name]), [["none", "noneLook"], ["quick", "quickLook"], ["full", "fullLook"]]);
+});
+
+void test("a risk table this build does not know costs no review record", (context) => {
+  const { round, answer, report, databasePath } = store(context);
+  answer(1, "quick");
+  const database = new DatabaseSync(databasePath);
+  database.exec("ALTER TABLE review_risk_change ADD COLUMN extra TEXT");
+  database.close();
+  context.mock.method(console, "error", () => undefined);
+  round({ pr: 5 });
+  const { markdown, day: panel } = report();
+  assert.equal(panel.rounds, 1);
+  assert.match(markdown, /The risk decisions could not be read from the review store\./u);
+});
+
+void test("a change at none called wrong sets the count back to zero until the word is taken back", (context) => {
+  const { round, answer, risk, callWrong } = store(context);
+  for (const pr of [1, 2, 3]) {
+    answer(pr, "none");
+    round({ pr, at: noon(`2026-12-2${pr}`) });
+  }
+  assert.equal(callWrong({ number: 2, level: "full", words: "it moved data" }), false);
+  assert.deepEqual([risk().asking.count, risk().asking.reset?.number], [1, 2]);
+  assert.equal(callWrong({ number: 2, takeBack: true }), false);
+  assert.deepEqual([risk().asking.count, risk().asking.reset], [3, undefined]);
+});
+
+void test("only the full panel is said to have found it only where every quick seat reviewed", (context) => {
+  const { round, answer, looks, report } = store(context);
+  answer(1, "full");
+  round({ pr: 1, seats: ["codex-gpt-6.2-sol", "conventions", gateway], silent: ["sonnet"], found: [{ by: gateway }] });
+  assert.deepEqual(looks(), ["right"]);
+  assert.match(report().markdown, /Found only by the full panel, this day\n\nNone\./u);
 });

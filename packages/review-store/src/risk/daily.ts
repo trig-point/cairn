@@ -68,7 +68,7 @@ function readPayloads(database: DatabaseSync, keys: readonly string[]): Map<stri
 export const ranFull = (judged: Round) => judged.reviewed.some((id) => !quick.has(id));
 /** Named by no quick seat, in a round that had other seats. */
 export const missedByQuick = (judged: Round, finding: Finding) => ranFull(judged) && !finding.by.some((id) => quick.has(id));
-const quickSeatMissing = (judged: Round) => RISK_RULES.quickSeats.some((id) => !judged.reviewed.includes(id));
+export const quickSeatMissing = (judged: Round) => RISK_RULES.quickSeats.some((id) => !judged.reviewed.includes(id));
 
 type Looked = Readonly<{ look: string; shown?: Finding | undefined }>;
 // Only a full first panel can say a choice was right.
@@ -91,7 +91,8 @@ function quickLook(first: Round, later: readonly Finding[]): Looked {
 function fullLook(first: Round, later: readonly Finding[]): Looked {
   if (!ranFull(first)) return onlyQuick;
   const missed = first.serious.find((finding) => missedByQuick(first, finding));
-  if (missed) return { look: "right, only the full panel found it", shown: missed };
+  // With a quick seat missing, nobody knows the quick panel would have missed it.
+  if (missed) return { look: quickSeatMissing(first) ? "right" : "right, only the full panel found it", shown: missed };
   const serious = first.serious[0] ?? later[0];
   return serious ? { look: "right", shown: serious } : { look: "careful: nothing serious found" };
 }
@@ -159,13 +160,13 @@ function readChanges(database: DatabaseSync): Change[] {
   }).sort((left, right) => (left.number ?? Number.MAX_SAFE_INTEGER) - (right.number ?? Number.MAX_SAFE_INTEGER) || left.at - right.at);
 }
 
-/** Changes to code at "none" whose panel found nothing serious, counted from the last serious finding. */
-function towardsAsking(changes: readonly Change[]) {
+/** Changes to code at "none" that read "right", counted from the last serious finding or word of "wrong". */
+function towardsAsking(changes: readonly Change[], calledWrong: ReadonlySet<number>) {
   let count = 0;
   let reset: Change | undefined;
   for (const change of [...changes].sort((left, right) => left.at - right.at)) {
     if (change.level !== "none" || change.answer!.answer.reasons.includes("harmless-text")) continue;
-    if (change.rounds.some((entry) => entry.serious.length > 0)) {
+    if (change.numbers.some((number) => calledWrong.has(number)) || change.rounds.some((entry) => entry.serious.length > 0)) {
       count = 0;
       reset = change;
     } else if (change.look === "right") count += 1;
@@ -203,11 +204,12 @@ export function readRiskDaily(database: DatabaseSync, window: Window) {
   const at = (change: Change) => change.at;
   const said = readWrongCalls(database);
   const calls = newest(said, (call) => Date.parse(call.saidAt));
+  const calledWrong = new Set(said.map((call) => call.number));
   return {
     day, levels: levels(day), allLevels: levels(all), recorded: all.length,
     tooLittle: newest(all.filter((change) => change.look === "too little" && change.level !== "full"), at),
     undecided: newest(undecided.filter((change) => !unreadable(change)), at), unreadable: newest(undecided.filter(unreadable), at),
-    asking: towardsAsking(all), calledWrong: new Set(said.map((call) => call.number)),
+    asking: towardsAsking(all, calledWrong), calledWrong,
     wrong: { more: calls.more, listed: calls.listed.map((call) => ({ ...call, change: all.find((change) => change.numbers.includes(call.number)) })) },
   };
 }

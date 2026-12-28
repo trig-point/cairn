@@ -48,7 +48,9 @@ function setup(context: TestContext) {
       github.owners.push(owner);
       return Promise.resolve({ kind: "available", token: "fake", expiresAt: null });
     },
-    report: (message) => reports.push(message),
+    report: (message) => {
+      reports.push(message);
+    },
     load: () => {
       github.loads += 1;
       if (github.unloadable === 0) return import("@cairn/review-store/risk");
@@ -195,6 +197,15 @@ void test("a round without a commit, or with one GitHub no longer has, is read a
     [[commit("a"), "quick", true], [commit("b"), "quick", true]]);
 });
 
+void test("a head that can't be read for a round without a commit writes one line", async (context) => {
+  const host = setup(context);
+  host.github.away = true;
+  await host.record("head");
+  await host.until(() => host.reports.length > 0);
+  for (let turn = 0; turn < 20; turn += 1) await new Promise(setImmediate);
+  assert.deepEqual(host.reports, ["The pull request's head was not read"]);
+});
+
 void test("an input that is no commit is named, and nothing is calculated", async (context) => {
   const host = setup(context);
   assert.deepEqual(await host.ask({ commit: "main" }), { state: "could-not-decide", input: "no commit", note });
@@ -262,8 +273,9 @@ void test("two calculations run at once, and ten seconds or a closing connector 
 void test("a round of the review-bot sweep starts nothing", async (context) => {
   const host = setup(context);
   await host.record(commit("a"), { correlationId: "backfill:owner/repo#1:codex" });
+  await host.record(commit("d"), { correlationId: "bot-review:owner/repo#1:abc:coderabbit" });
   await host.record(commit("b"));
-  await host.until(() => host.rows().length === 1);
+  await host.until(() => host.rows().some((row) => row.commit_sha === commit("b")));
   assert.deepEqual(host.rows().map((row) => row.commit_sha), [commit("b")]);
   assert.ok(!host.github.asked.some((request) => request.url.includes(commit("a"))));
 });

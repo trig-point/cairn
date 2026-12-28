@@ -649,12 +649,8 @@ async function askRiskStore(options: DirectorToolOptions, operation: ReviewHisto
 	const asked = await askReviewHistory(options, operation);
 	if (!("reply" in asked)) return asked;
 	const {reply} = asked;
-	if (reply.kind === "local-unavailable") return reportFailure(reply.reason);
-	if (reply.kind === "delivery-unconfirmed") return reportFailure(reply.kind);
-	const {result} = reply;
-	if (result.outcome === "denied" || result.outcome === "unavailable") return reportFailure(result.reason);
-	if (result.outcome !== "tool-result") return reportFailure(result.outcome === "delivery-unconfirmed" ? result.outcome : "invalid-reply");
-	const parsed = reportReplyText.safeParse(result.result);
+	if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") return readFailure(reply);
+	const parsed = reportReplyText.safeParse(reply.result.result);
 	if (!parsed.success) return reportFailure("invalid-reply");
 	return {...line(parsed.data.content[0].text), ...(parsed.data.isError === true ? {isError: true as const} : {})};
 }
