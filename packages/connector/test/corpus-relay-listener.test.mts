@@ -249,3 +249,42 @@ void test("a full request stops the deadline, so a slow relay is answered rather
     await world.cleanup();
   }
 });
+
+void test("a refused client still writing a large request reads the refusal", async () => {
+  const held = Promise.withResolvers<void>();
+  const world = await listening({ maxConnections: 1, hold: held.promise });
+  try {
+    const taken = ask(world.socketPath, line(WRITE));
+    await waitUntil(() => world.relayed.length === 1, "the taken slot");
+    // Far over one socket buffer, so the client is still writing when the refusal is sent.
+    const refused = parseCorpusRelayLocalReply(await ask(world.socketPath, line({ ...WRITE, content: "x".repeat(4_000_000) })));
+    assert.equal(code(refused), "input-overloaded");
+    held.resolve();
+    await taken;
+  } finally {
+    held.resolve();
+    await world.cleanup();
+  }
+});
+
+void test("32 connections are served at once and the next one, read or write, is told nothing was sent", async () => {
+  const held = Promise.withResolvers<void>();
+  const world = await listening({ hold: held.promise });
+  try {
+    const taken = Array.from({ length: 32 }, () => ask(world.socketPath, line(WRITE)));
+    await waitUntil(() => world.relayed.length === 32, "32 relays at once");
+    const read = { relay: 1,
+      type: "connector.corpus.read", requestId: "read-33", canonicalNodeId: "canonical-node", tool: "aidb_get", arguments: {} };
+    for (const next of [line(WRITE), `${JSON.stringify(read)}\n`]) {
+      const refused = parseCorpusRelayLocalReply(await ask(world.socketPath, next));
+      assert.deepEqual(refused, { relay: 1, sent: false, result: { outcome: "error", code: "input-overloaded",
+        message: "Too many corpus requests are waiting on this machine. Nothing was sent." } });
+    }
+    assert.equal(world.relayed.length, 32);
+    held.resolve();
+    assert.deepEqual((await Promise.all(taken)).map((reply) => parseCorpusRelayLocalReply(reply)), Array.from({ length: 32 }, () => ACCEPTED));
+  } finally {
+    held.resolve();
+    await world.cleanup();
+  }
+});

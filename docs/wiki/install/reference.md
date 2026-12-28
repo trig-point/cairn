@@ -9,7 +9,7 @@ accepts, and what it prints. The install pages link here for details.
 
 `cairn setup` runs setup's parts in order. If setup stops during bootstrap, rerun the same installer command from the unpacked bundle. After the installer succeeds, you can use `cairn setup` from a new terminal. You can also run one part on its own, such as `cairn setup connect`, and it tells you which part to run first if an earlier one hasn't finished.
 
-- `install` puts Cairn on the machine. On the host it also makes the [corpus](corpus.md).
+- `install` puts Cairn on the machine. On the host it also makes the [corpus](corpus.md). It turns on reviews too, and says why if it can't.
 - `connect` sets up [Cloudflare](cloudflare.md) and waits for the host's tunnel. Only the host has this part.
 - `agents` adds Cairn's MCP server to the agents you chose for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to Claude Code and Codex yourself on every machine before you run the final check.
 - `check` is the [final check](final-check.md). Plain `cairn setup` never runs it. You run it on the host once every member has joined.
@@ -865,7 +865,7 @@ before the host when rolling back.
 ## Claude corpus registration on macOS
 
 Run `cairn mcp install` to save the `cairn-corpus` user registration through mcp-mux.
-It finds Claude Code in your login shell and requires version 2.1.302 or newer.
+It finds Claude Code in your login shell and requires version 2.1.330 or newer. An existing registration is renewed on an older version too.
 Use `--claude-executable <absolute path>` to select another copy. Rerunning repairs interrupted
 writes. An existing registration with no Cairn ownership record needs
 `--adopt-claude-registration` to replace it; adoption can't restore its unknown definition.

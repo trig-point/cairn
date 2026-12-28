@@ -6,9 +6,12 @@ import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { parse as parseToml } from "smol-toml";
 import { driverPath, isEntry } from "./driver-entry.mts";
+import { COMMIT_STEP, PULL_REQUEST_STEP, type Step } from "./stand-in-work.mts";
 
 type Agent = "claude" | "codex";
-type Message = { role: string; content: unknown };
+type Message = { role: string; content: unknown; tool_calls?: { id: string }[]; tool_call_id?: string };
+type Tool = { function?: { name?: string } };
+type Answer = { content: string } | { toolCalls: { name: string; arguments: string }[] };
 export type StandIn = { healthy: boolean; counts: () => Promise<Record<string, number> | undefined>; stop: () => Promise<Record<string, number> | undefined> };
 
 export const STAND_IN_PORT = 47_821;
@@ -19,9 +22,43 @@ export const MODEL_PATHS: Readonly<Record<Agent, string>> = { codex: "/v1/respon
 const REPLY_DELAY_MS = 2_000;
 /** Any "Reply with exactly <token>." ask gets that token, anything else READY; the latest ask wins because a lane's history keeps the brief. */
 export function standInReply(messages: Message[]): string {
-  const texts = messages.filter(message => message.role === "user").flatMap(message => typeof message.content === "string" ? [message.content]
+  return userTexts(messages).flatMap(text => [...text.matchAll(/Reply with exactly (\S+)\./gu)].map(match => match[1]!)).at(-1) ?? "READY";
+}
+
+function userTexts(messages: Message[]): string[] {
+  return messages.filter(message => message.role === "user").flatMap(message => typeof message.content === "string" ? [message.content]
     : Array.isArray(message.content) ? message.content.flatMap((part: { text?: unknown }) => typeof part?.text === "string" ? [part.text] : []) : []);
-  return texts.flatMap(text => [...text.matchAll(/Reply with exactly (\S+)\./gu)].map(match => match[1]!)).at(-1) ?? "READY";
+}
+
+/** What Claude itself puts around a prompt. The library joins a message's text parts, so these come off before the prompt is compared. */
+const CLAUDE_NOTES = /<system-reminder>.*?<\/system-reminder>|\[Request interrupted by user(?: for tool use)?\]/gsu;
+type Asked = { step: Step | undefined; call?: string; result?: string };
+
+function stepFor(prompt: string): Step | undefined {
+  const branch = Number(/one-computer-(\d+)/u.exec(prompt)?.[1]);
+  return [COMMIT_STEP, PULL_REQUEST_STEP].find(step => step.prompt(branch) === prompt);
+}
+
+/** The latest prompt without an answer. A result counts only for that prompt's own call, because Claude sends a new prompt together with an old call's result. */
+function latestAsked(messages: Message[]): Asked | undefined {
+  let asked: Asked | undefined;
+  for (const message of messages) {
+    const [prompt] = userTexts([message]).map(text => text.replaceAll(CLAUDE_NOTES, "").trim()).filter(Boolean);
+    if (prompt !== undefined) asked = { step: stepFor(prompt) };
+    else if (message.role === "assistant") asked = asked && message.tool_calls?.[0] ? { step: asked.step, call: message.tool_calls[0].id } : undefined;
+    else if (message.role === "tool" && asked?.call !== undefined && message.tool_call_id === asked.call) asked.result = String(message.content);
+  }
+  return asked;
+}
+
+/** The one-computer run's two prompts get a command, then a word on how it ended; everything else gets the plain reply. */
+export function standInAnswer(messages: Message[], tools: Tool[] = []): Answer {
+  const { step, result } = latestAsked(messages) ?? {};
+  // Only Claude's shell tool is named Bash; its side requests, such as a title for the session, offer no tools.
+  if (step === undefined || !tools.some(tool => tool.function?.name === "Bash")) return { content: standInReply(messages) };
+  if (result === undefined) return { toolCalls: [{ name: "Bash", arguments: JSON.stringify({ command: step.command, description: step.ask }) }] };
+  // The library drops Claude's error flag, and a refusal quotes the command, so only the mark on its own line counts.
+  return { content: result.split(/\r?\n/u).includes(step.mark) ? step.done : step.failed };
 }
 
 /** Top-level keys go first: TOML would read them as part of any table the provisioned file already ends with. */
@@ -170,12 +207,18 @@ export async function startStandIn(node: string, logFile: string, countsFile: st
   return { healthy, counts: () => journalCounts(logFile), stop };
 }
 
-async function serve(): Promise<void> {
+/** The stand-in's server, not started yet. */
+export async function standInServer(port = STAND_IN_PORT, replyDelay = REPLY_DELAY_MS) {
   const { LLMock } = await import("@copilotkit/aimock");
-  const mock = new LLMock({ port: STAND_IN_PORT, host: "127.0.0.1", logLevel: "info" });
+  const mock = new LLMock({ port, host: "127.0.0.1", logLevel: "info" });
   mock.on({}, async request => { const kind = standInReply(request.messages.slice(-1)) !== "READY" ? "exact-reply" : standInReply(request.messages) !== "READY" ? "follow-up" : "other";
     console.log(`STAND_IN_REQUEST ${new Date().toISOString()} ${request._endpointType ?? "unknown"} ${kind} chars=${JSON.stringify(request.messages.at(-1)?.content ?? "").length}`);
-    await wait(REPLY_DELAY_MS); console.log(`STAND_IN_REPLY ${new Date().toISOString()} ${kind}`); return { content: standInReply(request.messages) }; });
+    await wait(replyDelay); console.log(`STAND_IN_REPLY ${new Date().toISOString()} ${kind}`); return standInAnswer(request.messages, request.tools); });
+  return mock;
+}
+
+async function serve(): Promise<void> {
+  const mock = await standInServer();
   await mock.start();
   console.log(`STAND_IN_READY ${mock.url}`);
   process.send?.("ready");
