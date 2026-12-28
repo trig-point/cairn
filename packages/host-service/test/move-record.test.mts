@@ -421,9 +421,9 @@ void test("no key goes into an entry that isn't open, nor into another move's en
 });
 
 void test("the key leaves every copy with the word open, forward and back, so a release that doesn't know it can read the record", async (context) => {
-  for (const [end, failing] of [["completed", undefined], ["went-back", "stop"]] as const) {
+  for (const [end, options] of [["completed", {}], ["went-back", { failing: "stop" }]] as const) {
     const home = await machines(context);
-    const one = await move(home, THREE, { failing });
+    const one = await move(home, THREE, options);
     const key = "c".repeat(64);
     const keyOf = async (machine: string) => (await localRecordCopy(machine, home(machine)).read())[0]?.receiverKey;
     one.state.during.stop = async () => { await recordReceiverKey(one.parts, key); assert.deepEqual([await keyOf("host"), await keyOf("old")], [key, key]); };
