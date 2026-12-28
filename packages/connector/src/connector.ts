@@ -464,8 +464,8 @@ export type FleetConnectorOptions = Readonly<{
   }>;
   /** This release's build, sent in every hello; absent sends the explicit unknown value. */
   releaseBuild?: string;
-  /** Said in the control hello; absent reports nothing. */
-  corpusTools?: CorpusToolsReport;
+  /** Read at every control hello and heartbeat; absent reports nothing. */
+  corpusTools?: () => CorpusToolsReport;
   /**
    * The vendor readers transcript.read serves from, with the configured clip and reply frame
    * bytes. The hello advertises transcript.read only while at least one reader is registered.
@@ -1708,7 +1708,7 @@ export class FleetConnector {
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
           ...(laneCalibration === undefined ? {} : { laneCalibration }),
-          ...(currentControl ? { machineLoad: sampleLoad() } : {}),
+          ...(currentControl ? { machineLoad: sampleLoad(), ...this.corpusToolsField() } : {}),
           ...(token !== undefined && token === this.activeControlToken ? this.slashCommandField() : {}),
           ...(reviewCanPublish ? reviewCapacity?.fields(nonce) : undefined),
           ...usage?.fields(nonce, sentAt),
@@ -2208,7 +2208,7 @@ export class FleetConnector {
   }
 
   private corpusToolsField(): { corpusTools?: CorpusToolsReport } {
-    return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools };
+    return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools() };
   }
 
   private helloFrame(control = false): ConnectorToSidecarFrame {

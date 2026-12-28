@@ -130,9 +130,10 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupCheckMachine
   let report: SetupPlaneReport | undefined;
   let failure: string | undefined;
   const progress = options.progress === false ? undefined : options.progress ?? bindInstallProgress();
-  const wait = <Result>(label: string, operation: () => Promise<Result>) => installWait({ progress, signal, heartbeat: options.heartbeat === true }, label, options.clock ?? admissionClock, operation);
+  const wait = <Result>(label: string, operation: (endLine: () => void) => Promise<Result>) => installWait({ progress, signal, heartbeat: options.heartbeat === true }, label, options.clock ?? admissionClock, operation);
   try {
-    report = parseSetupPlaneReport(await wait("checking plane agents", () => runtime.plane(signal, options.machine, options.expect)),
+    report = parseSetupPlaneReport(await wait("checking plane agents", endLine => runtime.plane(signal, options.machine, options.expect,
+      () => { endLine(); progress?.write("cairn: waiting up to 30s for the machines' tool reports\n"); })),
       options.machine === undefined ? [context.answers.nodeId, context.answers.destination.hostNodeId] : [options.machine]);
     for (const notice of report.notices ?? []) options.print(notice);
     if (!report.ok) {

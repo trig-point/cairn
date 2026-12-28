@@ -357,7 +357,7 @@ void test("Gemini is checked when reported and the fleet gateway serves Gemini",
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.deepEqual(checked, ["claude", "codex", "gemini"]);
     assert.deepEqual(result.machines, [{ nodeId: REMOTE_NODE, kinds: ["claude", "codex", "gemini"] }]);
-    assert.deepEqual(result.notices, ["Cairn's tools are not reported: claude, codex, gemini."]);
+    assert.deepEqual(result.notices, ["Cairn's tools not tried: claude, codex, gemini (not reported)."]);
     assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
   } finally { await plane.close(); }
 });
@@ -380,7 +380,7 @@ void test("Gemini on the machine's own sign-in is checked beside other agents, w
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.deepEqual(checked, ["claude", "codex", "gemini"]);
       assert.deepEqual(result.machines, [{ nodeId: REMOTE_NODE, kinds: ["claude", "codex", "gemini"] }]);
-      assert.deepEqual(result.notices, ["Cairn's tools are not reported: claude, codex, gemini."]);
+      assert.deepEqual(result.notices, ["Cairn's tools not tried: claude, codex, gemini (not reported)."]);
       assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
     } finally { await plane.close(); }
   }
@@ -531,16 +531,37 @@ for (const [name, member, expect, kind, fault, code] of [
 for (const [name, node, corpusTools, asked, proof, notice] of [
   ["a member with the tool", "member", { claude: "registered" }, true, "answered", "Cairn's tools answer: claude."],
   ["the host with the tool", "host", { claude: "registered" }, true, "answered-locally", "Cairn's tools answer on the host: claude."],
-  ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools are not registered: claude."],
-  ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools are not reported: claude."],
+  ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools not tried: claude (not registered)."],
+  ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools not tried: claude (not reported)."],
 ] as const) {
   void test(`the check says what it proved for ${name}`, SOCKET, async () => {
     const plane = await startFakePlane({ statuses: [status(node, { agentCliPresence: { claude: "present" }, ...(corpusTools === undefined ? {} : { corpusTools }) })] });
     const tools: (boolean | undefined)[] = [];
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { only: node, loadEndpoint: () => Promise.resolve(plane.endpoint),
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: node, loadEndpoint: () => Promise.resolve(plane.endpoint), pause: () => Promise.resolve(),
         checkAgent: (input, environment, ports) => { tools.push(input.tool); return success(input, environment, ports); } });
       assert.deepEqual([tools, result.results[0]?.tools, result.notices], [[asked], proof, [notice]]);
+    } finally { await plane.close(); }
+  });
+}
+
+for (const [name, reportedAfter, before, other, pauses, asked, notices] of [
+  ["registered just before the check is tried once the machine reports it", 2, "missing", "registered", 2, true, ["Cairn's tools answer: claude."]],
+  ["still missing after the wait is said not to be tried", Infinity, "missing", "registered", 14, undefined, ["Cairn's tools not tried: claude (not registered)."]],
+  ["not reported at all is not waited for", Infinity, undefined, "registered", 0, undefined, ["Cairn's tools not tried: claude (not reported)."]],
+  ["missing on a machine that is not checked is not waited for", Infinity, "registered", "missing", 0, true, ["Cairn's tools answer: claude."]],
+] as const) {
+  void test(`a tool ${name}`, SOCKET, async () => {
+    const told = (claude: "registered" | "missing" | undefined) => ({ agentCliPresence: { claude: "present" }, corpusTools: { ...(claude === undefined ? {} : { claude }), codex: "missing" } }) as const;
+    const statuses = [status("member", told(before)), status("other", told(other))];
+    const plane = await startFakePlane({ statuses });
+    const tools: (boolean | undefined)[] = [];
+    let paused = 0, waits = 0;
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", loadEndpoint: () => Promise.resolve(plane.endpoint), toolsWait: () => { waits += 1; },
+        pause: () => { paused += 1; if (paused === reportedAfter) statuses[0] = status("member", told("registered")); return Promise.resolve(); },
+        checkAgent: (input, environment, ports) => { tools.push(input.tool); return success(input, environment, ports); } });
+      assert.deepEqual([result.ok, paused, waits, tools, result.notices], [true, pauses, pauses === 0 ? 0 : 1, [asked], notices], result.failure?.reason);
     } finally { await plane.close(); }
   });
 }

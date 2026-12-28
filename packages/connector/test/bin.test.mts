@@ -1457,6 +1457,58 @@ void test("the connector finishes an unfinished move at start, follows the host'
   }
 });
 
+void test("each heartbeat names Claude's tool as the file holds it now, not as it was at the connector's start", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-live-tools-")));
+  const nodeId = "live-tools-member";
+  const credentialPath = join(root, "machine.json"), claudeFile = join(root, ".claude.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "live-tools-test-secret" }));
+  const environment = { HOME: root, CLAUDE_CONFIG_DIR: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
+  const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
+  const port = await listenWebSocketServer(server);
+  const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  const heartbeats: Readonly<Record<string, unknown>>[] = [];
+  let answered: (() => Promise<unknown>) | undefined;
+  server.on("connection", (socket) => socket.on("message", (data) => {
+    const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
+    answered = () => { socket.ping(); return once(socket, "pong"); };
+    if (frame.type === "connector.hello") {
+      socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0 }));
+      hello.resolve(frame);
+    }
+    if (frame.type === "connector.heartbeat") {
+      heartbeats.push(frame);
+      socket.send(serializeFrame({ type: "connector.heartbeat.ack", nonce: String(frame.nonce) }));
+    }
+  }));
+  const input = connectorConfigInput(port, credentialPath, 22, undefined, join(root, "connector"));
+  const config = configSchema.parse({ ...input, corpus: { canonicalNodeId: "another-node" },
+    daemon: { ...input.daemon, nodeId, stateFeedUrl: socketFixtureAddress(process.platform).socketUrl } });
+  const timer = new ManualTimer(), uplink = new UplinkTestGuard(context.signal);
+  const connector = await buildConnector(config, () => undefined, () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, environment, undefined, undefined, { onDiagnostic: uplink.onDiagnostic, keepaliveTimer: timer });
+  context.after(async () => {
+    await connector.stop();
+    closeOperationStore(connector);
+    await closeWebSocketServer(server);
+    await rm(root, { recursive: true, force: true });
+  });
+  connector.start();
+  assert.deepEqual((await uplink.waitFor(hello.promise)).corpusTools, { claude: "missing", codex: "missing" });
+  for (const [content, expected] of [
+    [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing" }],
+    [JSON.stringify({ mcpServers: {} }), { claude: "missing", codex: "missing" }],
+    ["{", { codex: "missing" }],
+  ] as const) {
+    await writeFile(claudeFile, content);
+    // Frames are answered in order, so the pong means that the acknowledgment before it was read.
+    await uplink.waitFor(answered!());
+    const before = heartbeats.length;
+    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+    await uplink.until(() => heartbeats.length > before);
+    assert.deepEqual(heartbeats.at(-1)!.corpusTools, expected, content);
+  }
+});
+
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {
   skip: process.platform === "win32",
 }, async (context) => {

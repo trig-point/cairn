@@ -14,7 +14,7 @@ import { readProtectedText } from "./admission-files.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { listenForStdinCancel } from "./setup-stdin-cancel.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, readExpectation, SETUP_FINAL_AGENTS, type SetupCheckExpectation, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress, type SetupToolProof } from "./setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, TOOL_REPORT_POLL_MILLISECONDS, TOOL_REPORT_READS, readExpectation, SETUP_FINAL_AGENTS, type SetupCheckExpectation, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress, type SetupToolProof } from "./setup-final-types.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { SetupCheckFailure } from "./setup-check-fault.ts";
 import { checkPlaneAgent, fallbackCode, planeAgentCheckName, type PlaneAgentCheckInput, type PlaneAgentCheckResult } from "./setup-plane-agent.ts";
@@ -33,6 +33,8 @@ type Runtime = {
   readGeminiUsage?: (environment: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<GeminiUsage | undefined>;
   progress?: (progress: SetupPlaneProgress) => void;
   pause?: (signal: AbortSignal) => Promise<void>;
+  /** Called once, when the check starts to wait for the tool reports. */
+  toolsWait?: () => void;
   only?: string;
   /** Held against the one machine `only` names. */
   expect?: SetupCheckExpectation;
@@ -73,6 +75,23 @@ async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnect
       statuses.set(nodeId, message);
     }
   } finally { plane.close(); }
+  return statuses;
+}
+
+function toolMissing({ status, agentCliPresence, corpusTools }: AgentFeedStatusMessage): boolean {
+  return status === "feed-available" && SETUP_FINAL_AGENTS.some(kind => agentCliPresence?.[kind] === "present" && corpusTools?.[kind] === "missing");
+}
+
+/** Setup registers the tools just before this check, so a machine that still says "missing" gets time for its next heartbeat. */
+async function readReportedTools(read: () => Promise<Map<string, AgentFeedStatusMessage>>, signal: AbortSignal, { only, pause, toolsWait }: Runtime): Promise<Map<string, AgentFeedStatusMessage>> {
+  const wait = pause ?? (until => delay(TOOL_REPORT_POLL_MILLISECONDS, undefined, { signal: until }));
+  let statuses = await read();
+  const missing = () => [...statuses].some(([nodeId, status]) => (only === undefined || nodeId === only) && toolMissing(status));
+  if (missing()) toolsWait?.();
+  for (let left = TOOL_REPORT_READS; left > 0 && missing(); left -= 1) {
+    await wait(signal);
+    statuses = await read();
+  }
   return statuses;
 }
 
@@ -179,9 +198,9 @@ function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAg
 function toolNotices(results: SetupPlaneReport["results"]): string[] {
   const kinds = (proof: SetupToolProof) => [...new Set(results.filter(result => result.tools === proof).map(result => result.kind))].join(", ");
   return ([
-    ["answered", "Cairn's tools answer"], ["answered-locally", "Cairn's tools answer on the host"],
-    ["not-registered", "Cairn's tools are not registered"], ["not-reported", "Cairn's tools are not reported"],
-  ] as const).flatMap(([proof, line]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}.`]);
+    ["answered", "Cairn's tools answer", ""], ["answered-locally", "Cairn's tools answer on the host", ""],
+    ["not-registered", "Cairn's tools not tried", " (not registered)"], ["not-reported", "Cairn's tools not tried", " (not reported)"],
+  ] as const).flatMap(([proof, line, why]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}${why}.`]);
 }
 
 // Expectations are held against the one named machine.
@@ -273,7 +292,7 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
     if (expected.length === 0 || expected.some(node => !node.trim())) throw new Error("Expected machines are required.");
     const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, expected[0]!);
     const open = runtime.openPlane ?? openPlaneConnection;
-    const statuses = await readFleetSnapshot(endpoint, open, expected[0]!, signal);
+    const statuses = await readReportedTools(() => readFleetSnapshot(endpoint, open, expected[0]!, signal), signal, runtime);
     let gateway: Promise<GeminiGateway> | undefined;
     const readGateway = () => gateway ??= readGeminiGateway(environment, signal, runtime);
     for (const [nodeId, status] of targetStatuses(statuses, only, [...expected, ...endpoint.expectedMachines ?? []], node => { machine = node; })) {
@@ -327,7 +346,7 @@ export async function runSetupPlaneCli(args: readonly string[], environment: Nod
     const expect = readExpectation(values["expect-kinds"], values.build);
     if (values.only === undefined && Object.keys(expect).length > 0) throw new Error("Name the machine to check.");
     const result = await checkSetupPlane([...new Set([values.machine, values.host])], environment, controller.signal,
-      { progress: progress => print(JSON.stringify({ version: 1, progress })), ...pauseOptions(runtime.pause), ...(values.only === undefined ? {} : { only: values.only, expect }) });
+      { progress: progress => print(JSON.stringify({ version: 1, progress })), toolsWait: () => print(SETUP_TOOLS_WAIT_LINE), ...pauseOptions(runtime.pause), ...(values.only === undefined ? {} : { only: values.only, expect }) });
     print(JSON.stringify(result));
     exitCode = result.ok ? 0 : 1;
   } catch (error) {
