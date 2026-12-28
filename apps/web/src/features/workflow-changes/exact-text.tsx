@@ -1,0 +1,41 @@
+/** Text shown so that nothing in it can hide, reorder itself or pass for something else. */
+import { diffLines } from "diff";
+import type { ReactNode } from "react";
+
+import type { DiffRow } from "../../shared/ui/update-diff.tsx";
+
+// Controls, format characters, unassigned code points, other spaces, anything drawn as nothing, and spaces before a line end.
+const HIDDEN = /((?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}]| +(?=\r?$))/u;
+const NAMES: ReadonlyMap<string, string> = new Map([["\t", "tab"], ["\r", "CR"], ["\n", "LF"]]);
+
+const codeName = (character: string): string =>
+  NAMES.get(character) ?? `U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`;
+
+/** One line. Its letters keep their stored order, whatever direction their script has. */
+export function exactLine(text: string): ReactNode {
+  // Every odd piece is a match of the captured pattern.
+  const pieces = text.split(HIDDEN).map((piece, index) => {
+    if (index % 2 === 0) return piece;
+    return (
+      <span key={index} data-hidden-character="" className="rounded border border-caution px-0.5 text-caution">
+        {piece.startsWith(" ") ? "·".repeat(piece.length) : codeName(piece)}
+      </span>
+    );
+  });
+  return <span style={{ direction: "ltr", unicodeBidi: "bidi-override" }}>{pieces}</span>;
+}
+
+/** A value of one or more lines, such as a title or a commit message. */
+export function ExactText({ text }: Readonly<{ text: string }>): React.JSX.Element {
+  const lines = text.split("\n");
+  return <>{lines.map((line, index) => <span key={index}>{index > 0 && <br />}{exactLine(line)}</span>)}</>;
+}
+
+/** The rows from the exact text: a changed line end is a changed line. */
+export function textRows(before: string, after: string): DiffRow[] {
+  return diffLines(before, after).flatMap((part) => {
+    const type = part.added ? "add" : part.removed ? "del" : "ctx";
+    return part.value.split(/(?<=\n)/u).filter((line) => line !== "").map((line): DiffRow =>
+      line.endsWith("\n") ? { type, text: line.slice(0, -1) } : { type, text: line, unterminated: true });
+  });
+}

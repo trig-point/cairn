@@ -1,0 +1,116 @@
+import type { ReactNode } from "react";
+import type { WorkflowChangeView, WorkflowPress, WorkflowSending, WorkflowText } from "@cairn/contract/workflow-change-view";
+
+import { Button } from "../../shared/ui/button.tsx";
+import { UpdateDiff } from "../../shared/ui/update-diff.tsx";
+import { exactLine, ExactText, textRows } from "./exact-text.tsx";
+import { HandedIn } from "./list.tsx";
+
+/** Why Send is off, or undefined. `stale` means the shown answer may no longer be the host's. */
+export function sendBlock(view: Pick<WorkflowChangeView, "complete" | "digest">, sending: WorkflowSending, stale: boolean): string | undefined {
+  if (stale) return "Out of date. Reload the page.";
+  if (!view.complete || view.digest === null) return "The comparison is incomplete.";
+  if (sending.state === "not-set-up") return "Sending isn't set up.";
+  if (sending.state === "running") return "Another send is running.";
+  if (sending.state === "unproven") return "Handing back access isn't proven.";
+  return undefined;
+}
+
+const LIMITS = [
+  "Send can run the workflow with repository keys, before review.",
+  "Agents can reuse any workflow text already in the repository.",
+  "A program controlling your browser could press Send.",
+];
+
+const mode = (value: number | null): string => value === null ? "none" : value.toString(8).padStart(6, "0");
+
+/** `missing` is what an absent side says. */
+function Comparison({ title, before, after, missing }: Readonly<{
+  title: string; before: WorkflowText; after: string | WorkflowText; missing: string;
+}>): React.JSX.Element {
+  const next: WorkflowText = typeof after === "string" ? { kind: "text", text: after } : after;
+  const rows = before.kind === "unreadable" || next.kind === "unreadable" ? undefined
+    : textRows(before.kind === "text" ? before.text : "", next.kind === "text" ? next.text : "");
+  const note = rows === undefined ? "Could not be read" : before.kind === "absent" ? missing : undefined;
+  return <section className="min-w-0 rounded border border-border">
+    <h4 className="m-0 border-b border-border px-2 py-1 text-step--1">{title}</h4>
+    {note !== undefined && <p className="m-0 px-2 text-ink-2">{note}</p>}
+    {rows !== undefined && rows.length === 0 && <p className="m-0 px-2 text-ink-2">No text</p>}
+    {rows !== undefined && <UpdateDiff rows={rows} render={exactLine} />}
+  </section>;
+}
+
+function HandedInFile({ file }: Readonly<{ file: WorkflowChangeView["files"][number] }>): React.JSX.Element {
+  const after = file.newText ?? { kind: "absent" as const };
+  return <article className="grid min-w-0 gap-2">
+    <h3 className="m-0 font-mono text-step--1 break-all"><ExactText text={file.path} /> ({file.change})</h3>
+    {file.headMode !== null && file.headMode !== 0o100644 && <p className="m-0 text-ink-2">Mode {mode(file.headMode)}</p>}
+    <Comparison title="Against the branch head" before={file.head} after={after} missing="Not on the branch" />
+    <Comparison title="Against the default branch" before={file.default} after={after} missing="Not on the default branch" />
+  </article>;
+}
+
+function OtherFile({ file }: Readonly<{ file: WorkflowChangeView["otherFiles"][number] }>): React.JSX.Element {
+  return <article className="grid min-w-0 gap-2">
+    <h3 className="m-0 font-mono text-step--1 break-all"><ExactText text={file.path} /> ({file.change}{file.folder ? ", folder" : ""})</h3>
+    {file.headMode !== file.defaultMode && <p className="m-0 text-ink-2">Mode {mode(file.defaultMode)} → {mode(file.headMode)}</p>}
+    {file.texts === undefined ? <p className="m-0 text-ink-2">Text not shown</p>
+      : <Comparison title="Default branch to this branch" before={file.texts.default} after={file.texts.head} missing="Not on the default branch" />}
+  </article>;
+}
+
+/** The last press: sending, the commit and handing back are reported apart. */
+function PressResult({ press }: Readonly<{ press: WorkflowPress }>): React.JSX.Element {
+  return <section className="break-words" aria-label="Last send">
+    <p className="m-0">{press.sent ? "Sent" : <>Not sent{press.reason === null ? "" : <>: <ExactText text={press.reason} /></>}</>}</p>
+    <p className="m-0">{press.commit === null ? "No commit" : <>Commit <code className="break-all">{press.commit}</code></>}</p>
+    <p className="m-0">{press.handedBack ? "Access handed back" : "Handing back not proven"}</p>
+  </section>;
+}
+
+export type ChangeDetailsProps = Readonly<{
+  view: WorkflowChangeView;
+  sending: WorkflowSending;
+  lastPress: WorkflowPress | null;
+  stale: boolean;
+  busy: boolean;
+  onSend: (digest: string) => void;
+  onRemoved: () => void;
+  /** Buttons beside Send. */
+  children?: ReactNode;
+}>;
+
+export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, onRemoved, children }: ChangeDetailsProps): React.JSX.Element {
+  const blocked = sendBlock(view, sending, stale);
+  return <div className="grid min-w-0 gap-5">
+    <h2 className="m-0 break-words text-step-2"><ExactText text={view.title} /></h2>
+    <dl className="m-0 grid gap-1 break-words">
+      <div><dt className="text-ink-2">Repository</dt><dd className="m-0"><ExactText text={view.repository} /></dd></div>
+      <div><dt className="text-ink-2">Branch</dt><dd className="m-0"><ExactText text={view.branch} /></dd></div>
+      <div><dt className="text-ink-2">Ticket</dt><dd className="m-0"><ExactText text={view.ticket ?? "None"} /></dd></div>
+      <div><dt className="text-ink-2">Handed in</dt><dd className="m-0"><HandedIn change={view} /></dd></div>
+      <div>
+        <dt className="text-ink-2">Commit message</dt>
+        <dd className="m-0 whitespace-pre-wrap rounded border border-border p-2 font-mono text-step--1" data-commit-message=""><ExactText text={view.commitMessage} /></dd>
+      </div>
+    </dl>
+    {view.missing.length > 0 && <ul className="m-0 pl-5 text-needs-human" role="alert">
+      {view.missing.map((sentence, index) => <li key={index}><ExactText text={sentence} /></li>)}
+    </ul>}
+    {view.files.map((file) => <HandedInFile key={file.path} file={file} />)}
+    <h2 className="m-0 text-step-1">Other differences from the default branch</h2>
+    {view.otherFiles.length === 0 ? <p className="m-0">{view.complete ? "None" : "Unknown"}</p>
+      : view.otherFiles.map((file) => <OtherFile key={file.path} file={file} />)}
+    {lastPress !== null && <PressResult press={lastPress} />}
+    <ul className="m-0 pl-5 text-ink-2">{LIMITS.map((limit) => <li key={limit}>{limit}</li>)}</ul>
+    {sending.state === "unproven" && <div className="flex flex-wrap items-center gap-3">
+      <a className="underline" href={sending.settingsUrl} target="_blank" rel="noreferrer">Open GitHub settings</a>
+      <Button variant="outline" disabled={busy} onClick={onRemoved}>I removed it</Button>
+    </div>}
+    <div className="flex flex-wrap items-center gap-3">
+      <Button disabled={busy || blocked !== undefined} onClick={() => { if (view.digest !== null) onSend(view.digest); }}>Send to GitHub</Button>
+      {children}
+    </div>
+    {blocked !== undefined && <p className="m-0 text-ink-2" role="status">{blocked}</p>}
+  </div>;
+}
