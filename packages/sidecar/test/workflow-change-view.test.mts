@@ -21,6 +21,7 @@ type Repository = {
   databaseId: number;
   defaultBranchRef: { name: string; target: { oid: string } };
   ref: { target: { oid: string } } | null;
+  headGithub: { entries?: object[] } | null; mainGithub: { entries?: object[] } | null;
   headWorkflows: Tree; headActions: Tree; mainWorkflows: Tree; mainActions: Tree;
 };
 type Reply = { data: { repository: Repository }; errors?: object[] };
@@ -50,29 +51,35 @@ const change: StoredWorkflowChange = {
 };
 
 let keySet: JWTVerifyGetKey;
-let signIn: () => Promise<Record<string, string>>;
+let signIn: (email?: string) => Promise<Record<string, string>>;
 before(async () => {
   const { publicKey, privateKey } = await generateKeyPair("RS256", { extractable: true });
   keySet = createLocalJWKSet({ keys: [{ ...await exportJWK(publicKey), kid: "test", alg: "RS256", use: "sig" }] });
-  signIn = async () => ({ "cf-access-jwt-assertion": await new SignJWT({ type: "app", email: OPERATOR }).setProtectedHeader({ alg: "RS256", kid: "test" })
+  signIn = async (email = OPERATOR) => ({ "cf-access-jwt-assertion": await new SignJWT({ type: "app", email }).setProtectedHeader({ alg: "RS256", kid: "test" })
     .setIssuer(`https://${ACCESS_TEAM_DOMAIN}`).setAudience(ACCESS_AUDIENCE_TAG).setIssuedAt().setExpirationTime("1h").sign(privateKey) });
 });
 
 async function host(context: TestContext) {
-  const state = { reply: captured, change, reads: 0 };
+  const state = { reply: captured, change, reads: 0, sent: {} as Record<string, string>, duringRead: () => {} };
   const reader = new GitHubMergeReader({
     access: () => Promise.resolve({ kind: "ready", token: "fixture-key", generation: "generation-1" }),
     readyOwners: () => Promise.resolve(["trig-point"]),
     refreshIntervalMs: 3_600_000,
-    fetchRequest: () => { state.reads += 1; return Promise.resolve(Response.json(state.reply)); },
+    fetchRequest: (_url, request) => {
+      state.reads += 1;
+      state.sent = (JSON.parse(String(request?.body)) as { variables: Record<string, string> }).variables;
+      state.duringRead();
+      return Promise.resolve(Response.json(state.reply));
+    },
   });
+  const lookUp = createWorkflowChangeLookUp({ reader, stopping: new AbortController().signal, diagnostics: () => {} });
   const route = createWorkflowChangeRoute({
     origin: ALLOWED_ORIGIN,
     changes: {
       listOpen: () => [state.change],
       read: (id, version) => id === state.change.id && version === state.change.version ? state.change : undefined,
     },
-    lookUp: createWorkflowChangeLookUp({ reader, stopping: new AbortController().signal, diagnostics: () => {} }),
+    lookUp,
     diagnostics: () => {},
   });
   const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
@@ -95,7 +102,7 @@ async function host(context: TestContext) {
     assert.equal(response.outcome, "view");
     return response.view;
   };
-  return { state, send, ask, view };
+  return { state, send, ask, view, lookUp };
 }
 
 void test("a change GitHub can prove is shown whole, with its commit message and a digest", async (context) => {
@@ -144,6 +151,9 @@ void test("a moved or gone branch leaves the view incomplete, and the default br
     { missing: ["The branch is gone."], complete: false, digest: null },
   ]);
   assert.deepEqual(gone.files[0]!.head, { kind: "unreadable" });
+  // Both reads of the branch side name the handed-in commit, never the branch that may move.
+  assert.deepEqual([machine.state.sent.headGithub, machine.state.sent.headWorkflows, machine.state.sent.headActions],
+    [`${HEAD}:.github`, `${HEAD}:.github/workflows`, `${HEAD}:.github/actions`]);
   machine.state.change = { ...change, branch: "main" };
   assert.deepEqual(await machine.ask(), { outcome: "refused", reason: "Workflow changes can't go to the default branch." });
 });
@@ -153,7 +163,7 @@ void test("a file GitHub does not have is absent, and one it can't prove is unre
   const absent = await machine.view(replyWith((repository) => { repository.headWorkflows = null; repository.mainWorkflows = null; }));
   assert.deepEqual([absent.files[0]!.head, absent.files[0]!.default, absent.complete], [{ kind: "absent" }, { kind: "absent" }, true]);
   const spoiled: ReadonlyArray<readonly [string, object]> = [
-    ["truncated", { isTruncated: true }], ["binary", { isBinary: true, text: null }],
+    ["truncated", { isTruncated: true }], ["binary", { isBinary: true, text: null }], ["binary though text came with it", { isBinary: true }],
     ["another blob id, as when a byte order mark is lost", { text: OLD_TEXT.slice(1) }],
   ];
   for (const [name, spoil] of spoiled) {
@@ -171,6 +181,33 @@ void test("a handed-in path that is no plain file on the branch leaves the view 
     const view = await machine.view(replyWith((repository) => { repository.headWorkflows!.entries[0]!.mode = mode; }));
     assert.deepEqual([view.missing, view.digest], [[`${PROOF} ${words} on the branch.`], null]);
   }
+});
+
+void test("what would hide a workflow or action folder leaves the view incomplete", async (context) => {
+  const machine = await host(context);
+  const unread = (path: string) => `${path} could not be read on the branch.`;
+  const rows: ReadonlyArray<readonly [string, object, string[]]> = [
+    [".github is a link", {}, [unread(".github/workflows"), unread(".github/actions")]],
+    ["actions is a submodule", { entries: [{ name: "actions", type: "commit" }] }, [unread(".github/actions")]],
+    ["another casing", { entries: [{ name: "Actions", type: "tree" }] }, [unread(".github/actions")]],
+  ];
+  for (const [name, github, expected] of rows) {
+    const view = await machine.view(replyWith((repository) => { repository.headGithub = github; }));
+    assert.deepEqual([view.missing.filter((sentence) => sentence.endsWith("on the branch.")), view.digest], [expected, null], name);
+  }
+  const none = await machine.view(replyWith((repository) => { repository.headGithub = null; repository.headWorkflows = null; }));
+  assert.deepEqual([none.files[0]!.head, none.complete], [{ kind: "absent" }, true]);
+});
+
+void test("a file facing a folder of its name shows its text and leaves the view incomplete", async (context) => {
+  const view = await (await host(context)).view(replyWith((repository) => {
+    repository.headWorkflows!.entries.push(file("twin.yml", "a file\n"));
+    repository.mainWorkflows!.entries.push(folder("twin.yml", "1".repeat(40)));
+  }));
+  assert.deepEqual([view.otherFiles[0]!.texts, view.missing, view.digest], [
+    { head: { kind: "text", text: "a file\n" }, default: { kind: "unreadable" } },
+    [".github/workflows/twin.yml could not be read."], null,
+  ]);
 });
 
 void test("a differing folder below the query's depth is listed as a folder", async (context) => {
@@ -202,6 +239,14 @@ void test("the digest changes with what would be sent or differs, not with a com
   assert.equal(others.includes(null), false);
   // Every view read GitHub again: a kept answer would repeat a digest the branch no longer has.
   assert.equal(machine.state.reads, 8);
+  const differingFrom = (text: string) => digestOf({}, (repository) => {
+    repository.headWorkflows!.entries.push(file("old.yml", "old\n"));
+    repository.mainWorkflows!.entries.push(file("old.yml", text));
+  });
+  assert.notEqual(await differingFrom("one\n"), await differingFrom("two\n"));
+  // Two views asked at once read twice: the running read may predate the second ask.
+  await Promise.all([machine.lookUp(change), machine.lookUp(change)]);
+  assert.equal(machine.state.reads, 12);
 });
 
 void test("only the operator's Access sign-in on the public page reads workflow changes", async (context) => {
@@ -215,5 +260,11 @@ void test("only the operator's Access sign-in on the public page reads workflow 
   }
   assert.equal((await machine.send(WORKFLOW_CHANGE_VIEW_API_PATH, { ...operator, origin: UNTRUSTED_ORIGIN }, asked)).status, 403, "another page");
   assert.equal((await machine.send(WORKFLOW_CHANGE_VIEW_API_PATH, operator, { ...asked, version: 2 })).status, 404);
+  const other = await signIn("someone@cairn.invalid");
+  assert.equal((await machine.send(WORKFLOW_CHANGES_API_PATH, other)).status, 403, "another person");
+  assert.equal((await machine.send(WORKFLOW_CHANGE_VIEW_API_PATH, other, asked)).status, 403, "another person");
   assert.equal(machine.state.reads, 0);
+  machine.state.duringRead = () => { machine.state.change = { ...change, version: 2 }; };
+  assert.equal((await machine.send(WORKFLOW_CHANGE_VIEW_API_PATH, operator, asked)).status, 404, "replaced during the read");
+  assert.equal(machine.state.reads, 1);
 });

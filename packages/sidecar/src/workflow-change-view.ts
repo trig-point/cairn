@@ -3,24 +3,28 @@ import { createHash } from "node:crypto";
 import type { WorkflowChangeView, WorkflowText } from "@cairn/contract/workflow-change-view";
 import { createRepositoryLookUp, readRepository, type Fields, type LookUpOptions, type Read, type Refused } from "./github-lookup.ts";
 import { record } from "./tracked-work-github.ts";
-import type { StoredWorkflowChange } from "@cairn/contract";
+import { WORKFLOW_CHANGE_FOLDER, type StoredWorkflowChange } from "@cairn/contract";
 
-const WORKFLOWS = ".github/workflows";
-const ACTIONS = ".github/actions";
+const WORKFLOWS = WORKFLOW_CHANGE_FOLDER.slice(0, -1);
+const GITHUB = WORKFLOWS.slice(0, WORKFLOWS.indexOf("/"));
+const ACTIONS = `${GITHUB}/actions`;
 const FILE_MODES: ReadonlySet<number> = new Set([0o100644, 0o100755]);
 
 // A tree query does not recurse; a folder below this depth is compared by its id.
 const QUERY = `query WorkflowChangeView($owner: String!, $name: String!, $branch: String!,
-    $headWorkflows: String!, $headActions: String!, $mainWorkflows: String!, $mainActions: String!) {
+    $headGithub: String!, $mainGithub: String!, $headWorkflows: String!, $headActions: String!, $mainWorkflows: String!, $mainActions: String!) {
   rateLimit { cost limit remaining resetAt }
   repository(owner: $owner, name: $name) {
     nameWithOwner databaseId defaultBranchRef { name target { oid } } ref(qualifiedName: $branch) { target { oid } }
+    headGithub: object(expression: $headGithub) { ...Top }
+    mainGithub: object(expression: $mainGithub) { ...Top }
     headWorkflows: object(expression: $headWorkflows) { ...Workflows }
     headActions: object(expression: $headActions) { ...Actions }
     mainWorkflows: object(expression: $mainWorkflows) { ...Workflows }
     mainActions: object(expression: $mainActions) { ...Actions }
   }
 }
+fragment Top on Tree { entries { name type } }
 fragment Workflows on Tree { entries { name type mode oid object { ... on Blob { text isBinary isTruncated } } } }
 fragment Actions on Tree { entries { name type mode oid object { ... on Tree {
   entries { name type mode oid object { ... on Tree { entries { name type mode oid } } } } } } } }`;
@@ -52,7 +56,20 @@ function readEntries(tree: unknown, path: string, into: Map<string, Entry>): boo
   });
 }
 
-function readFolder(tree: unknown, path: string): Folder {
+/** A symlink, a submodule or another casing would make a folder GitHub can't find look absent. */
+function folderHidden(github: unknown, name: string): boolean {
+  if (github === null) return false;
+  const entries = record(github)?.entries;
+  if (!Array.isArray(entries)) return true;
+  return entries.some((raw) => {
+    const entry = record(raw);
+    if (typeof entry?.name !== "string") return true;
+    return entry.name.toLowerCase() === name && (entry.name !== name || entry.type !== "tree");
+  });
+}
+
+function readFolder(github: unknown, tree: unknown, path: string): Folder {
+  if (folderHidden(github, path.slice(GITHUB.length + 1))) return undefined;
   if (tree === null) return new Map();
   const into = new Map<string, Entry>();
   return readEntries(tree, path, into) ? into : undefined;
@@ -69,15 +86,15 @@ function interpret(entry: unknown, errors: readonly Fields[], repository: string
   if (typeof found.databaseId !== "number" || typeof main?.name !== "string" || typeof commit !== "string") return fail("malformed-response");
   const branchCommit = found.ref === null ? undefined : record(record(found.ref)?.target)?.oid;
   if (found.ref !== null && typeof branchCommit !== "string") return fail("malformed-response");
-  const side = (workflows: unknown, actions: unknown): Side =>
-    ({ workflows: readFolder(workflows, WORKFLOWS), actions: readFolder(actions, ACTIONS) });
+  const side = (github: unknown, workflows: unknown, actions: unknown): Side =>
+    ({ workflows: readFolder(github, workflows, WORKFLOWS), actions: readFolder(github, actions, ACTIONS) });
   return { kind: "read", facts: {
     repositoryNumber: found.databaseId,
     defaultBranch: { name: main.name, commit },
     branchCommit: branchCommit as string | undefined,
     // Without the branch, its empty folders would look like missing files.
-    head: branchCommit === undefined ? { workflows: undefined, actions: undefined } : side(found.headWorkflows, found.headActions),
-    main: side(found.mainWorkflows, found.mainActions),
+    head: branchCommit === undefined ? { workflows: undefined, actions: undefined } : side(found.headGithub, found.headWorkflows, found.headActions),
+    main: side(found.mainGithub, found.mainWorkflows, found.mainActions),
   } };
 }
 
@@ -110,7 +127,8 @@ function differing(head: Folder, main: Folder, handedIn: ReadonlySet<string>, wi
     if (handedIn.has(path) || (here?.oid === there?.oid && here?.mode === there?.mode)) return [];
     const folder = (here?.folder ?? false) || (there?.folder ?? false);
     const change = here === undefined ? "deleted" : there === undefined ? "added" : "changed";
-    const texts = withTexts && !folder ? { texts: { head: textAt(head, path), default: textAt(main, path) } } : {};
+    // A file with the name of a folder on the other side still shows; the folder's side reads as unreadable.
+    const texts = withTexts && (here?.folder === false || there?.folder === false) ? { texts: { head: textAt(head, path), default: textAt(main, path) } } : {};
     return [{
       file: { path, change, folder, headMode: here?.mode ?? null, defaultMode: there?.mode ?? null, ...texts },
       headId: here?.oid ?? null, defaultId: there?.oid ?? null,
@@ -218,7 +236,7 @@ export type LookUpWorkflowChange = (change: StoredWorkflowChange) =>
   Promise<() => Readonly<{ outcome: "view"; view: WorkflowChangeView }> | Readonly<{ outcome: "refused"; reason: string }>>;
 
 export function createWorkflowChangeLookUp(options: Omit<LookUpOptions, "allows">): LookUpWorkflowChange {
-  const lookUp = createRepositoryLookUp<Readonly<{ repository: string; branch: string }>, Facts, Readonly<{ outcome: "read"; facts: Facts }>>({
+  const lookUp = createRepositoryLookUp<Readonly<{ repository: string; branch: string; head: string }>, Facts, Readonly<{ outcome: "read"; facts: Facts }>>({
     ...options,
     // A change outlives its agent, so no live agent has to be in the repository. Only the operator asks.
     allows: () => true,
@@ -227,15 +245,13 @@ export function createWorkflowChangeLookUp(options: Omit<LookUpOptions, "allows"
     query: QUERY,
     // A kept answer would give a changed branch the old digest.
     keptMilliseconds: 0,
-    variables: ({ branch }) => {
-      const ref = `refs/heads/${branch}`;
-      return {
-        branch: ref,
-        headWorkflows: `${ref}:${WORKFLOWS}`, headActions: `${ref}:${ACTIONS}`,
-        mainWorkflows: `HEAD:${WORKFLOWS}`, mainActions: `HEAD:${ACTIONS}`,
-      };
-    },
-    id: (repository, { branch }) => `${repository}@${branch}`,
+    // The branch side is read at the handed-in commit, so a push during the read can't mix two trees.
+    variables: ({ branch, head }) => ({
+      branch: `refs/heads/${branch}`,
+      headGithub: `${head}:${GITHUB}`, headWorkflows: `${head}:${WORKFLOWS}`, headActions: `${head}:${ACTIONS}`,
+      mainGithub: `HEAD:${GITHUB}`, mainWorkflows: `HEAD:${WORKFLOWS}`, mainActions: `HEAD:${ACTIONS}`,
+    }),
+    id: (repository, { branch, head }) => `${repository}@${branch}@${head}`,
     interpret: (entry, errors, repository) => interpret(entry, errors, repository),
     reply: (facts) => ({ outcome: "read", facts }),
   });

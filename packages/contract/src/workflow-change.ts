@@ -1,6 +1,6 @@
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
-const WORKFLOW_CHANGE_FOLDER = ".github/workflows/";
+export const WORKFLOW_CHANGE_FOLDER = ".github/workflows/";
 const WORKFLOW_CHANGE_MAX_FILES = 20;
 export const WORKFLOW_CHANGE_MAX_TEXT_BYTES = 256 * 1024;
 const WORKFLOW_CHANGE_MAX_TITLE_CHARS = 200;

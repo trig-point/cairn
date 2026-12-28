@@ -2,7 +2,9 @@
   "data": {
     "rateLimit": {
       "cost": 1,
-      "remaining": 4333
+      "limit": 5000,
+      "remaining": 4894,
+      "resetAt": "2026-12-28T03:18:00Z"
     },
     "repository": {
       "nameWithOwner": "trig-point/workflow-push-proof-20261227",
@@ -18,8 +20,23 @@
           "oid": "cfe811e4e874bf58ffc34fdee75b09a6bf64af6e"
         }
       },
+      "headGithub": {
+        "entries": [
+          {
+            "name": "workflows",
+            "type": "tree"
+          }
+        ]
+      },
+      "mainGithub": {
+        "entries": [
+          {
+            "name": "workflows",
+            "type": "tree"
+          }
+        ]
+      },
       "headWorkflows": {
-        "oid": "b4c97092bee1315fce48c4fdb1f053277e68fa3a",
         "entries": [
           {
             "name": "proof.yml",
@@ -29,15 +46,13 @@
             "object": {
               "text": "name: Proof\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hello\n",
               "isBinary": false,
-              "isTruncated": false,
-              "byteSize": 111
+              "isTruncated": false
             }
           }
         ]
       },
       "headActions": null,
       "mainWorkflows": {
-        "oid": "b4c97092bee1315fce48c4fdb1f053277e68fa3a",
         "entries": [
           {
             "name": "proof.yml",
@@ -47,8 +62,7 @@
             "object": {
               "text": "name: Proof\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hello\n",
               "isBinary": false,
-              "isTruncated": false,
-              "byteSize": 111
+              "isTruncated": false
             }
           }
         ]
