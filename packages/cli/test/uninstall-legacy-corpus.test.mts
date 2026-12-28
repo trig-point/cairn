@@ -1,12 +1,13 @@
+import "./support/own-home.mts";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { chmod, link, lstat, mkdir, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import filesystem, { chmod, link, lstat, mkdir, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import ts from "typescript";
-import { builtinModules } from "node:module";
+import { builtinModules, syncBuiltinESMExports } from "node:module";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
@@ -75,10 +76,28 @@ for (const clone of [true, false]) void test(`CAI-3198: with no corpus record, u
     else await assert.rejects(lstat(path), { code: "ENOENT" }, path);
   }
   if (clone) {
-    assert.deepEqual(github.keys, [listed[1]!]);
+    assert.deepEqual(github.keys, [listed[1]!], fixture.output.join("\n"));
     assert.ok(fixture.output.some((line) => line.includes(listed[1]!.title) && line.includes(snapshot)
       && line.includes("tester/corpus/settings/keys") && line.includes("kept checkout")), fixture.output.join("\n"));
-  } else assert.deepEqual(github.keys, []);
+  } else assert.deepEqual(github.keys, [], fixture.output.join("\n"));
+}));
+
+void test("CAI-7022: a corpus key is not kept as the snapshot key when their file numbers differ only beyond what a number holds", async () => sandbox(async (fixture) => {
+  const { listed } = await hostKeys(fixture);
+  await plantCreated(fixture.paths.cairnState, listed);
+  const github = fakeGithub([...listed]);
+  await put(join(fixture.paths.corpusHome, "repo", ".git", "HEAD"), "ref: refs/heads/main\n");
+  // Windows gives such numbers to files whose record was used often.
+  const numbers = new Map([[resolveSnapshotProducerPaths(fixture.paths, process.platform).key, 2n ** 53n], [fixture.paths.keyPath, 2n ** 53n + 1n]]);
+  const nativeLstat = filesystem.lstat;
+  filesystem.lstat = (async (path: string, options?: { bigint?: boolean }) => {
+    const entry = await nativeLstat(path, options), number = numbers.get(path);
+    return number === undefined ? entry : Object.assign(entry, { ino: options?.bigint === true ? number : Number(number) });
+  }) as typeof nativeLstat;
+  syncBuiltinESMExports();
+  try { assert.equal(await uninstall(fixture, { github: github.client }), 0, fixture.output.join("\n")); }
+  finally { filesystem.lstat = nativeLstat; syncBuiltinESMExports(); }
+  assert.deepEqual(github.keys, [listed[1]!], fixture.output.join("\n"));
 }));
 
 async function hostKeys(fixture: Fixture) {

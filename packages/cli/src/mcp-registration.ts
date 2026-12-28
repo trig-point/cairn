@@ -3,21 +3,15 @@ import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { ConfigEnvironment } from "@cairn/contract/config";
+import { cliVersionAtLeast, MINIMUM_CLAUDE_VERSION } from "@cairn/contract/fleet";
 import { resolveAgentCliInLoginShell } from "@cairn/host-service";
 import type { OwnedCorpusDefinition } from "./corpus-launch.ts";
 import { assertRegistrationTarget, RegistrationError, saveRegistrationRecord, type RegistrationDefinition, type RegistrationRecord, type RegistrationStage } from "./mcp-registration-record.ts";
 
 const execute = promisify(execFile);
-const MINIMUM_CLAUDE_VERSION = "2.1.302";
 
-function supportedClaudeVersion(components: readonly number[]): boolean {
-  if (!components.every(Number.isSafeInteger)) return false;
-  const minimum = MINIMUM_CLAUDE_VERSION.split(".").map(Number);
-  const difference = components.findIndex((component, index) => component !== minimum[index]);
-  return difference === -1 || components[difference]! > minimum[difference]!;
-}
-
-export async function claudeWriter(environment: ConfigEnvironment & { CLAUDE_CONFIG_DIR?: string; SHELL?: string; PATH?: string }, executable?: string) {
+/** `refresh` renews a registration Cairn already owns, which an update must keep working on an older Claude Code. */
+export async function claudeWriter(environment: ConfigEnvironment & { CLAUDE_CONFIG_DIR?: string; SHELL?: string; PATH?: string }, executable?: string, refresh = false) {
   const home = environment.HOME;
   if (home === undefined || !isAbsolute(home)) throw new RegistrationError("Claude HOME is invalid");
   const { SHELL = process.env.SHELL, PATH = process.env.PATH } = environment;
@@ -35,9 +29,9 @@ export async function claudeWriter(environment: ConfigEnvironment & { CLAUDE_CON
       return { exit: typeof result.code === "number" ? result.code : null, stdout: result.stdout, stderr: result.stderr }; }
   };
   const version = await run(["--version"]);
-  const found = version.stdout?.trim().match(/^(\d+)\.(\d+)\.(\d+) \(Claude Code\)$/u)?.slice(1);
-  if (version.exit !== 0 || version.stderr !== "" || found === undefined || !supportedClaudeVersion(found.map(Number))) {
-    throw new RegistrationError(`Claude Code ${found?.join(".") ?? "unknown"} found; requires clean version output >= ${MINIMUM_CLAUDE_VERSION}`);
+  const found = version.stdout?.trim().match(/^(\d+\.\d+\.\d+) \(Claude Code\)$/u)?.[1];
+  if (version.exit !== 0 || version.stderr !== "" || found === undefined || (!refresh && !cliVersionAtLeast(found, MINIMUM_CLAUDE_VERSION))) {
+    throw new RegistrationError(`Claude Code ${found ?? "unknown"} found; requires clean version output >= ${MINIMUM_CLAUDE_VERSION}`);
   }
   return async (operation: "add" | "remove", definition: OwnedCorpusDefinition) => {
     const result = await run(operation === "add"
