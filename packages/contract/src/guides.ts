@@ -34,7 +34,7 @@ If your sandbox stops the command from connecting, ask to run it outside the san
 ## After posting
 - If the answer will be typed in: finish what does not depend on it, then wait.
 - If it will not be typed in: give the person the link, keep doing work that does not depend on
-  the answer, and check once before you need it:
+  the answer, and check once before you need it, or before you end your turn:
 
        cairn ask get <uuid>
 
