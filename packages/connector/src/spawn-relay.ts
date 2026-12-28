@@ -1,3 +1,4 @@
+import { GATEWAYS_MOVING_REQUEST } from "./gateway-move.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 import { createServer, type Socket } from "node:net";
 import { randomUUID } from "node:crypto";
@@ -75,10 +76,17 @@ function bareRequestType(value: unknown): unknown {
   return typeof value === "object" && value !== null && "type" in value && Object.keys(value).length === 1 ? value.type : undefined;
 }
 
+function replyToStateQuestion(type: unknown,
+  options: Readonly<{ resumeReady?: () => boolean; gatewaysMoving?: () => boolean }>, resumes: boolean): { ready: boolean } | { moving: boolean } | { error: string } {
+  if (type === LOCAL_RESUME_READY) return { ready: resumes && options.resumeReady?.() === true };
+  return options.gatewaysMoving === undefined ? { error: "Not supported" } : { moving: options.gatewaysMoving() };
+}
+
 export async function startSpawnRelayListener(options: Readonly<{
   socketPath: string; key: Buffer; relay(request: SpawnRelayRequest): Promise<SpawnRelayReply>;
   resumeInPane?: ResumeInPane;
   resumeReady?: () => boolean;
+  gatewaysMoving?: () => boolean;
   startOnlyReady?: StartOnlyReadiness;
   checkSpawnReadiness?: () => Promise<SpawnReadiness>;
   readGitHubToken?: (owner: string, signal: AbortSignal) => Promise<GitHubTokenResult>;
@@ -106,11 +114,11 @@ export async function startSpawnRelayListener(options: Readonly<{
       const resume = parseLocalResume(value);
       const tokenRequest = localGitHubTokenRequestSchema.safeParse(value);
       const laneAttempts = localLaneAttemptsRequestSchema.safeParse(value);
-      let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | AgentRestartsResult | { ready: boolean } | SpawnReadiness | ResumeReply | { error: string };
+      let reply: GitHubTokenResult | SpawnRelayReply | LaneAttemptsResult | AgentRestartsResult | { ready: boolean } | { moving: boolean } | SpawnReadiness | ResumeReply | { error: string };
       if (resume !== undefined) {
         reply = await replyToLocalResume(resume, resumeInPane);
-      } else if (bareRequestType(value) === LOCAL_RESUME_READY) {
-        reply = { ready: resumeInPane !== undefined && options.resumeReady?.() === true };
+      } else if (bareRequestType(value) === LOCAL_RESUME_READY || bareRequestType(value) === GATEWAYS_MOVING_REQUEST) {
+        reply = replyToStateQuestion(bareRequestType(value), options, resumeInPane !== undefined);
       } else if (bareRequestType(value) === SPAWN_READINESS_REQUEST) {
         reply = await options.checkSpawnReadiness?.() ?? { ready: false, reason: "Spawn readiness check unavailable" };
       } else if (tokenRequest.success) {

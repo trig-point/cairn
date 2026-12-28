@@ -224,7 +224,7 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
     let outcome = "failed";
     try {
       const current = await step(signal);
-      const result = current === undefined ? unavailable("not-configured") : await work(current);
+      const result = current === undefined ? unavailable("not-in-gateway") : await work(current);
       outcome = result.status === "available" ? "ok" : result.status === "unavailable" ? result.reason : result.status;
       return result;
     } catch (error) {
