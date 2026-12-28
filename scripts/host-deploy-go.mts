@@ -505,7 +505,7 @@ const ADOPTION_READS = String.raw`try { $body=Invoke-RestMethod -TimeoutSec 5 -U
 $private=Join-Path $root 'private'
 $unfinishedRestores=@(Get-ChildItem -LiteralPath $private -Directory -ErrorAction Stop | Where-Object { @(Get-ChildItem -LiteralPath $_.FullName -Filter 'restore-plan.json' -ErrorAction Stop).Count }).Count`;
 
-export const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$health;unfinishedRestores=$unfinishedRestores")}`;
+const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$health;unfinishedRestores=$unfinishedRestores")}`;
 
 function hostReading(digest: string, more = ""): string {
   return String.raw`$claimed=Test-Path -LiteralPath (Join-Path $root ${literal(`claims\\${digest}`)})
