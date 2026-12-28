@@ -67,15 +67,15 @@ const PROFILE_PLUGIN_PATH = /\/claude-agent-profiles\/[a-f0-9]{64}\/[a-f0-9]{64}
 /** Which Claude session file to read: the session's id and the harness's working directory. */
 export type ClaudeSessionLaunchTarget = Readonly<{ sessionId: string; cwd: string }>;
 
+export function geminiArgvBypass(argv: readonly string[]): boolean {
+  return (bypassLaunchFlags("gemini") ?? []).some((flag) => argv.includes(flag));
+}
+
 /**
  * The harness is the foreground group leader. A name match cannot find it: the Mac Claude binary
  * is installed as `claude/versions/2.1.282`, so its name and argv0 are both "2.1.282", and the
  * same group also holds caffeinate and every MCP server the harness started.
  */
-export function geminiArgvBypass(argv: readonly string[]): boolean {
-  return (bypassLaunchFlags("gemini") ?? []).some((flag) => argv.includes(flag));
-}
-
 export function harnessArgv(processInfo: unknown): readonly string[] | undefined {
   const argv = groupLeader(processInfo)?.argv;
   if (!Array.isArray(argv) || !argv.every((token): token is string => typeof token === "string")) {

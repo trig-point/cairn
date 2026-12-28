@@ -77,7 +77,7 @@ import {
   DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
   MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
 } from "@cairn/contract/config";
-import { Deadline, HerdrDaemonResponseError, monotonicNowMs, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, monotonicNowMs, parseHerdrAgentListResponse, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
 import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import type { ObserverGeometry } from "./daemon/client-protocol.ts";
 import type { ObservationSocketFactory } from "./daemon/observation.ts";
@@ -1193,6 +1193,8 @@ export class FleetConnector {
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
         ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
+      listAgents: async () => parseHerdrAgentListResponse({ result: {
+        ...await daemonClient.request(nodeId, "agent.list", {}, "agent_list"), type: "agent_list" } }),
       agyProcesses: async () => await this.agyProcesses(),
       commandLines: async () => process.platform === "win32"
         ? await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal,

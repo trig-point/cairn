@@ -2388,8 +2388,10 @@ void test("the switch of a gateway conversation is saved as a gateway one", asyn
 
 void test("no key reaches agy after the switch's time to write is over", async (context) => {
   const fixture = await switchEndFixture(context, { agy: { slowBox: true, stays: true } });
-  await fixture.end();
+  const reply = await fixture.end();
   assert.deepEqual([fixture.sent, fixture.keys], [["/exit"], []]);
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.endLate });
 });
 
 void test("a question at agy's last look is named, and nothing is sent", async (context) => {

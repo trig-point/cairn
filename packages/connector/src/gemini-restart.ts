@@ -76,26 +76,35 @@ type AgyLook = Readonly<{
 }>;
 
 /**
- * Whether an agy may hold this conversation; Windows only, where the lock cannot be read. An agy that nothing places
- * elsewhere may be in it, and so may one behind a read that failed. A `/clear` shows once agy tells Herdr.
+ * Whether an agy may hold this conversation; Windows only, where the lock cannot be read. An agy in a pane that
+ * lists it may be in it whatever its arguments say, and so may one that nothing places elsewhere, or one behind a
+ * read that failed. A `/clear` or `/resume` shows once agy tells Herdr.
  */
 export async function geminiElsewhereOnWindows(look: AgyLook): Promise<"this" | "another" | "nobody" | undefined> {
   if (look.processes === undefined) return undefined;
+  const others: number[] = [];
   const unexplained: number[] = [];
   for (const { pid, line } of look.processes) {
     if (pid === look.own) continue;
     const words = line.replace(/["']/gu, "").split(/[\s=]+/u);
     if (words.includes(look.conversation)) return "this";
+    others.push(pid);
     const named = words.flatMap((word, index) => word === "--conversation" ? [words[index + 1] ?? ""] : []);
     if (named.length !== 1 || !look.otherSaved.has(named[0]!)) unexplained.push(pid);
   }
-  if (unexplained.length === 0) return "nobody";
-  return await explainedByPanes(look, unexplained) ? "nobody" : "another";
+  if (others.length === 0) return "nobody";
+  return await placedElsewhere(look, others, unexplained) ? "nobody" : "another";
 }
 
-/** Whether each of these is the switched agy's child, or runs in a pane that lists another conversation. */
-async function explainedByPanes(look: AgyLook, pids: readonly number[]): Promise<boolean> {
+/**
+ * Whether no pane that lists this conversation runs one of the agys, and each unexplained one is the switched
+ * agy's child or runs in a pane that lists another conversation.
+ */
+async function placedElsewhere(look: AgyLook, others: readonly number[], unexplained: readonly number[]): Promise<boolean> {
   try {
+    const panes = await look.panes();
+    const here = panes.filter((pane) => pane.conversation === look.conversation);
+    if (here.length === 0 && unexplained.length === 0) return true;
     const read = await look.table();
     if (read.kind !== "ok") return false;
     const parents = new Map(read.rows.flatMap((row) => row.kind === "valid" ? [[row.pid, row.parentPid] as const] : []));
@@ -107,8 +116,13 @@ async function explainedByPanes(look: AgyLook, pids: readonly number[]): Promise
       }
       return false;
     };
-    let left = look.own === undefined ? pids : pids.filter((pid) => !under(pid, new Set([look.own!])));
-    for (const pane of await look.panes()) {
+    const notOwn = (pid: number) => look.own === undefined || !under(pid, new Set([look.own]));
+    for (const pane of here) {
+      const roots = paneRoots(await look.processInfo(pane.paneId));
+      if (others.some((pid) => notOwn(pid) && under(pid, roots))) return false;
+    }
+    let left = unexplained.filter(notOwn);
+    for (const pane of panes) {
       if (left.length === 0) break;
       if (pane.conversation === look.conversation) continue;
       const roots = paneRoots(await look.processInfo(pane.paneId));

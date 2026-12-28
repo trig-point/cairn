@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, SWITCH_OPEN_REASON, WAITING_REASON } from "@cairn/contract";
-import type { AgentNotBack, AgentRestartsResult, UplinkRefusalCode } from "@cairn/contract/fleet";
+import type { AgentNotBack, AgentRestartsResult, UplinkRefusalCode, RawAgentSnapshot } from "@cairn/contract/fleet";
 import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 import { shellCommandLine, type RunLock } from "@cairn/host-service";
@@ -53,6 +53,8 @@ export type RestartSweepOptions = Readonly<{
   geminiBack(pane: Readonly<{ paneId: string; terminalId: string }>, info: unknown, sessionId: string): Promise<boolean>;
   /** Whether anyone holds the conversation's lock; undefined where it cannot be told. */
   geminiHeld(sessionId: string): Promise<boolean | undefined>;
+  /** Herdr's agents as they are now, for the reading right before a line is typed. */
+  listAgents(): Promise<readonly RawAgentSnapshot[]>;
   /** Windows only, where the lock cannot be read: every agy but the connector's own. */
   agyProcesses(): Promise<readonly ProcessLine[] | undefined>;
   /** Every process's command line; undefined where that cannot be read. */
@@ -785,10 +787,10 @@ export class RestartSweep {
       otherSaved: new Set(records
         .filter((other) => other.cairnAgentId !== cairnAgentId && other.agentKind === "gemini").map((other) => other.tuple.value)),
       processes: lines,
-      panes: () => Promise.resolve((this.lists?.agents ?? []).flatMap((row) => {
+      panes: async () => (read === "own read" ? await this.options.listAgents() : this.lists?.agents ?? []).flatMap((row) => {
         const conversation = row.agent === "agy" ? listedTuple(row)?.value : undefined;
         return conversation === undefined ? [] : [{ paneId: row.pane_id, conversation }];
-      })),
+      }),
       processInfo: async (paneId) => await this.options.processInfo(paneId),
       table: async () => await this.options.processTable(),
       onUnread: (error) => this.logOnce("restart sweep: agy panes unread", error),

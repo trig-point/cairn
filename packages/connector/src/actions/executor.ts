@@ -660,6 +660,8 @@ type PendingAction = {
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
   composerReading: string | undefined;
   composerReads: number;
+  /** The composer guard read agy in the pane. */
+  guardedGemini?: true;
   /** Aborted when the entry settles, so work outside the daemon client stops with it. */
   readonly abort: AbortController;
   /** A publisher reply that settles the corpus write either way, so a deadline that passes after it cannot make it unknown. */
@@ -3762,6 +3764,8 @@ export class ActionExecutor {
     }
     // agy shows a question with Yes selected, so a guarded prompt to it is read as strictly as a delivery.
     const guarded = entry.request.action === "agent.prompt" && entry.request.payload.composerGuard === true;
+    // Once the guard has read agy, a later read that fails must not let the text go in unread.
+    if (guarded && entry.guardedGemini === true) return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
     let agy = false;
     let screen: string | undefined;
     let line: InputLineReading = { state: "unclear" };
@@ -4240,6 +4244,7 @@ export class ActionExecutor {
     let agent: unknown;
     try {
       agent = await this.paneAgent(entry, paneId, { readOnly: true });
+      if (deliveryKindOfAgent(agent) === "gemini") entry.guardedGemini = true;
       const kind = classifyPaneAgent(agent);
       if (kind === "unverified") {
         entry.composerReading = "agent-unverified";
@@ -5127,7 +5132,6 @@ export class ActionExecutor {
   /** Asks what a Gemini start would refuse on, so that nothing ends which could not be started again. */
   private async checkGeminiSwitchStart(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
     const { home: { paneId }, sessionId, permissionMode } = saved;
-    await this.refuseOtherAgy(entry, saved);
     const payload: AgentStartActionPayload = { kind: "gemini", name, paneId, resumeSessionId: sessionId, workingDirectory: cwd,
       permissionMode, args: [] };
     const folder = await this.switchCheck("folderUnavailable", async () => await this.geminiResumeFolder(entry, payload)) ?? cwd;
@@ -5146,6 +5150,8 @@ export class ActionExecutor {
     } finally {
       route.release?.();
     }
+    // Last, so that the answer is as fresh as it can be after the slow questions.
+    await this.refuseOtherAgy(entry, saved);
   }
 
   /** The start of a saved switch is unasked, so it needs a folder agy already trusts. */
@@ -5262,8 +5268,8 @@ export class ActionExecutor {
 
   /** A hard end leaves the pane's keys broken for good, so an agy that stays is left alone. */
   private async endSwitchGeminiOnWindows(entry: PendingAction, saved: SavedSwitch,
-    targets: readonly WindowsProcessIdentity[], latestWriteAtMs: number): Promise<true> {
-    await this.askSwitchGeminiToLeave(entry, saved, latestWriteAtMs);
+    targets: readonly WindowsProcessIdentity[], latestWriteAtMs: number): Promise<true | "endLate"> {
+    if (await this.askSwitchGeminiToLeave(entry, saved, latestWriteAtMs) === "endLate") return "endLate";
     const { pid } = saved.process;
     if (this.processAlive(pid)) throw switchRefusal("endUnconfirmed");
     return this.endLeftBySwitchClaude(entry, targets, pid);
@@ -5303,29 +5309,28 @@ export class ActionExecutor {
 
   /** /exit, and Enter only once the box is read holding exactly that. */
   private async askSwitchGeminiToLeave(entry: PendingAction, { home, process: target }: SavedSwitch,
-    latestWriteAtMs: number): Promise<void> {
+    latestWriteAtMs: number): Promise<"endLate" | undefined> {
     // Past the time the switch allows for writing, the pane may already be someone else's.
-    const inTime = () => {
-      if (this.wallClock().getTime() >= latestWriteAtMs) throw switchRefusal("endLate");
-    };
+    const late = () => this.wallClock().getTime() >= latestWriteAtMs;
     const wait = () => Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
     try {
-      inTime();
+      if (late()) return "endLate";
       await this.requestDaemon(entry, "pane.send_text", { pane_id: home.paneId, text: "/exit" }, "ok", undefined, { readOnly: true });
       const typed = wait();
       let entered = false;
       while (this.processAlive(target.pid) && !(entered = await this.holdsExitText(entry, home.paneId, typed)) && !typed.expired()) {
         await this.waitForLaunchPoll(typed);
       }
-      if (!entered || !this.processAlive(target.pid)) return;
-      inTime();
+      if (!entered || !this.processAlive(target.pid)) return undefined;
+      if (late()) return "endLate";
       await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["enter"] }, "ok", undefined, { readOnly: true });
     } catch (error: unknown) {
       this.onDiagnostic("Could not ask agy to leave", safeErrorName(error));
-      return;
+      return undefined;
     }
     const gone = wait();
     while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
+    return undefined;
   }
 
   private async holdsExitText(entry: PendingAction, paneId: string, deadline: Deadline): Promise<boolean> {
@@ -5334,13 +5339,12 @@ export class ActionExecutor {
     return read?.state === "draft" && read.rows.join("").replace(/^\s*>/u, "").trim() === "/exit";
   }
 
-  /** The conversation the checked agy holds. Windows names no lock, so Herdr's list stands for it. */
+  /** The conversation the checked agy holds. Windows names no lock, so what Herdr lists in the pane stands for it. */
   private async geminiSwitchSessions({ process: target }: SavedSwitch,
     readPane: () => Promise<Record<string, unknown> | undefined>): Promise<ReadonlyMap<number, string> | undefined> {
     const held = await this.switchGeminiConversation?.(target.pid);
     if (held !== undefined) return new Map([[target.pid, held]]);
     if (this.platform !== "win32") return undefined;
-    // Windows names no lock, so what Herdr lists in the pane stands for it, over a command line that shows none.
     const listed = geminiSessionOf((await readPane())?.agent_session);
     return listed === undefined ? undefined : new Map([[target.pid, listed]]);
   }

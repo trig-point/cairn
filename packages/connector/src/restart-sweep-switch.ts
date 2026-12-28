@@ -110,6 +110,8 @@ export class SwitchStarts {
 
   /** The row says why nothing is started yet, and stops saying it once the other agy is gone. */
   private async sayElsewhere(saved: SavedSwitch, runs: boolean): Promise<void> {
+    // A stopped row keeps why it stopped.
+    if (saved.state !== "waiting" && saved.state !== "starting") return;
     const words = AGENT_SWITCH_REFUSALS.geminiElsewhere;
     if ((saved.detail === words) === runs) return;
     await this.sweep.switches.update(saved.id, (current) => runs ? { ...current, detail: words } : without(current, "detail"));
@@ -126,6 +128,8 @@ export class SwitchStarts {
     const live = await this.sweep.runningElsewhere(record);
     if (!this.sweep.current(epoch)) return;
     if (live === undefined) return saw(saved, progress, { reason: "start-refused", detail: "Sessions unread" });
+    // With no pane to come back to, a wait would never end and could not be cancelled.
+    if (live === "another agy" && home === undefined && saved.state !== "stopped") return await this.stop(saved, "no-home-pane");
     await this.sayElsewhere(saved, live === "another agy");
     if (live === "another agy") {
       // Waited for without a limit, as after a Herdr restart: it ends by itself or a person closes it.
@@ -225,6 +229,12 @@ export class SwitchStarts {
     await this.stop(saved, reason, detail);
   }
 
+  /** A start on its way may not show in its pane yet, so its time decides; otherwise the switch closes at once. */
+  private async seenNotHere(saved: SavedSwitch, progress: Progress): Promise<void> {
+    if (saved.state !== "starting") return await this.close(saved, "other-process");
+    progress.look = { reason: "other-process" };
+  }
+
   /** A process is on the conversation: the switch is done, or it ends here. */
   private async found(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane | undefined, lists: RestartLists,
     progress: Progress): Promise<void> {
@@ -241,7 +251,7 @@ export class SwitchStarts {
       progress.look = waited;
       return;
     }
-    if (!here) return await this.close(saved, "other-process");
+    if (!here) return await this.seenNotHere(saved, progress);
     const info = await this.sweep.processInfo(pane.paneId);
     const pid = agentProcessId(info);
     const birth = pid === undefined ? undefined : await this.sweep.switches.readBirth(pid);
@@ -313,7 +323,7 @@ export class SwitchStarts {
           return held === BUSY || held === UNREAD ? "busy" : "refused";
         } });
     } catch (error: unknown) {
-      this.sweep.log("restart sweep: switch start not confirmed", error);
+      this.sweep.log(`restart sweep: switch start not confirmed${held === undefined ? "" : `: ${held}`}`, error);
       // A line refused for its shell ends the start here: no agent start was sent.
       if (held === UNPROVED || held === BUSY || held === UNREAD) {
         return await this.stop({ ...saved, state: "starting" }, "start-refused", held === BUSY ? BUSY : UNPROVED);
@@ -332,9 +342,10 @@ export class SwitchStarts {
     if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
     progress.failures = (progress.failures ?? 0) + 1;
     // A Gemini refusal that passes by itself is judged as for a restart.
-    const passes = (claude ? undefined : geminiRefusalVerdict(error.code, error.refusalCause)?.retry) ?? this.sweep.passes(error);
+    const verdict = claude ? undefined : geminiRefusalVerdict(error.code, error.refusalCause);
+    const passes = verdict?.retry ?? this.sweep.passes(error);
     if (!passes || progress.failures >= REFUSALS_BEFORE_STOPPING) {
-      return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? this.sweep.refusalWords(error));
+      return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? verdict?.reason ?? this.sweep.refusalWords(error));
     }
     this.pause(progress);
     await this.takeBack(saved, held);

@@ -149,6 +149,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     claudeSessions: () => sessions.sessionsByProcess(),
     liveClaudeSessions: () => sessions.liveSessions(),
     commandLines: () => Promise.resolve([]),
+    listAgents: () => Promise.resolve([]),
     agyProcesses: () => Promise.resolve([]),
     geminiBack: () => Promise.resolve(false),
     geminiHeld: () => Promise.resolve(false),
@@ -366,6 +367,16 @@ void test("a lost Gemini is started in its restored shell and is back only when 
   back = true;
   await made.list([geminiPane()], running);
   assert.deepEqual(made.reasons(), []);
+});
+
+void test("an agy in a pane that lists this conversation counts, whatever its arguments name", async () => {
+  const look = async (parent: number) => await geminiElsewhereOnWindows({ conversation: sessionOf(1),
+    otherSaved: new Set([sessionOf(9)]), processes: [{ pid: 900, line: `agy.exe --conversation ${sessionOf(9)}` }],
+    panes: () => Promise.resolve([{ paneId: "w1:p2", conversation: sessionOf(1) }]), processInfo: () => Promise.resolve(front(20)),
+    table: () => Promise.resolve({ kind: "ok", durationMs: 1,
+      rows: [{ kind: "valid", pid: 900, parentPid: parent, startedAtMs: 1, state: undefined, basename: "agy.exe" }] }),
+    onUnread: () => undefined });
+  assert.deepEqual([await look(20), await look(5)], ["another", "nobody"]);
 });
 
 void test("an agy counts for a Windows conversation unless a pane or its arguments place it elsewhere", async () => {
@@ -2353,6 +2364,61 @@ void test("a saved Gemini switch waits past a start's time while another agy run
   running = [];
   await made.list([shellPane()]);
   assert.equal(made.state.started.length, 1);
+});
+
+const savedGemini = () => record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini",
+  tuple: { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) } });
+const listedAgy = (session: string) => ({ terminal_id: "new-2", pane_id: "w1:p2", workspace_id: "w1", agent_status: "idle" as const,
+  agent: "agy", agent_session: { agent: "agy", source: "herdr:agy", kind: "id" as const, value: session } });
+
+void test("the read before a Windows start asks Herdr afresh who runs in this conversation", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { platform: "win32",
+    agyProcesses: () => Promise.resolve(agys([`agy.exe --conversation ${sessionOf(2)}`])),
+    listAgents: () => Promise.resolve([listedAgy(sessionOf(1))]), processInfo: () => Promise.resolve(front(10)),
+    processTable: () => Promise.resolve(table(900)) }, [savedGemini(), record(2, { agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(2) } })]);
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.standing())[2]], [0, AGENT_SWITCH_REFUSALS.geminiElsewhere]);
+});
+
+void test("a stopped switch keeps why it stopped while another agy runs", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "stopped", reason: "start-refused", detail: "Pane busy" }),
+    { platform: "win32", agyProcesses: () => Promise.resolve(agys(["agy.exe"])) }, [savedGemini()]);
+  await made.list([shellPane()]);
+  assert.deepEqual(await made.standing(), ["stopped", "start-refused", "Pane busy"]);
+});
+
+void test("a switch with no pane to come back to stops over another agy", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { platform: "win32", agyProcesses: () => Promise.resolve(agys(["agy.exe"])) },
+    [savedGemini()]);
+  await made.list([]);
+  assert.deepEqual((await made.standing()).slice(0, 2), ["stopped", "no-home-pane"]);
+});
+
+void test("a switch being started waits for its process to show in the pane", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "starting", written: true }),
+    { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+  await made.list([shellPane()]);
+  assert.deepEqual(await made.standing(), ["starting", undefined, undefined]);
+  made.state.processes.set("w1:p1", inPane("bypass"));
+  await made.list([shellPane({ session: tupleOf(1), agent: "claude" })], [agent(1, "new-1")]);
+  assert.equal((await made.stored()).switch, undefined);
+});
+
+void test("a switch being started whose process never shows in the pane ends as other-process", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "starting", written: true }),
+    { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+  await made.list([shellPane()]);
+  made.state.now += LOCAL_RESUME_BUDGET_MS;
+  await made.list([shellPane()]);
+  assert.deepEqual(await made.standing(), ["stopped", "other-process", undefined]);
+});
+
+void test("a Gemini start the gateway refuses says the gateway's own reason", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { resume: () => Promise.reject(new LocalResumeRefusal("refused",
+    "gateway-unreachable", true, false, false, false, false, "Gateway rejected this machine's key.")) }, [savedGemini()]);
+  await made.list([shellPane()]);
+  assert.deepEqual(await made.standing(), ["stopped", "start-refused", "Gateway rejected this machine's key."]);
 });
 
 void test("a move that begins while the prompt is read leaves a person's Start unused", async (context) => {
