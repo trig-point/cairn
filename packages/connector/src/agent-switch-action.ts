@@ -325,7 +325,8 @@ function parsedJson(text: string): unknown {
   try {
     return JSON.parse(text) as unknown;
   } catch (error: unknown) {
-    return error instanceof SyntaxError ? undefined : Promise.reject(error);
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
   }
 }
 
