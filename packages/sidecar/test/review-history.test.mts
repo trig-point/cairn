@@ -146,7 +146,7 @@ void test("the host reads a report and last rounds and approach checks from the 
     assert.ok(stored.outcome === "tool-result" && stored.result.isError !== true);
     const reviews = await readReviews((operation) => world.server.readReviewHistory(member.nodeId, operation), { pullRequests, tickets: ["CAI-1", "CAI-2"] }, () => new Date(timestamp));
     assert.deepEqual(reviews, { outcome: "read", snapshot: { pullRequests: [{ ...pullRequests[0], round: null }],
-      tickets: [{ ticket: "CAI-1", check: { runId: "approach-run", result: "approved", approved: 1, asked: 1, at: "2026-12-24T11:00:00.000Z" } }, { ticket: "CAI-2", check: null }] }, readAt: new Date(timestamp).toISOString(), sourceChangedAt: null });
+      tickets: [{ ticket: "CAI-1", check: { runId: "approach-run", result: "approved", approved: 1, asked: 1, at: "2026-12-24T11:00:00.000Z" } }, { ticket: "CAI-2", check: null }], links: [] }, readAt: new Date(timestamp).toISOString(), sourceChangedAt: null });
   });
 });
 

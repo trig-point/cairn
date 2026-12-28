@@ -52,6 +52,29 @@ void test("discoverAntigravity still refuses lookup failures and preserves paire
   assert.match(errorProblems[0]!, /agy-launcher lookup failed/u);
 });
 
+void test("a failed agy lookup keeps the recorded paths beside another agent and is a problem without one", async () => {
+  const recorded = { binary: "/opt/antigravity/bin/agy" };
+  for (const [agentKinds, found, problem] of [[["claude"], recorded, false], [["gemini"], undefined, true]] as const) {
+    const problems: string[] = [];
+    const printed: string[] = [];
+    const paths = await discoverAntigravity("darwin", problems, resolverFor({ agy: { absent: false, detail: "login shell failed" } }),
+      { agentKinds, antigravityPaths: recorded }, line => { printed.push(line); });
+    assert.deepEqual([paths, problems, printed], [found, problem ? ["Antigravity: agy lookup failed: login shell failed"] : [],
+      problem ? [] : ["Gemini left as it was: agy lookup failed: login shell failed"]]);
+  }
+});
+
+void test("an update that no longer finds agy says so once, and only where Gemini was recorded", async () => {
+  for (const [antigravityPaths, said] of [[{ binary: "/opt/antigravity/bin/agy" }, ["Removing Gemini: agy not found."]], [undefined, []]] as const) {
+    const problems: string[] = [];
+    const printed: string[] = [];
+    const print = (line: string) => { printed.push(line); };
+    const record = { agentKinds: ["claude" as const], ...(antigravityPaths === undefined ? {} : { antigravityPaths }) };
+    const find = () => discoverAntigravity("darwin", problems, resolverFor({ agy: { absent: true, detail: "not installed" } }), record, print);
+    assert.deepEqual([await find(), await find(), problems, printed], [null, null, [], said]);
+  }
+});
+
 void test("antigravityRecordMatches compares binary-only and paired registrations", () => {
   const recordFor = (antigravityPaths: InstallRecord["antigravityPaths"]): InstallRecord => ({
     version: 1, services: {}, pendingRestarts: [], tunnelDigest: null,

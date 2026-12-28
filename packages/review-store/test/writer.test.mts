@@ -2027,3 +2027,46 @@ void test("an approach record outside round two, with text or with a wrong ticke
   }
   assert.equal(sql.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'review_approach_check'").get(), undefined);
 });
+
+const panelSeat = (seatId: string, text: string, more: object = {}) => ({ seatId, askedModel: "model", cannotRunHere: false, votes: true,
+  status: "reviewed", text, startedAt: timestamp, durationMs: 5, ...more });
+const panelRun = (more: object = {}) => ({ version: 1, runId: "panel-run-1", repository: "owner/repo", commit: "a".repeat(40), tree: "b".repeat(40),
+  targetBranch: "main", targetCommit: "c".repeat(40), mergeBase: "c".repeat(40), changedFiles: ["a.ts"], filesNotInPatch: [],
+  cleanBefore: true, cleanAfter: true, complete: true, stopCode: null, brief: { text: "Review it", bytes: 9, sha256: "d".repeat(64) },
+  seats: [panelSeat("codex", "Looks wrong.\nVERDICT: HOLD", { verdict: "SHIP" })], ...more });
+
+void test("a stored panel run takes its verdict from the text, is never replaced, and is kept apart for each machine", (context) => {
+  const { options, open, sql } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const run = (node: string, name: "review_run_record" | "review_run_read", input: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const reply = dispatchReviewHistoryTool({ name, arguments: input, ...(name === "review_run_record" && { operationId: "op" }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: node, operationId: "op" }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never>;
+    } finally {
+      reader.close();
+    }
+  };
+  const at = { repository: "owner/repo", commit: "a".repeat(40) };
+  assert.deepEqual(run("one", "review_run_read", at), { page: 1, more: false, runs: [] }, "a read before the first write");
+  assert.equal(run("one", "review_run_record", panelRun()).status, "recorded");
+  assert.equal(run("one", "review_run_record", panelRun()).status, "already_recorded");
+  for (const other of [{ cleanAfter: false }, { brief: { text: "Other", bytes: 9, sha256: "d".repeat(64) } }]) {
+    assert.equal(run("one", "review_run_record", panelRun(other)).code, "RUN_CONFLICT", JSON.stringify(other));
+  }
+  assert.equal(run("two", "review_run_record", panelRun({ cleanAfter: false })).status, "recorded", "another machine's run of the same ID");
+  const listed = run("one", "review_run_read", at).runs as unknown as { machine: string; cleanAfter: boolean; seats: Record<string, unknown>[] }[];
+  assert.deepEqual(listed.map(entry => [entry.machine, entry.cleanAfter, entry.seats[0]!.verdict, "text" in entry.seats[0]!]),
+    [["one", true, "HOLD", false], ["two", false, "HOLD", false]]);
+  assert.equal((run("one", "review_run_read", { repository: "Owner/Repo", commit: "A".repeat(40) }).runs as unknown as unknown[]).length, 2, "capitals in the question");
+  const one = run("one", "review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as { brief: { text: string }; seats: { text: string }[] };
+  assert.deepEqual([one.brief.text, one.seats[0]!.text], ["Review it", "Looks wrong.\nVERDICT: HOLD"]);
+  // A later release may keep one more field for each reviewer in the same table.
+  sql.exec("UPDATE review_panel_run SET body_json = json_set(body_json, '$.seats[0].setUp', 'yes')");
+  const later = run("one", "review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as { seats: { setUp?: string }[] };
+  assert.equal(later.seats[0]!.setUp, "yes");
+  assert.equal((run("one", "review_run_read", at).runs as unknown as { seats: { setUp?: string }[] }[])[0]!.seats[0]!.setUp, "yes");
+});

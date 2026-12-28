@@ -63,7 +63,8 @@ export async function openMuseSession(options: MuseSessionOptions): Promise<Open
   const sessionId = (options.newSessionId ?? newMuseSessionId)();
   return await openServeSession(options, "muse serve", {
     method: "session/start",
-    params: { commandId: newMuseSessionId(), sessionId, workspaceRoot: options.cwd },
+    // Left to itself `muse serve` records its sign-in provider, which `muse resume` then refuses on the gateway.
+    params: { commandId: newMuseSessionId(), sessionId, workspaceRoot: options.cwd, providerId: "meta" },
     extract: (reply) => sessionIdOf(reply, sessionId),
   });
 }

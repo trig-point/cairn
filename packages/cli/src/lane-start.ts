@@ -31,6 +31,7 @@ import { LANE_PARENT_USAGE } from "./lane-parent.ts";
 import { LANE_DIRECT_USAGE } from "./lane-direct.ts";
 import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "./lane-set-ticket.ts";
 import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
+import { LANE_PULL_REQUEST_USAGE, runLanePullRequestCommand } from "./lane-pull-request.ts";
 import { runAgentCommandCommand } from "./agent-command.ts";
 import { LANE_NOT_BACK_USAGE, runLaneNotBackCommand } from "./lane-not-back.ts";
 
@@ -52,7 +53,7 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
   + `${LANE_SET_PARENT_USAGE}\n${LANE_PARENT_USAGE}\n${LANE_SET_TICKET_USAGE}\n${LANE_DIRECT_USAGE}\n`
-  + `${LANE_STOP_USAGE}\n${LANE_NOT_BACK_USAGE}`;
+  + `${LANE_STOP_USAGE}\n${LANE_NOT_BACK_USAGE}\n${LANE_PULL_REQUEST_USAGE}`;
 /** Every start a lane start sends. A start-only request, the operator's on a paid key, names no pane. */
 type LaneSpawnRequest = Exclude<SpawnRelayRequest, { startOnly: true }>;
 type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
@@ -577,6 +578,14 @@ function printStartedLane(reply: Extract<SpawnRelayReply, { agentId: string }>, 
   print(`workspace trust: ${reply.trustSeeded ?? "unreported"}`);
   if (reply.route !== undefined) print(`route: ${reply.route === "gateway" ? "gateway" : "own sign-in"}`);
   printLaunched(reply, print);
+  printOwnCopy(reply, print);
+}
+
+function printOwnCopy({ ownCopy, ownCopyLine }: Extract<SpawnRelayReply, { agentId: string }>, print: (line: string) => void): void {
+  if (ownCopyLine !== undefined) print(ownCopyLine);
+  if (ownCopy === undefined) return;
+  print(`own copy: ${ownCopy.folder} on ${ownCopy.branch}`);
+  for (const folder of ownCopy.others) print(`another copy for this ticket: --cwd ${folder}`);
 }
 
 function warnUndelivered(reply: Exclude<SpawnRelayReply, { outcome: "placement" | "refused" | "started" }>, guarded: boolean,
@@ -915,6 +924,7 @@ function runLanePlaneCommand(args: readonly string[], options: LaneStartOptions)
   if (args[0] === "set-ticket") return runLaneSetTicketCommand(args.slice(1), { ...options, connect });
   if (args[0] === "stop") return runLaneStopCommand(args.slice(1), { ...options, connect });
   if (args[0] === "not-back") return runLaneNotBackCommand(args.slice(1), { ...options, connect });
+  if (args[0] === "pull-request") return runLanePullRequestCommand(args.slice(1), options);
   return undefined;
 }
 

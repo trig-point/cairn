@@ -79,6 +79,9 @@ export const GEMINI_KIND_CAPABILITY = "agent.kind.gemini";
 export const REPORT_QUEUED_CAPABILITY = "report.queued";
 export const AGENT_REPORT_BROWSER_VERSION_MIN = PROTOCOL_VERSION_MAX + 1;
 export const SETUP_PROBE_DIRECTORY = ".cairn/setup-check";
+/** The agent kinds the setup check can start, and how long one check may take. */
+export const SETUP_FINAL_AGENTS = ["claude", "codex", "gemini"] as const;
+export const SETUP_FINAL_CHECK_TIMEOUT_MS = 540_000;
 
 export function isLoopbackBind(bindHost: string): boolean {
   return bindHost === "127.0.0.1" || bindHost === "::1";

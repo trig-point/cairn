@@ -16,6 +16,8 @@ import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext }
 import { serviceName } from "@cairn/host-service";
 import { readInstallRecord } from "./host-install-record.ts";
 import { readOptionalText } from "./optional-text.ts";
+import { installHome } from "./install-receipt-writes.ts";
+import { hostReviewHistory } from "./review-history-setting.ts";
 import { LEGACY_CORPUS_CHANGED, recheckLegacyCorpus, verifyLegacyCorpusRoot, type InstalledLegacyCorpus } from "./corpus-older-install.ts";
 import { preflightLegacyCorpus } from "./corpus-preflight.ts";
 import { definitionRoot } from "./definition-root.ts";
@@ -266,6 +268,7 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   codexProblems.forEach(context.warn ?? context.print ?? console.warn);
   const fleetModelGateway = planAndApplyHostFleetGateway(request, existing, config, paths, problems);
   const codexUsageAdded = await addCodexUsageSettings(config, existing, request, context, paths.cairnState, problems);
+  addReviewHistory(config, request, context);
   applyWebhookHostname(config, request);
   checkListeningPorts(config, request, problems);
   const webhookRoute = planInstalledWebhookRoute(config, request, problems);
@@ -281,6 +284,12 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   }
   return { config, configText: serializeConfig(config, paths.configPath), priorConfigText, publisherText, priorPublisherText, windowsPrior, tunnelText: renderTunnelConfig(config, "route" in webhookRoute ? webhookRoute.route : undefined), webhookRoute, fleetModelGateway, codexUsageAdded,
     releaseRoot: hostReleaseRoot(context), movedLines: movedLines(releaseDecisions) };
+}
+
+function addReviewHistory(config: CairnConfigInput, request: HostInstallRequest, context: HostInstallContext): void {
+  if (request.keepReviewHistory !== true || config.reviewHistory !== undefined) return;
+  const reviewHistory = hostReviewHistory(request.nodeId, installHome(context.environment, context.platform));
+  if (reviewHistory !== undefined) config.reviewHistory = reviewHistory;
 }
 
 /** The root the config's release fields and record.releaseRoot name: `releases\current` in link mode. */
