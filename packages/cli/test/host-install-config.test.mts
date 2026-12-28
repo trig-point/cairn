@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -29,11 +29,19 @@ const webhookRule = (port: number) => `hostname: "${WEBHOOK_HOSTNAME}" service: 
 const rules = (tunnelText: string | undefined): string[] =>
   tunnelText!.slice(tunnelText!.indexOf("ingress:\n") + "ingress:\n".length).split("  - ").filter(Boolean).map((rule) => rule.trim().split(/\n\s+/u).join(" "));
 
+const realEnvironment = { ...process.env };
+
 async function setupPlan(context: TestContext, docker: ModelGatewayDockerAdapter = ABSENT_DOCKER) {
   const home = await mkdtemp(join(tmpdir(), "cairn-webhook-ingress-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const environment = madeUpEnvironment(home);
   Object.assign(process.env, environment);
+  context.after(() => {
+    for (const name of Object.keys(environment)) {
+      const value = realEnvironment[name];
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
   const credentials = join(home, "tunnel.json");
   await writeFile(credentials, "");
   const paths = resolveHostInstallPaths(environment, "fixture");
@@ -350,7 +358,7 @@ void test("a new host stores a review round and reads it back, and a second setu
   await save(planned!);
   const saved = configSchema.parse(planned!.config);
   // The corpus step, which runs later, names the canonical node.
-  const route = await configureReviewHistoryHost({ config: { ...saved, corpus: { ...saved.corpus, canonicalNodeId: "fixture" } }, nodeId: "fixture", environment: { ...environment, CAIRN_REVIEW_DB: database },
+  const route = await configureReviewHistoryHost({ config: { ...saved, corpus: { ...saved.corpus, canonicalNodeId: "fixture" } }, nodeId: "fixture", environment,
     relayRead: () => assert.fail("no relay read"), localReader: { call: () => assert.fail("no corpus read") } });
   const serve = (operation: object) => route!.serve!({ requestId: "one", dataHostNodeId: "fixture", callerNodeId: "fixture", operation } as Parameters<NonNullable<NonNullable<typeof route>["serve"]>>[0]);
   const stored = await serve({ name: "review_record", operationId: "first-round", arguments: { repo: "example/repo", correlationId: "first-round", targetRef: "head", changedFiles: [], findings: [],
@@ -393,4 +401,36 @@ void test("setup names a review database it can't use in one line, finishes and 
   assert.deepEqual(await reviewStep(), { exitCode: 0, lines: [`Review results are not stored: Cairn can't use ${database} (Review history is not a SQLite database)`, "review-history: Checked"] });
   assert.equal((await plan()).planned!.config.reviewHistory, undefined);
   assert.equal(await readFile(database, "utf8"), "not a database".repeat(20));
+});
+
+void test("setup names this host's missing review database in one line and leaves its setting", async (context) => {
+  const { database, paths, plan, reviewStep, save } = await setupPlan(context);
+  const reviewHistory = { dataHostNodeId: "fixture", databasePath: database, serveOnDataHost: true };
+  const { planned: first } = await plan();
+  await save(first!, { ...first!.config, reviewHistory });
+  const before = await readFile(paths.configPath);
+  assert.deepEqual(await reviewStep(), { exitCode: 0, lines: [`Review results are not stored: ${database} is missing`, "review-history: Checked"] });
+  assert.deepEqual((await plan()).planned!.config.reviewHistory, reviewHistory);
+  assert.deepEqual(await readFile(paths.configPath), before);
+  await assert.rejects(readFile(database), { code: "ENOENT" });
+});
+
+void test("setup doesn't name a read-only review database in the config", async (context) => {
+  const { database, plan, reviewStep } = await setupPlan(context);
+  createReviewHistory(database);
+  await chmod(database, 0o400);
+  const step = await reviewStep();
+  const { planned } = await plan();
+  await chmod(database, 0o600);
+  assert.deepEqual(step, { exitCode: 0, lines: [`Review results are not stored: Cairn can't use ${database} (Review history file is not writable)`, "review-history: Checked"] });
+  assert.equal(planned!.config.reviewHistory, undefined);
+});
+
+void test("a setup case gives the home folder back to the next one", async (context) => {
+  const before = homedir();
+  await context.test("a case with its own home", async (subtest) => {
+    const { home } = await setupPlan(subtest);
+    assert.equal(homedir(), home);
+  });
+  assert.equal(homedir(), before);
 });

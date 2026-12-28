@@ -1,8 +1,7 @@
-import { accessSync, constants } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
-import { inspectReviewHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
+import { inspectReviewHistory, requireWritableHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
 import type { ReceiptedReviewOperation, ReceiptedReviewResult, ReviewOperationIdentity } from "./receipts.ts";
@@ -38,8 +37,7 @@ type InspectedHistory = ReturnType<typeof inspectReviewHistory>;
 
 function inspectWritableHistory(options: ReviewHistoryOptions): InspectedHistory {
   const inspected = inspectReviewHistory(options);
-  if ((inspected.identity.mode & 0o222) === 0) throw new ReviewHistoryError("unreadable", "Review history file is not writable");
-  accessSync(inspected.path, constants.W_OK);
+  requireWritableHistory(inspected.path, inspected.identity.mode);
   return inspected;
 }
 

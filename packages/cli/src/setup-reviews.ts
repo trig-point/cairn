@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { resolveConfigFilePath } from "@cairn/contract/config";
+import { resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
 import { ReviewAdmission } from "@cairn/critic-harness";
 import { createReviewHistory } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
@@ -69,9 +69,13 @@ export function setupReviewHistoryStep(print: (line: string) => void, progress =
     refused: reason => `Review results are not stored: ${reason}`, applies: ({ answers }) => answers.role === "host",
     ready: async context => {
       const text = await readOptionalText(resolveConfigFilePath(context.environment));
-      if (text !== undefined && Object.hasOwn(JSON.parse(text) as object, "reviewHistory")) return true;
-      if (!existsSync(path(context))) return false;
-      const problem = reviewHistoryProblem(path(context));
+      const saved = text === undefined ? undefined : (JSON.parse(text) as CairnConfigInput).reviewHistory;
+      // This host's own setting is checked too: after a restore its file can be missing.
+      const own = saved?.dataHostNodeId === context.answers.nodeId ? saved.databasePath : undefined;
+      if (saved !== undefined && own === undefined) return true;
+      const database = own ?? path(context);
+      if (own === undefined && !existsSync(database)) return false;
+      const problem = reviewHistoryProblem(database);
       if (problem !== undefined) throw new Error(problem);
       return true;
     },

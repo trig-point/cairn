@@ -39,7 +39,7 @@ What to do depends on what you lost. In both cases, close your agents first so n
 
 ### The corpus folder is still in place
 
-Put the configs, state and write-lock database back at their original paths, and leave the corpus folder where it is. Anything that held a key or a credential should be readable only by you, as it was. Then run `cairn setup`. It checks each step before it acts, so it leaves what's already in place alone.
+Put the configs, state, review database and write-lock database back at their original paths, and leave the corpus folder where it is. Anything that held a key or a credential should be readable only by you, as it was. Then run `cairn setup`. It checks each step before it acts, so it leaves what's already in place alone.
 
 If you uninstalled first, you used the [uninstaller](day-two.md#uninstall). It keeps the corpus folder, but it removes the configs and state, and its preview says which. Put those back before you run setup.
 
