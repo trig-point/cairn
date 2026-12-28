@@ -11,3 +11,16 @@
 - 2026-12-28 | 5.5 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
 - 2026-12-28 | 5.6 | removed | operator | It follows 5.5, which moved to the project Known issues.
 - 2026-12-28 | 5.7 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 1.4c | added | split | 1.4b is the host and the agent's machine; this is the page.
+- 2026-12-28 | 1.4b | dependency | missed | It uses the switch that 1.4 brought.
+- 2026-12-28 | 1.5 | dependency | operator | Fast mode is switched by the same restart as 1.4b, so the computer's default stays.
+- 2026-12-28 | 1.10, 1.11 | added | operator | Compact has to be sure first that the handoff is up to date.
+- 2026-12-28 | 2.3 | added | operator | An orchestrator could not be started from the page.
+- 2026-12-28 | 3.1 | dependency | missed | Both change the wide Fleet page, so one follows the other.
+- 2026-12-28 | 3.6 | added | operator | The page scrolled into empty space on a phone.
+- 2026-12-28 | 3.7 | added | operator | The section belongs to Settings and not to the home page.
+- 2026-12-28 | 4.3 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 5.1 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 5.2 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 5.3 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 5.4 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.

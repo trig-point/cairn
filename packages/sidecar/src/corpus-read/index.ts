@@ -1,15 +1,11 @@
 import { randomUUID } from "node:crypto";
-import {KNOWLEDGE_READ_UPGRADE_REQUIRED, MAX_CORPUS_REQUESTS_PER_MACHINE} from "@cairn/contract/fleet";
+import { CORPUS_MEMBER_READ_DEADLINE_MS, KNOWLEDGE_READ_UPGRADE_REQUIRED, MAX_CORPUS_REQUESTS_PER_MACHINE } from "@cairn/contract/fleet";
 import type {
   ConnectorCorpusReadFrame,
   ConnectorCorpusServeFrame,
   ConnectorCorpusServeReplyFrame,
   CorpusReadResult,
 } from "@cairn/contract/fleet";
-
-// Well over the slowest measured read (a 3.3 s cold search on Windows). A timeout settles the read
-// only; the host's reader keeps running, so a slow first index is never cut short.
-const DEFAULT_READ_DEADLINE_MS = 30_000;
 
 type CorpusReadTimer = Readonly<{
   setTimeout(callback: () => void, delayMs: number): unknown;
@@ -52,7 +48,7 @@ export class CorpusReadRouter {
   public constructor(options: CorpusReadRouterOptions) {
     this.#canonicalNodeId = options.canonicalNodeId;
     this.#maxReadsPerMachine = options.maxReadsPerMachine ?? MAX_CORPUS_REQUESTS_PER_MACHINE;
-    this.#deadlineMs = options.deadlineMs ?? DEFAULT_READ_DEADLINE_MS;
+    this.#deadlineMs = options.deadlineMs ?? CORPUS_MEMBER_READ_DEADLINE_MS;
     this.#timer = options.timer ?? systemTimer;
     this.#onDiagnostic = options.onDiagnostic ?? (() => undefined);
   }

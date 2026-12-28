@@ -47,7 +47,7 @@ import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
-import { GatewayRefusalAlerts } from "./gateway-refusal-alerts.ts";
+import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
@@ -1253,8 +1253,10 @@ async function composeStartedSidecar(
         },
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
+          // Recorded first, so that the judging below waits for this report's write too.
+          const changed = machineReports.recordRoles(nodeId, reports);
           gatewayRefusalAlerts.current?.hear(nodeId, reports);
-          if (machineReports.recordRoles(nodeId, reports)) sayMoveRefusal();
+          if (changed) sayMoveRefusal();
         },
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
@@ -1752,7 +1754,8 @@ async function composeStartedSidecar(
   const readPaidModel = restartPort.readPaidModel.bind(restartPort);
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
-    ...bulkMoves?.restartAdmission(),
+    ...bulkMoves?.restartAdmission({ deadlineMs: config.input.deliveryTimeoutMilliseconds,
+      timer: options.fenceReadinessTimer, clock: options.fenceReadinessClock }),
     feed: consumer,
     leases,
     port: restartPort,
@@ -1988,7 +1991,7 @@ async function composeStartedSidecar(
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
   roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports);
-  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, announced: () => {
+  gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, closedBy: judgeByHostRecord(statePath, options.stateEnvironment ?? process.env, () => machineReports.written()), announced: () => {
     const fleet = fleetModelGateway.modelGatewayFor();
     return fleet?.mode === "gateway" ? { machine: fleet.gatewayNodeId, number: fleet.recorded?.number } : undefined;
   } });

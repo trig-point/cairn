@@ -231,6 +231,12 @@ void test("the connector reader receives one text block even with a configured b
 		assert.partialDeepStrictEqual(result.structuredContent, {path: SEED_PATH, content: SEED_BODY});
 		assert.equal(Object.hasOwn(result, "url"), false);
 		assert.equal(typeof result._meta?.[CORPUS_READER_MEMORY_META_KEY], "number", JSON.stringify(result._meta));
+		// Backlinks come from the kept copy of the corpus, so a page written now shows only if this read compares the files.
+		const linking = "_global/personal/fixture/2026-10-14-written-a-moment-ago-notes.md";
+		const links = () => host.client.callTool({name: "aidb_backlinks", arguments: {relative_path: SEED_PATH}});
+		assert.doesNotMatch(JSON.stringify((await links()).content), /written-a-moment-ago/u);
+		await writeFile(join(host.publisher.authoringRoot, linking), `# Linking\n\n[[${SEED_PATH}]]\n`);
+		assert.match(JSON.stringify((await links()).content), /written-a-moment-ago/u);
 	} finally {
 		await host.close();
 	}
