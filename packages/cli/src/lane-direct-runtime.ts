@@ -109,7 +109,7 @@ export async function openDirectRuntime(options: DirectOptions): Promise<DirectR
     path, herdrSession: config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL, timer, onDiagnostic: warn,
     startCodexThreadServer: (args, invocation, diagnostic = warn) => createCodexAppServer(
       { ...transcript, ...(codexExecutablePath === undefined ? {} : { codexExecutablePath }) }, diagnostic, timer, args, invocation, environment),
-    startMuseSessionServer: cwd => createMuseServeClient(cwd, warn),
+    startMuseSessionServer: (cwd, muse) => createMuseServeClient(cwd, warn, muse),
     startGeminiSessionServer: cwd => createGeminiAcpClient(cwd, warn, { ...environment, [AGY_PATH_KEY]: geminiExecutable }, undefined),
   });
   return {
