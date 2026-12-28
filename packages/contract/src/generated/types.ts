@@ -1124,6 +1124,10 @@ export type TrackedWorkMayStartResultMessage = {
   } | {
     kind: "waits-for-event";
     event: string;
+    heldBy?: "plan" | "ticket" | undefined;
+  } | {
+    kind: "waits-for-blocker";
+    blockers: Array<string>;
   } | {
     kind: "not-in-plan";
     repository: string;

@@ -277,7 +277,7 @@ The first stage of the design from 9.42. The board only shows what it would do: 
   Tests: an open blocker, a leading wait and unread blockers on the row and as the next step; an old read of the plan.
 - [x] 10.11 A ticket without a row in the plan is judged from Linear and shown as ready, in projects with and without a plan (CAI-7292) (merged: #1172)
   Follows 10.9 and 10.10: a ticket with no row gets the same readiness rule.
-- [ ] 10.12 may-start gives the same answer as the board: it reads Linear's blockers and the start of the description too (CAI-7293)
+- [x] 10.12 may-start gives the same answer as the board: it reads Linear's blockers and the start of the description too (CAI-7293)
   The check before a lane start follows the board's readiness rule.
 
 ## 11. Notices to orchestrators and the director
