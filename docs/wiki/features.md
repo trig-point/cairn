@@ -88,6 +88,10 @@ the oldest message go first.
   It sends `/compact`, which frees context and keeps the same conversation. It is off while the
   agent works, while a question or approval is open, and whenever the message box cannot send.
   The page says `Compacted` once the conversation shows the new compaction.
+- Beside it, **New conversation** asks first, then sends `/clear`. The chat shows a
+  `Session changed` line once the agent reports the new conversation. After a reload only the new
+  conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
+  the message box. It is off whenever **Compact** is.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check

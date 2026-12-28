@@ -123,6 +123,7 @@ export {
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
+  GATEWAYS_MOVING,
   GEMINI_GATEWAY_REFUSALS,
   MUSE_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
@@ -402,3 +403,13 @@ export {
 export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
 export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
+export {
+  PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
+  PROMPT_DELIVERY_PASTE_WAIT_MS,
+  resolvePromptDelivery,
+  stripControlsForPaste,
+  wrapBracketedPaste,
+  type PromptDeliveryAgentKind,
+  type PromptDeliverySpec,
+  type PromptDeliveryWay,
+} from "./fleet/prompt-delivery.ts";
