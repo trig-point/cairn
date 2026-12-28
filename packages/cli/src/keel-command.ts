@@ -48,11 +48,7 @@ async function keelCheck(args: readonly string[], context: KeelCommandContext): 
     return EXIT_UNREADABLE;
   }
   const result = readKeel(document, null);
-  const refusedNames = refusedSectionNames(document);
-  if (refusedNames.length > 0) {
-    for (const name of refusedNames) context.warn(`cairn: ${sectionNameRefusal(name)}`);
-    return EXIT_REJECTED;
-  }
+  if (warnRefusedNames(document, context)) return EXIT_REJECTED;
   // Without a base, a removed block answers as before; with one, its removed tasks need log lines.
   if (source !== "-" && (result.status === "read" || (result.status === "unavailable" && base !== undefined))) {
     const refused = await logCheck(source, document, base, context);
@@ -70,6 +66,12 @@ async function keelCheck(args: readonly string[], context: KeelCommandContext): 
   const where = [result.line === null ? "" : `line ${result.line}`, result.task === null ? "" : `task ${result.task}`].filter(Boolean).join(", ");
   context.warn(`cairn: ${result.reason}${where === "" ? "" : ` at ${where}`}: ${result.detail}`.replace(/[\n\r\u2028\u2029\u0085\v\f]+/gu, " "));
   return EXIT_REJECTED;
+}
+
+function warnRefusedNames(document: string, context: KeelCommandContext): boolean {
+  const names = refusedSectionNames(document);
+  for (const name of names) context.warn(`cairn: ${sectionNameRefusal(name)}`);
+  return names.length > 0;
 }
 
 async function logCheck(source: string, document: string, base: string | undefined, context: KeelCommandContext): Promise<number> {
