@@ -12,12 +12,13 @@ export async function verifySettingsOperator(
   const authorization = request.headers.authorization;
   const identity = await verifier?.verify(request.headers);
   const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
-  return () => verifier === undefined
+  const passphrase = verifier === undefined || (verifier.acceptsPassphrase === true && operatorAccess === undefined);
+  return () => passphrase
     ? isLiveOperator({ operatorAuthenticated: bearerMatches(authorization, config.authToken.reveal()) })
     : authorization === undefined && operatorAccess !== undefined && isLiveOperator({ operatorAccess });
 }
 
-function bearerMatches(header: string | undefined, token: string): boolean {
+export function bearerMatches(header: string | undefined, token: string): boolean {
   if (header === undefined || token === "") return false;
   const digest = (value: string) => createHash("sha256").update(value).digest();
   return timingSafeEqual(digest(header), digest(`Bearer ${token}`));

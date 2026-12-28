@@ -8,6 +8,7 @@ import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { MAP_CALL_CAPS, githubMapSource } from "../src/architecture-map-source.ts";
 import { MAP_READ_CAPS, MAP_STALE_MS, REPOSITORY_MAP_FILE, RepositoryMaps } from "../src/architecture-maps.ts";
 import { ArchitectureStore } from "../src/architecture-store.ts";
+import { repositoryNames } from "../src/repository-names.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 
 const REPOSITORY = "owner/repo";
@@ -89,7 +90,7 @@ async function setup(context: TestContext, repository = REPOSITORY) {
     const decided = stored?.decided?.outcome === "invalid" ? stored.decided.reason : undefined;
     return { map: listed.repositories[0]!.map.state, commit: opened.response.commit, reason: stored?.failure?.reason ?? decided };
   };
-  return { source, remote, asked, refreshed, maps };
+  return { source, remote, asked, refreshed, maps, github };
 }
 
 /** The paths a call asked text for. */
@@ -270,4 +271,24 @@ void test("another key that still reads the asked name ends the walk with no mov
   }));
   assert.equal(await source.movedName(REPOSITORY, new AbortController().signal), undefined);
   assert.deepEqual(asked, ["Bearer token-sees"]);
+});
+
+void test("a linked repository's answer has to carry its recorded number, and another name is no move", async context => {
+  const { source, remote, github } = await setup(context);
+  github.followRepositoryNames(() => repositoryNames([{ githubId: 7, present: REPOSITORY, first: "owner/former", names: ["owner/former", REPOSITORY] }]));
+  const signal = new AbortController().signal;
+  const rows = [[REPOSITORY, 7, "commit", "read"], [REPOSITORY, 8, "repository-mismatch", "repository-mismatch"],
+    ["owner/elsewhere", 7, "repository-mismatch", "repository-mismatch"]] as const;
+  for (const [nameWithOwner, databaseId, head, pulls] of rows) {
+    remote.head = { nameWithOwner, databaseId };
+    const read = await source.head(REPOSITORY, signal);
+    assert.equal(read.kind === "could-not-check" ? read.reason : read.kind, head, nameWithOwner);
+    assert.match(remote.calls.at(-1)!.query, /databaseId/u);
+    const none = { pageInfo: { hasNextPage: false }, nodes: [] };
+    remote.reply = () => Response.json({ data: { repo0: { nameWithOwner, databaseId, defaultBranchRef: { name: "main" }, open: none, finished: none } } });
+    const [looked] = await source.pulls("owner", [REPOSITORY], signal);
+    assert.equal(looked!.kind === "could-not-check" ? looked!.reason : looked!.kind, pulls, nameWithOwner);
+    assert.match(remote.calls.at(-1)!.query, /databaseId/u);
+    remote.reply = undefined;
+  }
 });

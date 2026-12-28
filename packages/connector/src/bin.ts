@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { reportCorpusTools } from "./mcp-registration.ts";
+import { corpusToolsReader } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
@@ -497,7 +497,10 @@ export async function buildConnector(
   });
   const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask, process.env,
     async (sessionId) => await claudeSessionStatus?.processStartedAt(sessionId));
-  const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
+  // The connector that sees agy's processes is built below.
+  const geminiStarts: { at?: (sessionId: string) => number | undefined } = {};
+  const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask,
+    (sessionId) => geminiStarts.at?.(sessionId));
   const museReader = museTranscriptReaderFromConfig(connectorConfig.transcript, onDiagnostic, openMask);
   const sessionSettings = createSessionSettingsReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -658,13 +661,12 @@ export async function buildConnector(
     },
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
-  const corpusTools = await reportCorpusTools(process.env, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic);
   const laneCopies = await createLaneCopies({
     stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
     environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
   });
   const connector: FleetConnector = new FleetConnector({
-    corpusTools,
+    corpusTools: corpusToolsReader(environment, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic),
     laneCopies,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
     githubLaneCommands,
@@ -942,6 +944,8 @@ export async function buildConnector(
       startMuseServer: (muse) => createMuseServeClient(homedir(), onDiagnostic, muse),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
         onDiagnostic, environment, request.gatewayRoute, { resolveAgy: resolveWindowsAgy }),
+      startGeminiListServer: (directory, signal) => createGeminiAcpClient(directory, onDiagnostic, environment, undefined,
+        { resolveAgy: resolveWindowsAgy, listing: true, signal }),
     }),
     releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     daemonClient,
@@ -1022,6 +1026,7 @@ export async function buildConnector(
       }, entry),
     },
   } satisfies FleetConnectorOptions & { newGeminiStart: FleetConnectorOptions["newGeminiStart"] });
+  geminiStarts.at = (sessionId) => connector.geminiStartedAt(sessionId);
   connectorHolder.connector = connector;
   if (publication.store !== undefined) operationStores.set(connector, publication.store);
   reportLockFailure?.();

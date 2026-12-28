@@ -6,6 +6,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { CorpusClient } from "./corpus-client.mts";
+import { redactStageError } from "./install-download.mts";
 import { HANG_CEILING_MS } from "./processes.mts";
 
 /** For one run of `cairn corpus restore`, on both systems. */
@@ -54,10 +55,17 @@ export async function digestFolder(folder: string): Promise<Digests> {
 const difference = (left: Digests, right: Digests) => [...new Set([...Object.keys(left), ...Object.keys(right)])].find(path => left[path] !== right[path]);
 
 /** Restores the backup over this machine's empty corpus, sets up again, and uses the corpus the way an agent does. */
-export async function proveCorpusRestore({ drivers, configPath, environment, restore, setup, report }: CorpusRestoreRun): Promise<void> {
+export async function proveCorpusRestore({ drivers, configPath, environment, restore: runRestore, setup, report }: CorpusRestoreRun): Promise<void> {
   const backup = join(drivers, BACKUP), listed = JSON.parse(await readFile(join(drivers, DIGESTS), "utf8")) as Digests;
-  const config = JSON.parse(await readFile(configPath, "utf8")) as { corpus: { authoringRoot: string }; connector: { corpusMcpHost: { nodePath: string; serverPath: string } } };
+  const config = JSON.parse(await readFile(configPath, "utf8")) as { sidecar?: { authToken?: string }; corpus: { authoringRoot: string }; connector: { corpusMcpHost: { nodePath: string; serverPath: string } } };
   const corpus = config.corpus.authoringRoot, blocker = join(corpus, IN_THE_WAY);
+  // A stopped restore still says how far it came, and its own error stays the stage's.
+  const restore = (folder: string) => runRestore(folder).catch(async (error: unknown) => {
+    const { privateOutput } = error as { privateOutput?: unknown };
+    try { if (typeof privateOutput === "string" && privateOutput.trim() !== "") await report(redactStageError(privateOutput.trim(), config.sidecar?.authToken)); }
+    catch (unsaved) { console.error(`Restore lines not saved: ${unsaved instanceof Error ? unsaved.message : String(unsaved)}`); }
+    throw error;
+  });
   const requireRestored = async (mayAdd: boolean) => {
     const found = await digestFolder(corpus), wrong = mayAdd ? Object.keys(listed).find(path => found[path] !== listed[path]) : difference(found, listed);
     if (wrong !== undefined) throw new Error(`Restored corpus differs: ${wrong}`);

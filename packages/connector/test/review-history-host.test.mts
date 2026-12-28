@@ -58,7 +58,7 @@ const coldQuery = { name: "review_query", arguments: { repo: "example/repo" } } 
 const coldScorecard = "## Running totals\n\n| Gemini | 1 | 1 | 1 | 0 | 0 | 0 | 50% |\n\n## Scorecard\n\n" +
   "| 2026-07-20 | #3 | example/project | Gemini | 1 | 1 | 0 | 0 | no | Synthetic. |\n\n## Cost\n";
 
-function coldStore(context: TestContext) {
+function coldStore(context: TestContext, requiredCompanies?: readonly "google"[]) {
   const directory = mkdtempSync(join(tmpdir(), "review-cold-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const databasePath = join(directory, "history.sqlite");
@@ -74,7 +74,7 @@ function coldStore(context: TestContext) {
   } finally { database.close(); }
   const nodeId = "writer";
   const config = { daemon: { nodeId }, reviewHistory: { dataHostNodeId: nodeId, databasePath,
-    serveOnDataHost: true, judgeWrites: true } } as CairnConfig;
+    serveOnDataHost: true, judgeWrites: true, ...(requiredCompanies && { requiredCompanies }) } } as CairnConfig;
   const route = createReviewHistoryHost(config, databasePath, join(directory, "config.json"), undefined,
     (path) => Promise.resolve({ outcome: "answered", isError: false, text: "Document read", structuredContent: {
       path, content: coldScorecard, redactions: 0, provenance } }));
@@ -106,6 +106,18 @@ void test("a cold store serves review_record", async context => {
     census: [{ seatId: "codex", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }],
   } });
   assert.match(await succeeds(coldQuery), /cold-round/u);
+});
+
+void test("the served count asks for the companies the config requires", async context => {
+  const { succeeds } = coldStore(context, ["google"]);
+  const commit = "a".repeat(40);
+  await succeeds({ name: "review_run_record", operationId: "panel", arguments: { version: 1, runId: "run", repository: "example/repo",
+    commit, tree: "b".repeat(40), targetBranch: "main", targetCommit: "c".repeat(40), mergeBase: "c".repeat(40), changedFiles: ["a.ts"],
+    filesNotInPatch: [], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null,
+    brief: { text: "Review it", bytes: 9, sha256: "d".repeat(64) },
+    seats: [{ seatId: "sonnet", askedModel: "sonnet", cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP",
+      startedAt: "2026-12-28T00:00:00.000Z", durationMs: 5 }] } });
+  assert.match(await succeeds({ name: "review_run_read", arguments: { repository: "example/repo", commit } }), /the required company google/u);
 });
 
 const coldPreflight = { name: "judge.preflight",

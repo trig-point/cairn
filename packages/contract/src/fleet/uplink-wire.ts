@@ -247,6 +247,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.start.attempt",
   "bulk-move.hold",
   "lane.copy",
+  "lane.copies",
   "agent.start",
   "pane.occupancy",
   "pane.readiness",
@@ -494,6 +495,8 @@ export const UPLINK_REFUSAL_CODES = [
   "prompt-delivery-setting-changed",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
+  // the turn a retry was meant for is no longer the last one, or did not fail.
+  "failed-turn-changed",
   "prompt-image-draft-held",
   // or the pane's agent or screen could not be read.
   "prompt-pane-unread",
@@ -655,6 +658,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "Could not send GitHub lane shell setup.",
   "GitHub lane shell did not confirm setup.",
   "Lane shell processes unavailable.",
+  "Could not reset the pane's terminal.",
   "Claude resume could not be verified.",
   "Claude route settings cannot be composed.",
   "Claude settings directory is not private",
@@ -669,7 +673,12 @@ const START_REFUSAL_CAUSES = Object.freeze([
 /** The one cause with a name in it: the paid key a resume has to be given. */
 export const paidConversationCause = (name: string) => `This conversation runs on paid key ${name}.` as const;
 
-export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause>;
+/** A resume refused because a running agy may hold the conversation, which cannot be read on Windows. */
+export const mayBeOpenCause = (agent: string) => `May be open in ${agent}.` as const;
+const MAY_BE_OPEN_PATTERN = /^May be open in [A-Za-z0-9._:-]{1,64}\.$/u;
+export const isMayBeOpenCause = (cause: string): boolean => MAY_BE_OPEN_PATTERN.test(cause);
+
+export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause> | ReturnType<typeof mayBeOpenCause>;
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
@@ -695,7 +704,7 @@ export function paidModelCause(name: string, answer: "not-served" | "unreadable"
 }
 
 export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
-  return allowedStartRefusalCauses.has(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
+  return allowedStartRefusalCauses.has(cause) || isMayBeOpenCause(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
     || /^Paid key [a-z0-9-]{1,32} (?:does not serve that model|could not be asked for its models)\.$/u.test(cause);
 }
 
@@ -710,6 +719,10 @@ export type LaneCopyActionResult =
   | Readonly<{ kind: "as-today" | "refused"; line: string }>
   | Readonly<{ kind: "kept"; line: string; folder: string }>
   | Readonly<{ kind: "removed" }>;
+
+/** One lane's own copy as its machine sees it now. `push` is there only where no agent runs in it. */
+export type LaneCopyListed = Readonly<{ folder: string; agent: string; ticket: string; branch: string; why: string; push?: string }>;
+export type LaneCopiesResult = Readonly<{ copies: readonly LaneCopyListed[] }>;
 
 /** A bound result is a create receipt. A consumed start may already have reached Herdr. */
 export type StartAttemptActionResult =
@@ -1236,6 +1249,11 @@ export type PromptInputActionPayload = Readonly<{
   inputLineCheck?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
   requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
+  /**
+   * Type only while this Claude or Codex session still shows this failed turn as its last, idle, over an empty
+   * input line. A `refused` reply means nothing was typed; `unknown` means it may have been.
+   */
+  requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
   verifySubmission?: true;
   /** Optional mid-turn delivery choice; absent keeps the historical plain-Enter send. */
@@ -1495,6 +1513,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "bulk-move.hold"; payload: Readonly<{ operationId: string }> }>
   | Readonly<{ action: "agent.start.attempt"; payload: StartAttemptActionPayload }>
   | Readonly<{ action: "lane.copy"; payload: LaneCopyActionPayload }>
+  | Readonly<{ action: "lane.copies"; payload: Readonly<Record<string, never>> }>
   | Readonly<{ action: "agent.parent.set"; payload: Readonly<{ paneId: string; occupant: PaneOccupant; parent: AgentParentLink | null }> }>
   | Readonly<{ action: "agent.ticket.set"; payload: Readonly<{ paneId: string; occupant: PaneOccupant; ticket: string }> }>
   | Readonly<{ action: "workspace.create"; payload: WorkspaceCreateActionPayload }>
@@ -1834,6 +1853,7 @@ type UplinkActionReplyBase = Readonly<{
 type UplinkSuccessfulActionReply =
   | (UplinkActionReplyBase & Readonly<{ action: "bulk-move.hold"; outcome: "ok"; result: BulkMoveHoldResult }>)
   | (UplinkActionReplyBase & Readonly<{ action: "lane.copy"; outcome: "ok"; result: LaneCopyActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "lane.copies"; outcome: "ok"; result: LaneCopiesResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "agent.start.attempt";
       outcome: "ok";
@@ -2058,7 +2078,7 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
-  /** Per kind, whether starts there get Cairn's tool server, as read when the connector started. */
+  /** Per kind, whether starts there get Cairn's tool server; each heartbeat reads it again. */
   corpusTools?: CorpusToolsReport;
   /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
   os?: MachineOs;
@@ -2246,6 +2266,8 @@ type ConnectorHeartbeatFrame = Readonly<{
   gatewayKey?: GatewayKeyReport;
   /** Carried so the host sees that this machine followed a move, or refused it, without a reconnect. */
   roles?: readonly RoleReport[];
+  /** Carried because setup registers the tool server after the connector started. */
+  corpusTools?: CorpusToolsReport;
 }>;
 
 export type HeartbeatCorpusPublication =
@@ -2468,6 +2490,7 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   slashCommands?: MachineSlashCommands | undefined;
   gatewayKey?: GatewayKeyReport | undefined;
   roles?: readonly RoleReport[] | undefined;
+  corpusTools?: CorpusToolsReport | undefined;
 }>): string {
   const { corpusPublication, reviewCapacityProbe, reviewCapacity, providerUsageProbe, gatewayHealth, laneCredentials, reviewCredentials, signInPairRequest, ...frame } = heartbeat;
   const pair = parseSignInPairRequest(signInPairRequest);
@@ -3065,6 +3088,18 @@ function parseLaneCopyResult(value: unknown): LaneCopyActionResult {
   }
 }
 
+function parseLaneCopiesResult(value: unknown): LaneCopiesResult {
+  const context = "Lane copies result";
+  const { copies } = asRecord(value, context);
+  if (!Array.isArray(copies)) throw new UplinkWireError(`${context} field copies must be an array`);
+  return { copies: copies.map((value) => {
+    const copy = asRecord(value, `${context} entry`);
+    return { folder: requiredString(copy, "folder"), agent: requiredString(copy, "agent"), ticket: requiredString(copy, "ticket"),
+      branch: requiredString(copy, "branch"), why: requiredString(copy, "why"),
+      ...(copy.push === undefined ? {} : { push: requiredString(copy, "push") }) };
+  }) };
+}
+
 function parseStartAttemptResult(value: unknown): StartAttemptActionResult {
   const result = asRecord(value, "Managed start attempt result");
   const refusal = result.refusal === undefined ? undefined
@@ -3379,9 +3414,11 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     ? undefined
     : requiredMember(payload, "delivery", PROMPT_DELIVERY_WAYS, "Uplink agent.prompt payload");
   const idleEmpty = payload.requireIdleEmpty === undefined ? undefined : asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty");
+  const failed = payload.requireFailedTurn === undefined ? undefined : asRecord(payload.requireFailedTurn, "Uplink agent.prompt requireFailedTurn");
   const base = {
     paneId: requiredString(payload, "paneId"),
     text: requiredText(payload, "text"),
+    ...(failed === undefined ? {} : { requireFailedTurn: { sessionId: requiredString(failed, "sessionId"), turnId: requiredString(failed, "turnId") } }),
     ...(payload.composerGuard === true ? { composerGuard: true as const } : {}),
     ...(idleEmpty === undefined ? {} : { requireIdleEmpty: {
       claudeSessionId: requiredString(idleEmpty, "claudeSessionId"),
@@ -4029,6 +4066,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
     }
     case "lane.copy":
       return { ...base, action, payload: parseLaneCopyPayload(record.payload) };
+    case "lane.copies":
+      return { ...base, action, payload: {} };
     case "agent.start.attempt": {
       const payload = asRecord(record.payload, "Managed start attempt request");
       return { ...base, action, payload: { attemptId: requiredStartAttemptId(payload, "attemptId"), revoke: requiredBoolean(payload, "revoke") } };
@@ -5475,6 +5514,8 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
     }
     case "lane.copy":
       return { type: "connector.action.reply", requestId, action, outcome, result: parseLaneCopyResult(record.result), ...replyTiming };
+    case "lane.copies":
+      return { type: "connector.action.reply", requestId, action, outcome, result: parseLaneCopiesResult(record.result), ...replyTiming };
     case "agent.start.attempt":
       return { type: "connector.action.reply", requestId, action, outcome, result: parseStartAttemptResult(record.result), ...replyTiming };
     case "terminal.open":
@@ -5947,7 +5988,7 @@ function geminiKindField(record: Record<string, unknown>): { geminiKind?: true }
   return record.geminiKind === true ? { geminiKind: true } : {};
 }
 
-// A report this build cannot read is left out, as not reported, so it never refuses the hello.
+// A report this build cannot read is left out, as not reported, so it never refuses the frame.
 function corpusToolsField(record: Record<string, unknown>): { corpusTools?: CorpusToolsReport } {
   const parsed = corpusToolsReportSchema.safeParse(record.corpusTools);
   return parsed.success ? { corpusTools: parsed.data } : {};
@@ -6198,6 +6239,7 @@ function parseHeartbeatFrame(
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...gatewaysMoveField(record, "gatewaysMovingHeard"),
+    ...corpusToolsField(record),
   } as const;
   if (record.corpusPublication === undefined) {
     return heartbeat;

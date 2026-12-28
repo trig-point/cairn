@@ -1,7 +1,7 @@
 /** When the next read of a commit's workflow runs may go out, and how long an answer counts. */
-import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { isRefusedCheck, mayChangeUnderTheSameCounts, needsWorkflowRuns } from "./github-check-runs.ts";
-import { REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "./tracked-work-limits.ts";
+import type { GitHubRest } from "./github-rest.ts";
+import { REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 
 /** A granted right, a queued run and a repaired outage change no check counts, so no answer counts for longer than this. */
 export const WORKFLOW_RUNS_KEPT_MS = 10 * 60_000;
@@ -15,15 +15,14 @@ export type RunsTime = { leftMs: number };
 export const runsTime = (): RunsTime => ({ leftMs: REQUEST_TIMEOUT_MS });
 
 export class WorkflowRunReads {
-  readonly #fetch: typeof fetch;
+  readonly #rest: GitHubRest;
   readonly #now: () => Date;
   readonly #kept = new Map<string, Readonly<{ counts: string; answer: unknown; until: number }>>();
-  readonly #paused = new Map<string, Readonly<{ until: number; failure: string }>>();
   /** Commits whose read our own limit cut off, which the next status read asks first. */
   readonly #cutOff = new Set<string>();
 
-  constructor(fetchRequest: typeof fetch, now: () => Date) {
-    this.#fetch = fetchRequest;
+  constructor(rest: GitHubRest, now: () => Date) {
+    this.#rest = rest;
     this.#now = now;
   }
 
@@ -49,8 +48,7 @@ export class WorkflowRunReads {
         rollup.workflowRuns = kept.answer;
         continue;
       }
-      const pause = this.#paused.get(owner);
-      const held = pause !== undefined && pause.until > this.#now().getTime() ? pause.failure : time.leftMs <= 0 ? "time-limit" : undefined;
+      const held = this.#rest.held(owner, "actions") ?? (time.leftMs <= 0 ? "time-limit" : undefined);
       if (held !== undefined || signal.aborted) {
         rollup.workflowRuns = { failure: held ?? "aborted" };
         continue;
@@ -86,29 +84,7 @@ export class WorkflowRunReads {
   }
 
   async #read(owner: string, token: string, repository: string, head: string, signal: AbortSignal): Promise<unknown> {
-    try {
-      const response = await this.#fetch(`${GITHUB_API_ORIGIN}/repos/${repository}/actions/runs?head_sha=${head}&per_page=100`, {
-        headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
-        redirect: "error",
-        signal,
-      });
-      this.#pauseAfter(owner, response);
-      return response.ok ? await response.json() as unknown : { failure: `http-${response.status}` };
-    } catch (error) {
-      return { failure: "unreachable", error };
-    }
-  }
-
-  /** REST requests have a quota apart from GraphQL points, so their limits stop only these reads. */
-  #pauseAfter(owner: string, response: Response): void {
-    const now = this.#now().getTime();
-    const retryAfter = Number(response.headers.get("retry-after"));
-    if (response.headers.get("x-ratelimit-remaining") === "0") {
-      this.#paused.set(owner, { until: Number(response.headers.get("x-ratelimit-reset")) * 1000, failure: "rate-limited" });
-    } else if (retryAfter > 0 || response.status === 403 || response.status === 429) {
-      // A bare 403 is what a key without the right gets, so the reads it holds back say so.
-      const failure = response.status === 403 && !(retryAfter > 0) ? "http-403" : "rate-limited";
-      this.#paused.set(owner, { until: now + Math.max(retryAfter * 1000 || 0, SECONDARY_LIMIT_MINIMUM_MS), failure });
-    }
+    const reply = await this.#rest.get(owner, token, "actions", `/repos/${repository}/actions/runs?head_sha=${head}&per_page=100`, signal);
+    return "body" in reply ? reply.body : reply;
   }
 }

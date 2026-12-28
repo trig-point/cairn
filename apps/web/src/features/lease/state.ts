@@ -18,6 +18,11 @@ const OCCURRENCE_LEASE_KEY_PREFIX = "occurrence/";
 /** The request id the sidecar gives the held leases a subscription opens with; no tab sends it. */
 const HELD_LEASE_REPLAY_REQUEST_ID = "lease-replay";
 
+/** The epoch the page last heard for the agent, or 1 when it never held it; a takeover replaces it. */
+export function inputEpoch(leaseState: LeaseState): number {
+  return Math.max(1, leaseState.epoch);
+}
+
 export function occurrenceLeaseKey(
   nodeId: string,
   occurrenceId: string,

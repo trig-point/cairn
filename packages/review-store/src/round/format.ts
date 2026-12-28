@@ -28,6 +28,8 @@ export interface SeatCensus {
   readonly durationMs?: number | undefined;
   readonly durationSource?: ReviewDurationSource | undefined;
   readonly timedOut?: boolean | undefined;
+  /** Set by the recorder where a seat's vote depends on the run. */
+  readonly voteWeight?: 0 | 1 | undefined;
   readonly inspected: readonly string[];
   readonly costUsd?: number | null | undefined;
 }
@@ -49,6 +51,8 @@ export interface ReviewRoundInput {
   readonly findings: readonly ReviewFinding[];
   readonly adjudicator?: string | undefined;
   readonly supersedesRoundKey?: string | undefined;
+  readonly runs?: readonly { readonly machine: string; readonly runId: string }[] | undefined;
+  readonly declinedHolds?: readonly { readonly machine: string; readonly runId: string; readonly reviewer: string; readonly reason: string }[] | undefined;
   readonly verdictsBySeat?: Readonly<Record<string, EventVerdict>> | undefined;
   readonly warnedFamilyIds?: readonly string[] | undefined;
   readonly disposition?: "needs-rewrite" | undefined;

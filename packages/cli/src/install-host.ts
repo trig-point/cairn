@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { folderBefore, markInstallReceipt, recordInstallWrite, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
 import { configSchema, MODEL_BALANCER_IDS, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
-import { HOST_RECORD_FILE_NAME, readHostRefusal, recordFirstHost } from "@cairn/contract/host-record";
+import { gatewaysRunOn, HOST_RECORD_FILE_NAME, readGatewayMoveRefusal, readGatewayStanding, readHostRefusal, recordFirstHost } from "@cairn/contract/host-record";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
   HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveInstallLockPath,
@@ -125,7 +125,8 @@ export async function runHostInstall(parsed: ParsedHostInstallRequest | "finaliz
   const resolver = preliminary.resolveCli ?? (preliminary.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
   const paths = resolveHostInstallPaths(preliminary.environment, request.nodeId);
   const writeOperations = hostWriteOperations(preliminary);
-  const recordRefusal = await hostRecordRefusal(preliminary.environment, preliminary.platform, request.nodeId);
+  const recordRefusal = await hostRecordRefusal(preliminary.environment, preliminary.platform, request.nodeId)
+    ?? await hostGatewayRefusal(preliminary.environment, request);
   if (recordRefusal !== undefined) return { status: "refused", reason: recordRefusal };
   const existing = await inspectExistingConfigFile(paths.configPath, writeOperations).catch(catchHostConfigFailure);
   if (existing.status === "refused") return existing;
@@ -381,6 +382,15 @@ async function timedHostAdmission(context: HostInstallContext, paths: HostPaths,
 
 export function installAdmissionOptions(context: HostInstallContext, paths: HostPaths, manager: ServiceManager): Pick<HostInstallContext, "hostAdmission"> {
   return context.platform === "win32" ? { hostAdmission: hostAdmissionOptions(context, paths, manager) } : {};
+}
+
+/** Why the asked gateway machine is refused. An open move refuses only a run that would start gateways here. */
+async function hostGatewayRefusal(environment: ConfigEnvironment, request: HostInstallRequest): Promise<string | undefined> {
+  if (request.modelGatewayMachine === undefined) return undefined;
+  const standing = await readGatewayStanding(environment, request.modelGatewayMachine);
+  const refusal = standing.kind === "closed" ? gatewaysRunOn(standing.machine)
+    : request.modelGateway === true ? await readGatewayMoveRefusal(environment, request.nodeId) : undefined;
+  return refusal === undefined ? undefined : `${refusal} Nothing was written.`;
 }
 
 /** Why this machine's host record or a fault refuses a host install, asked before anything is written. */
