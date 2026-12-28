@@ -1483,8 +1483,8 @@ export class FeedLeaseRouterController {
     if (!setup && !this.hasMutationCredential(context)) return operatorRequired(message.requestId);
     const unclosable = unclosableOneShot(message);
     if (unclosable !== undefined) return unclosable;
-    const chosenRole = this.chosenRole(message, context, setup);
-    if (chosenRole !== undefined && "type" in chosenRole) return chosenRole;
+    const { refusal, role: chosenRole } = this.chosenRole(message, context, setup);
+    if (refusal !== undefined) return refusal;
     if (setup) this.setupTargets.set(context, null);
     const profileException = spawnProfileException(start, setup);
     const read = profileException === undefined ? this.readSpawnProfile : undefined;
@@ -1516,9 +1516,10 @@ export class FeedLeaseRouterController {
 
   /** The role to save for a start that asks to be an orchestrator, or why it may not. */
   private chosenRole(message: AgentSpawnMessage | AgentSpawnManagedMessage, context: RouterHandlerContext,
-    setup: boolean): ErrorMessage | ReturnType<typeof operatorStartRole> | undefined {
-    if (message.orchestrator !== true) return undefined;
-    return orchestratorOrigin(message, context, setup) ?? this.startRole?.();
+    setup: boolean): Readonly<{ refusal?: ErrorMessage | undefined; role?: ReturnType<typeof operatorStartRole> | undefined }> {
+    if (message.orchestrator !== true) return {};
+    const refusal = orchestratorOrigin(message, context, setup);
+    return refusal === undefined ? { role: this.startRole?.() } : { refusal };
   }
 
   private sendSpawnReply(context: RouterHandlerContext, requestId: string, reply: ServerMessage): void {
