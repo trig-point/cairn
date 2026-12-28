@@ -191,7 +191,7 @@ async function runRepair(options: Options, output: (text: string) => void, { ope
   } }, "", output, openAdmission ? { openAdmission } : {});
 }
 
-/** `cairn review-repair`: prints one JSON answer, also when nothing could be checked. */
+/** `cairn review-repair`: prints one JSON answer, even when nothing could be checked. */
 export async function runReviewRepairCommand(args: string[], output: (text: string) => void = text => process.stdout.write(`${text}\n`),
   execution: Execution = {}): Promise<number> {
   const started = process.hrtime.bigint();

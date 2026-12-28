@@ -243,7 +243,7 @@ export const panelRunReadToolInput = z.strictObject({
 });
 export type PanelRunRead = z.output<typeof panelRunReadInput>;
 
-/** A stored round's findings as the check of a repair reads them. */
+/** A stored round's findings in the form the repair check reads. */
 export const storedRepairFindings = z.array(roundInput.shape.findings.element
   .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true }).strip());
 
@@ -251,7 +251,7 @@ const repairQuestion = {
   repository: z.string().toLowerCase().pipe(repositoryName), pr: z.number().int().positive(), head: z.string().toLowerCase().pipe(commitId),
   /** Every model that wrote part of the repair by its full name, or "person". */
   authors: z.array(trimmedText).min(1).max(20),
-  /** Findings left out of the repair on purpose, each with the ticket that has it now. */
+  /** Findings intentionally left out of the repair, each with the ticket tracking it. */
   moved: z.array(z.strictObject({ finding: trimmedText, ticket: trimmedText })).max(200),
 };
 export const repairStartInput = z.strictObject({ ...repairQuestion, startable: z.array(text).max(20) });

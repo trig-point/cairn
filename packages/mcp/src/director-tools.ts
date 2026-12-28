@@ -701,7 +701,7 @@ async function readStoredRuns(options: DirectorToolOptions, input: object) {
 }
 
 const runFile = promisify(execFile);
-/** Runs this release's own command. An exit code that isn't 0 is an answer too when it printed one. */
+/** Runs this release's own command. A non-zero exit code still counts as an answer if it printed one. */
 async function runCairn(args: readonly string[], environment: NodeJS.ProcessEnv): Promise<string> {
 	const cli = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
 	try { return (await runFile(process.execPath, [cli, ...args], {env: environment, windowsHide: true})).stdout; }

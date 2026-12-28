@@ -10,7 +10,7 @@ type Git = ((...args: string[]) => Promise<string>) & { command?: string };
 
 export interface RepairDifference {
   readonly text: string;
-  /** Every changed file, those named without their content included. */
+  /** Every changed file, including files named without their content. */
   readonly files: readonly string[];
   readonly produced: readonly string[];
   readonly conflicted: readonly string[];
@@ -44,7 +44,7 @@ async function reviewedOnto(git: Git, reviewed: string, base: string): Promise<{
   return { tree: parts[0]!, conflicted: [...conflicted] };
 }
 
-/** What the author changed since the review. The target branch's own work is not in it. */
+/** What the author changed since the review, excluding the target branch's own work. */
 export async function readRepairDifference(openGit: () => Git, repo: string, pr: number, head: string,
   { reviewed, mergeBase, targetBranch }: RepairReady): Promise<RepairDifference> {
   const target = `refs/remotes/origin/${targetBranch}`;

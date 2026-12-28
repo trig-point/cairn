@@ -101,7 +101,7 @@ export function roundRunProblems(database: DatabaseSync, { repo, targetRef, runs
   ];
 }
 
-/** The payloads of the rounds of this commit that no later record replaced. */
+/** The round payloads for this commit that no later record replaced. */
 export function roundPayloads(database: DatabaseSync, commit: string): Record<string, unknown>[] {
   const rows = database.prepare(`SELECT payload_json FROM review_round AS round WHERE instr(target_ref, ?) > 0
     AND ${activeReviewRoundClause("round")}`)
