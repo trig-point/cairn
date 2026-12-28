@@ -85,7 +85,7 @@ function world(context: TestContext, saved = "reopenable") {
   };
 }
 
-const DONE = `DONE ${"a".repeat(40)} https://github.com/trig-point/cairn/pull/1\nthe fix is in`;
+const DONE = `DONE ${"a".repeat(40)} none\nthe fix is in`;
 
 void test("a DONE stored in the director's inbox closes the lane that sent it, whatever sender its text names", async context => {
   const live = world(context);
