@@ -115,6 +115,17 @@ void test("two agents each keep their own open change for one branch", { timeout
   assert.deepEqual(store().listOpen().map(({ title }) => title), ["Run on tags", "Mine too"]);
 });
 
+void test("the operator discards only the shown version, and its text goes", { timeout }, async context => {
+  const { request, store, stored } = await fixture(context);
+  await request(send(), "saved");
+  const { change } = await request(send({ title: "Again" }), "saved");
+  assert.equal(store().discard(change.id, 1), false);
+  assert.equal(store().listOpen().length, 1);
+  assert.equal(store().discard(change.id, 2), true);
+  assert.deepEqual(store().listOpen(), []);
+  assert.doesNotMatch(stored(), /on: push/u);
+});
+
 void test("the same content sent again keeps the version, and changed content raises it", { timeout }, async context => {
   const { request } = await fixture(context);
   const first = (await request(send({ ticket: "ABC-1" }), "saved")).change;
@@ -169,6 +180,7 @@ void test("the host refuses paths, texts and sizes on its own", { timeout }, asy
     [{ files: Array.from({ length: 21 }, (_, index) => file(`${path}${index}`)) }, /At most 20 files/u],
     [{ files: [file(path, "é".repeat(WORKFLOW_CHANGE_MAX_TEXT_BYTES / 2)), file(`${path}2`)] }, /at most 256 KiB/u],
     [{ title: "t".repeat(201) }, /title of at most 200/u],
+    [{ title: "two\nlines" }, /title must be one line/u],
     [{ reason: "r".repeat(501) }, /reason can have at most 500/u],
   ];
   for (const [over, message] of rows) {

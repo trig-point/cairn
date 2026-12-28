@@ -347,6 +347,19 @@ const browserHarnessDefinitions: BrowserHarnessDefinition[] = [
     ].join("\n"),
   },
   {
+    pluginName: "workflow-changes-browser-harness",
+    publicId: "/workflow-changes-browser-harness.js",
+    virtualId: "\0workflow-changes-browser-harness",
+    source: [
+      'import "/src/styles.css";',
+      'import { createRoot } from "react-dom/client";',
+      'import { createPageStory } from "/src/app/pages/storySupport.tsx";',
+      'export function mountWorkflowChanges(container, path) {',
+      '  createRoot(container).render(createPageStory(path, "allLive", { accessSession: true }));',
+      '}',
+    ].join("\n"),
+  },
+  {
     pluginName: "move-browser-harness",
     publicId: "/move-browser-harness.js",
     virtualId: "\0move-browser-harness",
