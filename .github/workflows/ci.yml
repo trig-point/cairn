@@ -581,7 +581,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name != 'pull_request' || vars.CI_PILOT != 'on') }}
     needs: route
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 1
     # Running ESLint over the whole repository aborts with "JavaScript heap out of memory" at Node's default
     # heap on this runner (incident-102, run 35163135602); it needs the same flag the baseline script sets.
     env:
