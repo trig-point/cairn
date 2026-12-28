@@ -33,8 +33,7 @@
     "ci:timing": "node scripts/ci-timing-report.mts",
     "verify:corpus": "node scripts/verify-corpus-manifest.mts",
     "config:guard": "node scripts/check-config-guard.mts",
-    "contract:drift": "pnpm --filter @cairn/contract check:generated",
-    "prepare": "node scripts/configure-git-hooks.mts"
+    "contract:drift": "pnpm --filter @cairn/contract check:generated"
   },
   "devDependencies": {
     "@actions/expressions": "0.3.61",
