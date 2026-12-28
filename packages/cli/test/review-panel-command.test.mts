@@ -2417,7 +2417,7 @@ void test("a round that waited longer than its seats' limit still gives them the
     }, () => 100),
   });
   assert.equal(round.stopReason, undefined, round.stderr);
-  assert.deepEqual(round.requests.filter(request => request !== "list").sort(), [glmReviewModelId, "qwen3.8-2.4t-a95b"]);
+  assert.deepEqual(round.requests.filter(request => request !== "list").sort(), [glmReviewModelId, "qwen3.8-2.4t-a95b"].sort());
 });
 
 void test("a slot that comes free after the wait limit starts no seat and leaves the request ID free", posix, async context => {
@@ -2656,7 +2656,7 @@ async function assertSeatsStart(context: TestContext, listing: { status: number;
   const round = await gatewayRound(context, listing);
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
   assert.deepEqual(round.seats.get("glm-gw"), refused(glmReviewModelId));
-  assert.deepEqual(round.requests.sort(), [glmReviewModelId, "list", "qwen3.8-2.4t-a95b"]);
+  assert.deepEqual(round.requests.sort(), [glmReviewModelId, "list", "qwen3.8-2.4t-a95b"].sort());
   assert.match(round.stderr, /^Yo adapter model list could not be read; gateway seats start unchecked$/mu);
 }
 
