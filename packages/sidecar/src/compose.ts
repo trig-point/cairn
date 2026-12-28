@@ -53,6 +53,7 @@ import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
+import { composeMachineCheck } from "./machine-check.ts";
 import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
 import { fleetDisks } from "./fleet-disks.ts";
@@ -1970,12 +1971,13 @@ async function composeStartedSidecar(
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
-  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
+  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds, hostBuild: options.releaseBuild,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
-    runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true });
+    runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true,
+    ...composeMachineCheck(hostNodeId, options.stateEnvironment ?? process.env, () => consumer.readFeedStatuses(), diagnostics) });
   paneProtection.useRunHolds({
     holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
     mayClose: terminalId => askRuns.mayClose(terminalId) || updates.mayClose(terminalId),
@@ -2378,6 +2380,9 @@ async function composeStartedSidecar(
         trackedWork.stopLookups();
         lookupsStopping.abort();
         laneAutoClose?.close();
+        // While the router still answers: a check's helper needs its connection to end the agent it started.
+        const checksStopped = updates.stopChecks();
+        if (checksStopped !== undefined) await checksStopped;
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.

@@ -110,8 +110,8 @@ void test("each machine shows its free disk space, a low one is marked, and an u
   const nodes = ["test-host", "failed", "old", "no-row"];
   try {
     await page.waitForFunction(() => window.publishStoryHealth !== undefined);
-    await page.evaluate(([rows, diskRows]) => window.publishStoryHealth!(rows, undefined, diskRows),
-      [[readings[0]!, ...nodes.map(memberFeed)], disks] as const);
+    await page.evaluate(({ rows, diskRows }) => window.publishStoryHealth!(rows, undefined, diskRows),
+      { rows: [readings[0]!, ...nodes.map(memberFeed)], diskRows: disks });
     await page.getByRole("heading", { name: "Services" }).waitFor();
     const shown = await Promise.all(nodes.map(async nodeId =>
       (await page.getByRole("region", { name: nodeId }).locator("li", { hasText: "isk" }).allInnerTexts()).map(text => text.split(/\s*\n\s*/u))));
