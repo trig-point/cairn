@@ -124,10 +124,9 @@ and reports **Not delivered**.
   orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
   answer; **No orchestrators open** means the list is complete and empty. Until the
   list changes, it is `sidecar.directorCopyCrews`; after that the setting is not read. The
-  director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
-  for their projects: a day after the crew was told, or at once when no orchestrator can take it.
-  With `sidecar.readyTicketNotices` set to `send`, that notice also names
-  [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets).
+  director gets a copy of each reply for those crews. With `sidecar.readyTicketNotices` set to `send`, it also gets the
+  notice about [ready tickets that nobody started](tracked-work-states.md#the-notice-about-ready-tickets), only
+  for their projects: a day after the crew was told, or when no orchestrator can take it.
   Without a named orchestrator, the one its lanes have decides. A project with neither counts when its plan is
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
