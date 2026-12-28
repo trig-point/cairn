@@ -136,7 +136,7 @@ The message about tickets outside the plan also names the ready tickets that wai
 
 The host records every agent it starts, and every resume into a new pane: the ticket, who started it, how it ended, and the readiness answer. A relaunch in the same pane and the check that only starts an agent are not recorded. Recording never refuses or delays a start.
 
-Read the records on the host with `cairn tracked-work starts`, or with the MCP tool `tracked_work_starts_read` (director and orchestrators). Both work without Linear.
+Read the records with `cairn tracked-work starts`, or with the MCP tool `tracked_work_starts_read` (director and orchestrators). Both work without Linear.
 
 - `--start <id>` shows one start, also by the ID of one still pending.
 - `--ticket <key>` shows one ticket's starts.
