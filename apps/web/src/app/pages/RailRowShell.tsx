@@ -8,6 +8,7 @@ import { RenameField } from "../../features/rename/components/RenameField.tsx";
 import { ParentPicker } from "../../features/parent/index.tsx";
 import { parentAssignmentItem } from "../../features/parent/index.ts";
 import { useRoleMenu } from "./roleMenu.ts";
+import { roleAwaitsRestart, roleRestartHint } from "../../shared/fleet/agent-roles.ts";
 import { realAgentName, type AgentRow, type MachineFeed } from "../../shared/fleet/model.js";
 
 function rowCanRename(row: AgentRow, machineFeed: MachineFeed | undefined): boolean {
@@ -93,11 +94,13 @@ function RailRowShell({
   row,
   rowElement,
   machineFeeds,
+  agents,
   groupItems,
 }: {
   readonly row: AgentRow;
   readonly rowElement: React.JSX.Element;
   readonly machineFeeds: readonly MachineFeed[];
+  readonly agents: readonly AgentRow[];
   readonly groupItems: readonly RailRowMenuItem[];
 }): React.JSX.Element {
   const [editing, setEditing] = useState(false);
@@ -108,7 +111,7 @@ function RailRowShell({
   const canRename = rowCanRename(row, machineFeed);
   const restartSubject = useMemo(() => restartSubjectOf(row), [row]);
   const restart = useAgentRestart(restartSubject);
-  const role = useRoleMenu(row);
+  const role = useRoleMenu(row, agents);
   // A lease claim raises the machine's fence, which withdraws its write capabilities until the
   // connector acknowledges; an open field must outlast that blink or it loses what was typed.
   if (editing) {
@@ -149,7 +152,7 @@ function RailRowShell({
       </RailRowMenu>
       <RestartNote restart={restart} />
       <SwitchNote row={row} />
-      {role.setByDirector === undefined ? null : <span className="fleet-rail__role-by">{role.setByDirector}</span>}
+      {roleAwaitsRestart(row) ? <span className="fleet-rail__restart-note" title={roleRestartHint(row)}>Restart to apply</span> : null}
       {role.notice === null ? null : (
         <button type="button" className="fleet-rail__restart-note" onClick={role.dismiss}>{role.notice}</button>
       )}
@@ -161,9 +164,10 @@ function RailRowShell({
 /** The rail's row wrapper: a right-click menu, and the rename field in the row's place while editing. */
 export function railRowShell(
   machineFeeds: readonly MachineFeed[],
+  agents: readonly AgentRow[],
 ): (row: AgentRow, rowElement: React.JSX.Element, groupItems?: readonly RailRowMenuItem[]) => React.ReactNode {
   return (row, rowElement, groupItems) => (
-    <RailRowShell key={row.occurrenceId} row={row} rowElement={rowElement} machineFeeds={machineFeeds} groupItems={groupItems ?? []} />
+    <RailRowShell key={row.occurrenceId} row={row} rowElement={rowElement} machineFeeds={machineFeeds} agents={agents} groupItems={groupItems ?? []} />
   );
 }
 

@@ -1,5 +1,6 @@
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
+import type { LaneCopies } from "./lane-copies/lane-copies.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import { PaidCodexPaneSessions } from "./paid-conversations.ts";
@@ -329,6 +330,7 @@ export type FleetConnectorOptions = Readonly<{
   agentProfileStateRoot?: string;
   reconcileCodexHook?: ReconcileCodexHook;
   startAttemptStateRoot?: string;
+  laneCopies?: LaneCopies;
   verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
   claudeResume?: ActionExecutorOptions["claudeResume"];
   codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
@@ -389,6 +391,8 @@ export type FleetConnectorOptions = Readonly<{
   sessionTokens?: ActionExecutorOptions["sessionTokens"];
   /** The machine config's `connector.allowBypass`; absent refuses every bypass start. */
   allowBypass?: boolean;
+  /** Skills hidden from "lane" sessions outside listed repositories; absent keeps all skills. */
+  laneHiddenSkills?: ActionExecutorOptions["laneHiddenSkills"];
   /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
   restartResume?: HerdrConfigBinding | undefined;
   /** The state root that holds the install's upgrade lock; no agent is started without it. */
@@ -514,9 +518,10 @@ function promptAttachmentOptions(
   return options.promptAttachments === undefined ? {} : { promptAttachments: options.promptAttachments };
 }
 
-function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "startAttempts"> {
+function startAttemptOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "startAttempts" | "laneCopies"> {
   const root = options.startAttemptStateRoot;
-  return root === undefined ? {} : { startAttempts: new StartAttempts(root, options.credential.nodeId, undefined,
+  const copies = options.laneCopies === undefined ? {} : { laneCopies: options.laneCopies };
+  return root === undefined ? copies : { ...copies, startAttempts: new StartAttempts(root, options.credential.nodeId, undefined,
     (message, error) => options.onDiagnostic?.(message, error)) };
 }
 
@@ -533,8 +538,11 @@ function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOpt
   return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId) };
 }
 
-function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass"> {
-  return options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass };
+function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
+  return {
+    ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
+    ...(options.laneHiddenSkills === undefined ? {} : { laneHiddenSkills: options.laneHiddenSkills }),
+  };
 }
 
 function processTableOptions(

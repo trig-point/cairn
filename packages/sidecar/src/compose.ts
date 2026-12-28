@@ -8,7 +8,7 @@ import { GitHubAppRoutes } from "./github-app.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
-import { githubAccessVault, githubAppsProbeVault, githubAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
+import { githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
 import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
@@ -47,7 +47,7 @@ import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
-import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
+import { createAgentRolesDisposition, SenderIdentityStore, resumeRolesLookup, storedRoleLookup } from "./sender-identity.ts";
 import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
@@ -927,7 +927,11 @@ function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | 
 function createGitHubAppRoutes(config: CairnConfig, stateDirectory: string, diagnostics: (message: string) => void): GitHubAppRoutes | undefined {
   const vault = githubAppsVault(stateDirectory);
   const probe = githubAppsProbeVault(stateDirectory);
-  return vault === undefined || probe === undefined ? undefined : new GitHubAppRoutes(config.sidecar, vault, probe, { diagnostics });
+  const workflowVault = githubWorkflowAppsVault(stateDirectory);
+  const workflowProbe = githubWorkflowAppsProbeVault(stateDirectory);
+  if (vault === undefined || probe === undefined || workflowVault === undefined || workflowProbe === undefined) return undefined;
+  const stores = { checks: { vault, probe }, "workflow-push": { vault: workflowVault, probe: workflowProbe } };
+  return new GitHubAppRoutes(config.sidecar, stores, { diagnostics });
 }
 
 export async function composeSidecar(
@@ -1994,6 +1998,7 @@ async function composeStartedSidecar(
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
   const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
+    staleAfterMs: (connectionId) => trackedWork.access?.policyFor(connectionId).staleAfterMs ?? null,
     onError: (error) => diagnostics(error) });
   const lookupsStopping = new AbortController();
   const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };
@@ -3027,6 +3032,7 @@ function composedSpawnHandler(options: Readonly<{
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(options.senderIdentity, options.diagnostics),
+    resumeRolesFor: resumeRolesLookup(options.senderIdentity, options.diagnostics),
     conditionalCloseFor: (nodeId) => uplink?.conditionalPaneCloseFor(nodeId) === true,
     openSessionFor: (nodeId, sessionId) => {
       const open = options.consumer.getRoster().find((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId);

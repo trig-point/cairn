@@ -4,6 +4,7 @@ import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion
 import { isLoopbackBind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
@@ -435,12 +436,19 @@ export async function buildConnector(
     keepaliveTimer?: UplinkTimer;
     stopReviewGateway?: () => void | Promise<void>;
     windowsGitHubReady?: () => boolean;
+    /** The running GitHub relay and lane access, which only exist once the listeners are up. */
+    githubRelayRoute?: () => Readonly<{ port: number; access: string }> | undefined;
     reviewAdmissionService?: (nodeId: string) => ReviewAdmissionService;
+    verifyClaudeResume?: typeof verifyMemberClaudeResume;
+    prepareClaudeResume?: typeof prepareMemberClaudeResume;
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
-  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady,
-    reviewAdmissionService = installedReviewAdmissionService, onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
+  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute,
+    reviewAdmissionService = installedReviewAdmissionService,
+    verifyClaudeResume = verifyMemberClaudeResume,
+    prepareClaudeResume = prepareMemberClaudeResume,
+    onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
   const connectorConfig = requireConnectorConfig(config);
   const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
   const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
@@ -636,7 +644,12 @@ export async function buildConnector(
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
-  const connector = new FleetConnector({
+  const laneCopies = await createLaneCopies({
+    stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
+    environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
+  });
+  const connector: FleetConnector = new FleetConnector({
+    laneCopies,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
@@ -683,14 +696,15 @@ export async function buildConnector(
     },
     startAttemptStateRoot: connectorConfig.paths.stateRoot,
     claudeResume: {
-      verify: (sessionId, cwd, signal) => verifyMemberClaudeResume(connectorConfig, credential.nodeId, sessionId, cwd,
+      verify: (sessionId, cwd, signal) => verifyClaudeResume(connectorConfig, credential.nodeId, sessionId, cwd,
         { executable: claudeExecutable(), environment, signal, readApproval: readResumeApproval }),
       launchInPane: resumeClaudeInPane,
-      launch: async ({ sessionId, cwd, paneId, permissionMode, identity, flags, signal, invoke, seedTrust }) => {
+      launch: async ({ sessionId, cwd, paneId, permissionMode, identity, flags, skillOverrides, signal, invoke, seedTrust }) => {
         const executable = claudeExecutable();
         if (executable === undefined) throw new Error("Qualified Claude executable is unavailable.");
-        const launch = await prepareMemberClaudeResume(connectorConfig, credential, {
+        const launch = await prepareClaudeResume(connectorConfig, credential, {
           sessionId, cwd, paneId, permissionMode, executable, environment, signal, invoke, seedTrust, additionalFlags: flags,
+          skillOverrides,
           ownedGateway: modelGateway !== undefined,
           route: (pane, settings) => fleetGateway.launchRoute((account, kind, boundPane, waitMs, directory) => launchArgsWith(
             account, launchRouteTable, modelGateway, kind, boundPane, waitMs, claudeSettingsFiles,
@@ -747,6 +761,7 @@ export async function buildConnector(
       readinessWaitMs: CORPUS_RELAY_READINESS_WAIT_MS,
     },
     allowBypass: connectorConfig.allowBypass,
+    laneHiddenSkills: connectorConfig.laneHiddenSkills,
     restartResume: connectorConfig.restartResume,
     herdrUpgradeStateRoot: connectorConfig.paths.stateRoot,
     reviewRoundCheckpoint: configuredReviewRoundCheckpoint(connectorConfig.paths.reviewRoundTokenDirectory, environment),
@@ -825,7 +840,7 @@ export async function buildConnector(
     corpusMcpFlags: async (kind) => await resolveCorpusMcpFlags({
       kind,
       host: connectorConfig.corpusMcpHost,
-      readRegistrations: codexMcpRegistrationReader(serviceProbeOptions),
+      readRegistrations: codexMcpRegistrationReader(probeOptions),
     }),
     launchModels: () => launchModelProbe.current(),
     readLaunchModels: () => launchModelProbe.reading(),
@@ -852,7 +867,7 @@ export async function buildConnector(
     codexSessionRoute: (sessionId, signal, codexHome, note) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, note ?? onDiagnostic),
     newGeminiStart: () => fleetGateway.newGeminiStart(),
-    launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
+    launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       workingDirectory,
@@ -862,7 +877,7 @@ export async function buildConnector(
         if (typeof pane?.cwd !== "string" || pane.cwd.length === 0) throw new Error("Pane directory unavailable");
         return pane.cwd;
       },
-      undefined, managed, requireGateway,
+      undefined, managed, requireGateway, extraSettings, onDiagnostic,
     )),
     onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
     gatewayMove: fleetGateway,
@@ -1154,6 +1169,10 @@ export function shutdownConnector(options: Readonly<{
   } };
 }
 
+function laneRelayRoute(port: number | undefined, access: string | undefined): Readonly<{ port: number; access: string }> | undefined {
+  return port === undefined || access === undefined ? undefined : { port, access };
+}
+
 async function runConnector(
   config: CairnConfig,
   nodeLockProvider?: ConnectorNodeLockProvider,
@@ -1193,12 +1212,13 @@ async function runConnector(
   },
     operationStoreClose: () => closeOperationStore(connector),
     relayClose: () => closeLocalListeners(), gatewayStop: () => modelGateway?.stop(), codexStop: () => codexAppServer.stop() });
+  let githubRelayRoute: Readonly<{ port: number; access: string }> | undefined;
   const connector = await buildConnector(config, (error) => {
     shutdown.arm(true);
     budget.attempt(() => writeLine(process.stderr, `${error.name}: ${error.message}`));
     announceStopped();
   }, undefined, nodeLockProvider, codexAppServer, process.env, modelGateway, budget,
-    { ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
+    { githubRelayRoute: () => githubRelayRoute, ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
       ...(windows ? { windowsGitHubReady: () => windowsGitHubReady } : {}) });
   let stopPipe: WindowsStopListener | undefined;
   const shutDown = (signal: string): void => {
@@ -1241,6 +1261,7 @@ async function runConnector(
       const closeOthers = closeLocalListeners;
       const relay = await startConnectorGitHubRelay(listenerConfig.paths.stateRoot, githubGit, writeDiagnostic);
       closeGitHubRelay = relay?.close;
+      githubRelayRoute = laneRelayRoute(relay?.port, githubGit?.access.lane);
       windowsGitHubReady = windows && relay?.ready === true && githubGit?.failureSignal.aborted === false;
       closeLocalListeners = async () => { await Promise.all([closeGitHubRelay?.(), closeOthers()]); };
     }

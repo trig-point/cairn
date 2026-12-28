@@ -7,3 +7,5 @@ The line above uses the numbers from before the plan was sorted by the work on D
 - 2026-12-27 | 1.4, 2.1, 2.2, 2.3, 3.5, 4.3, 4.4 | renumbered | operator | He asked for sections named for the work, not for when a ticket came.
 - 2026-12-27 | 2.1 | dependency | operator | The first part, CAI-7607, is now part of this ticket.
 - 2026-12-27 | 3.2 | dependency | missed | It also needs to know which conversation a Muse pane holds (CAI-2684).
+- 2026-12-28 | 2.3 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
+- 2026-12-28 | 4.4 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.

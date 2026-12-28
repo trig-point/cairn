@@ -377,7 +377,7 @@ void test("the ready tickets read counts every project in one read, and one that
 		{project: "Sample antigravity", waits: ["Cairn has no plan for this project"]},
 		{project: "Sample project muse", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
 	]});
-	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 1);
+	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 4, "each doubted project of the sample is read once more, for the cause");
 	const bare = await host(context, () => board(null, false));
 	const {projects} = JSON.parse((await (await machine(context, bare.port, {})).call(ready())).text) as {projects: {waits: string[]}[]};
 	assert.deepEqual([...new Set(projects.flatMap(({waits}) => waits))], ["Cannot tell: the host gives no lanes"]);
@@ -394,6 +394,35 @@ void test("a named project gives its ready tickets in the host's order, those th
 	assert.doesNotMatch(answer.text, /internal-|"tracker"/u);
 	const old = await call(ready("Sample project muse"));
 	assert.deepEqual((JSON.parse(old.text) as {projects: {waits: string[]}[]}).projects[0]?.waits, ["Cannot tell if tickets wait: plan or tickets not up to date"]);
+});
+
+void test("a failed read behind a doubt is one line under a named project, and once without a name", async context => {
+	const failedReads = [{read: "project", subject: "Sample installer", failure: "not-found"}, {read: "links", subject: "CAI-1", failure: "timeout"}];
+	const sidecar = await host(context, frame => {
+		const reply = hostBoard(frame);
+		const summary = JSON.parse(reply.summary) as {rail: {readyWaits: {judged: string}}[]; selection: {detail: object}};
+		summary.rail[1].readyWaits.judged = "readiness-not-confirmed";
+		return {...reply, summary: JSON.stringify({...summary, selection: {...summary.selection, detail: {...summary.selection.detail, failedReads}}})};
+	});
+	const {call} = await machine(context, sidecar.port, {});
+	const line = ["Project Sample installer not read: not-found"];
+	assert.deepEqual((JSON.parse((await call(ready("Sample project muse"))).text) as {projects: {failedReads?: string[]}[]}).projects[0]?.failedReads, line);
+	assert.deepEqual((JSON.parse((await call(ready())).text) as {failedReads?: string[]}).failedReads, line);
+});
+
+void test("each Linear workspace's doubted projects are read for their causes", async context => {
+	const asked: string[] = [];
+	const sidecar = await host(context, frame => {
+		asked.push((JSON.parse(String(frame.request)) as {project: string | null}).project ?? "");
+		const reply = board(null);
+		const summary = JSON.parse(reply.summary) as {rail: {itemId: string; project: {name: string; url: string}; readyWaits: object}[]};
+		const [first, second] = summary.rail;
+		const doubted = (entry: typeof first, itemId: string, workspace: string, judged = "readiness-not-confirmed") => ({...entry, itemId, project: {...entry.project, url: `https://localhost/${workspace}/project/x`}, readyWaits: {...second.readyWaits, judged}});
+		return {...reply, summary: JSON.stringify({...summary, rail: [doubted(first, "one", "cai"), doubted(second, "two", "cai"), doubted(first, "three", "cai"), doubted(second, "four", "web", "yes")]})};
+	});
+	const {call} = await machine(context, sidecar.port, {});
+	await call(ready());
+	assert.deepEqual(asked.filter(itemId => itemId !== ""), ["one", "two", "four"]);
 });
 
 void test("both answers of the board read carry the number for opening to merge", async context => {
@@ -731,7 +760,7 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	const sidecar = await host(context, commandPlane({type: ["director", "role", "result"].join("."), outcome: "done"}, []));
 	const request = {name: "director_role_set", arguments: {agent: "lane-one", action: "set"}};
 	const {call} = await machine(context, sidecar.port);
-	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its MCP tools only after a new start.", isError: false});
+	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its hooks and MCP tools wait for a restart.", isError: false});
 	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1),
 		{type: "director.role.request", paneId: PANE, operation: {action: "set", nodeId: "member", occurrenceId: "occurrence-one"}});
 	const connected = sidecar.connections.length;
