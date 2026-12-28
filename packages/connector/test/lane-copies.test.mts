@@ -381,7 +381,7 @@ void describe("a lane's own copy", () => {
     const limit = new AbortController();
     const real = copyGit("git", environment);
     let stuck = false;
-    const one = new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: false,
+    const one = new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: false, merges: unread,
       fetchBase: () => Promise.resolve({ base: "trunk", commit }),
       git: (cwd, args, options) => {
         if (!stuck || !args.includes("read-tree")) return real(cwd, args, options);
@@ -413,7 +413,7 @@ void describe("a lane's own copy", () => {
     await assert.rejects(copies().make(request1(main), running(), () => Promise.resolve("A terminal is still open there.")), /cannot be taken away/u);
     assert.ok(existsSync(copy.root));
     let open = 0;
-    const failing = new LaneCopies({ store, spawnRoot: base, windows: false, fetchBase: () => Promise.reject(new Error("unused")),
+    const failing = new LaneCopies({ store, spawnRoot: base, windows: false, merges: unread, fetchBase: () => Promise.reject(new Error("unused")),
       git: (cwd, args, options) => {
         if (args.includes("user.name")) return Promise.reject(new Error("Command failed: git config\nfatal: bad config"));
         open += 1;
