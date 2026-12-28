@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES } from "@cairn/contract/config";
 import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
 import { transcriptMask, type MaskedText } from "../src/transcript/mask.ts";
 import { MuseTranscriptReader } from "../src/transcript/muse/mapping.ts";
@@ -284,4 +285,30 @@ void test("a cut Muse ! command, which has no stored file, pages its recorded te
   assert.ok(item !== undefined);
   const full = await reader.readItem({ sessionId: SESSION, itemId: item.itemId, offset: 0, maxBytes: 4_096, signal: new AbortController().signal });
   assert.equal(Buffer.from(full.bytes).toString("utf8"), recorded);
+});
+
+void test("a cut Muse output is marked clipped on the default limit, so the row offers it even when the stored file is gone", { timeout }, async (context) => {
+  const clips: unknown[] = [];
+  const expected: unknown[] = [];
+  for (const kept of [true, false]) {
+    const session = await home(context, []);
+    const directory = join(session.folder, "tool-outputs", "one");
+    const path = kept ? await stored(directory, "whole") : join(directory, "call-bash.txt");
+    const output = HEADER(path).replace("...", "kept line\n".repeat(2_700));
+    const run = (event: object) => museRecord("runtime.session", { kind: "run", run_id: "run-1", event });
+    await session.append([
+      run({ kind: "assistant_tool_calls_committed", tool_calls: [{ call_id: "cut", name: "bash", args: '{"command":"seq"}' }] }),
+      run({ kind: "tool_result_batch_committed", results: [{ tool_call_id: "cut",
+        text: JSON.stringify({ chunk_id: "exec", exit_code: 0, terminal_status: "completed", truncated: true, original_output_bytes: 1_288_895, output }) }] }),
+    ]);
+    const reader = new MuseTranscriptReader({ museHome: session.museHome, inlineClipBytes: DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
+      onDiagnostic: () => {}, openMask: transcriptMask([]) });
+    const page = await reader.read({ sessionId: SESSION, direction: "after", limit: 10, signal: new AbortController().signal });
+    const item = page.entries[0]?.item;
+    assert.ok(item?.kind === "tool");
+    assert.equal(item.text, output);
+    clips.push({ kept, clip: item.clip });
+    expected.push({ kept, clip: { clipped: true, shownBytes: Buffer.byteLength(output), totalBytes: 1_288_895 } });
+  }
+  assert.deepEqual(clips, expected);
 });

@@ -27,7 +27,7 @@ import { MUSE_VENDOR_LABEL, openMuseSessionFile } from "./file-reader.ts";
 const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "query", "url", "description"] as const;
 
 /** A result Muse cut in the record: the file its header names, and the line that stands above the output. */
-type StoredResult = Readonly<{ path: string | undefined; failure: string | undefined }>;
+type StoredResult = Readonly<{ path: string | undefined; failure: string | undefined; originalBytes: unknown }>;
 type ResultText = Readonly<{ text: string; stored?: StoredResult }>;
 
 type Event =
@@ -253,8 +253,14 @@ function resultEvents(event: Record<string, unknown>, _record: Record<string, un
     const callId = stringField(result, "tool_call_id");
     if (callId === undefined) return drop("tool-result:malformed");
     const { text, stored } = outputOf(typeof result.text === "string" ? result.text : "");
-    return [{ kind: "result", callId, text: clipped(text), stored }];
+    return [{ kind: "result", callId, text: stored === undefined ? clipped(text) : cutInRecord(clipped(text), stored), stored }];
   });
+}
+
+// Muse's preview can fit the inline limit, and only a clipped row offers the full output.
+function cutInRecord({ text }: ClippedText, { originalBytes }: StoredResult): ClippedText {
+  const shown = Buffer.byteLength(text, "utf8");
+  return { text, totalBytes: typeof originalBytes === "number" && Number.isSafeInteger(originalBytes) && originalBytes > shown ? originalBytes : shown + 1 };
 }
 
 function terminalEvents(event: Record<string, unknown>, _record: Record<string, unknown>, { payload, clipped, drop }: Reading): Event[] {
@@ -293,7 +299,7 @@ function outputOf(text: string): ResultText {
   const failure = failureOf(parsed.exit_code, parsed.terminal_status);
   const shown = belowFailure(failure, parsed.output);
   if (parsed.truncated !== true) return { text: shown };
-  return { text: shown, stored: { path: PERSISTED_OUTPUT_PATTERN.exec(parsed.output)?.[1], failure } };
+  return { text: shown, stored: { path: PERSISTED_OUTPUT_PATTERN.exec(parsed.output)?.[1], failure, originalBytes: parsed.original_output_bytes } };
 }
 
 /** A command that did not succeed says so above its output, which may be empty. */
