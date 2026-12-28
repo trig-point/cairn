@@ -899,6 +899,7 @@ export type OperatorAskResultMessage = {
         rows?: Array<string> | undefined;
         tooLong?: true | undefined;
         unread?: true | undefined;
+        clearable?: false | undefined;
         sessionId?: string | undefined;
         occurrenceId?: string | undefined;
       } | undefined;
@@ -913,6 +914,7 @@ export type OperatorAskResultMessage = {
           rows?: Array<string> | undefined;
           tooLong?: true | undefined;
           unread?: true | undefined;
+          clearable?: false | undefined;
           sessionId?: string | undefined;
           occurrenceId?: string | undefined;
         } | undefined;
@@ -1729,6 +1731,7 @@ export type SessionPromptMessage = {
     value: string;
   } | undefined;
   expectsReply?: boolean | undefined;
+  delivery?: "now" | "queue" | undefined;
 };
 
 export type ReportStatusGetMessage = {
@@ -2077,6 +2080,7 @@ export type ErrorMessage = {
   inputLine?: {
     rows?: Array<string> | undefined;
     tooLong?: true | undefined;
+    clearable?: false | undefined;
     unread?: true | undefined;
   } | undefined;
   operationId?: string | undefined;
@@ -3008,6 +3012,7 @@ export type KeysAcceptedMessage = {
   inputLine?: {
     rows?: Array<string> | undefined;
     tooLong?: true | undefined;
+    clearable?: false | undefined;
     unread?: true | undefined;
   } | undefined;
   sessionId: string;
@@ -3020,6 +3025,7 @@ export type KeysAcceptedMessage = {
   inputLine?: {
     rows?: Array<string> | undefined;
     tooLong?: true | undefined;
+    clearable?: false | undefined;
     unread?: true | undefined;
   } | undefined;
   occurrenceId: string;

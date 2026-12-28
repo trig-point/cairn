@@ -32,7 +32,9 @@ type SiteRole =
   | "operator's permission switch under the session lease, typed only at an empty input box"
   | "operator's permission switch under the session lease, one Escape per question"
   | "the checked empty shell's input line dropped before a resume's first text, no Enter"
-  | "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key";
+  | "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key"
+  | "mid-turn prompt paste into the checked empty, unblocked input line of a proven delivery agent"
+  | "mid-turn delivery key into an unblocked agent whose input line holds only the pasted prompt right before sending";
 
 /**
  * Written by hand from the approach's pinned lines (input/index.ts 815, 999, 1003, 1203, 1308, 1369;
@@ -93,6 +95,13 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_text":
     "connector to daemon write",
+  // Test contract corrected because: CAI-7400 adds key-based mid-turn prompt delivery; send_text
+  // is guarded by promptWriteHooks and readDeliveryScreenBeforeTyping, and send_keys runs its own
+  // pre-key occupant/menu/held-draft verification inside beforeWrite right before opening herdr.
+  "packages/connector/src/actions/executor.ts :: writeAgentPromptWithKeys :: this.requestDaemon :: pane.send_text":
+    "mid-turn prompt paste into the checked empty, unblocked input line of a proven delivery agent",
+  "packages/connector/src/actions/executor.ts :: writeAgentPromptWithKeys :: this.requestDaemon :: pane.send_keys":
+    "mid-turn delivery key into an unblocked agent whose input line holds only the pasted prompt right before sending",
   "packages/connector/src/actions/executor.ts :: writeAgentPrompt :: this.requestDaemon :: agent.prompt":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeSessionCommand :: this.requestDaemon :: agent.prompt":

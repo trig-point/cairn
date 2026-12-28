@@ -868,6 +868,7 @@ export const operatorAskResultSchema = zod.object({
         "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
         "tooLong": zod.literal(true).optional(),
         "unread": zod.literal(true).optional(),
+        "clearable": zod.literal(false).optional(),
         "sessionId": zod.string().min(1).optional(),
         "occurrenceId": zod.string().min(1).optional(),
       }).strip().optional(),
@@ -882,6 +883,7 @@ export const operatorAskResultSchema = zod.object({
           "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
           "tooLong": zod.literal(true).optional(),
           "unread": zod.literal(true).optional(),
+          "clearable": zod.literal(false).optional(),
           "sessionId": zod.string().min(1).optional(),
           "occurrenceId": zod.string().min(1).optional(),
         }).strip().optional(),
@@ -1658,6 +1660,7 @@ export const sessionPromptSchema = zod.object({
     "value": zod.string().min(1),
   }).strip().optional(),
   "expectsReply": zod.boolean().optional(),
+  "delivery": zod.enum(["now", "queue"]).optional(),
 }).strip();
 export const reportStatusGetSchema = zod.object({
   "type": zod.literal("report.status.get"),
@@ -2015,6 +2018,7 @@ export const errorSchema = zod.object({
   "inputLine": zod.object({
     "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
     "tooLong": zod.literal(true).optional(),
+    "clearable": zod.literal(false).optional(),
     "unread": zod.literal(true).optional(),
   }).strip().optional(),
   "operationId": zod.string().regex(new RegExp("^[A-Za-z0-9._:-]{8,128}$", "u")).optional(),
@@ -3268,6 +3272,7 @@ const keysAcceptedValidator = zod.object({
   "inputLine": zod.object({
     "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
     "tooLong": zod.literal(true).optional(),
+    "clearable": zod.literal(false).optional(),
     "unread": zod.literal(true).optional(),
   }).strip().optional(),
   "sessionId": zod.string().min(1).optional(),
