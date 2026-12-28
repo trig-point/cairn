@@ -22,6 +22,7 @@ export {
   SETUP_PROBE_DIRECTORY,
   SETUP_FINAL_AGENTS,
   SETUP_FINAL_CHECK_TIMEOUT_MS,
+  SETUP_TOOL_REPORT_WAIT_MS,
 } from "./protocol.ts";
 export { AGENT_ROLES, directorForLegacyPeer, isAgentRole, isGroupLeader, roleForAgentName, type AgentRole } from "./agent-role.ts";
 export {

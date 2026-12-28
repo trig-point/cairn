@@ -1241,6 +1241,11 @@ async function composeStartedSidecar(
         ...fleetModelGateway,
         gatewaysMoving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env,
           (error) => diagnostics(new Error("The host record can't be read", { cause: error }))),
+        onCorpusTools: (nodeId, report) => {
+          if (isDeepStrictEqual(reportedCorpusTools.get(nodeId), report)) return;
+          reportedCorpusTools.set(nodeId, report);
+          composedConsumer.current?.restateStatuses([nodeId]);
+        },
         onRoleReports: (nodeId, reports) => {
           fleetModelGateway.onRoleReports(nodeId, reports);
           gatewayRefusalAlerts.current?.hear(nodeId, reports);

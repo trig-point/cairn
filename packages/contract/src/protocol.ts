@@ -82,6 +82,8 @@ export const SETUP_PROBE_DIRECTORY = ".cairn/setup-check";
 /** The agent kinds the setup check can start, and how long one check may take. */
 export const SETUP_FINAL_AGENTS = ["claude", "codex", "gemini"] as const;
 export const SETUP_FINAL_CHECK_TIMEOUT_MS = 540_000;
+/** How long the setup check waits for a machine's new tool report. Longer than the 25 seconds between two heartbeats. */
+export const SETUP_TOOL_REPORT_WAIT_MS = 30_000;
 
 export function isLoopbackBind(bindHost: string): boolean {
   return bindHost === "127.0.0.1" || bindHost === "::1";
