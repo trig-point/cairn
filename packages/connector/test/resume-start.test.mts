@@ -3893,3 +3893,14 @@ void test("a Gemini agent comes back on Windows after a restart while another ag
   await harness.resume(target, 0);
   assert.equal(harness.daemon.starts.length, 1);
 });
+
+void test("a picked Gemini resume is refused when the agent list cannot be read", posixLane, async context => {
+  const harness = await world(context, { startAttempts: true, admitted: true, gatewayMember: "configured", platform: "win32" });
+  harness.receive({ label: "lane", workingDirectory: "/spawn/project", profile: null }, "create-1", "workspace.create");
+  await harness.replied();
+  harness.daemon.listed = "unreadable" as never;
+  harness.receive(resumePayload("gemini"));
+  await harness.replied(2);
+  assert.match(JSON.stringify(harness.reply(1).reason), /malformed-response|feed-unavailable|internal/u);
+  assert.deepEqual(harness.daemon.starts, []);
+});

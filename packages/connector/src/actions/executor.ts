@@ -176,6 +176,7 @@ import {
 import type { DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import { OwnedSocket, neverThrows } from "../uplink/socket.ts";
 import type { SessionTokensReader } from "../sessions/tokens.ts";
+import { samePath } from "../sessions/aliases.ts";
 import { CodexSessionElsewhere, directoryAliases, SessionListRefusal, SessionSavedTwice, type SessionLister } from "../sessions/index.ts";
 import type { SessionFindRequest } from "../sessions/types.ts";
 import type {
@@ -7794,10 +7795,12 @@ export class ActionExecutor {
   private async refuseMaybeOpenGemini(entry: PendingAction, workingDirectory: string): Promise<void> {
     if (this.platform !== "win32") return;
     const listing = await this.requestDaemon(entry, "agent.list", {}, "agent_list", undefined, { readOnly: true });
-    const folder = (path: unknown) => typeof path === "string" ? path.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase() : undefined;
-    const asked = folder(workingDirectory);
-    const running = (Array.isArray(listing.agents) ? listing.agents : []).map(asOptionalRecord)
-      .find((agent) => agent?.agent === "agy" && (folder(agent.foreground_cwd) === asked || folder(agent.cwd) === asked));
+    if (!Array.isArray(listing.agents)) {
+      throw new HerdrDaemonClientError("malformed-response", "agent.list agents was not an array");
+    }
+    const here = (path: unknown) => typeof path === "string" && samePath(path, workingDirectory, this.platform);
+    const running = listing.agents.map(asOptionalRecord)
+      .find((agent) => agent?.agent === "agy" && (here(agent.foreground_cwd) || here(agent.cwd)));
     if (running === undefined) return;
     const name = typeof running.name === "string" && running.name !== "" ? running.name : String(running.pane_id);
     throw geminiLaunchRefused(mayBeOpenCause(name.replace(/[^A-Za-z0-9._:-]/gu, "-").slice(0, 64)));
