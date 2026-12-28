@@ -10,7 +10,7 @@ const MAX_REPLY_BYTES = 1024 * 1024;
 /** A refusal the person can act on; its message is shown as it is. */
 export class PullRequestAgentError extends Error {}
 
-export type PullRequestAgentAsk = Readonly<{
+type PullRequestAgentAsk = Readonly<{
   environment: NodeJS.ProcessEnv; repository: string; number: number;
   operation: PullRequestAgentRequestMessage["operation"];
   /** Undefined only for a read, or for the operator's own shell. */

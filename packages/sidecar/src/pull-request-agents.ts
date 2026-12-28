@@ -30,7 +30,7 @@ type Entry = Readonly<{ shown: string; node: string; name: string; since: string
 /** Neither names a machine, so an agent that was moved is still found. */
 type Keys = Readonly<{ cairnId: string | null; session: string | null }>;
 
-export type PullRequestAgentsOptions = Readonly<{
+type PullRequestAgentsOptions = Readonly<{
   path: string;
   /** A host without an uplink has no lanes to answer about. */
   hosted: boolean;

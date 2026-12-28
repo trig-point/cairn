@@ -10,7 +10,7 @@ const REPORT_LIMIT_MS = 2_000;
 const TAIL_CHARACTERS = 4_096;
 const ADDRESS = new RegExp(String.raw`^https://${GITHUB_HOST.replaceAll(".", String.raw`\.`)}/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)\s*$`, "gmu");
 
-export type OpenedPullRequest = Readonly<{ repository: string; number: number }>;
+type OpenedPullRequest = Readonly<{ repository: string; number: number }>;
 
 /** Watches `gh pr create` for the address it prints; returns undefined for any other command. */
 export function watchForPullRequest(command: string, parameters: readonly string[], stdout: Readable): (() => OpenedPullRequest | undefined) | undefined {

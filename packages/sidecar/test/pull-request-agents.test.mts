@@ -63,7 +63,9 @@ function host(context: TestContext) {
   world.now = NOW + HOUR;
   const startedEarlier = () => { world.now = NOW - HOUR; agents.close(); agents = build(); world.now = NOW; };
   startedEarlier();
-  context.after(() => { agents.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const watched: DatabaseSync[] = [];
+  // Windows cannot delete a folder while a file in it is open.
+  context.after(() => { for (const database of watched) database.close(); agents.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
   const ask = async (number: number, operation: PullRequestAgentRequestMessage["operation"], caller?: string, repository = REPOSITORY) => {
     const found = world.roster.find(({ message }) => message.name === caller);
     return agents.dispatch({ type: "pull-request-agent.request", requestId: "r", repository, number, operation,
@@ -86,7 +88,7 @@ function host(context: TestContext) {
   /** SQLite's own counter of commits that another connection made. */
   const watch = () => {
     const database = new DatabaseSync(join(directory, "named"));
-    context.after(() => database.close());
+    watched.push(database);
     return () => Number(database.prepare("PRAGMA data_version").get()!.data_version);
   };
   const emptyProject = () => assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: "unread" }, words: "other", tier: "now",
