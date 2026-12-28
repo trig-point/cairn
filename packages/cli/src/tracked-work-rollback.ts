@@ -37,6 +37,7 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",
   refresh_counter: "Refresh advances its sequence through #begin (tracked-work-refresh.ts) and beginRefresh (tracked-work-store.ts).",
+  required_checks: "Refresh asks GitHub again what each target branch requires in #readRequiredChecks (tracked-work-refresh.ts). A restore puts back the backup's lists, and the next pass goes on from them.",
   ticket_requirements: "Refresh asks Linear again for the ticket descriptions it judges in #askTicketRequirements (tracked-work-refresh.ts), and this table holds only those answers.",
   "tracked_initiatives.name": "Each initiative read sets the name through syncInitiative (tracked-work-store.ts).",
   "tracked_items.initiative_id": "Each initiative read groups the listed projects through syncInitiative (tracked-work-store.ts), and the next read groups them again.",
