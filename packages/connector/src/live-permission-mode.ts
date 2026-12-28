@@ -8,9 +8,8 @@ import { plausibleModel, type SettingsBypass } from "./claude-settings-launch.ts
 import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./launch-readback.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
 import { codexSessionFile } from "./sessions/tokens.ts";
-import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, type LastTurn } from "./last-turn.ts";
+import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, type LastTurn, type LiveReading } from "./last-turn.ts";
 import { transcriptMask, type OpenMask } from "./transcript/mask.ts";
-import type { LiveReading } from "./transcript/claude/mapping.ts";
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
 

@@ -4,6 +4,9 @@ import type { OpenMask } from "./transcript/mask.ts";
 
 export type LastTurn = NonNullable<RawAgentSnapshot["last_turn"]>;
 
+/** What one pass over a conversation file says about its agent now. */
+export type LiveReading = Readonly<{ permissionMode?: RawAgentSnapshot["live_permission_mode"]; lastTurn?: LastTurn | undefined }>;
+
 // A retry can cure only these; every list of the vendors' codes is here.
 const CLAUDE_CURABLE: ReadonlySet<string> = new Set(["server_error"]);
 const CLAUDE_FINAL: ReadonlySet<string> = new Set([

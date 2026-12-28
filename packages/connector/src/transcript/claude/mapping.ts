@@ -14,7 +14,7 @@ import { AGENT_COMMANDS, findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_CLAUDE_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { isPermissionModeRecord, permissionModeFromRecord } from "../../live-permission-mode.ts";
-import { maskedTurn, turnFromClaudeRecord, type LastTurn } from "../../last-turn.ts";
+import { maskedTurn, turnFromClaudeRecord, type LastTurn, type LiveReading } from "../../last-turn.ts";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
   boundedLine,
@@ -124,7 +124,6 @@ const UNREADABLE_TEXT = "Output unavailable: the stored output could not be read
 const NO_TEXT = "" as MaskedText;
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
-export type LiveReading = Readonly<{ permissionMode?: LivePermissionMode | undefined; lastTurn?: LastTurn | undefined }>;
 
 type AssistantBlock =
   | Readonly<{ kind: "text"; text: ClippedText }>
