@@ -5529,7 +5529,7 @@ export class ActionExecutor {
 
   /** An unreadable or slow session never holds up a resume: the saved values apply. */
   private async sessionChange(entry: PendingAction, { kind, sessionId }: ResumeTarget, sinceMs: number | undefined): Promise<SessionSettings> {
-    if (this.sessionSettings === undefined || (kind !== "claude" && kind !== "codex")) return {};
+    if (this.sessionSettings === undefined || kind === "gemini") return {};
     const limit = new AbortController();
     const cancelTimer = this.timer(() => limit.abort(), Math.floor(entry.deadline.remainingMs() / 2));
     const signal = AbortSignal.any([entry.abort.signal, limit.signal]);
@@ -5568,8 +5568,8 @@ export class ActionExecutor {
     return { kind: "role", agentRole };
   }
 
-  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string }>): AgentStartEnvironment {
-    return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
+  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string; kind?: string }>): AgentStartEnvironment {
+    return agentStartEnvironment({ name: payload.name, kind: payload.kind, agentRole: entry.startRole });
   }
 
   /** The folder a resume runs in when its command names none: the one the pane's shell is in. */

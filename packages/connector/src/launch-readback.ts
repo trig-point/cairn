@@ -34,7 +34,7 @@ import {
   type GeminiSessionLaunchTarget,
   type GeminiSettingsTarget,
 } from "./gemini-session-launch.ts";
-import type { MuseSessionLaunchTarget } from "./muse-session-launch.ts";
+import type { MuseRecordedLaunch, MuseSessionLaunchTarget } from "./muse-session-launch.ts";
 import type { PaneProcessInfo } from "./process-capture.ts";
 import { withoutTrailingSeparator } from "./sessions/aliases.ts";
 
@@ -472,7 +472,7 @@ export type LaunchReadbackOptions = Readonly<{
   /** The model and effort a Gemini agent's settings files name. */
   readGeminiSettingsLaunch?: (target: GeminiSettingsTarget) => Promise<SettingsLaunch>;
   /** The model and effort a Muse session log last recorded. */
-  readMuseSessionLaunch?: (target: MuseSessionLaunchTarget) => Promise<ObservedLaunchValues>;
+  readMuseSessionLaunch?: (target: MuseSessionLaunchTarget) => Promise<MuseRecordedLaunch>;
   /** A cheap file-version token for a Muse session file; unchanged values skip re-reads. */
   readMuseSessionVersion?: (target: MuseSessionLaunchTarget) => Promise<string | undefined>;
   onDiagnostic?: (message: string, error?: unknown) => void;
@@ -662,7 +662,7 @@ export class LaunchReadback {
   ): Promise<CacheEntry> {
     const readSessionLaunch = this.#options.readMuseSessionLaunch;
     const transcriptReadable = readSessionLaunch !== undefined && target.sessionId !== undefined;
-    let recorded: ObservedLaunchValues = {};
+    let recorded: MuseRecordedLaunch = {};
     let recheck: SessionRecheck | undefined;
     if (transcriptReadable) {
       const session = { sessionId: target.sessionId };
@@ -675,9 +675,11 @@ export class LaunchReadback {
       }
     }
     const fromArgv = museLaunch(argv);
+    const model = recorded.model ?? fromArgv.model;
+    const effort = recorded.effortUnnamed === true ? undefined : recorded.effort ?? fromArgv.effort;
     const launch: ReadLaunch = {
-      ...(recorded.model ?? fromArgv.model) === undefined ? {} : { model: recorded.model ?? fromArgv.model },
-      ...(recorded.effort ?? fromArgv.effort) === undefined ? {} : { effort: recorded.effort ?? fromArgv.effort },
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
     };
     const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
     return { kind: "read", launch, settled, ...(recheck === undefined ? {} : { recheck }) };

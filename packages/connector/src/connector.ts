@@ -400,7 +400,7 @@ export type FleetConnectorOptions = Readonly<{
   corpusMcpFlags?: ActionExecutorOptions["corpusMcpFlags"];
   /** Starts catalog refresh at hello without delaying the handshake. */
   launchModels?: () => LaunchModels;
-  /** Reads the current Gemini catalog for negotiated heartbeats without refreshing it. */
+  /** Reads the current Muse and Gemini catalogs for heartbeats without refreshing them. */
   readLaunchModels?: () => LaunchModels;
   stopLaunchModels?: () => void;
   agentCliPresence?: () => AgentCliPresence | undefined;
@@ -1663,7 +1663,7 @@ export class FleetConnector {
           ...this.launchStatusFields(currentControl && this.peerKnowsGemini(),
             currentControl && this.museRelayLink !== undefined && this.museRelayLink === this.controlLink,
             currentControl && this.geminiRelayLink !== undefined && this.geminiRelayLink === this.controlLink),
-          ...this.geminiLaunchModels(currentControl),
+          ...this.lateLaunchModels(currentControl),
           ...(gatewayHealth === undefined ? {} : { gatewayHealth }),
           ...this.laneCredentialField(currentControl),
           ...this.reviewCredentialField(currentControl),
@@ -2087,10 +2087,13 @@ export class FleetConnector {
     return this.geminiKindLink !== undefined && this.geminiKindLink === this.controlLink;
   }
 
-  private geminiLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
-    if (!currentControl || !this.peerKnowsGemini()) return {};
-    const gemini = this.options.readLaunchModels?.().gemini;
-    return gemini === undefined ? {} : { launchModels: { gemini } };
+  /** The lists read after the hello: Muse's and Gemini's probes are not awaited by it. */
+  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
+    const read = currentControl ? this.options.readLaunchModels?.() : undefined;
+    const muse = read?.muse;
+    const gemini = this.peerKnowsGemini() ? read?.gemini : undefined;
+    if (muse === undefined && gemini === undefined) return {};
+    return { launchModels: { ...(muse === undefined ? {} : { muse }), ...(gemini === undefined ? {} : { gemini }) } };
   }
 
   private sentSlashRevision: string | undefined;

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { agentCliExecutableFor } from "@cairn/contract";
 import { readReleaseBuild, type CairnConfig } from "@cairn/contract/config";
 import { AGY_PATH_KEY } from "@cairn/host-service";
-import { childEnvironment } from "./child-environment.ts";
+import { childEnvironment, MUSE_INHERITED_KEYS } from "./child-environment.ts";
 import type { GeminiGatewayLaunchRoute } from "./actions/launch-flags.ts";
 import { GEMINI_ACP_FOLDER_ARGUMENT, GEMINI_ACP_FOLDER_OPTION, prepareGeminiAcpFolder, readAgyAcpHelp, type AcpFolderPrivacy } from "./gemini-acp-folder.ts";
 import { windowsAgyExecutable, type WindowsAgyResolver } from "./gemini-windows-agy.ts";
@@ -49,6 +49,7 @@ export function createMuseServeClient(
     cwd,
     clientVersion: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     onDiagnostic,
+    env: childEnvironment(process.env, {}, MUSE_INHERITED_KEYS),
   });
 }
 

@@ -629,12 +629,14 @@ export class AgentCliPresenceProbe {
 }
 
 const AGY_REFRESH_MS = 10 * 60_000;
+/** Muse's list costs a serve host, so it is asked no more often than this, whatever the hellos. */
+const MUSE_REFRESH_MS = 10 * 60_000;
 const agyRefreshTimer: UplinkTimer = {
   setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
   clearTimeout: systemTimer.clearTimeout,
 };
 
-/** Codex refreshes at startup and hello. Gemini refreshes at most once per interval. */
+/** Codex refreshes at startup and hello. Gemini and Muse refresh at most once per interval. */
 export class LaunchModelProbe {
   readonly #runCodex: RunCodexCatalog;
   readonly #runMuse: RunMuseCatalog | undefined;
@@ -647,6 +649,8 @@ export class LaunchModelProbe {
   #inFlight: Promise<void> | undefined;
   #agyInFlight: Promise<void> | undefined;
   #agyTimeout: unknown;
+  #museTimeout: unknown;
+  #museInFlight: Promise<void> | undefined;
   #agyUnavailableReason: string | undefined;
   #stopped = false;
 
@@ -680,7 +684,9 @@ export class LaunchModelProbe {
 
   public async refresh(): Promise<void> {
     if (this.#stopped) return;
-    this.#inFlight ??= Promise.all([this.#probe(), this.#probeMuse()]).then(() => undefined).finally(() => {
+    // Not awaited: a stuck Muse must hold up neither the connector's start nor Codex' next read.
+    this.#refreshMuse();
+    this.#inFlight ??= this.#probe().finally(() => {
       this.#inFlight = undefined;
     });
     await Promise.all([this.#inFlight, this.#refreshAgy()]);
@@ -689,6 +695,7 @@ export class LaunchModelProbe {
   public stop(): void {
     this.#stopped = true;
     if (this.#agyTimeout !== undefined) this.#agyTimer.clearTimeout(this.#agyTimeout);
+    if (this.#museTimeout !== undefined) this.#agyTimer.clearTimeout(this.#museTimeout);
   }
 
   #refreshAgy(): Promise<void> | undefined {
@@ -715,9 +722,19 @@ export class LaunchModelProbe {
     this.#agyUnavailableReason = reason;
   }
 
-  async #probeMuse(): Promise<void> {
+  #refreshMuse(): void {
     const runMuse = this.#runMuse;
-    if (runMuse === undefined) return;
+    if (this.#stopped || runMuse === undefined || this.#museTimeout !== undefined || this.#museInFlight !== undefined) return;
+    this.#museTimeout = this.#agyTimer.setTimeout(() => {
+      this.#museTimeout = undefined;
+      this.#refreshMuse();
+    }, MUSE_REFRESH_MS);
+    this.#museInFlight = this.#probeMuse(runMuse)
+      .catch((error: unknown) => this.#onDiagnostic(`muse models unavailable (${String(error)})`))
+      .finally(() => { this.#museInFlight = undefined; });
+  }
+
+  async #probeMuse(runMuse: RunMuseCatalog): Promise<void> {
     const muse = await runMuse();
     if (this.#stopped) return;
     // An unread catalog keeps the last list; only a read replaces it, and absence falls back to the built-in list.

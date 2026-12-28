@@ -6,7 +6,7 @@ import { hasClaudeProfileSession } from "./claude-profile-launch.ts";
 import { readClaudeSessionLaunch, readClaudeSessionVersion } from "./claude-session-launch.ts";
 import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
 import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
-import { readMuseSessionLaunch, readMuseSessionVersion } from "./muse-session-launch.ts";
+import { readMuseSessionLaunch, readMuseSessionVersion, resolveMuseHome } from "./muse-session-launch.ts";
 import { claudeSettingsBypass, LaunchReadback } from "./launch-readback.ts";
 import type { AgentRoutesConfig } from "./launch-routes.ts";
 import { claudeSettingsDirectory } from "./model-gateway/claude-settings-files.ts";
@@ -61,8 +61,7 @@ export function createPaneReaders(options: Readonly<{
   const { transcript, readProcessInfo, onDiagnostic } = options;
   const claudeHome = resolveClaudeHome(transcript.claudeHome, process.env, homedir()).path;
   const geminiHome = join(homedir(), ".gemini", "antigravity-cli");
-  // The folder Muse picks from this environment, the same default the Muse proof reads.
-  const museHome = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "muse");
+  const museHome = resolveMuseHome();
   const gateway = gatewayRouteDirectories(options.stateRoot);
   const operatorFile = options.agentRoutes?.claude?.settingsFile;
   return {

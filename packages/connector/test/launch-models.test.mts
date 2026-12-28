@@ -170,9 +170,33 @@ void test("the probe publishes the muse list it read and keeps it when a later r
     onDiagnostic: () => undefined,
   });
   await probe.refresh();
+  await setImmediate();
   assert.deepEqual(probe.reading(), { claude: claudeLaunchModels(), muse: ["muse-spark-1.3"] });
+  probe.stop();
+});
+
+void test("a stuck muse probe holds up no refresh, and muse is asked again only after its interval", async () => {
+  const timer = new ManualTimer();
+  let asked = 0;
+  let answer: (models: readonly string[] | undefined) => void = () => undefined;
+  const probe = new LaunchModelProbe({
+    runCodex: () => Promise.resolve({ kind: "missing", reason: "test" }),
+    runMuse: () => { asked++; return new Promise((resolve) => { answer = resolve; }); },
+    agyRefreshTimer: timer,
+    onDiagnostic: () => undefined,
+  });
   await probe.refresh();
-  assert.deepEqual(probe.reading(), { claude: claudeLaunchModels(), muse: ["muse-spark-1.3"] });
+  await probe.refresh();
+  assert.equal(asked, 1);
+  answer(["muse-spark-1.3"]);
+  await setImmediate();
+  await probe.refresh();
+  assert.equal(asked, 1);
+  timer.runDelay(600_000);
+  assert.equal(asked, 2);
+  answer(undefined);
+  await setImmediate();
+  assert.deepEqual(probe.reading().muse, ["muse-spark-1.3"], "a failed read keeps the last list");
   probe.stop();
 });
 

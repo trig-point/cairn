@@ -679,6 +679,37 @@ void test("a muse row shows the session log's model and effort over its launch f
     { source: "observed", model: "muse-wonder-full-1.0", effort: "xhigh" });
 });
 
+void test("a muse row as Herdr lists it today has no session, shows its flags and reads no log", async () => {
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 300,
+      foreground_processes: [{ pid: 300, name: "muse", argv0: "muse", argv: ["muse", "--model", "muse-spark-1.3"], cwd: "/work" }] }),
+    readMuseSessionLaunch: () => assert.fail("no session to read"),
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: "muse" })] };
+  readback.apply(list);
+  await settle();
+  await settle();
+  assert.deepEqual(agentsOf(readback.apply(list))[0]?.observed_launch, { source: "observed", model: "muse-spark-1.3" });
+});
+
+void test("a muse effort no launch can carry clears the older one instead of leaving it on the row", async () => {
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 300,
+      foreground_processes: [{ pid: 300, name: "muse", argv0: "muse", argv: ["muse", "--reasoning-effort", "low"], cwd: "/work" }] }),
+    readMuseSessionLaunch: () => Promise.resolve(newestMuseLaunch([
+      museLogLine("runtime.session.metadata", { model_id: "muse-spark-1.3" }),
+      museLogLine("runtime.reasoning_effort_reconfigure", { effective: "minimal" }),
+    ])),
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({
+    agent: "muse", agent_session: { source: "herdr:muse", agent: "muse", kind: "id", value: MUSE_SESSION },
+  })] };
+  readback.apply(list);
+  await settle();
+  await settle();
+  assert.deepEqual(agentsOf(readback.apply(list))[0]?.observed_launch, { source: "observed", model: "muse-spark-1.3" });
+});
+
 void test("a paid Codex launch reads back without the key's prefix", () => {
   for (const argv of [["-m", "paid-work/gpt-5.5"], ["-c", "model='paid-work/gpt-5.5'"]]) {
     assert.deepEqual(parseLaunchArgv("codex", ["codex", ...argv]), { model: "gpt-5.5" });

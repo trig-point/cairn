@@ -1,5 +1,6 @@
 import { agentKindAcceptsEffort, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
 import type { SessionSettings } from "./agent-identities.ts";
+import { museLaunchFold, resolveMuseHome, sessionFilePath } from "./muse-session-launch.ts";
 import { codexRolloutPath } from "./live-permission-mode.ts";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
 import { readClaudeSessionBackwards } from "./transcript/claude/file-reader.ts";
@@ -7,7 +8,7 @@ import { JsonlFileReaderError, openRegularJsonlFile, readJsonlBackwards, type Js
   type ReadJsonlBackwardsResult } from "./transcript/jsonl-file-reader.ts";
 
 export type SessionSettingsTarget = Readonly<{
-  kind: "claude" | "codex";
+  kind: "claude" | "codex" | "muse";
   sessionId: string;
   /** The current launch's start; a change older than it is already in the launch's values. */
   sinceMs?: number | undefined;
@@ -143,6 +144,20 @@ export async function codexRolloutSettings(path: string, codexHome: string,
   return found;
 }
 
+/** Muse's session file, read back as far as this launch; an effort no launch can carry reads as `auto`. */
+async function museSettings(museHome: string, { sessionId, sinceMs, signal }: SessionSettingsTarget): Promise<SessionSettings> {
+  const path = await sessionFilePath({ sessionId }, museHome);
+  if (path === undefined) throw new Error("No muse session file for this session");
+  const makeError = (code: ConstructorParameters<typeof JsonlFileReaderError>[0], message: string) => new JsonlFileReaderError(code, message);
+  const fold = museLaunchFold(sinceMs);
+  await scanBackwards(async cursor => await readJsonlBackwards({ label: "Muse", homePath: museHome, sessionId,
+    ...(cursor === undefined ? {} : { cursor }), makeError,
+    openSessionFile: async fileSystem => await openRegularJsonlFile(path, fileSystem, "Muse", makeError) }),
+  signal, record => fold.take(record));
+  const { effortUnnamed, ...found } = fold.launch();
+  return effortUnnamed === true ? { ...found, effort: "auto" } : found;
+}
+
 /** The longest a read with no action deadline of its own may take. */
 export const SESSION_READ_LIMIT_MS = 5_000;
 
@@ -169,7 +184,10 @@ export function createSessionSettingsReader(options: Readonly<{
   claudeHome: string;
   codexHome: string;
   codexServer: CodexAppServerClient | undefined;
+  museHome?: string;
 }>): SessionSettingsReader {
+  const museHome = options.museHome ?? resolveMuseHome();
   return async target => target.kind === "claude" ? await claudeSettings(options.claudeHome, target)
+    : target.kind === "muse" ? await museSettings(museHome, target)
     : options.codexServer === undefined ? {} : await codexSettings(options.codexServer, options.codexHome, target);
 }

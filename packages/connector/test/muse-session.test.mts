@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
+import { createMuseServeClient } from "../src/agent-session-clients.ts";
+import { agentStartEnvironment, posixAgentStartEnvironment } from "../src/github-lane-environment.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { buildLaunchFlags } from "../src/actions/launch-flags.ts";
 import {
@@ -484,4 +489,86 @@ void test("findGeminiSession matches exact conversation IDs across Windows URI-s
   assert.equal(await runFind(SESSION_ID.slice(0, 8)), false);
   assert.equal(await runFind(CAIRN_ID), false);
   await assert.rejects(runFind(SESSION_ID, false), SessionListRefusal);
+});
+
+/** A launcher that starts the worker as a second process, as the `muse` script starts muse-bin. */
+const LAUNCHER = `import { spawn } from "node:child_process";
+spawn(process.execPath, [new URL("./worker.mjs", import.meta.url).pathname.replace(/^\\/([A-Za-z]:)/u, "$1")], { stdio: "inherit" });`;
+/** Answers with its own pid, then ignores both the end of its input and SIGTERM. */
+const WORKER = `process.on("SIGTERM", () => undefined);
+setInterval(() => undefined, 1000);
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  for (let at = buffer.indexOf("\\n"); at >= 0; at = buffer.indexOf("\\n")) {
+    const request = JSON.parse(buffer.slice(0, at));
+    buffer = buffer.slice(at + 1);
+    if (request.id !== undefined) process.stdout.write(JSON.stringify({ id: request.id, result: { pid: process.pid } }) + "\\n");
+  }
+});`;
+
+void test("stopping a serve child ends the worker behind its launcher", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-muse-tree-"));
+  let worker: number | undefined;
+  context.after(async () => {
+    if (worker !== undefined && alive(worker)) process.kill(worker, "SIGKILL");
+    await rm(folder, { recursive: true, force: true });
+  });
+  await writeFile(join(folder, "launcher.mjs"), LAUNCHER);
+  await writeFile(join(folder, "worker.mjs"), WORKER);
+  const client = new MuseServeClient({ executablePath: process.execPath, commandArgs: [join(folder, "launcher.mjs")],
+    cwd: folder, clientVersion: "test", onDiagnostic: () => undefined });
+  const reply = await client.call({ method: "model/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS,
+    signal: new AbortController().signal }) as { pid: number };
+  worker = reply.pid;
+  assert.equal(await client.stopAndWaitForExit(), true);
+  // Windows can list a terminated process for a moment after taskkill returns.
+  while (process.platform === "win32" && alive(worker)) await settle();
+  assert.equal(alive(worker), false);
+});
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+void test("a serve child Cairn starts inherits none of the person's Muse keys", { skip: process.platform === "win32" }, async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-muse-env-"));
+  const names = ["META_API_KEY", "META_AI_KEY", "PATH"] as const;
+  const previous = names.map((name) => [name, process.env[name]] as const);
+  context.after(async () => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    await rm(folder, { recursive: true, force: true });
+  });
+  // The fake answers only with which names it was given, never with a value.
+  await writeFile(join(folder, "muse"), `#!${process.execPath}
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  for (let at = buffer.indexOf("\\n"); at >= 0; at = buffer.indexOf("\\n")) {
+    const request = JSON.parse(buffer.slice(0, at));
+    buffer = buffer.slice(at + 1);
+    const given = ["META_API_KEY", "META_AI_KEY"].filter((name) => name in process.env);
+    if (request.id !== undefined) process.stdout.write(JSON.stringify({ id: request.id, result: { given } }) + "\\n");
+  }
+});
+`, { mode: 0o755 });
+  Object.assign(process.env, { META_API_KEY: "placeholder", META_AI_KEY: "placeholder", PATH: folder });
+  const client = createMuseServeClient(folder, () => undefined);
+  const reply = await client.call({ method: "model/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS,
+    signal: new AbortController().signal });
+  assert.equal(await client.stopAndWaitForExit(), true);
+  assert.deepEqual(reply, { given: [] });
+});
+
+void test("a Muse pane's start unsets the person's Muse keys, and no other kind's does", () => {
+  const typed = (kind: string) => posixAgentStartEnvironment(agentStartEnvironment({ name: "lane", kind }));
+  assert.match(typed("muse"), /unset META_API_KEY; unset META_AI_KEY/u);
+  assert.doesNotMatch(typed("codex"), /META_/u);
 });
