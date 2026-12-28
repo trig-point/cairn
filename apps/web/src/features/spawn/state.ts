@@ -30,8 +30,7 @@ import {
   type MachineFeed,
 } from "../../shared/fleet/model.ts";
 import { machineSupportsSpawn } from "./capabilities.ts";
-import { kindAcceptsEffort } from "./launchOptions.ts";
-import { bypassKindRefusal } from "./bypass.ts";
+import { bypassKindRefusal, kindAcceptsEffort } from "./launchOptions.ts";
 
 /** start-unconfirmed: the machine took the spawn, and the agent never appeared within the wait. */
 export type SpawnStatus = "pending" | "confirm" | "reusable" | "acknowledged" | "start-unconfirmed" | "failed" | "unknown";

@@ -1,14 +1,10 @@
 import type { MachineFeed } from "../../shared/fleet/model.ts";
+import { bypassKindRefusal } from "./launchOptions.ts";
 import type { SpawnDraft } from "./state.ts";
 
 export type BypassAvailability =
   | Readonly<{ available: true }>
   | Readonly<{ available: false; reason: string }>;
-
-/** Why this agent type cannot start in bypass on any machine. */
-export function bypassKindRefusal(kind: string | undefined): string | undefined {
-  return kind === "muse" ? "Not available for Muse" : undefined;
-}
 
 /** Whether the chosen machine can start this agent type in bypass, and the short reason when it cannot. */
 export function bypassAvailability(machineFeed: MachineFeed | undefined, kind?: string): BypassAvailability {
