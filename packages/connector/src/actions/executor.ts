@@ -5673,12 +5673,22 @@ export class ActionExecutor {
     held: Readonly<{ terminalId: string }> | undefined, attempt: Readonly<{ terminalId: string }> | undefined): Promise<void> {
     if (this.platform !== "win32" || this.terminalReset === undefined) return;
     const deadline = Deadline.after(Math.min(TERMINAL_RESET_CEILING_MS, entry.deadline.remainingMs()), this.clock);
-    const info = await this.readShellInfo(entry, paneId, deadline);
-    let state = await this.readShellState(info);
-    if (state === "unread") state = await this.readShellState(info);
-    if (state !== "left") return;
+    if (await this.findShellState(entry, paneId, deadline) !== "left") return;
     const bound = this.localResumes.get(entry.request.requestId)?.target.terminalId ?? held?.terminalId ?? attempt?.terminalId;
     await this.typeTerminalReset(entry, paneId, bound ?? await this.readPaneTerminalId(entry, paneId, undefined, false, deadline), deadline);
+  }
+
+  /** A pane that cannot be read starts as before. */
+  private async findShellState(entry: PendingAction, paneId: string, deadline: Deadline) {
+    try {
+      const info = await this.readShellInfo(entry, paneId, deadline);
+      const state = await this.readShellState(info);
+      return state === "unread" ? await this.readShellState(info) : state;
+    } catch (error) {
+      if (error instanceof ActionRefusalError || entry.cancelled) throw error;
+      this.onDiagnostic("Could not read the pane's terminal before a start", error);
+      return "unread";
+    }
   }
 
   private async readShellInfo(entry: PendingAction, paneId: string, deadline: Deadline): Promise<Record<string, unknown> | undefined> {
