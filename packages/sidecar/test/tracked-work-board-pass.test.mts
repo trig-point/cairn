@@ -680,7 +680,7 @@ void test("findings sent to the agent named for a pull request stay one entry wh
     const { step, agents } = JSON.parse(String(row.answer)) as { step: string; agents: { agents: { name: string }[] }[] };
     return [row.entry_id, row.first_seen_ms, step, ...agents.flatMap((each) => each.agents.map(({ name }) => name))];
   });
-  const named = (name: string) => () => ({ state: "orchestrator" as const, agents: [{ name, node: "box" }] });
+  const named = (name: string) => () => ({ state: "orchestrator", agents: [{ name, node: "box" }] });
   it.workers = named("first");
   await it.pass(3);
   const [first] = rows();
