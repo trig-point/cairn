@@ -6632,6 +6632,7 @@ export class ActionExecutor {
     route: Extract<LaunchRouteOutcome, { accepted: true }>, pinned?: CheckedCodexLaunch) {
     const { name, kind, paneId, attempt } = request.payload;
     this.requireMusePaneSetup(route);
+    const verifyMuse = museLaunchCheck(route);
     const startEnvironment = { ...this.startEnvironment(entry, request.payload), ...route.muse?.env };
     const announce = resumeSessionId === undefined;
     const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, repo);
@@ -6642,6 +6643,8 @@ export class ActionExecutor {
     const useManagedProbe = attempt !== undefined && (kind === "codex" || kind === "claude")
       && this.supportsMarkedStart(entry);
     const setupBeforeTarget = repo === undefined || (useManagedProbe && pinned === undefined);
+    // A start that is already refused types nothing.
+    await verifyMuse?.();
     if (setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const daemonIdentity = this.daemonSocketIdentity();
     const target = useManagedProbe
@@ -6669,8 +6672,7 @@ export class ActionExecutor {
       paneId, terminalId: attempt.terminalId, name, receipt,
     };
     await this.settleTypedShell(entry, paneId);
-    if (route.muse !== undefined && route.verify !== undefined) await verifyGatewayRoute(route.verify);
-    const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
+    const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, verifyMuse ?? probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
   }
@@ -9514,6 +9516,13 @@ function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
 
 async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void> {
   await verifyGatewayRoute(route.verify);
+}
+
+/** Run before each write of a Muse start, a retry after a busy pane included. */
+function museLaunchCheck(route: Extract<LaunchRouteOutcome, { accepted: true }>): (() => Promise<void>) | undefined {
+  if (route.muse === undefined || route.verify === undefined) return undefined;
+  const { verify } = route;
+  return () => verifyGatewayRoute(verify);
 }
 
 /** Asked at the launch itself: the port or the key may have changed since the route was chosen. */

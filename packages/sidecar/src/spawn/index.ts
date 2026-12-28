@@ -1366,7 +1366,9 @@ export class SpawnHandler {
   }
 
   private startTimeoutText(message: AgentSpawnMessage, paneId: string, dispatch: string): string {
-    if (message.kind === "gemini" && dispatch !== NOT_DISPATCHED) return "Gemini start is unconfirmed";
+    if ((message.kind === "gemini" || message.kind === "muse") && dispatch !== NOT_DISPATCHED) {
+      return `${message.kind === "muse" ? "Muse" : "Gemini"} start is unconfirmed`;
+    }
     return `Starting agent ${message.name} on machine ${message.nodeId} timed out within the ${this.#startTimeoutMs}ms spawn budget; start still pending, so pane ${paneId} was left open.`;
   }
 
@@ -1377,7 +1379,7 @@ export class SpawnHandler {
       withDispatchDetail(this.startTimeoutText(message, paneId, dispatch), dispatch),
       dispatch,
     );
-    return message.kind === "gemini" && dispatch !== NOT_DISPATCHED
+    return (message.kind === "gemini" || message.kind === "muse") && dispatch !== NOT_DISPATCHED
       ? { ...reply, daemonCode: GEMINI_UNCONFIRMED_FAILURE }
       : reply;
   }
@@ -2306,7 +2308,7 @@ export class SpawnHandler {
     // The adapter appends the dispatch to every message, and it has its own field.
     const sentence = failure.replace(` (${dispatch})`, "");
     const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
-    this.#onDiagnostic(`Gemini start refused on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
+    this.#onDiagnostic(`${message.kind === "muse" ? "Muse" : "Gemini"} start refused on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
     const reply = this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
       ? sentence : `${sentence.replace(/\.?$/u, ".")} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
       dispatch, undefined, { action: "agent.start", close: closeOutcome });

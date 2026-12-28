@@ -62,6 +62,12 @@ const REQUIRED_CAPABILITIES = [
   "pane.close",
 ] as const satisfies readonly UplinkActionName[];
 const MAX_TRACKED_WORKSPACES = 256;
+type GatewayStartName = "Gemini" | "Muse";
+
+function gatewayStartName(kind: string): GatewayStartName {
+  return kind === "muse" ? "Muse" : "Gemini";
+}
+
 /** How soon a start reads the connector's ready settlement again after a miss. */
 export const READY_SETTLEMENT_RETRY_MS = 250;
 
@@ -499,7 +505,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       await recheckSpawnWorkspace(requester.recheckWorkspace);
       // Read before the send: a machine whose link drops can no longer say which route it was on.
       const onGateway = this.startsOnGateway(entry.nodeId, requester, options);
-      const answer = { sent: false, onGateway };
+      const answer = { sent: false, onGateway, name: gatewayStartName(options.kind) };
       const result = await this.dispatch(
         entry,
         "agent.start",
@@ -619,7 +625,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
    * resume keeps its conversation's own route, which no report of the machine says.
    */
   private startsOnGateway(nodeId: string, requester: SpawnRequester, options: StartAgentOptions): boolean {
-    if (requester.expectedRoute?.route.label === "Gemini gateway") return true;
+    if (requester.expectedRoute?.route.label === "Gemini gateway" || options.kind === "muse") return true;
     if (options.kind !== "gemini") return false;
     if (options.resumeSessionId !== undefined) return true;
     const reported = this.#geminiRouteFor?.(nodeId);
@@ -631,20 +637,20 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   }
 
   /** A dropped link throws after the send, so its answer is as lost as a missing one. */
-  private async droppedStart(error: unknown, answer: Readonly<{ sent: boolean; onGateway: boolean }>,
+  private async droppedStart(error: unknown, answer: Readonly<{ sent: boolean; onGateway: boolean; name: GatewayStartName }>,
     entry: RemoteEntry, requester: SpawnRequester): Promise<never> {
     if (!answer.sent || !answer.onGateway || !(error instanceof SpawnAdapterFailure)) throw error;
-    throw await this.lostGeminiStart(entry, requester, error.dispatch, error);
+    throw await this.lostGeminiStart(entry, requester, answer.name, error.dispatch, error);
   }
 
   private async failedStart(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
     options: StartAgentOptions, forbidden: ReadonlySet<string>, onGateway: boolean): Promise<SpawnAdapterFailure> {
-    if (result.outcome === "unknown" && onGateway) return await this.lostGeminiStart(entry, requester, result.dispatch);
+    if (result.outcome === "unknown" && onGateway) return await this.lostGeminiStart(entry, requester, gatewayStartName(options.kind), result.dispatch);
     return this.startRefusal(result, entry, requester, options.name, forbidden, options.kind === "gemini" || options.kind === "muse");
   }
 
   /** A lost answer is read back and never resent: revoking first means a late delivery types nothing. */
-  private async lostGeminiStart(entry: RemoteEntry, requester: SpawnRequester, dispatch: string | undefined,
+  private async lostGeminiStart(entry: RemoteEntry, requester: SpawnRequester, name: GatewayStartName, dispatch: string | undefined,
     cause?: Error): Promise<SpawnAdapterFailure> {
     const attemptId = requester.reservation?.id;
     // Its own time: the start's may be all gone by now.
@@ -652,15 +658,15 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       : await this.recoverAttempt(entry.nodeId, attemptId, true, this.callDeadline())
         .catch((error: unknown) => {
           this.retainOrphan(entry.nodeId, entry.marker, entry.paneId,
-            `Lost Gemini start could not be read: ${String(error)}${cause === undefined ? "" : ` (${cause.message})`}`);
+            `Lost ${name} start could not be read: ${String(error)}${cause === undefined ? "" : ` (${cause.message})`}`);
           return undefined;
         });
     const outcome = proof?.outcome;
     const untyped = proof?.isCurrent?.() === true && (outcome?.kind === "revoked" || outcome?.kind === "bound"
       && (outcome.settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true));
     return untyped
-      ? new SpawnAdapterFailure("Gemini start was not sent.", { code: GEMINI_REFUSED_FAILURE, agentPresent: false, ...(dispatch === undefined ? {} : { dispatch }) })
-      : new SpawnAdapterFailure("Gemini start is unconfirmed", { code: GEMINI_UNCONFIRMED_FAILURE, ...(dispatch === undefined ? {} : { dispatch }) });
+      ? new SpawnAdapterFailure(`${name} start was not sent.`, { code: GEMINI_REFUSED_FAILURE, agentPresent: false, ...(dispatch === undefined ? {} : { dispatch }) })
+      : new SpawnAdapterFailure(`${name} start is unconfirmed`, { code: GEMINI_UNCONFIRMED_FAILURE, ...(dispatch === undefined ? {} : { dispatch }) });
   }
 
   private startRefusal(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,

@@ -31,7 +31,7 @@ import { paidConversationsPath, type LaunchAccount } from "../paid-conversations
 import { gatewayRouteDirectories, GatewayLaunchRoute, removeClaudePortFile } from "./launch-route.ts";
 import type { AgyProblem } from "../gemini-launch-env.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
-import { GEMINI_CATALOG, GEMINI_KEY_REJECTED, GEMINI_NO_UPSTREAM, MUSE_CATALOG, MUSE_NO_UPSTREAM, probeBalancerPort, probeModelCatalog, probeRelayStream, type GatewayReach, type ModelCatalog } from "./probe.ts";
+import { GEMINI_CATALOG, GEMINI_KEY_REJECTED, GEMINI_NO_UPSTREAM, MUSE_CATALOG, MUSE_KEY_REJECTED, MUSE_NO_UPSTREAM, probeBalancerPort, probeModelCatalog, probeRelayStream, type GatewayReach, type ModelCatalog } from "./probe.ts";
 import type { GatewayHealth } from "@cairn/contract/fleet";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 
@@ -272,18 +272,18 @@ export class ModelGateway {
   private async probeGemini(port: number, clock: RelayClock, waitMs: number, catalog: ModelCatalog): Promise<GatewayReach> {
     const { config, secret, platform } = this.options;
     const start = clock.now();
-    const reach = config.mode === "gateway" ? await probeBalancerPort("gemini", port, clock, waitMs)
+    const reach = config.mode === "gateway" ? await probeBalancerPort("gemini", port, clock, waitMs, catalog.name)
       : await probeRelayStream({ relayUrl: config.relayUrl, secret, balancer: "gemini", clock, waitMs });
     if (!reach.reachable) return reach;
     if (this.route.geminiBaseUrl === undefined) {
-      return { reachable: false, hop: "balancer", detail: "Gemini ingress unavailable" };
+      return { reachable: false, hop: "balancer", detail: `${catalog.name} ingress unavailable` };
     }
     const controller = new AbortController();
     const deadline = clock.setTimeout(() => controller.abort(), Math.max(0, waitMs - (clock.now() - start)));
     try {
       const key = await readPrivateClientKey(config.clientKeyPath, controller.signal, platform);
-      if (controller.signal.aborted) return { reachable: false, hop: "balancer", detail: "Gemini probe timed out" };
-      if (key.kind !== "read") return { reachable: false, hop: "balancer", detail: `Gemini client key ${key.reason === "gateway-key-missing" ? "missing" : "unsafe"}` };
+      if (controller.signal.aborted) return { reachable: false, hop: "balancer", detail: `${catalog.name} probe timed out` };
+      if (key.kind !== "read") return { reachable: false, hop: "balancer", detail: `${catalog.name} client key ${key.reason === "gateway-key-missing" ? "missing" : "unsafe"}` };
       return await probeModelCatalog(catalog, port, key.key, clock, waitMs - (clock.now() - start));
     } finally {
       clock.clearTimeout(deadline);
@@ -522,7 +522,7 @@ const PAID_CODEX_ROUTE_REFUSAL = "A paid Codex key needs this machine's Gemini g
 function geminiProbeReason(reach: Extract<GatewayReach, { reachable: false }>): GeminiGatewayRefusalReason {
   if ("refusal" in reach && reach.refusal === "unknown-balancer") return "balancer-missing";
   if (reach.detail === GEMINI_NO_UPSTREAM || reach.detail === MUSE_NO_UPSTREAM) return "model-not-served";
-  return reach.detail === GEMINI_KEY_REJECTED ? "key-rejected" : "gateway-unreachable";
+  return reach.detail === GEMINI_KEY_REJECTED || reach.detail === MUSE_KEY_REJECTED ? "key-rejected" : "gateway-unreachable";
 }
 
 export function missingGatewayBalancer(kind: string): string {

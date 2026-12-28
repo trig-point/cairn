@@ -584,10 +584,20 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
 
 export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
+const MUSE_UNEXPLAINED_REFUSAL = "Muse gateway start refused.";
+
 /** Muse runs on Gemini's balancer and key, so it says Gemini's sentences wherever they name no other product. */
 export const MUSE_GATEWAY_REFUSALS = Object.freeze({
   ...GEMINI_GATEWAY_REFUSALS,
   "port-not-ready": "Muse gateway port not ready.",
+  "unknown-route-key": MUSE_UNEXPLAINED_REFUSAL,
+  "bad-label": MUSE_UNEXPLAINED_REFUSAL,
+  "bad-provider-name": MUSE_UNEXPLAINED_REFUSAL,
+  "route-target-not-absolute": MUSE_UNEXPLAINED_REFUSAL,
+  "route-target-missing": MUSE_UNEXPLAINED_REFUSAL,
+  "route-target-not-file": MUSE_UNEXPLAINED_REFUSAL,
+  "route-target-unreadable": MUSE_UNEXPLAINED_REFUSAL,
+  "route-target-invalid": MUSE_UNEXPLAINED_REFUSAL,
   "model-not-served": "Muse is not served by the gateway.",
   "start-refused": "Gateway refused the Muse start.",
   "route-changed": "Muse gateway route changed.",
@@ -1560,7 +1570,7 @@ export type AgentStartActionResult = Readonly<{
   identityReason?: AgentIdentityUnrecordedReason;
   /** Present exactly when identity is kept: the resumed conversation's existing Cairn agent ID. */
   cairnAgentId?: string;
-  /** Present on a Gemini start or resume: the route it was really launched on. */
+  /** Present on a Gemini or Muse start or resume: the route it was really launched on. */
   route?: "gateway" | "own-login";
 }>;
 

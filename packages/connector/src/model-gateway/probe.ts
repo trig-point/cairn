@@ -119,7 +119,8 @@ export async function probeGeminiFilter({ relayUrl, secret, waitMs, signal, cloc
 }
 
 /** On the gateway machine its agents reach the balancer on loopback directly, so that is the one hop. */
-export async function probeBalancerPort(balancer: ModelBalancerId, port: number, clock: RelayClock, waitMs: number): Promise<GatewayReach> {
+export async function probeBalancerPort(balancer: ModelBalancerId, port: number, clock: RelayClock, waitMs: number,
+  name: "Gemini" | "Muse" = "Gemini"): Promise<GatewayReach> {
   const connection = connect({ host: "127.0.0.1", port });
   return await new Promise<GatewayReach>((resolve) => {
     let detail = "closed without an HTTP status";
@@ -135,7 +136,7 @@ export async function probeBalancerPort(balancer: ModelBalancerId, port: number,
       const status = Number(/^HTTP\/1\.[01] (\d{3}) /u.exec(head)?.[1]);
       const reachable = balancer === "gemini" ? status === 401 : status > 0 && status < 500;
       const detail = balancer !== "gemini" ? `answered ${head.slice(0, 12)}`
-        : status > 0 ? `Gemini answered HTTP ${status}` : "invalid Gemini HTTP status";
+        : status > 0 ? `${name} answered HTTP ${status}` : `invalid ${name} HTTP status`;
       settle(reachable ? { reachable: true } : { reachable: false, hop: "balancer", detail });
     });
     connection.once("error", (error: NodeJS.ErrnoException) => { detail = error.code ?? error.message; });
@@ -147,6 +148,7 @@ const MAX_GEMINI_CATALOG_BYTES = 1024 * 1024;
 const GEMINI_CATALOG_NAMES = new Set<string>(GEMINI_GATEWAY_MODELS.map(model => `models/${model}`));
 
 export const GEMINI_KEY_REJECTED = "Gemini client key rejected";
+export const MUSE_KEY_REJECTED = "Muse client key rejected";
 export const GEMINI_NO_UPSTREAM = "Gemini has no upstream credential";
 export const MUSE_NO_UPSTREAM = "Muse has no upstream credential";
 
@@ -199,7 +201,7 @@ export async function probeModelCatalog(catalog: ModelCatalog, port: number, key
       headers: { authorization: `Bearer ${key}` },
     }, response => {
       response.on("error", () => settle(geminiProbeFailure(`${name} is unreachable`)));
-      if (response.statusCode === 401) return settle(geminiProbeFailure(GEMINI_KEY_REJECTED));
+      if (response.statusCode === 401) return settle(geminiProbeFailure(catalog.name === "Muse" ? MUSE_KEY_REJECTED : GEMINI_KEY_REJECTED));
       if (response.statusCode !== 200) return settle(geminiProbeFailure(`${name} catalog request failed`));
       const chunks: Buffer[] = [];
       let bytes = 0;

@@ -526,7 +526,7 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
     }
     for (const attempt of [
       { keylessStatus: 200, status: 200, body: '{"data":[{"id":"muse-spark-1.1"}]}', detail: /HTTP 200|balancer-unreachable/u },
-      { keylessStatus: 401, status: 401, body: canary, detail: /Gemini client key rejected/u },
+      { keylessStatus: 401, status: 401, body: canary, detail: /Muse client key rejected/u },
       { keylessStatus: 401, status: 200, body: '{"data":[{"id":"gemini-4-neon"}]}', detail: /Muse has no upstream credential/u },
       { keylessStatus: 401, status: 200, body: canary, detail: /invalid Muse model catalog/u },
       { keylessStatus: 401, status: 200, body: '{"data":[{"name":"muse-spark-1.1"}]}', detail: /invalid Muse model catalog/u },

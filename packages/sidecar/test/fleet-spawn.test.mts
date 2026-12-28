@@ -1454,6 +1454,29 @@ void test("a gateway Gemini start with a lost answer is read back and never rese
   }
 });
 
+void test("a Muse start with a lost answer is read back and never resent", async () => {
+  const pane = { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" };
+  for (const [start, line] of [["revoked", "Muse start was not sent\\."], ["consumed", "Muse start is unconfirmed"]] as const) {
+    const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+      managedRouteFor: () => ({ label: "Muse gateway", revision: "fixture" }) });
+    for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+    const reservation: LaneReservation = {
+      id: "attempt-muse", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,
+      bind: () => undefined, beforeStart: () => undefined, delivered: () => undefined,
+      canClose: () => false, closed: () => undefined, finish: () => undefined, failure: () => undefined,
+    };
+    const requester: SpawnRequester = { ...SPAWN_REQUESTER, profile: null, profileException: "muse", reservation };
+    const created = await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+    harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "reply" } as never);
+    harness.dispatcher.queue("agent.start.attempt", { outcome: "ok", result: { kind: "bound", pane, start } });
+    harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
+    await assert.rejects(harness.port.startAgent(SPAWN_NODE_ID, created, { ...startOptions(), kind: "muse", args: [],
+      deadlineMs: TEST_HANG_CEILING_MILLISECONDS }, requester), { message: new RegExp(`^${line} `, "u") }, start);
+    assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1, start);
+    assert.deepEqual(harness.dispatcher.payloads[harness.dispatcher.actions.indexOf("agent.start.attempt")], { attemptId: "attempt-muse", revoke: true }, start);
+  }
+});
+
 void test("a lost Gemini start wrapped by SpawnHandler carries the unconfirmed code", async () => {
   const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
     managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }),

@@ -154,9 +154,12 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
 }
 
 export function offeredLaunchRoute(offer: SpawnRouteOffer, machineFeed: MachineFeed | undefined): LaunchRouteView {
-  const preview = launchRouteView(offer.kind, machineFeed?.feed === "live" ? machineFeed : undefined);
+  const live = machineFeed?.feed === "live" ? machineFeed : undefined;
+  const preview = launchRouteView(offer.kind, live);
+  // The word shown can differ from the label the machine reports, so the offer is compared with the report.
+  const reported = live?.launchRoutes?.[offer.kind];
   const matches = preview?.routeState === "cli-login" && offer.route.label === "Own login"
-    || preview?.routeState === "configured" && offer.route.label === preview.route.value;
+    || preview?.routeState === "configured" && reported?.route === "configured" && offer.route.label === reported.label;
   const view: LaunchRouteView = matches ? preview : {
     routeState: "unknown",
     route: { value: offer.route.label, detail: `Route offered by ${offer.nodeId}.` },

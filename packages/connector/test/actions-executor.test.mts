@@ -1736,6 +1736,37 @@ void test("a muse start whose route changed, before the start or at the launch, 
   }
 });
 
+void test("a muse start is checked before the pane is typed and before each try", async context => {
+  for (const refusedFrom of [1, 3]) {
+    const root = mkdtempSync(join(tmpdir(), "cairn-muse-retry-"));
+    const store = new StartAttempts(root, NODE_ID);
+    context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+    const attempt = { id: "attempt", terminalId: "terminal-a" };
+    store.consumeCreate(attempt.id, DAEMON_GENERATION);
+    store.bind(attempt.id, DAEMON_GENERATION, { paneId: "pane-a", terminalId: attempt.terminalId, workspaceId: "workspace-a" });
+    const client = new FakeDaemonClient();
+    const lane = museLane(client);
+    for (let index = 0; index < 6; index++) client.enqueue("pane.get", { result: { pane: { terminal_id: attempt.terminalId } } });
+    for (let index = 0; index < 2; index++) client.enqueue("agent.start", { error: new HerdrDaemonResponseError("agent_pane_busy", "pane busy") });
+    let checks = 0;
+    const world = actionWorld(client, { ...lane, startAttempts: store, isAdmittedLink: () => true,
+      fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} }, agentCliPresence: () => ({ muse: "present" }),
+      launchRoute: (...request) => ({ ...lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>,
+        verify: () => Promise.resolve(++checks >= refusedFrom ? "Muse gateway route changed." as const : undefined) }) as LaunchRouteOutcome });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", kind: "muse", name: "lane", args: [], attempt }, "muse-retry"), world.link);
+    for (let step = 0; step < 4 && replies(world.link).length === 0; step++) {
+      await flushActionWork();
+      world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
+      world.clock.runDueTimers();
+    }
+    await until(() => replies(world.link).length > 0);
+    const written = client.calls.filter(call => call.method === "agent.start" && call.written).length;
+    assert.equal(written, refusedFrom === 1 ? 0 : 1, `refused from check ${refusedFrom}`);
+    assert.equal(client.calls.some(call => call.method === "pane.send_input"), refusedFrom !== 1);
+    assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { cause: "Muse gateway route changed." } });
+  }
+});
+
 void test("agent.start refuses missing Muse and missing Gemini before daemon writes", async () => {
   const client = new FakeDaemonClient();
   const diagnostics: string[] = [];
