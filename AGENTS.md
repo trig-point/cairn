@@ -10,7 +10,7 @@ Read `openspec/changes/cross-machine-control-plane/proposal.md` for V1 scope and
 
 ## User docs
 
-User docs say what the reader does and sees. No test history, dates, ticket keys or what has not been verified; that belongs in the PR or AIDB.
+User docs and `Release note:` lines say what the reader does and sees. No test history, dates, ticket keys or unverified claims; that belongs in the PR or AIDB.
 
 ## Corpus
 
