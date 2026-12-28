@@ -2,7 +2,7 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -43,7 +43,7 @@ const scratch = (context: { after: (done: () => void) => void }): string => {
 };
 
 void test("the runner's task name is outside every prefix the product owns", () => {
-  assert.equal(PRODUCT_TASK_PREFIXES.some((prefix) => TASK_NAME.toLowerCase().startsWith(prefix)), false);
+  for (const name of [TASK_NAME, runner.RESUME_TASK_NAME]) assert.equal(PRODUCT_TASK_PREFIXES.some((prefix) => name.toLowerCase().startsWith(prefix)), false);
 });
 
 void test("a well-formed go file parses, and every malformed shape refuses", async (context) => {
@@ -824,6 +824,7 @@ void test("only the herdr track passes restart consent and gates on the agents",
 type FakeOptions = {
   releaseUsers?: number | Error; served?: string; unhealthy?: string; notStopped?: string; notStarted?: string; startFails?: Error;
   child?: (args: string[]) => ChildResult | undefined; herdrWentBack?: true; left?: () => number;
+  updateState?: string; tasks?: Record<string, string>;
 };
 function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, options: FakeOptions = {}) {
   const scripts: { script: string; env: Record<string, string> }[] = [];
@@ -841,6 +842,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
         return Promise.resolve({ tasks: Object.fromEntries(env.CAIRN_RUNNER_STOP.split(",").map((name) => [name, name === options.notStopped ? "Running" : "Ready"])) });
       }
       if (script.includes("CAIRN_RUNNER_RELEASE")) return options.releaseUsers instanceof Error ? Promise.reject(options.releaseUsers) : Promise.resolve({ count: options.releaseUsers ?? 0 });
+      if (script.includes("update=")) return Promise.resolve({ update: options.updateState ?? "Ready", tasks: options.tasks ?? {} });
       if (script.includes("CAIRN_RUNNER_START")) {
         events.push(`start ${env.CAIRN_RUNNER_START!}`);
         for (const name of env.CAIRN_RUNNER_START!.split(",")) disabled.delete(name);
@@ -857,6 +859,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       if (scripted !== undefined) return Promise.resolve(scripted);
       if (args[1] === "host-state") {
         if (args[2] === "restore") installed = rollback;
+        else mkdirSync(args[3]!, { recursive: true });
         return Promise.resolve({ code: 0, stdout: options.herdrWentBack === true ? `Put back: config.\n${runner.HERDR_WENT_BACK}\n` : "Saved 41 files, 58.2 MB.\n", timedOut: false, stderr: "" });
       }
       const foreign = goFields().expectedTasks.filter((name) => !installOwns(name, !disabled.has(name)));
@@ -895,7 +898,7 @@ const stepsIn = (folder: string): string[] => readdirSync(folder).filter((name) 
 type Receipt = { hostBeforeInstall?: unknown; hostAfterRefusal?: unknown; outcome: string; reason?: string; track?: string; storeBackup?: { path: string };
   installRefusal?: unknown; refusedRelease?: { removed: boolean; reason?: string };
   herdrBefore?: unknown; herdrAfter?: unknown; herdrChanges?: string[]; herdrResumeIssues?: unknown; herdrResumeProblems?: unknown;
-  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; restored?: string[]; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string }; geminiPageOff?: unknown };
+  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; restored?: string[]; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string }; geminiPageOff?: unknown; reviewCutOff?: string };
 const receiptOf = (paths: Paths): Receipt => receiptsIn(paths.receipts.run)[0] as Receipt;
 const coded = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.";
 
@@ -1022,7 +1025,7 @@ void test("Herdr restarts during a rollback only when its own task went back", a
   assert.equal(await runGo(paths, steps), 1);
   assert.equal(receiptOf(paths).outcome, "ROLLED-BACK", receiptOf(paths).reason);
   assert.deepEqual(fake.events.slice(-3), ["host-state restore", "stop cairn.herdr", `start ${goFields().expectedTasks.join(",")}`]);
-  assert.deepEqual(receiptOf(paths).restored, ["Put back: config.", runner.HERDR_WENT_BACK], "the receipt says what went back");
+  assert.deepEqual(receiptOf(paths).restored, ["Put back: config.", runner.HERDR_WENT_BACK, "Cairn was started again."], "the receipt says what went back");
   assert.equal(runner.HERDR_WENT_BACK, HERDR_WENT_BACK, "the line that the restore prints");
 });
 
@@ -1201,6 +1204,110 @@ void test("after a passed update only its own saved set stays, and after a faile
     for (const name of [own, older, "another-folder"]) mkdirSync(join(paths.owned, name), { recursive: true });
     await runGo(paths, steps);
     assert.deepEqual(readdirSync(paths.owned).sort(), (passed ? [own, "another-folder"] : [own, older, "another-folder"]).sort());
+  }
+});
+
+const planOf = (paths: Paths): string => join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`, runner.RESTORE_PLAN_FILE);
+/** An update whose way back is cut off inside the restore, as a restart of Windows does it. */
+async function cutOff(context: Parameters<typeof scratch>[0], step: "begun" | "files" | undefined) {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => {
+    if (args[2] !== "restore") return undefined;
+    writeFileSync(planOf(paths), JSON.stringify(step === undefined ? {} : { step }));
+    return { code: null, stdout: "", timedOut: false, stderr: "" };
+  } });
+  wire(steps, releaseDir, fake.io);
+  await runGo(paths, steps);
+  // The restart takes the receipt's writer with it.
+  for (const name of readdirSync(paths.receipts.run)) rmSync(join(paths.receipts.run, name));
+  const recordPath = join(paths.root, "state", "install-record.json");
+  return { paths, steps, recordPath, resume: async (options: FakeOptions = {}) => {
+    const after = fakeIo({ code: 0 }, options);
+    after.io.releasePaths = { releases: join(paths.root, "releases"), recordPath };
+    return { code: await runner.resumeRestore(paths, after.io), ...after };
+  } };
+}
+const allTasks = goFields().expectedTasks.join(",");
+const cairnOnly = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
+const reasonsIn = (paths: Paths): string[] => readdirSync(paths.receipts.run).filter((name) => name.endsWith(".steps.jsonl"))
+  .flatMap((name) => readFileSync(join(paths.receipts.run, name), "utf8").trim().split("\n").flatMap((line) => (JSON.parse(line) as { reason?: string }).reason ?? []));
+
+void test("a restore that a restart of Windows cut off goes on at sign-in, with the new release's own command, and the old release starts", async (context) => {
+  assert.equal(runner.RESTORE_PLAN_FILE, /PLAN_FILE = "([^"]+)"/u.exec(readFileSync(new URL("../packages/cli/src/host-state.ts", import.meta.url), "utf8"))?.[1]);
+  for (const step of [undefined, "begun", "files"] as const) {
+    const { paths, resume } = await cutOff(context, step);
+    const after = await resume({ child: (args) => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; } });
+    assert.equal(after.code, 0, step);
+    assert.deepEqual(after.children, [["bin.js", "host-state", "restore", join(planOf(paths), "..")]], "never with --replace-changed");
+    assert.deepEqual(after.events, [...step === undefined ? [`stop ${cairnOnly}`] : [], "host-state restore", `start ${allTasks}`], step);
+    const receipt = receiptOf(paths);
+    assert.deepEqual([receipt.outcome, receipt.restored?.at(-1)], ["ROLLED-BACK", "Cairn was started again."], step);
+    assert.deepEqual([(await resume()).events, (await resume()).scripts], [[], []], "nothing is left to do at the next sign-in");
+  }
+});
+
+void test("at sign-in the resume changes nothing without an unfinished restore, beside an update, or after a repair by hand", async (context) => {
+  const { paths, steps } = harness(context, trackGo("cairn"));
+  await runGo(paths, steps);
+  const idle = fakeIo();
+  assert.deepEqual([await runner.resumeRestore(paths, idle.io), idle.scripts, idle.children], [0, [], []]);
+  const cases: [string, "begun" | "files" | undefined, FakeOptions, number, RegExp | undefined, boolean?][] = [
+    ["an update is running", "begun", { updateState: "Running" }, 0, undefined],
+    ["Cairn was started", "begun", { tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running" } }, 1, /started after the restore stopped: cairn\.sidecar\. Nothing was changed\./u],
+    ["Cairn was installed", undefined, {}, 1, /installed after the restore stopped\. Nothing was changed\./u, true],
+  ];
+  for (const [name, step, options, code, reason, installed] of cases) {
+    const { paths: cut, recordPath, resume } = await cutOff(context, step);
+    if (installed === true) {
+      mkdirSync(join(recordPath, ".."), { recursive: true });
+      writeFileSync(recordPath, "{}");
+      const old = new Date("2026-12-09T03:00:00.000Z");
+      utimesSync(planOf(cut), old, old);
+    }
+    const after = await resume(options);
+    assert.deepEqual([after.code, after.events, existsSync(planOf(cut))], [code, [], true], name);
+    if (reason === undefined) assert.deepEqual(reasonsIn(cut), [], name);
+    else assert.match(reasonsIn(cut).join(), reason, name);
+  }
+});
+
+void test("a resumed restore that fails starts nothing, writes no receipt, and is tried again at the next sign-in", async (context) => {
+  const { paths, resume } = await cutOff(context, "begun");
+  for (let signIn = 0; signIn < 2; signIn += 1) {
+    const after = await resume({ child: () => ({ code: 1, stdout: "", timedOut: false, stderr: "Changed since this restore stopped: config.\n" }) });
+    assert.deepEqual([after.code, after.events], [1, ["host-state restore"]]);
+  }
+  assert.deepEqual(receiptsIn(paths.receipts.run), []);
+  assert.equal(reasonsIn(paths).filter((reason) => reason.includes("Changed since this restore stopped: config.")).length, 2);
+});
+
+void test("an update refuses while an earlier restore is unfinished, and saves nothing over it", async (context) => {
+  const { paths, steps } = await cutOff(context, "begun");
+  const earlier = planOf(paths);
+  writeFileSync(paths.go, JSON.stringify({ ...trackGo("cairn"), nodeId: "host-b" }));
+  const asked: string[] = [];
+  steps.preflight = () => { asked.push("preflight"); return Promise.reject(new Error("not reached")); };
+  assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
+  assert.deepEqual([asked, existsSync(earlier)], [[], true]);
+  assert.match(receiptOf(paths).reason ?? "", /^an earlier restore is unfinished: .*\.stores.restore-plan\.json$/u);
+});
+
+void test("the way back waits for a running review, and one that outlasts the wait keeps no broken host", async (context) => {
+  for (const outlasts of [false, true]) {
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+    const fake = fakeIo({ code: 0 }, { unhealthy: target }), preflight = steps.preflight;
+    let waits = 0;
+    steps.preflight = async (run) => ({ ...await preflight(run), waitForJudge: () => {
+      waits += 1;
+      if (waits === 1) return Promise.resolve();
+      fake.events.push("wait");
+      return outlasts ? Promise.reject(new Refused("judge round still in flight: r1")) : Promise.resolve();
+    } });
+    wire(steps, releaseDir, fake.io);
+    await runGo(paths, steps);
+    assert.deepEqual(fake.events.slice(fake.events.indexOf("wait")), ["wait", `stop ${cairnOnly}`, "host-state restore", `start ${cairnOnly}`]);
+    const receipt = receiptOf(paths);
+    assert.deepEqual([receipt.outcome, receipt.reviewCutOff], ["ROLLED-BACK", outlasts ? "judge round still in flight: r1" : undefined]);
   }
 });
 

@@ -46,10 +46,12 @@ If you updated by hand after the last update by the update tool, this page does 
 **Restoring puts back Cairn's settings, stores, tasks and release from before the update.** The corpus stays
 as it is.
 
-The update task must not be running. Its state must not be `Running`:
+If Windows restarted while the update was going back, sign in and wait 15 minutes: Cairn goes on with it by itself.
+
+No update task may be `Running`:
 
 ```powershell
-Get-ScheduledTask -TaskName 'Cairn-deploy-runner' | Format-Table TaskPath,TaskName,State -AutoSize
+Get-ScheduledTask -TaskName 'Cairn-deploy-runner', 'Cairn-deploy-resume' | Format-Table TaskPath,TaskName,State -AutoSize
 ```
 
 `No MSFT_ScheduledTask objects found` means the machine has no such task, which is fine too.
@@ -145,8 +147,11 @@ Cairn is still stopped. Do not start its tasks: its files may be half old and ha
 last lines say. Usually that is the same command again, and it goes on where it stopped.
 
 If it keeps failing, leave Cairn stopped. Nothing is lost: `$backup` and the host's own files are both there.
-Delete neither. For help, open an issue in Cairn's GitHub repository with the lines that the restore printed,
+Delete neither. The restore is tried again each time you sign in, unless you started or installed Cairn since. For help, open an issue in Cairn's GitHub repository with the lines that the restore printed,
 and never attach files from those folders.
+
+The next update refuses with `an earlier restore is unfinished` and names a `restore-plan.json`. If you repaired Cairn
+by hand and it works, delete that one file.
 
 ## What the watchdog says afterwards
 

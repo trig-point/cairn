@@ -6,7 +6,8 @@
  * Flow: read-only checks (REFUSED), the line after which a failure is FAILED, task stop, save of the host's state, install,
  * task start, receipt. The herdr track passes --restart-herdr and the cairn track checks that Herdr's process and panes
  * survive. A failure after the save puts the saved state back, starts the old release and writes
- * ROLLED-BACK; after a failed rollback it writes FAILED, and the watchdog only alerts. `register` installs and registers it.
+ * ROLLED-BACK; after a failed rollback it writes FAILED, and the watchdog only alerts. `register` installs and registers it,
+ * with a second task that runs `resume` at sign-in and ends a restore that a restart of Windows cut off.
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -17,6 +18,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 export const TASK_NAME = "Cairn-deploy-runner";
+export const RESUME_TASK_NAME = "Cairn-deploy-resume";
 /** The product owns these task prefixes; its time-limit check and uninstall plan would treat the runner as its own. */
 export const PRODUCT_TASK_PREFIXES = ["cairn.", "cairn-corpus-sync-"];
 const STAGE_ROOT = process.env.CAIRN_DEPLOY_STAGING_ROOT || "C:\\work";
@@ -693,6 +695,9 @@ try {
 const RELEASE_USERS_SCRIPT = String.raw`$release=$env:CAIRN_RUNNER_RELEASE.ToLowerInvariant()
 [pscustomobject]@{count=@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($release) }).Count} | ConvertTo-Json -Compress`;
 
+const RESUME_FACTS_SCRIPT = String.raw`$tasks=@{}; Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' -ErrorAction SilentlyContinue | ForEach-Object { $tasks[$_.TaskName]=$_.State.ToString() }
+[pscustomobject]@{update=(Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK).State.ToString();tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
+
 const START_TASKS_SCRIPT = String.raw`$names=$env:CAIRN_RUNNER_TASKS -split ','; $start=$env:CAIRN_RUNNER_START -split ','
 foreach($name in $names){ $task=Get-ScheduledTask -TaskPath '\' -TaskName $name; if($start -contains $name -and $task.State.ToString() -ne 'Running'){ if(-not $task.Settings.Enabled){ Enable-ScheduledTask -TaskPath '\' -TaskName $name | Out-Null }; Start-ScheduledTask -TaskPath '\' -TaskName $name } }
 $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -1127,7 +1132,7 @@ const cairnEnv = (paths: Paths): NodeJS.ProcessEnv => ({ ...process.env, XDG_CON
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** Every Cairn task but cairn.herdr, on both tracks: the backup needs the sidecar stopped, and Herdr's panes must live. */
-const cairnTasks = (go: Go): string[] => go.expectedTasks.filter((name) => name !== "cairn.herdr");
+const cairnTasks = (go: Pick<Go, "expectedTasks">): string[] => go.expectedTasks.filter((name) => name !== "cairn.herdr");
 
 async function stopCairnTasks(io: DeployIo, names: string[], timeoutMs: number): Promise<void> {
   const states = (await io.powershell(TASKS_STOP_SCRIPT, { CAIRN_RUNNER_STOP: names.join(",") }, timeoutMs)).tasks as Record<string, string>;
@@ -1136,7 +1141,7 @@ async function stopCairnTasks(io: DeployIo, names: string[], timeoutMs: number):
 }
 
 /** Starts `start`, then requires every expected task Running and, within the reads, `sha` served healthy. */
-async function startAndCheck(io: DeployIo, go: Go, checked: Checked, start: string[], sha: string, timeoutMs: number) {
+async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs;
   const tasks = (await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_TASKS: go.expectedTasks.join(","), CAIRN_RUNNER_START: start.join(",") }, timeoutMs)).tasks as Record<string, string>;
   const notRunning = go.expectedTasks.filter((name) => tasks[name] !== "Running");
@@ -1158,6 +1163,19 @@ foreach($name in ($env:CAIRN_RUNNER_EXPORT -split ',')){
 [pscustomobject]@{definitions=$definitions} | ConvertTo-Json -Compress -Depth 3`;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** What ends the restore of a set after a restart, when the go file may be another one. */
+type UpdateFacts = { bin: string; releaseDir: string; configPath: string; go: Pick<Go, "track" | "expectedTasks" | "target" | "rollback"> };
+const FACTS_FILE = "update.json";
+/** The restore writes it before its first change and removes it at its end; a test keeps it equal to the product's name. */
+export const RESTORE_PLAN_FILE = "restore-plan.json";
+const SAVED_SET = /^([0-9a-f]{64})\.stores$/u;
+
+/** The digests of the updates whose saved set holds a restore that began and did not end. */
+function unfinishedRestores({ owned }: Paths): string[] {
+  if (!existsSync(owned)) return [];
+  return readdirSync(owned).flatMap((name) => existsSync(join(owned, name, RESTORE_PLAN_FILE)) ? SAVED_SET.exec(name)?.[1] ?? [] : []);
+}
 
 type StoreBackup = { folder: string; recoverRefusal?: () => Promise<{ skip?: string; problem?: string }> };
 
@@ -1229,6 +1247,8 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
     step("store-backup");
     receipt.storeBackup = { path: folder };
     receipt.storeBackup = { path: folder, lines: await hostState(io, paths, bin, releaseDir, ["save", folder], left(180_000)) };
+    const facts: UpdateFacts = { bin, releaseDir, configPath: checked.configPath, go: { track: go.track, expectedTasks: go.expectedTasks, target: go.target, rollback: go.rollback } };
+    writeFileSync(join(folder, FACTS_FILE), JSON.stringify(facts), { flag: "wx" });
     return { folder, recoverRefusal: async () => {
       if (go.track !== "cairn") return { skip: "direct refusal restart only applies to cairn track" };
       const after = await fingerprint();
@@ -1247,7 +1267,10 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
   }
 }
 
-async function restoreForRollback(run: Run, checked: Checked, bin: string, releaseDir: string, backup: string, stopped: string[],
+/** What a way back needs of its run, also when it goes on after a restart. */
+type WayBack = Pick<Run, "paths" | "step" | "receipt"> & { go: UpdateFacts["go"] };
+
+async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPath">, bin: string, releaseDir: string, backup: string, stopped: string[],
   budget: Run["left"], io: DeployIo): Promise<string[]> {
   const { go, paths, step, receipt } = run;
   step("rollback-restore");
@@ -1279,6 +1302,23 @@ async function herdrBaseline(receipt: Record<string, unknown>, checked: Checked)
   return { ...entry, panes: entry.panes };
 }
 
+/** Starts what the restore registered, and Herdr again only when its own task went back. */
+async function startRestored({ go, step, receipt }: WayBack, checked: Pick<Checked, "configPath">, said: string[], start: string[],
+  budget: Run["left"], io: DeployIo): Promise<boolean> {
+  receipt.restored = said;
+  const herdrWentBack = said.includes(HERDR_WENT_BACK);
+  if (herdrWentBack) {
+    step("rollback-herdr-stop");
+    await stopCairnTasks(io, ["cairn.herdr"], budget(90_000));
+  }
+  step("rollback-start");
+  const { problem } = await startAndCheck(io, go, checked, herdrWentBack ? go.expectedTasks : start, go.rollback.sha, budget(120_000));
+  if (problem !== undefined) throw new Error(problem);
+  // The restore ends with how a person starts Cairn, which is done now.
+  receipt.restored = [...said, "Cairn was started again."];
+  return herdrWentBack;
+}
+
 /** Puts the saved state back, release link and task definitions included, and starts the old release from it. Nothing is installed. */
 export async function rollBack(run: Run, checked: Checked, bin: string, releaseDir: string, backup: string, io: DeployIo = WINDOWS_IO): Promise<void> {
   const { go, paths, left, step, receipt } = run;
@@ -1295,18 +1335,15 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
     .catch((error: unknown) => ({ code: null, timedOut: false, stdout: message(error) }));
   receipt.geminiPageOff = { code: page.code, timedOut: page.timedOut, line: page.stdout.trim().split(/\r?\n/u).at(-1) };
   const stopped = cairnTasks(go);
+  if (checked.waitForJudge !== undefined) {
+    step("rollback-review-wait");
+    // A review that outlasts the wait must not keep a broken host.
+    try { await checked.waitForJudge(); } catch (error) { receipt.reviewCutOff = message(error); }
+  }
   step("rollback-stop");
   await stopCairnTasks(io, stopped, budget(90_000));
   const said = await restoreForRollback(run, checked, bin, releaseDir, backup, stopped, budget, io);
-  receipt.restored = said;
-  const herdrWentBack = said.includes(HERDR_WENT_BACK);
-  if (herdrWentBack) {
-    step("rollback-herdr-stop");
-    await stopCairnTasks(io, ["cairn.herdr"], budget(90_000));
-  }
-  step("rollback-start");
-  const problem = (await startAndCheck(io, go, checked, herdrWentBack ? go.expectedTasks : stopped, go.rollback.sha, budget(120_000))).problem;
-  if (problem !== undefined) throw new Error(problem);
+  const herdrWentBack = await startRestored(run, checked, said, stopped, budget, io);
   if (baseline !== undefined && !herdrWentBack) {
     step("rollback-herdr-check");
     const after = await readSnapshot(checked.readHerdr);
@@ -1570,7 +1607,7 @@ function recordRollbackFailure(receipt: Record<string, unknown>, failure: unknow
 /** A saved set holds keys, so after a passed update only its own stays. A set that will not go away never fails the update. */
 function dropOlderSets({ owned }: Paths, digest: string, receipt: Record<string, unknown>): void {
   if (!existsSync(owned)) return;
-  const older = readdirSync(owned).filter((name) => /^[0-9a-f]{64}\.stores$/u.test(name) && name !== `${digest}.stores`);
+  const older = readdirSync(owned).filter((name) => SAVED_SET.test(name) && name !== `${digest}.stores`);
   const left = older.map((name) => removeUnpacked(join(owned, name))).filter((problem) => problem !== undefined);
   if (left.length > 0) receipt.olderSetsLeft = left;
 }
@@ -1658,6 +1695,8 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
     const go = parseGo(bytes, started);
     Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     const run: Run = { go, paths, digest, receipt, left: (ceiling) => Math.min(ceiling, started + RUN_DEADLINE_MS - Date.now()), step };
+    const unfinished = unfinishedRestores(paths);
+    if (unfinished.length > 0) throw new Refused(`an earlier restore is unfinished: ${unfinished.map((name) => join(paths.owned, `${name}.stores`, RESTORE_PLAN_FILE)).join(", ")}`);
     step("preflight");
     checked = await steps.preflight(run);
     step("unpack");
@@ -1702,6 +1741,56 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
   } catch (error) { return finishFailure(error); }
 }
 
+/** Why a restore that stopped is no longer this program's to end. The restore itself refuses the changes only it can see. */
+function repairedByHand(planPath: string, recordPath: string, tasks: Record<string, string>, expected: string[]): string | undefined {
+  const { step } = readJson(planPath);
+  const record = statSync(recordPath, { throwIfNoEntry: false });
+  // Before its first change the restore has put no install record back, so a newer one is from an install.
+  if (step === undefined && record !== undefined && record.mtimeMs > statSync(planPath).mtimeMs) return "Cairn was installed after the restore stopped";
+  // Once begun, the restore has switched the tasks off, so only a person can have started one.
+  const running = step === "begun" ? expected.filter((name) => tasks[name] === "Running") : [];
+  return running.length > 0 ? `Cairn was started after the restore stopped: ${running.join(", ")}` : undefined;
+}
+
+/**
+ * Ends the restore that a restart of Windows cut off, and starts the old release. Without one it does nothing at all.
+ * Exits 0 when there is nothing to do or the host is back, and 1 when the restore stays unfinished.
+ */
+export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO): Promise<number> {
+  const digest = unfinishedRestores(paths)[0];
+  if (digest === undefined) return 0;
+  const started = Date.now();
+  const left = (ceiling: number): number => Math.min(ceiling, started + RUN_DEADLINE_MS - Date.now());
+  const budget = (ceiling: number): number => {
+    if (left(ceiling) <= 0) throw new Error("no time left");
+    return left(ceiling);
+  };
+  const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), mode: "run" };
+  mkdirSync(paths.receipts.run, { recursive: true });
+  const { step, finish } = receiptWriter(paths, digest, "run", receipt);
+  try {
+    const { update, tasks } = await io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(60_000)) as { update: string; tasks: Record<string, string> };
+    if (update === "Running") return 0;
+    step("resume");
+    const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
+    const { bin, releaseDir, configPath, go } = readJson(join(backup, FACTS_FILE)) as UpdateFacts;
+    Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
+    const run = { go, paths, step, receipt }, stopped = cairnTasks(go), byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, stopped);
+    if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
+    if (readJson(planPath).step === undefined) {
+      step("rollback-stop");
+      await stopCairnTasks(io, stopped, budget(90_000));
+    }
+    await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);
+    step("resumed");
+    finish("ROLLED-BACK", "The restore went on after a restart of Windows");
+    return 0;
+  } catch (error) {
+    step("resume-stopped", { reason: message(error) });
+    return 1;
+  }
+}
+
 // SetAccessControl, because without admin rights Set-Acl fails on a folder that is protected already.
 const PRIVATE_FOLDER_SCRIPT = String.raw`$user=[Security.Principal.WindowsIdentity]::GetCurrent()
 $acl=New-Object Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true,$false)
@@ -1720,10 +1809,13 @@ $action=New-ScheduledTaskAction -Execute $env:CAIRN_RUNNER_CONHOST -Argument ('-
 $principal=New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive -RunLevel Limited
 $settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+$resume=New-ScheduledTaskAction -Execute $env:CAIRN_RUNNER_CONHOST -Argument ('--headless "'+$env:CAIRN_RUNNER_NODE+'" "'+$env:CAIRN_RUNNER_FILE+'" resume') -WorkingDirectory $env:CAIRN_RUNNER_ROOT
+Register-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_RESUME -Action $resume -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user.Name) -Principal $principal -Settings $settings -Force | Out-Null
 $task=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK
-[pscustomobject]@{name=$task.TaskName;triggers=@($task.Triggers | Where-Object { $_ }).Count;runLevel=$task.Principal.RunLevel.ToString();logon=$task.Principal.LogonType.ToString();limit=$task.Settings.ExecutionTimeLimit} | ConvertTo-Json -Compress`;
+$second=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_RESUME
+[pscustomobject]@{resume=$second.TaskName;resumeTriggers=@($second.Triggers | Where-Object { $_ }).Count;name=$task.TaskName;triggers=@($task.Triggers | Where-Object { $_ }).Count;runLevel=$task.Principal.RunLevel.ToString();logon=$task.Principal.LogonType.ToString();limit=$task.Settings.ExecutionTimeLimit} | ConvertTo-Json -Compress`;
 
-/** Copies this file outside every release and registers the task. Node runs under `conhost.exe --headless` because an
+/** Copies this file outside every release and registers both tasks. Node runs under `conhost.exe --headless` because an
  * Interactive Node task opens a terminal the operator could close mid-install; conhost drops the exit code, so the
  * receipt is the result. */
 async function register(paths: Paths): Promise<void> {
@@ -1731,7 +1823,7 @@ async function register(paths: Paths): Promise<void> {
   mkdirSync(paths.owned, { recursive: true });
   copyFileSync(fileURLToPath(import.meta.url), paths.runner);
   await makePrivate(paths.owned);
-  const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME }, 60_000);
+  const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_RESUME: RESUME_TASK_NAME }, 60_000);
   console.log(JSON.stringify({ ...result, runnerSha256: sha256(readFileSync(paths.runner)), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
 }
 
@@ -1753,6 +1845,7 @@ if (isEntryPoint()) {
   if (process.platform !== "win32" || profile === undefined) throw new Error("the deploy runner runs only on Windows with USERPROFILE set");
   const paths = runnerPaths(profile);
   if (process.argv[2] === "register") await register(paths);
+  else if (process.argv[2] === "resume") process.exitCode = await resumeRestore(paths);
   else if (process.argv.length === 2) process.exitCode = await runGo(paths);
-  else throw new Error("usage: host-deploy-runner.mts [register]");
+  else throw new Error("usage: host-deploy-runner.mts [register | resume]");
 }
