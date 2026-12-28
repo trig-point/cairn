@@ -4,6 +4,7 @@
  */
 
 import { z } from "zod";
+import { LINEAR_WEB_ORIGIN } from "./linear-team-keys.ts";
 
 export type Guide = Readonly<{
   name: string;
@@ -55,7 +56,7 @@ or if they want no tickets, do the work without this guide.
 
 ## Before you write
 1. Read the code that is there. If you have a Linear tool, search for tickets that already cover the
-   wish and show what you find. If you have none, say so now: https://linear.app/docs/mcp shows how
+   wish and show what you find. If you have none, say so now: ${LINEAR_WEB_ORIGIN}/docs/mcp shows how
    to connect one, and the person signs in. Never use the Linear key that Cairn has.
 2. Ask in this conversation what changes the result and what you cannot find out yourself, all at
    once, each question with your own suggestion. Ask for the Linear team if you cannot tell.
@@ -74,16 +75,16 @@ or if they want no tickets, do the work without this guide.
 ## Show it
 Save the page, the tickets in building order, and the names of the Linear team and project in a new
 file in the project's folder. Don't commit it. Show it all, and wait for a yes before you file
-anything. After a change, show it again. Write the yes into the file.
+anything. Write the yes into the file. After a change, take the yes out, show it all and wait again.
 
 ## File it in Linear
 1. If the tool needs a new session, give the person the line to start it with: "Read Cairn's guide
    \`plan\` (\`cairn guide plan\`), then go on from <path>". Without a yes in the file, show it again.
-2. Search now if you could not before. One ticket alone goes into a project they have, or into none.
-   For more, make one project with the page as its text. File one ticket after another, in building
-   order, in Backlog (never Triage), without a priority, with a "blocked by" link for each wait.
-   Write each link and key into the file at once, and skip what it already names.
-3. Read it all back and repair what differs from the file. Name what you could not. Delete the file.
+2. Search again. If a ticket without a link in the file covers part of this, show it and wait for a
+   new yes. One ticket alone goes into a project they have, or into none; more get one project with
+   the page as its text. File in building order, in Backlog (never Triage), without a priority, with
+   "blocked by" links. Write each link into the file at once, the project's too. Skip what has one.
+3. Read it all back and repair it. Delete the file only if nothing is missing. Else say where it is.
 4. Give the person the link. To see a project in Cairn, they connect Linear under Settings, Linear
    access, and add the project on the Tracked work page. Say which tickets wait for no other, and
    ask if you should build the first one.

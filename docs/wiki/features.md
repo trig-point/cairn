@@ -219,8 +219,8 @@ At the start of a session, Cairn's MCP server tells an agent when to ask you som
 `cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
 `cairn guide plan` prints the one that takes an agent from something you want built to a plan and
 tickets in your Linear; a Gemini agent reads it with this command, because Gemini does not have
-Cairn's tools yet. The guide files tickets without a priority, and Cairn's notice about ready tickets
-does not name those.
+Cairn's tools yet. The guide files tickets without a priority. Once Cairn has read them, its notice about ready tickets
+doesn't name them.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 

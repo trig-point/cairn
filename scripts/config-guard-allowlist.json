@@ -2133,15 +2133,5 @@
         "reason": "The spec names the one host a Claude relay stream may reach"
       }
     ]
-  ],
-  [
-    "packages\u002fcontract\u002fsrc\u002fguides\u002ets",
-    [
-      {
-        "className": "hostname",
-        "values": ["linear\u002eapp"],
-        "reason": "The plan guide links to Linear's public page on connecting its MCP server to an agent; it is not a setting"
-      }
-    ]
   ]
 ]
