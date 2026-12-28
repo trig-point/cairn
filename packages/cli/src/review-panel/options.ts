@@ -125,6 +125,12 @@ function optionalReviewHead(value: string | undefined): { expectedHead?: string 
   return value === undefined ? {} : { expectedHead: reviewHeadOption(value) };
 }
 
+function promptFileOption(value: string | undefined): { promptFile?: string } {
+  if (value === undefined) return {};
+  if (!value.trim()) throw new Error("--prompt-file is empty");
+  return { promptFile: resolve(value) };
+}
+
 /** For the callers that must name their own brief. */
 export function requiredPromptFile({ promptFile }: PanelOptions): string {
   if (promptFile === undefined) throw new Error("--prompt-file is required");
@@ -167,8 +173,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   } });
   if (values.help) return "help";
   const leftOutPaths = leftOutOption(values["leave-out"]);
-  const promptFile = values["prompt-file"];
-  if (promptFile !== undefined && !promptFile.trim()) throw new Error("--prompt-file is empty");
+  const promptFile = promptFileOption(values["prompt-file"]);
   const requestId = requestIdOption(values["request-id"]);
   const include = seatFilters(values.include, "include");
   refusePausedSeats(include);
@@ -202,7 +207,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
-    ...(promptFile !== undefined && { promptFile: resolve(promptFile) }), requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
+    ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
     ...secondSeatOptions(include, exclude),
     targetBranch, baseRemote,
     ...optionalReviewHead(values["expected-head"]),
