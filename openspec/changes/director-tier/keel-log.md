@@ -6,3 +6,6 @@
 - 2026-12-24 | 3.7 | added | operator | The operator saw a name in the list that no open orchestrator has
 - 2026-12-24 | 5.3a, 5.3b | added | split | Split from 5.3: the host store refuses a new scope for an accepted ruling, so changing one needs a Cairn change before the command.
 - 2026-12-25 | 3.1 | dependency | operator | The operator set the role, and a real post was accepted
+- 2026-12-28 | 3.8 | added | operator | The operator asked whether they can see what the crews write to the director; today only the director can.
+- 2026-12-28 | 3.9 | added | bug | The operator set a role on a running agent, and nothing said that the session goes on as a lane.
+- 2026-12-28 | 6.2 | dependency | missed | This container is done only together with 6.5; with 6.1 done it would show as ready.
