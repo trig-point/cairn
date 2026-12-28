@@ -58,6 +58,7 @@ const LEASE_NOTICE = {type: "lease.released", nodeId: "member", sessionId: "sess
 const commandPlane = (answer: Record<string, unknown>, notices: Record<string, unknown>[] = [LEASE_NOTICE]) => (frame: Record<string, unknown>) =>
 	frame.type === "agent.feed.subscribe" ? LANE : frame.type === "lease.release" ? {type: "error", code: "no-lease", message: "none"} : [...notices, {type: "agent.command.result", ...answer}];
 const restarts = (...machines: Record<string, unknown>[]) => ({type: ["agent", "restarts", "result"].join("."), machines});
+const COPIES_RESULT = ["lane", "copies", "result"].join(".");
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
 const ready = (name?: string) => ({name: "tracked_work_ready_read", arguments: name === undefined ? {} : {name}});
 const ENDPOINTS = {name: "gateway_endpoints_read", arguments: {}};
@@ -504,7 +505,7 @@ void test("the not-back read sends the machine only when one is named, sends no 
 void test("the lane copies read asks all machines or the named one and keeps an unread machine apart from an empty one", async context => {
 	const machines = [{nodeId: "alpha", state: "listed", copies: []}, {nodeId: "beta", state: "no-answer", reason: "not connected"}];
 	for (const machineName of [undefined, "beta"]) {
-		const sidecar = await host(context, frame => ({type: "lane.copies.result", requestId: frame.requestId, machines}));
+		const sidecar = await host(context, frame => ({type: COPIES_RESULT, requestId: frame.requestId, machines}));
 		const {call} = await machine(context, sidecar.port, {});
 		assert.deepEqual(await call({name: "lane_copies_read", arguments: machineName === undefined ? {} : {machine: machineName}}),
 			{text: JSON.stringify(machines), isError: false});
@@ -515,7 +516,7 @@ void test("the lane copies read asks all machines or the named one and keeps an 
 });
 
 void test("the lane copies read is an error where the host could not read the fleet", async context => {
-	const sidecar = await host(context, frame => ({type: "lane.copies.result", requestId: frame.requestId, fleetNotRead: true, machines: []}));
+	const sidecar = await host(context, frame => ({type: COPIES_RESULT, requestId: frame.requestId, fleetNotRead: true, machines: []}));
 	const {call} = await machine(context, sidecar.port, {});
 	assert.deepEqual(await call({name: "lane_copies_read", arguments: {}}), {text: "[fleet-unread] The fleet could not be read.", isError: true});
 });
