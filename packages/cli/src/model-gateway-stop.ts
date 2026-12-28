@@ -66,8 +66,17 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
       return stopping ? await stop(run, agreed) : await start(run);
     });
   } catch (error) {
-    context.print(reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`));
-    if (stopping) context.print(failed.line === STOP_UNKNOWN && !await staysDown(context) ? `${STOP_UNKNOWN} Run: ${START}` : failed.line);
+    const problem = reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`);
+    const refusal = stopping ? await readGatewayMoveRefusal(context.environment) : undefined;
+    // The gate refuses the update that an unfinished one names, so the move comes first.
+    if (refusal !== undefined && problem === GATEWAY_MOVE_OPEN) {
+      context.print(refusal);
+      context.print("Then run: cairn model-gateway update");
+    } else {
+      context.print(problem);
+      if (refusal !== undefined) context.print(refusal);
+    }
+    if (stopping) context.print(failed.line === STOP_UNKNOWN && refusal === undefined ? `${STOP_UNKNOWN} Run: ${START}` : failed.line);
     return 1;
   }
 }
@@ -160,7 +169,7 @@ async function finish(run: StopRun, ran: readonly Server[], servers: readonly Se
   const refusal = await readGatewayMoveRefusal(run.context.environment);
   const startHint = refusal === undefined ? ` Run ${START} once it has ended.` : "";
   if (closing.length > 0) print(`${names(closing)}: Still closing. Do not stop WSL.${startHint}`);
-  const damaged = refusal === undefined ? await startAgain(run, judged, closing.length === 0) : leaveDown(run, judged, closing.length === 0, refusal);
+  const damaged = refusal === undefined ? await startAgain(run, judged, closing.length === 0) : await leaveDown(run, judged, refusal);
   if (damaged.length > 0) print(`Data may be damaged: ${names(damaged)}.`);
   return 1;
 }
@@ -176,7 +185,9 @@ async function allowStoppingWsl(run: StopRun, servers: readonly Server[]): Promi
   const { print } = run.context;
   const { problems, inWsl } = await saveStoppedFiles(run, servers);
   if (problems !== undefined) return problems;
-  const held = await staysDown(run.context);
+  const refusal = await readGatewayMoveRefusal(run.context.environment);
+  const held = refusal !== undefined;
+  if (held) print(refusal);
   if (!inWsl) {
     print("Gateways stopped.");
     if (!held) print(`Start them with: ${START}`);
@@ -207,9 +218,16 @@ export async function saveStoppedFiles(run: StopRun, servers: readonly Pick<Serv
 
 const badlyEnded = (judged: readonly StoppedServer[]) => judged.filter(({ state }) => state !== undefined && endedBadly(state)).map(({ server }) => server);
 
-function leaveDown(run: StopRun, judged: readonly StoppedServer[], allEnded: boolean, refusal: string): readonly Server[] {
-  run.context.print(`Left stopped. ${refusal}`);
-  if (allEnded) run.context.print(`Run again: ${STOP}`);
+/** Names as stopped only what has ended: a server can still be closing, or be up again. */
+async function leaveDown(run: StopRun, judged: readonly StoppedServer[], refusal: string): Promise<readonly Server[]> {
+  const states = await installWait(run, "reading the gateways", run.clock, () => Promise.all(judged.map(({ server }) => readState(run.adapter, server.state.id, true))));
+  const down = judged.map(({ server }) => server).filter((_server, index) => {
+    const state = states[index];
+    return typeof state === "object" && !isUp(state);
+  });
+  if (down.length > 0) run.context.print(`Left stopped: ${names(down)}.`);
+  run.context.print(refusal);
+  run.context.print(`Run again: ${STOP}`);
   return badlyEnded(judged);
 }
 

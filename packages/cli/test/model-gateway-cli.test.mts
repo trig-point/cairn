@@ -5,9 +5,11 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { runModelGatewayCli } from "../src/model-gateway-cli.ts";
+import { listener } from "./support/otlp-listener.mts";
 
+const FINGERPRINT = "0123456789abcdef".repeat(4);
 const CHANGING = [["login"], ["login", "gemini"], ["open", "gemini"], ["close", "gemini"], ["update", "--yes"], ["start"],
-  ["remove", "gemini", "0123456789ab", "--yes"], ["replace", "gemini", "0123456789ab"],
+  ["remove", "gemini", FINGERPRINT, "--yes"], ["replace", "gemini", FINGERPRINT],
   ["endpoint", "add", "one", "--base-url", "not-a-url", "--model", "m"], ["endpoint", "change", "one", "--model", "m"],
   ["endpoint", "key", "one"], ["endpoint", "on", "one"], ["endpoint", "off", "one"], ["endpoint", "remove", "one"], ["a-new-subcommand"]];
 const GOING = [["usage", "gemini"], ["endpoint", "list"], ["stop", "--yes"]];
@@ -44,7 +46,7 @@ async function assertPassed(run: Awaited<ReturnType<typeof machine>>["run"], com
   for (const command of commands) {
     const { code, adapters, warnings } = await run(command);
     // The stand-in adapter answers nothing, so a command that is let through ends 1 on its own, or 2 for one it doesn't know.
-    assert.deepEqual({ code, adapters, warnings }, { code: ["a-new-subcommand", "remove", "replace"].includes(command[0]!) ? 2 : 1, adapters: 1, warnings: [] }, command.join(" "));
+    assert.deepEqual({ code, adapters, warnings }, { code: command[0] === "a-new-subcommand" ? 2 : 1, adapters: 1, warnings: [] }, command.join(" "));
   }
 }
 
@@ -69,6 +71,19 @@ void test("model-gateway commands work again after a move is done or went back, 
   await assertPassed(run, CHANGING);
   await recordOpenMove({ ...MOVE, role: "host" }, environment);
   await assertPassed(run, CHANGING);
+});
+
+void test("a refused model-gateway command leaves a command-run record", async (context) => {
+  const { environment } = await machine(context);
+  await recordOpenMove(MOVE, environment);
+  const collector = await listener(context);
+  const delivered = collector.nextRequest();
+  await runModelGatewayCli(["model-gateway", "start"], new AbortController().signal, {
+    environment: { ...environment, OTEL_EXPORTER_OTLP_ENDPOINT: collector.endpoint, OTEL_EXPORTER_OTLP_HEADERS: "authorization=synthetic" },
+    createAdapter: () => ({}) as never, warn: () => undefined,
+  });
+  await delivered;
+  assert.match(collector.received[0]!.body, /model-gateway-cli\.ts.*"exit_code","value":\{"intValue":"1"\}/u);
 });
 
 void test("an unreadable host record refuses a changing model-gateway command and names the file", async (context) => {

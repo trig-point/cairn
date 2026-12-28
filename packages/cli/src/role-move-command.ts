@@ -1,6 +1,6 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { removeHostMove, removeMoveYes } from "@cairn/contract/host-move";
-import { readRunningMove } from "@cairn/contract/host-record";
+import { NO_MOVE_GUIDE, readRunningMove, UnreadableHostFile } from "@cairn/contract/host-record";
 import { PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { emitCommandRun } from "./command-telemetry.ts";
 import type { Output } from "./tracked-work-rollback.ts";
@@ -21,6 +21,7 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
     return exitCode = action === "status" ? await showMove(context) : await endMove(context);
   } catch (error) {
     context.warn(error instanceof Error ? error.message : String(error));
+    if (error instanceof UnreadableHostFile && args[0] === "status") context.warn(`See ${NO_MOVE_GUIDE}`);
     return exitCode;
   } finally { await emitCommandRun("role-move-command.ts", started, exitCode, context.environment); }
 }

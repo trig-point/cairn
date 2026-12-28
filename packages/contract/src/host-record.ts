@@ -16,6 +16,8 @@ export const HOST_FAULT_FILE_NAME = "host-fault.json";
 export const HOST_FAULT_REPORTED_FILE_NAME = "host-fault-reported.json";
 const STOPPED_HOST_GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host`;
 
+export const NO_MOVE_GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#no-move-can-start`;
+
 const machineSchema = z.string().min(1);
 const entrySchema = z.strictObject({
   role: machineRoleSchema,
