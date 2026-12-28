@@ -406,7 +406,7 @@ void test("end refuses a changed pane conversation, a draft or unconfirmed trust
     assert.deepEqual(await made.stored(), before);
     // Three comparisons share one answer, so the log says which one it was.
     const named = made.diagnostics.filter((line) => line.startsWith("switch switch-1: conversation changed"));
-    assert.equal(named.length, "paneSession" in reading ? 1 : 0);
+    assert.equal(named.length, cause === "Conversation changed" ? 1 : 0);
     assert.doesNotMatch(named.join(), /[0-9a-z-]{13,}/u);
   }
   assert.deepEqual(signal.mock.calls, []);
