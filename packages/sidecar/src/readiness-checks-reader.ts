@@ -151,6 +151,15 @@ function headCommit(data: Fields, { head, base }: CommitAddress): Readonly<{ pul
   return pull.baseRefName === base ? { pull, commit } : { failure: "base-changed" };
 }
 
+/** One page of the commit's contexts, under the pull request it belongs to. */
+async function readPage(source: ReadinessSource, address: CommitAddress, after: string | null): Promise<Readonly<{ pull: Fields; commit: Fields }> | UnreadCommit> {
+  const { owner, name, number } = address;
+  const reply = await source.query({ query: QUERY, variables: { owner, name, number, after } });
+  if ("failure" in reply) return { failure: reply.failure };
+  if (reply.errors.some(refusesChecks)) return { failure: "checks-refused" };
+  return reply.errors.length > 0 ? { failure: "read-error" } : headCommit(reply.data, address);
+}
+
 type Head = Readonly<{ pull: Fields; runs: CommitCheckRun[]; statuses: CommitStatus[] }>;
 
 /**
@@ -158,7 +167,6 @@ type Head = Readonly<{ pull: Fields; runs: CommitCheckRun[]; statuses: CommitSta
  * changes between pages is read once more.
  */
 async function readHead(source: ReadinessSource, address: CommitAddress, again = true): Promise<Head | UnreadCommit> {
-  const { owner, name, number } = address;
   const runs: CommitCheckRun[] = [];
   const statuses: CommitStatus[] = [];
   let pull: Fields | undefined;
@@ -168,11 +176,7 @@ async function readHead(source: ReadinessSource, address: CommitAddress, again =
   let total: unknown;
   do {
     if (++pages > MAX_PAGES) return { failure: "too-many-pages" };
-    const reply = await source.query({ query: QUERY, variables: { owner, name, number, after } });
-    if ("failure" in reply) return { failure: reply.failure };
-    if (reply.errors.some(refusesChecks)) return { failure: "checks-refused" };
-    if (reply.errors.length > 0) return { failure: "read-error" };
-    const found = headCommit(reply.data, address);
+    const found = await readPage(source, address, after);
     if ("failure" in found) return found;
     pull = found.pull;
     const { commit } = found;
