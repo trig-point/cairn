@@ -163,7 +163,7 @@ GitHub shows a required check on a commit only once the check exists there. So t
 - **The list.** Each check's name, the app it must come from (the app's number) or any app, and whether a branch rule, the older branch protection or both named it.
 - **Three answers.** A list, nothing required, or not read with the reason. A failed read keeps the last list and the time it was read.
 - **Earlier lists.** When a branch's list changes, the one before it stays stored with its times.
-- **Where to see it.** The host's `sidecar.log` gets a line starting `Tracked work: required checks of` for each branch when its list is first read or changes, and when a read starts failing or fails for a new reason.
+- **Where to see it.** The host's sidecar log gets a line starting `Tracked work: required checks of` for each branch when its list is first read or changes, and when a read starts failing or fails for a new reason.
 
 ## Tasks whose ticket is in another project
 

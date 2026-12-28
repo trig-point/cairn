@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { readRequiredChecks, type BranchChecks } from "../src/tracked-work-required-checks.ts";
 
@@ -15,7 +14,7 @@ const pull = (baseRef: Fields, baseRefName = "main", state = "OPEN") => ({ state
 
 function read(respond: () => Response | Promise<Response>, numbers: readonly number[] = [1]) {
   const reader = new GitHubMergeReader({
-    access: () => Promise.resolve({ kind: "ready", token: GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Fixture".repeat(5), generation: "1" }),
+    access: () => Promise.resolve({ kind: "ready", token: "token", generation: "1" }),
     refreshIntervalMs: 3_600_000, fetchRequest: async () => respond(),
   });
   return readRequiredChecks(reader, "trig-point/cairn", numbers, new AbortController().signal);
