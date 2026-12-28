@@ -1,8 +1,8 @@
 import { CLIPROXY_GOOGLE_ACCOUNTS_PATH, CLIPROXY_OAUTH_CONFIG_PATH, CliproxyReadError, cliproxyHttpReadFailure, type CliproxyManagement } from "./cliproxy-management.ts";
 
 type GoogleAccountState = "active" | "sign-in-required" | "refused" | "off" | "unknown";
-/** `name` is the balancer's file name, which can hold an address: it never leaves the gateway machine. */
 export type GooglePause = Readonly<{ until: string | null }>;
+/** `name` is the balancer's file name, which can hold an address: it never leaves the gateway machine. */
 export type GoogleAccount = Readonly<{ name: string; state: GoogleAccountState; pause?: GooglePause; stamp: string }>;
 
 const BAD_LIST = "Invalid Google account list response.";
