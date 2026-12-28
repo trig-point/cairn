@@ -14,6 +14,11 @@ export function accountRoom({ accountState, fiveHour, weekly }: UsageAccount): n
   return 100 - Math.max(fiveHour.status === "available" ? Math.round(fiveHour.percentUsed) : 0, Math.round(weekly.percentUsed));
 }
 
+// The generic name stays right when the clocks change.
+const zoneName = (now: number, timeZone: string | undefined): string | undefined =>
+  new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longGeneric" }).formatToParts(now)
+    .find(part => part.type === "timeZoneName")?.value;
+
 function timeFormat(now: number, timeZone: string | undefined): FormatTime {
   const day = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "short", day: "numeric" });
   const date = new Intl.DateTimeFormat("en-US", { timeZone, month: "short", day: "numeric" });
@@ -46,16 +51,18 @@ function poolSummary(name: string, accounts: readonly UsageAccount[], now: numbe
   const unknown = rooms.filter(({ room }) => room === null).length;
   const parts = [`${name}: ${free} of ${sharing.length} accounts can take requests.`];
   if (unknown > 0) parts.push(`${unknown} not known.`);
-  const weeks = sharing.flatMap(({ weekly }) => weekly.status === "available" && !weekly.stale ? [Math.round(weekly.percentUsed)] : []);
+  const readWeeks = sharing.flatMap(({ weekly }) => weekly.status === "available" && !weekly.stale ? [weekly] : []);
+  const weeks = readWeeks.map(weekly => Math.round(weekly.percentUsed));
   if (weeks.length > 0) {
     const [least, most] = [Math.min(...weeks), Math.max(...weeks)];
     parts.push(`Week used: ${least === most ? `${most}%` : `${least}% to ${most}%`}.`);
   }
   const full = rooms.filter(({ room }) => room === 0);
   const freeTimes = full.map(({ account }) => freeAt(account));
-  // A full account with no reset still to come could be the first one free, so no time is given.
-  const next = full.length > 0 ? freeTimes.every(time => time !== undefined && time > now) ? firstAfter(now, freeTimes) : undefined
-    : firstAfter(now, rooms.filter(({ room }) => room !== null).map(({ account }) => resetTime(account.weekly)));
+  // An unknown account, or a full one with no reset still to come, could be the first one free, so no time is given.
+  const next = full.length > 0
+    ? unknown === 0 && freeTimes.every(time => time !== undefined && time > now) ? firstAfter(now, freeTimes) : undefined
+    : firstAfter(now, readWeeks.map(resetTime));
   if (next !== undefined) parts.push(`${full.length > 0 ? "Next one free" : "First week resets"}: ${format(next)}`);
   return parts.join(" ");
 }
@@ -106,9 +113,12 @@ function geminiText(row: GeminiRow, format: FormatTime): string {
 
 function geminiHalf(kind: string, half: GeminiRead["accounts" | "keys"]): string | undefined {
   if (half.status === "not-read") return `${kind} not read`;
-  if (half.rows.length === 0) return undefined;
+  const old = half.stale ? " (old reading)" : "";
+  if (half.rows.length === 0) return half.stale ? `no ${kind}${old}` : undefined;
+  const unknown = half.rows.filter(row => row.state === null || row.state === "unknown").length;
+  if (unknown === half.rows.length) return `state of ${unknown} ${kind} not known${old}`;
   const active = half.rows.filter(row => row.state === "active").length;
-  return `${active} of ${half.rows.length} ${kind} active${half.stale ? " (old reading)" : ""}`;
+  return `${active} of ${half.rows.length} ${kind} active${unknown > 0 ? ` (${unknown} not known)` : ""}${old}`;
 }
 
 function geminiLines(gemini: GeminiUsage | undefined, format: FormatTime): string[] {
@@ -121,11 +131,12 @@ function geminiLines(gemini: GeminiUsage | undefined, format: FormatTime): strin
   return [`Gemini: ${halves.join(", ") || "no accounts or keys"}`, ...rows(entries)];
 }
 
-/** One line per provider at the left edge, then its accounts indented. Times are in `timeZone`, by default the reader's. */
+/** One line per provider at the left edge, then its accounts indented, then the zone. Times are in `timeZone`, by default the reader's. */
 export function usageSummary({ providers: { claude, codex }, gemini }: UsageSnapshot, now: number, timeZone?: string): string {
   if (claude.status === "unconfigured" && codex.status === "unconfigured" && (gemini?.status ?? "not-installed") === "not-installed") {
     return NO_GATEWAY;
   }
   const format = timeFormat(now, timeZone);
-  return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, format)].join("\n");
+  return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, format),
+    `Times: ${zoneName(now, timeZone)}`].join("\n");
 }

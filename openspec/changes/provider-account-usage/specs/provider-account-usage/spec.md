@@ -184,18 +184,18 @@ The plane SHALL offer a read-only usage request to authenticated operators and a
 #### Scenario: The CLI receives a degraded snapshot
 
 - **WHEN** the plane returns a valid snapshot with an unavailable configured provider, including a provider expired with reason `stale`
-- **THEN** the CLI emits that snapshot as JSON and exits 2
+- **THEN** `cairn usage --json` emits that snapshot as JSON and exits 2
 - **AND** when the plane request fails, it exits 1 with a diagnostic on stderr and no snapshot on stdout
 
 #### Scenario: One account window is unavailable
 
 - **WHEN** all configured providers were read fresh and an account has an unavailable, stale or unknown-age window
-- **THEN** the CLI prints the snapshot with the window state and exits 0
+- **THEN** `cairn usage --json` prints the snapshot with the window state and exits 0
 
 #### Scenario: An account is signed out
 
 - **WHEN** all configured providers were read fresh and an account's state is not `active`
-- **THEN** the CLI prints the snapshot with that state and exits 0
+- **THEN** `cairn usage --json` prints the snapshot with that state and exits 0
 
 #### Scenario: CLI inputs are malformed
 
