@@ -1505,7 +1505,7 @@ void test("buildConnector adds a Muse row's conversation to the feed and to the 
   const fed = new Promise<string | undefined>((resolve) => { listed = resolve; });
   const unsubscribe = options.feedSource.subscribe((event) => {
     if (event.event === "agent.list") listed(event.agents[0]?.agent_session?.value);
-  }, { open: () => undefined, closed: () => undefined });
+  }, { open: () => undefined, closed: () => undefined, error: () => undefined });
   context.after(async () => {
     unsubscribe();
     await connector.stop();
