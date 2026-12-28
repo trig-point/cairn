@@ -15,6 +15,7 @@ import { queryPanelRuns } from "./panel-runs.ts";
 import type { PanelRunRead } from "@cairn/contract/review-history-tools";
 import { earliestRoundTime, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
 import { queryLastRounds, queryReviewTokens } from "./report-rounds.ts";
+import { readRepoLinks } from "./repository-links.ts";
 import { queryReviewReport } from "./review-report-markdown.ts";
 import { listLegacyBatches, readLegacyPreviewBaseline } from "./query-legacy.ts";
 import { queryJudgeRoutingCounts, queryJudgeRuns } from "./query-judge.ts";
@@ -273,7 +274,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryReport: (date, now) => readWithin(opened, () => queryReviewReport(opened, date, now, options.judgeClock)),
       queryPanelRuns: (asked) => readWithin(opened, () => queryPanelRuns(opened, asked, options.requiredCompanies)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => ({
-        pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets),
+        pullRequests: queryLastRounds(opened, pullRequests), tickets: queryLastApproachChecks(opened, tickets), links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
       readTransaction,
       readRiskAnswer: (key) => readWithin(opened, () => readRiskAnswerWithin(opened, key)),

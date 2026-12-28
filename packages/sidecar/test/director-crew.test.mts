@@ -7,6 +7,7 @@ import type { AgentStateMessage, AskOperation, ServerMessage } from "@cairn/cont
 
 import { crewHolders, directorCrewDisposition } from "../src/director-crew.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
+import { repositoryNames } from "../src/repository-names.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
@@ -35,7 +36,7 @@ async function host(context: test.TestContext, configured: readonly string[] = [
   context.after(async () => { asks.close(); identities.close(); await rm(directory, { recursive: true, force: true }); });
   const disposition = directorCrewDisposition({ feed, identities, onError: error => assert.fail(error.message),
     asks: { readDirectorDesignation: () => director, directorCrews: asks.directorCrews },
-    crewFor: node => node === "elsewhere" ? "other" : undefined });
+    crewFor: node => node === "elsewhere" ? "other" : undefined, repositoryNames: () => repositoryNames() });
   const send = async (action: "add" | "remove", crew: string, from = "maple") => {
     const sent: ServerMessage[] = [];
     assert.equal(disposition.kind, "handler");
