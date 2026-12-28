@@ -285,7 +285,8 @@ export const isClosedUnmerged = (state: string | null): boolean => state === "cl
 
 const commitId = zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u);
 /** Stored beside the agreement and never part of it: the PR title, when GitHub says the PR was opened, and the PR's own last commit, which is null when GitHub gave none. */
-const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional(), headOid: commitId.nullable().optional() };
+/** `archived`: the pull request's repository was archived when an open one was read, so it can never merge. */
+const besideMerge = { archived: zod.literal(true).optional(), title: label(1000).optional(), openedAt: timestamp.optional(), headOid: commitId.nullable().optional() };
 const storedMergeSchema = zod.discriminatedUnion("state", [unmergedSnapshot.extend(besideMerge), mergedSnapshot.extend(besideMerge)]);
 
 /** Provisional until the host deploy record exists; ancestry is answered by the deploy reader and stored as `contained`. */
@@ -334,6 +335,7 @@ const prStatusSnapshotSchema = prStatusFields.extend({
   headOid: commitId,
   /** Why `checks` was decided without the commit's workflow runs. */
   checksUnread: label(200).optional(),
+  archived: zod.literal(true).optional(),
   firstFailureAt: timestamp.optional(),
   openedAt: timestamp.optional(),
   mergedAt: timestamp.optional(),

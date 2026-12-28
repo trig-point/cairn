@@ -68,6 +68,15 @@ const item = (itemId: string, tier = "now", registeredMinute = 0, abandoned = fa
 const page = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], request: TrackedWorkPageRequest = ALL): TrackedWorkPage =>
   buildTrackedWorkPage({ request, evaluatedAt: T0, items, policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
 const detail = (built: TrackedWorkPage) => (built.selection.kind === "project" ? built.selection.detail : assert.fail(`selection ${built.selection.kind}`));
+/** The page as the host builds it for the first project: with the judge's own causes of doubt. */
+const judgedPage = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], outside: OutsideEntries = new Map()): TrackedWorkPage => {
+  const [own] = items;
+  const current = ({ membership: [read] }: ItemEvidence) => read !== undefined && "latest" in read && read.latest.outcome === "read";
+  const { causes } = readinessOf(own!.item, own!.evidence, [], boardOf(items), outside,
+    { now: T0, staleAfterMs: null, hasTeam: () => true, holderIsCurrent: (holder) => current(items.find((entry) => entry.item.itemId === holder.itemId)!.evidence) });
+  return buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items, policyFor: () => policy, neglectWindowMs: new Map(), claims: [], outsideTickets: () => outside,
+    readyWaits: new Map([[own!.item.itemId, { waits: [], cannotTell: [], switchedOff: [], judged: "yes", causes }]]) });
+};
 
 void test("CAI-5279: the rail lists now, next and later, then other stored tiers, each by registration time then ID, and only the selection has a body", () => {
   const items = [item("e", "someday"), item("d", "later"), item("a", "now", 5), item("c", "now", 1), item("b", "now", 5), item("f", "next")]
@@ -82,7 +91,7 @@ void test("CAI-5279: the rail lists now, next and later, then other stored tiers
   const director = page(items, { directors: { scope: "director", director: { name: "tracker", node: "m5" } }, project: null });
   assert.deepEqual([director.rail, director.selection], [[], { kind: "none" }]);
   assert.deepEqual(page([]).selection, { kind: "none" });
-  assert.deepEqual(built.notSetUp, ["lanes", "assignments", "asks", "keel", "mirror", "reviewRounds", "merge"]);
+  assert.deepEqual(built.notSetUp, ["lanes", "assignments", "asks", "keel", "reviewRounds", "merge"]);
   assert.equal(encodeTrackedWorkPage(built).ok, true);
 });
 
@@ -96,6 +105,8 @@ void test("CAI-5279: each reducer state reads in the page's words, review as In 
     ["in review", item("a"), evidence([member("A-1", "review", [blocker]), member("A-2", "todo")]), { word: "in-progress", blocked: 1, needYou: 0 }],
     ["linked PR gone", item("a"), evidence([member("A-1", "done")], [["A-1", ["pr-1"]]], [["pr-1", "absent"]]), { word: "missing", reason: "Linked PR not found" }],
     ["no PRs", item("a"), evidence([member("A-1", "done")], [["A-1", []]]), { word: "done" }],
+    ["one merged and one open in an archived repository", item("a"), evidence([member("A-1", "done")], [["A-1", ["pr-1", "pr-2"]]], [["pr-1", { repositoryRef: ref("cairn", "github"), state: "merged", deliveredRevision: "r1" }],
+      ["pr-2", { repositoryRef: ref("old", "github"), state: "open", archived: true }]]), { word: "done" }],
   ];
   for (const [name, entry, rows, status] of cases) assert.deepEqual(page([{ item: entry, evidence: rows }]).rail[0]?.status, status, name);
 });
@@ -547,6 +558,18 @@ const rounds = (input: ReturnType<typeof reviewInput>) => {
   const built = detail(buildTrackedWorkPage(input));
   return [built.members?.[0]?.pullRequests?.[0]?.reviewRound, built.pullRequests[0]?.reviewRound];
 };
+
+void test("an open pull request of an archived repository is closed to every list, and no round is asked of it", () => {
+  const input = reviewInput(reviews(lastRound(2)));
+  const [stored] = input.items;
+  const archived = <Row extends StoredObservation<"merge"> | StoredObservation<"pr-status">>(read: Row): Row =>
+    ({ ...read, confirmed: { ...read.confirmed!, snapshot: { ...read.confirmed!.snapshot!, archived: true as const } } });
+  const built = detail(buildTrackedWorkPage({ ...input,
+    items: [{ ...stored!, evidence: { ...stored!.evidence, merges: stored!.evidence.merges.map((merge) => ({ ...merge, rows: merge.rows.map(archived) })) } }],
+    startedPrReads: new Map([[JSON.stringify(["linear", "CAI-1"]), [{ prRef, row: archived(prStatus("open")) }]]]) }));
+  assert.deepEqual([built.members?.[0]?.pullRequests?.map(({ state, reviewRound }) => [state, reviewRound]), built.pullRequests.map(({ merge, reviewRound }) => [merge?.state, reviewRound])],
+    [[["closed", undefined]], [["closed-unmerged", undefined]]]);
+});
 
 void test("a started ticket's open pull request is judged against its head, a finished one's against none", () => {
   assert.deepEqual(rounds(reviewInput(reviews(lastRound(2)))), ["Round 2: SHIP", "Round 2: SHIP, current commit unknown"]);
@@ -1037,6 +1060,8 @@ void test("Blocked needs a fresh read of the tickets and of the plan, and no ope
   const failedRows = (rows: ItemEvidence): ItemEvidence => ({ ...rows, membership: rows.membership.map((read) => ({ ...read, latest: { ...read.latest, outcome: "failed", failure: "linear: 502" } })) });
   const pullRequest = (state: "open" | "closed-unmerged") => (rows: ItemEvidence): ItemEvidence =>
     ({ ...rows, merges: rows.merges.map(({ subject, rows: [read] }) => ({ subject, rows: [row(read!.scope, { repositoryRef: ref("cairn", "github"), state })] })) });
+  const archivedPr = (rows: ItemEvidence): ItemEvidence =>
+    ({ ...rows, merges: rows.merges.map(({ subject, rows: [read] }) => ({ subject, rows: [row(read!.scope, { repositoryRef: ref("cairn", "github"), state: "open", archived: true })] })) });
   const linksFailed = (rows: ItemEvidence): ItemEvidence => ({ ...rows, merges: [], links: rows.links.map(({ subject, rows: [read] }) => ({ subject, rows: [failed(read!, "linear: 502")] })) });
   const prFailed = (rows: ItemEvidence): ItemEvidence => ({ ...rows, merges: rows.merges.map(({ subject, rows: [read] }) => ({ subject, rows: [failed(read!, "github: 502")] })) });
   /** One minute after the links' read and eleven after the finish; `sequence` 2 means a later read than the one that found the link. */
@@ -1053,6 +1078,7 @@ void test("Blocked needs a fresh read of the tickets and of the plan, and no ope
     ["the plan's latest read was dropped", [[member("CAI-3", "todo")], { ...event, ...lost("keel") }], "in-progress"],
     ["a finished ticket's pull request is open", [[waiting], { change: pullRequest("open") }], "in-progress"],
     ["it is closed", [[waiting], { change: pullRequest("closed-unmerged") }], "Waits for CAI-50"],
+    ["it is open in an archived repository", [[waiting], { change: archivedPr }], "Waits for CAI-50"],
     ["a finished ticket's links were never read", [[waiting], { change: (rows) => ({ ...rows, links: [] }) }], "in-progress"],
     ["their first read failed", [[waiting], { change: linksFailed }], "Waits for CAI-50"],
     ["a linked pull request was never read, one interval after its link", [[waiting], unreadPr(1, 60_000)], "in-progress"],
@@ -1129,17 +1155,19 @@ void test("a ticket that waits for an earlier task is never next, and ready tick
   assert.equal(nextOf(members, { plan: across, outsideTickets: () => outside }), "PER-1 0", "a ready ticket that no tracked project holds");
 });
 
-void test("a next step that could not be checked names no ticket", () => {
+void test("a ticket that could not be checked hides no certain next step, and with none it is named", () => {
   const members = [step("CAI-1", 1), step("CAI-2", 2), step("CAI-3", 3)];
   const plan = planOf(["1.1", "CAI-1"], ["1.2", "CAI-2"], ["1.3", "CAI-3"]);
   const notRead = { state: "not-read" } as const;
   assert.deepEqual(nextOf(members, { plan: [], ready: answer(["CAI-1"]) }), notRead, "a plan never read");
   assert.deepEqual(nextOf(members, { ...oldPlan(plan), plan: oldPlan(plan).plan! }), notRead, "an old read of the plan");
-  assert.deepEqual(nextOf(members, { plan, ready: answer(["CAI-2"], [], "lanes-not-read") }), notRead);
-  assert.deepEqual(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-1"]) }), notRead, "one it cannot judge is ahead");
-  assert.deepEqual(nextOf(members, { plan, ready: answer([], ["CAI-3"]) }), notRead, "not everything is read");
+  assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], [], "lanes-not-read") }), "CAI-2 0", "a doubt elsewhere hides no listed wait");
+  assert.deepEqual(nextOf(members, { plan, ready: answer([], [], "lanes-not-read") }), notRead);
+  assert.partialDeepStrictEqual(nextOf(members, { plan, ready: answer([], ["CAI-1"], "lanes-not-read") }), { state: "not-read", ticket: "CAI-1" }, "a doubt elsewhere still names the first that could not be judged");
+  assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-1"]) }), "CAI-2 0", "one it cannot judge is ahead");
+  assert.partialDeepStrictEqual(nextOf(members, { plan, ready: answer([], ["CAI-3"]) }), { state: "not-read", ticket: "CAI-3" }, "none is certain");
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-2"], ["CAI-3"]) }), "CAI-2 0", "one behind changes nothing");
-  assert.deepEqual(nextOf(members, { plan: planOf(["1.1", "PER-9"], ["1.2", "CAI-1"]) }), notRead, "without lanes, an unread ticket ahead");
+  assert.equal(nextOf(members, { plan: planOf(["1.1", "PER-9"], ["1.2", "CAI-1"]) }), "CAI-1 0", "without lanes, an unread ticket ahead");
   assert.equal(nextOf(members, { plan: planOf(["1.1", "CAI-1"], ["1.2", "PER-9"]) }), "CAI-1 0", "without lanes, an unread ticket behind");
 });
 
@@ -1167,7 +1195,7 @@ void test("CAI-7389: a planned ticket that is held or cannot be judged is not re
   const cases = [
     ["open blocker", [member("CAI-1", "todo", [blockedByLink("CAI-9")]), member("CAI-9", "todo")], "CAI-1", new Map(), ["waiting", undefined, { state: "nothing-ready", task: "1.1", after: [], event: "CAI-9" }]],
     ["leading wait", [{ ...member("CAI-1", "todo"), descriptionWait: "next release" }], "CAI-1", new Map(), ["waiting", undefined, { state: "nothing-ready", task: "1.1", after: [], event: "next release" }]],
-    ["unread blockers", [], "PER-1", unreadBlockers, ["not-read", "never-read", { state: "not-read" }]],
+    ["unread blockers", [], "PER-1", unreadBlockers, ["not-read", "never-read", { state: "not-read", ticket: "PER-1", why: "not read yet" }]],
     ["free", [member("CAI-1", "todo")], "CAI-1", new Map(), ["ready", undefined, "CAI-1 0"]],
   ] as const;
   for (const [name, members, ticket, outside, expected] of cases) {
@@ -1495,18 +1523,20 @@ void test("the build tokens count a merged pull request that is the only one of 
   const stored = (many: number, last: Pull["sessions"] = [session()]) => row<"build-tokens">({ role: "build-tokens" }, { pullRequests: Array.from({ length: many }, (_slot, index): Pull =>
     ({ repository: "Trig-Point/cairn", number: index + 1, sessions: index === many - 1 ? last : [session()] })) });
   /** A project whose one ticket, done at minute -200, links these pull requests, each with its merge read's state; null for one never read. */
-  const ticketWith = (id: string, states: Readonly<Record<number, "merged" | "open" | "closed-unmerged" | "superseded-unmerged" | null>>, readMinute = 0) => {
+  const ticketWith = (id: string, states: Readonly<Record<number, "merged" | "open" | "archived" | "closed-unmerged" | "superseded-unmerged" | null>>, readMinute = 0) => {
     const completion = { sourceChangedAt: iso(-200), sequence: 1, startedAt: iso(-200) };
     const prs = Object.keys(states).map((number) => `trig-point/cairn#${number}`);
     const rows = evidence([{ ...member(id, "done"), sourceChangedAt: iso(-200), completedAt: iso(-200), completion }], [[id, prs]]);
     const scope = { role: "merge", memberRef: ref(id), completion, linkGeneration: 1 } as const;
     const merges = Object.entries(states).flatMap(([number, state]) => {
       if (state === null) return [];
-      const read = row<"merge">(scope, state === "merged" ? { repositoryRef: cairnRepo, state, deliveredRevision: "r1" } : { repositoryRef: cairnRepo, state });
+      const read = row<"merge">(scope, state === "merged" ? { repositoryRef: cairnRepo, state, deliveredRevision: "r1" } : state === "archived" ? { repositoryRef: cairnRepo, state: "open", archived: true } : { repositoryRef: cairnRepo, state });
       return [{ subject: ref(`trig-point/cairn#${number}`, "github"), rows: [{ ...read, confirmed: { ...read.confirmed!, sourceChangedAt: iso(-60) } }] }];
     });
     return { item: item(id), evidence: { ...rows, merges, links: rows.links.map((link) => ({ ...link, rows: link.rows.map((read) => aged(read, readMinute, { at: readMinute })) })) } };
   };
+  const staleMerges = <Project extends ReturnType<typeof ticketWith>>(project: Project) => ({ ...project, evidence: { ...project.evidence,
+    merges: project.evidence.merges.map((merge) => ({ ...merge, rows: merge.rows.map((read) => aged(read, -100, { at: -100 })) })) } });
   const ten = delivered("a", pulls(10));
   const medians = (atLeast = false) => ({ state: "measured", newInput: { median: 100, atLeast }, cachedInput: { median: 10, atLeast }, output: { median: 1, atLeast } });
   const left = (gap: string) => ({ ...medians(), measured: 10, total: 11, leftOut: [{ gap, pullRequests: 1 }] });
@@ -1514,6 +1544,8 @@ void test("the build tokens count a merged pull request that is the only one of 
     ["ten counted, two of them beside one closed without a merge", [delivered("a", pulls(8)), ticketWith("b", { 9: "merged", 50: "closed-unmerged" }), ticketWith("c", { 10: "merged", 51: "superseded-unmerged" })], stored(10), { ...medians(), measured: 10, total: 10, leftOut: [], sessions: 10, inFull: 10, notInFull: [], incomplete: false }],
     ["two merged ones of one ticket", [delivered("a", pulls(10)), ticketWith("b", { 11: "merged", 12: "merged" })], stored(12), { ...medians(), total: 12, leftOut: [{ gap: "several-pull-requests", pullRequests: 2 }] }],
     ["one beside an open one", [ten, ticketWith("b", { 11: "merged", 50: "open" })], stored(11), left("several-pull-requests")],
+    ["one beside an open one of an archived repository", [ten, ticketWith("b", { 11: "merged", 50: "archived" })], stored(11), { ...medians(), measured: 11, total: 11, leftOut: [], sessions: 11, inFull: 11, notInFull: [], incomplete: false, readAt: iso(0) }],
+    ["beside an archived one whose read is old", [ten, staleMerges(ticketWith("b", { 11: "merged", 50: "archived" }))], stored(11), { ...medians(), measured: 11, total: 11, leftOut: [], sessions: 11, inFull: 11, notInFull: [], incomplete: false, readAt: iso(0) }],
     ["one beside an unread one", [ten, ticketWith("b", { 11: "merged", 50: null })], stored(11), left("links-not-read")],
     ["one of two tickets", [ten, ticketWith("b", { 11: "merged" }), ticketWith("c", { 11: "merged" })], stored(11), left("several-tickets")],
     ["one that a second ticket links, with no state stored for it", [ten, ticketWith("b", { 11: "merged" }), ticketWith("c", { 11: null })], stored(11), left("links-not-read")],
@@ -1580,7 +1612,7 @@ void test("a newer ticket read's blockedBy updates a blocker's state, and the pa
 
 void test("a project's failed reads name another project's plan that was never read, with its change and failure", () => {
   const broken = { item: { ...item("b", "now", 1), words: "Other\nplan", keelSource: KEEL_SOURCE }, evidence: { ...evidence([]), project: [], keel: [failed(row(keelScope, KEEL_SNAPSHOT), "forbidden\nby policy")] } };
-  assert.deepEqual(detail(page([{ item: item("a"), evidence: evidence([]) }, broken])).failedReads,
+  assert.deepEqual(detail(judgedPage([{ item: item("a"), evidence: evidence([]) }, broken])).failedReads,
     [{ read: "keel", subject: `Other plan: ${KEEL_SOURCE.changeId}`, failure: "forbidden by policy" }]);
 });
 
@@ -1591,4 +1623,35 @@ void test("a plan's names are still asked of Linear after its link broke", () =>
   const broken = { ...rows, keel: planOf(["1.1", "PER-9"]), project: [{ ...read, confirmed: { ...read.confirmed!, snapshot: { ...read.confirmed!.snapshot!, keelLinkUnreadable: true as const } } }] };
   // The project's link named the plan, so no source is stored on the item.
   assert.deepEqual([...plannedTickets([{ item: item("a"), evidence: broken }]).outside], ["PER-9"]);
+});
+
+void test("another project that cannot be read is named with why, and one just added as not read yet", () => {
+  const other = { ...item("b", "now", 1), words: "Other work" };
+  const unread = evidence([]);
+  const [read] = unread.project;
+  const never = { ...read!, latest: { ...read!.latest, outcome: "failed" as const, failure: "not-found" }, confirmed: null, lastGood: null };
+  const linkBroken = { ...read!, confirmed: { ...read!.confirmed!, snapshot: { ...read!.confirmed!.snapshot!, keelLinkUnreadable: true as const } } };
+  const rows = [
+    ["its project read failed for good", [never], [{ read: "project", subject: "Other work", failure: "not-found" }]],
+    ["its Keel link cannot be read", [linkBroken], [{ read: "keel", subject: "Tracker", failure: "keel-link-unreadable" }]],
+    ["just added", [], [{ read: "project", subject: "Other work", failure: null }]],
+  ] as const;
+  for (const [name, project, expected] of rows) {
+    const shown = detail(judgedPage([{ item: item("a"), evidence: evidence([]) }, { item: other, evidence: { ...unread, project: project as typeof unread.project } }]));
+    assert.deepEqual(shown.failedReads, expected, name);
+  }
+});
+
+void test("another project's unknown ticket is named, and so is the old ticket list of one that holds a planned ticket", () => {
+  const other = { ...item("b", "now", 1), words: "Other work", keelSource: KEEL_SOURCE };
+  const planned = (ticket: string) => [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [{ ...KEEL_SNAPSHOT.tasks[0]!, ticket, checked: false }] })];
+  const own = { ...evidence([]), keel: planned("CAI-7") };
+  const theirs = { ...evidence([member("CAI-7", "todo")]), keel: planned("NOPE-1") };
+  const old = { ...theirs, membership: theirs.membership.map((read) => ({ ...read, latest: { ...read.latest, outcome: "failed" as const, failure: "linear: 502" } })) };
+  const causes = (evidenceOfOther: ItemEvidence, outside: OutsideEntries) => detail(judgedPage([{ item: { ...item("a"), keelSource: KEEL_SOURCE }, evidence: own }, { item: other, evidence: evidenceOfOther }], outside))
+    .failedReads?.map(({ read, failure }) => [read, failure]);
+  const answer = (failure: Readonly<{ at: string; reason: string }> | null): OutsideEntries => new Map([["NOPE-1", { failure, answer: failure === null ? { readAt: iso(0), ticket: null } : null }]]);
+  assert.deepEqual(causes(old, answer({ at: iso(0), reason: "linear: 500" })), [["keel", "unknown ticket NOPE-1"], ["membership", "linear: 502"]]);
+  assert.deepEqual(causes(theirs, new Map()), [["keel", null]], "never asked is only not read yet");
+  assert.equal(causes(theirs, answer(null)), undefined, "Linear has no such ticket, so nothing is in doubt");
 });

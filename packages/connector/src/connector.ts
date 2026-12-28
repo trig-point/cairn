@@ -123,7 +123,7 @@ import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr
 import { HerdrRun } from "./herdr-run.ts";
 import { canEnterFolder, RestartSweep } from "./restart-sweep.ts";
 import { shellPrompt } from "./shell-prompt.ts";
-import { geminiIsBack } from "./gemini-restart.ts";
+import { geminiIsBack, geminiRunningHerdr } from "./gemini-restart.ts";
 import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -389,6 +389,8 @@ export type FleetConnectorOptions = Readonly<{
   sessionTokens?: ActionExecutorOptions["sessionTokens"];
   /** The machine config's `connector.allowBypass`; absent refuses every bypass start. */
   allowBypass?: boolean;
+  /** Skills hidden from "lane" sessions outside listed repositories; absent keeps all skills. */
+  laneHiddenSkills?: ActionExecutorOptions["laneHiddenSkills"];
   /** The machine config's `connector.restartResume`; absent, no agent is started after a Herdr restart. */
   restartResume?: HerdrConfigBinding | undefined;
   /** The state root that holds the install's upgrade lock; no agent is started without it. */
@@ -533,8 +535,11 @@ function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOpt
   return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId) };
 }
 
-function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass"> {
-  return options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass };
+function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
+  return {
+    ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
+    ...(options.laneHiddenSkills === undefined ? {} : { laneHiddenSkills: options.laneHiddenSkills }),
+  };
 }
 
 function processTableOptions(
@@ -823,6 +828,7 @@ export class FleetConnector {
           readGithubWithoutRepository: options.readGithubWithoutRepository,
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
+          onEffortKey: (paneId) => options.launchReadback?.effortKeySent(paneId),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,
@@ -1164,11 +1170,14 @@ export class FleetConnector {
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
       geminiBack: async (pane, info, sessionId) => await geminiIsBack({ attempts: this.startAttempts,
-        daemonIdentity: () => daemonClient.readSocketIdentity?.(), lock: this.geminiLockOptions() }, pane, info, sessionId),
+        daemonIdentity: geminiRunningHerdr(process.platform, () => daemonClient.readSocketIdentity?.(), () => this.actionExecutor,
+          () => this.daemonGeneration), lock: this.geminiLockOptions() }, pane, info, sessionId),
       geminiHeld: async (sessionId) => await readLockHeld(sessionId, this.geminiLockOptions()),
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
         ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
+      agyCommandLines: async () => await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES,
+        this.localReviewStop.signal, message => this.onDiagnostic(message), "agy"),
       commandLines: async () => process.platform === "win32"
         ? await readWindowsCommandLines(PANE_SHELL_TABLE_TIMEOUT_MS, COMMAND_LINES_MAX_BYTES, this.localReviewStop.signal,
           message => this.onDiagnostic(message))

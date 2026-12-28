@@ -343,6 +343,7 @@ const agentRoleEntryField = {
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
 const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
+const effortObservationSource = { kind: "enum", values: ["live", "at-start", "unconfirmed"] } as const;
 const reportDiagnosticCount = { kind: "integer", min: 0, max: MAX_AGENT_REPORT_DIAGNOSTIC_COUNT } as const;
 // What the spawn asked for, reported back. Omitted means a sidecar older than CAI-1879; the
 // literal "unknown" means this sidecar holds no record. The two must stay distinguishable.
@@ -3181,7 +3182,7 @@ export const wireMessageTable = {
       effortObservation: {
         kind: "object",
         optional: true,
-        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: reportObservationSource },
+        fields: { value: { kind: "enum", values: AGENT_EFFORT_LEVELS }, source: effortObservationSource },
       },
       // Why the input state is unknown (CAI-2040): waiting needs a recognized empty prompt and a
       // question needs a parsed screen, so every other reading of a sessionful agent names its cause.

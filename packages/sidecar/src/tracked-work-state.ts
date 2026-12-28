@@ -149,9 +149,12 @@ export function deriveTrackedWork(input: DeriveInput): DerivedResult {
     }
     const snapshot = checks[0]?.confirmed?.snapshot ?? null;
     if (snapshot === null) return "absent";
-    return snapshot.state === "open" || snapshot.state === "merged" ? snapshot.state : "closed";
+    return !isClosedByArchive(snapshot) && (snapshot.state === "open" || snapshot.state === "merged") ? snapshot.state : "closed";
   }
 }
+
+/** An open pull request of an archived repository can never merge, so whoever reads the stored state takes it as closed. */
+export const isClosedByArchive = (snapshot: Readonly<{ state: string; archived?: true | undefined }> | null): boolean => snapshot?.archived === true && snapshot.state === "open";
 
 /**
  * Notes follow the newest authoritative read of each subject across all its scopes, never the scope that decides
@@ -229,7 +232,7 @@ function completionOf(member: Member): NonNullable<Member["completion"]> {
 function mergeIdentity(confirmed: ConfirmedResult<"merge"> | null): string {
   const snapshot = confirmed?.snapshot ?? null;
   if (snapshot === null) return "absent";
-  return JSON.stringify([snapshot.state, refKey(snapshot.repositoryRef), snapshot.state === "merged" ? snapshot.deliveredRevision : null]);
+  return JSON.stringify([isClosedByArchive(snapshot) ? "closed-by-archive" : snapshot.state, refKey(snapshot.repositoryRef), snapshot.state === "merged" ? snapshot.deliveredRevision : null]);
 }
 
 /**

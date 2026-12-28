@@ -33,7 +33,7 @@ import { loadItemEvidence, storedPullReads, type TrackedWorkAccess } from "./tra
 import { askBuildSessions, buildSessionsOf, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { reviewTokensDue, type MergedWindow } from "./tracked-work-review-tokens.ts";
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, presentMembers, startedMembers } from "./tracked-work-pr-status.ts";
-import { deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
+import { isClosedByArchive, deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
 import { LinearWebhookRegistry, readsWebhooks } from "./linear-webhook-registry.ts";
@@ -1259,7 +1259,9 @@ export class TrackedWorkRefresher {
       for (const { prRef, scopes } of this.#mergeGroups(item.projectRef).values()) {
         const states = scopes.flatMap((scope) => {
           const row = this.#store.readObservation(prRef, scope);
-          return "latest" in row && row.confirmed?.outcome === "read" ? [row.confirmed.snapshot.state] : [];
+          if (!("latest" in row) || row.confirmed?.outcome !== "read") return [];
+          // Dropping an archived one would leave the older status, which still says open, to decide.
+          return [isClosedByArchive(row.confirmed.snapshot) ? "closed" : row.confirmed.snapshot.state];
         });
         // Until the first merge read, the status from when the ticket was unfinished still tells.
         if (states.length === 0 ? statusOf(prRef) === "open" : states.includes("open")) open.push(prRef);

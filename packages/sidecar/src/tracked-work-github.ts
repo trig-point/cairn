@@ -566,7 +566,7 @@ function queryFor(count: number, role: PrRole): string {
     ? `createdAt mergedAt isDraft headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { ${CHECK_ROLLUP_FIELDS} } } } }`
     : "title createdAt merged mergedAt closedAt mergeCommit { oid } headRefOid";
   const aliases = indexes.map((index) => `pr${index}: repository(owner: $owner, name: $name${index}) {
-      nameWithOwner
+      nameWithOwner isArchived
       pullRequest(number: $number${index}) { number state ${fields} }
     }`);
   return `query ${status ? "PullRequestStatuses" : "MergeReads"}(${parameters.join(", ")}) {
@@ -631,7 +631,8 @@ function interpret<Role extends PrRole>(query: PrQuery<Role>, target: Target, en
   const pull = record(repository.pullRequest);
   if (pull === undefined || (query.role === "merge" && errors.length > 0)) return fail("read-error");
   if (pull.number !== target.number) return fail("number-mismatch");
-  return query.parse(pull, { connectionId: target.ref.connectionId, externalId: name }, errors, readAt);
+  const archived: { archived?: true } = repository.isArchived === true && pull.state === "OPEN" ? { archived: true } : {};
+  return query.parse({ ...pull, ...archived }, { connectionId: target.ref.connectionId, externalId: name }, errors, readAt);
 }
 
 function interpretMerge(pull: Fields, repositoryRef: ExternalRef, errors: readonly Fields[], readAt: Date): RefreshResult<"merge"> {
@@ -641,7 +642,7 @@ function interpretMerge(pull: Fields, repositoryRef: ExternalRef, errors: readon
   // The title, the opening time and the head are not merge evidence: one that fails validation is left out and the evidence stands.
   // A merged PR stores its head, as null when GitHub gives none.
   const head = typeof pull.headRefOid === "string" && REVISION.test(pull.headRefOid) ? pull.headRefOid : null;
-  const snapshot = { ...state.snapshot as object, ...timeField("openedAt", pull.createdAt), ...pull.state === "MERGED" ? { headOid: head } : {} };
+  const snapshot = { ...state.snapshot as object, ...pull.archived === true ? { archived: true } : {}, ...timeField("openedAt", pull.createdAt), ...pull.state === "MERGED" ? { headOid: head } : {} };
   const titled = sourceSnapshotSchemas.merge.safeParse({ ...snapshot, ...pull.title === undefined ? {} : { title: pull.title } });
   const parsed = titled.success ? titled : sourceSnapshotSchemas.merge.safeParse(snapshot);
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: state.changedAt } : failed("malformed-response", readAt);
@@ -658,7 +659,7 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors) : undefined;
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
-  const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks,
+  const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks, ...pull.archived === true ? { archived: true } : {},
     ...read !== undefined && "runsUnread" in read ? { checksUnread: `workflow runs ${read.runsUnread}` } : {},
     ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : failed("malformed-response", readAt);
