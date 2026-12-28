@@ -2,7 +2,7 @@
 
 This page describes version 1.0.0 and isn't published yet.
 
-`index.html` is the whole page. Open it in a browser to read it: there is no build step, and it loads nothing from outside.
+`index.html` is the whole page. Open it in a browser to read it: it loads nothing from outside. It shows `%PRODUCT_NAME%` where publishing puts the product's name.
 
 ## Publishing
 

@@ -7,7 +7,7 @@ import {
   designDecisionRequestSchema, designDecisionResultLines, designDecisionTickets, readDesignDecisionDraft, type DesignDecisionRequestMessage,
 } from "@cairn/contract";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, PANE_CHECK_MILLISECONDS, sendAndWait, type PaneCheck } from "@cairn/host-service/plane-client";
-import { admissionClock } from "./admission-probe.ts";
+import { step } from "./command-step.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 
 export const DECISION_USAGE = [
@@ -34,16 +34,6 @@ type Operation = Omit<DesignDecisionRequestMessage, "type" | "requestId" | "pane
 
 /** A refusal that is already worded for the person. */
 class Refused extends Error {}
-
-/** Names the step and the elapsed time once a wait passes two seconds. */
-async function step<Value>(name: string, io: Io, work: () => Promise<Value>): Promise<Value> {
-  const started = admissionClock.now();
-  const cancel = admissionClock.schedule(() => {
-    io.warn(`cairn decision: ${name} (${Math.floor((admissionClock.now() - started) / 1_000)}s)`);
-  }, 2_000);
-  try { return await work(); }
-  finally { cancel(); }
-}
 
 function parsed(args: readonly string[]) {
   const word = { type: "string" } as const;
@@ -133,7 +123,7 @@ export async function runDecisionCommand(args: readonly string[], io: Io): Promi
       if ("refusal" in caller) throw new Refused(CALLER_PANE_REFUSALS[caller.refusal]);
       paneId = caller.paneId;
     }
-    await step("Contacting the host", io, () => ask(asked, paneId, io));
+    await step("Contacting the host", line => { io.warn(`cairn decision: ${line}`); }, () => ask(asked, paneId, io));
   } catch (error) {
     exitCode = 1;
     io.warn(`cairn decision: ${error instanceof Refused ? error.message : `Could not finish: ${error instanceof Error ? error.message : String(error)}`}`);

@@ -1,6 +1,7 @@
 import type { ErrorComponentProps } from "@tanstack/react-router";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 
 import { Panel } from "../../shared/index.ts";
 import { AuthenticationRequiredError, loginRedirectTarget } from "../auth.ts";
@@ -10,7 +11,7 @@ export function RoutePending(): React.JSX.Element {
     <main className="page-shell" aria-live="polite">
       <Panel>
         <p className="eyebrow">Loading</p>
-        <h1>Preparing Tidewaiter</h1>
+        <h1>Preparing {PRODUCT_NAME}</h1>
         <p className="lede">The requested view is loading.</p>
       </Panel>
     </main>
