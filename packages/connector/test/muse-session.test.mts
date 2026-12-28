@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
+import { createMuseServeClient } from "../src/agent-session-clients.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { buildLaunchFlags } from "../src/actions/launch-flags.ts";
 import {
@@ -484,4 +487,28 @@ void test("findGeminiSession matches exact conversation IDs across Windows URI-s
   assert.equal(await runFind(SESSION_ID.slice(0, 8)), false);
   assert.equal(await runFind(CAIRN_ID), false);
   await assert.rejects(runFind(SESSION_ID, false), SessionListRefusal);
+});
+
+void test("muse serve starts without Muse's key and the connector keeps it", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-muse-serve-"));
+  const inherited = { PATH: process.env.PATH, META_API_KEY: process.env.META_API_KEY };
+  context.after(() => {
+    for (const [name, value] of Object.entries(inherited)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(directory, { recursive: true, force: true });
+  });
+  writeFileSync(join(directory, "muse"), `#!/bin/sh
+[ -n "\${META_API_KEY+x}" ] && echo set > seen || echo unset > seen
+`, { mode: 0o755 });
+  process.env.PATH = `${directory}${delimiter}${inherited.PATH ?? ""}`;
+  process.env.META_API_KEY = "made-up";
+  const client = createMuseServeClient(directory, () => undefined);
+  await assert.rejects(client.call({ method: "session/list", params: {}, signal: context.signal, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS }), MuseServeError);
+  await client.stopAndWaitForExit();
+  assert.equal(readFileSync(join(directory, "seen"), "utf8"), "unset\n");
+  assert.equal(process.env.META_API_KEY, "made-up");
 });

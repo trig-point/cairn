@@ -15,6 +15,7 @@ import {
   codexCatalogRunner,
   readAgentSignIn,
   readAgentVersion,
+  readExecutableVersion,
   type CodexCatalogRunnerOptions,
 } from "../src/launch-models.ts";
 import {
@@ -358,4 +359,23 @@ void test("a read before a launch starts its own process with its own limit whil
       assert.deepEqual(await awaitWithDeadline<unknown>(launch, `${name} answer`), expected);
     });
   }
+});
+
+void test("a muse check never hands Muse the key, so the key is no sign-in", {
+  skip: process.platform === "win32",
+}, async context => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-fake-muse-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const executable = join(directory, "muse");
+  writeFileSync(executable, `#!/bin/sh
+if [ -n "\${META_API_KEY+x}" ]; then
+  [ "$1" = --version ] && echo 'Muse Code 1.0.0' || echo '{"schemaVersion":1,"allowance":{"tier":"card"}}'
+else
+  [ "$1" = --version ] && echo 'Muse Code 2.0.0' || echo '{"schemaVersion":1,"allowance":null,"reason":"not logged in"}'
+fi
+`, { mode: 0o755 });
+  const env = { PATH: `${directory}${delimiter}/usr/bin${delimiter}/bin`, META_API_KEY: "made-up" };
+  assert.deepEqual(await readAgentSignIn("muse", { env }), { reading: "signed-out" });
+  assert.deepEqual(await readExecutableVersion(executable, { env }), { status: "read", value: { version: "2.0.0" } });
+  assert.equal(env.META_API_KEY, "made-up");
 });

@@ -379,6 +379,10 @@ Muse and Gemini lanes start on the current machine when you leave out `--machine
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
 
+A Muse agent uses the machine's own Muse sign-in, never `META_API_KEY`: Cairn removes that name
+from the terminal it opens for the agent, and leaves your profile and other terminals alone. A key
+stored with `muse auth set` is used by Muse as Muse decides; Cairn can't tell.
+
 ## Spawning and reopening lanes
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.

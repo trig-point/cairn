@@ -12,6 +12,7 @@ import { GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { EXPECTED_REPOSITORY_REFUSALS as REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS as WITHOUT_REPOSITORY } from "@cairn/contract/fleet";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
+import { MUSE_API_KEY_NAME } from "./child-environment.ts";
 import { quoteForPosixShell } from "./environment-probe.ts";
 import type { AgentRole } from "@cairn/contract";
 import { roleForAgentName } from "./dispatch-roster.ts";
@@ -476,14 +477,17 @@ export type AgentStartEnvironment = Readonly<{
   CAIRN_AGENT_KIND: AgentRole | undefined;
   /** Never set: each session compacts at the number in the user's settings. */
   CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined;
+  /** Muse starts only. */
+  [MUSE_API_KEY_NAME]?: undefined;
 }>;
 
 // With no known role, a "-director" name stays unset: agent-config's hooks then look up the live name, so a rename is followed.
 export function agentStartEnvironment(start: Readonly<{
-  name: string; agentRole?: AgentRole | null | undefined;
+  name: string; kind?: string | undefined; agentRole?: AgentRole | null | undefined;
 }>): AgentStartEnvironment {
   const role = start.agentRole ?? (start.name.endsWith("-director") ? undefined : roleForAgentName(start.name));
-  return { CAIRN_AGENT_KIND: role, CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined };
+  return { CAIRN_AGENT_KIND: role, CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined,
+    ...(start.kind === "muse" ? { [MUSE_API_KEY_NAME]: undefined } : {}) };
 }
 
 // The wire and the identity store accept only a known role.
@@ -503,6 +507,13 @@ function powerShellStartEnvironment(environment: AgentStartEnvironment | undefin
 
 function cmdStartEnvironment(environment: AgentStartEnvironment | undefined): string[] {
   return environment === undefined ? [] : startEnvironmentEntries(environment).map(([name, value]) => `@set "${name}=${value ?? ""}"`);
+}
+
+/** The line that takes only Muse's key out of a terminal, for the shell standing in it; undefined is a POSIX one. */
+export function typedMuseKeyUnset(shell: "ps" | "cmd" | undefined): string {
+  const environment = { [MUSE_API_KEY_NAME]: undefined } as AgentStartEnvironment;
+  if (shell === undefined) return posixAgentStartEnvironment(environment);
+  return (shell === "ps" ? powerShellStartEnvironment(environment) : cmdStartEnvironment(environment)).join("");
 }
 
 export function githubLaneLaunchSetup(directory: string, repo: string, claude: boolean, announce: boolean): string {

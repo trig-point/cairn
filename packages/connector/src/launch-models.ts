@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { withoutMuseKey } from "./child-environment.ts";
 import { once, type EventEmitter } from "node:events";
 import type { Readable } from "node:stream";
 
@@ -401,7 +402,8 @@ function nativeAgentCommandRunner(
   bounds?: { sharedDeadline: true },
 ): () => Promise<BoundedRun> {
   const platform = options.platform ?? process.platform;
-  const baseEnv = options.env ?? process.env;
+  const inherited = options.env ?? process.env;
+  const baseEnv = kind === "muse" ? withoutMuseKey(inherited, platform) : inherited;
   return async () => {
     try {
       const now = options.now ?? (() => performance.now());
@@ -452,7 +454,7 @@ export async function readAgentVersion(
 /** One copy's `--version` by path: null stdin, its own deadline, and its process group stopped on expiry or abort. */
 export async function readExecutableVersion(executable: string, options: CodexCatalogRunnerOptions = {}): Promise<HarnessReading<HarnessVersion>> {
   const platform = options.platform ?? process.platform;
-  const context = agentRunContext(options, platform, options.env ?? process.env);
+  const context = agentRunContext(options, platform, withoutMuseKey(options.env ?? process.env, platform));
   return versionReadingOf(await (options.run?.(executable, ["--version"], false) ?? runBounded(executable, ["--version"], false, context)));
 }
 

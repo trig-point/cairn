@@ -30,7 +30,8 @@ import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, managedStar
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
-import { GITHUB_GIT_RELAY_UNAVAILABLE, GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, githubLaneProof, githubWithoutRepository, readGitRelayRoute, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
+import { GITHUB_GIT_RELAY_UNAVAILABLE, GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, githubLaneProof, githubWithoutRepository, readGitRelayRoute, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, typedMuseKeyUnset, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
+import { MUSE_API_KEY_NAME } from "../child-environment.ts";
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsSwitchEnd, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
@@ -5568,8 +5569,8 @@ export class ActionExecutor {
     return { kind: "role", agentRole };
   }
 
-  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string }>): AgentStartEnvironment {
-    return agentStartEnvironment({ name: payload.name, agentRole: entry.startRole });
+  private startEnvironment(entry: PendingAction, payload: Readonly<{ name: string; kind: string }>): AgentStartEnvironment {
+    return agentStartEnvironment({ name: payload.name, kind: payload.kind, agentRole: entry.startRole });
   }
 
   /** The folder a resume runs in when its command names none: the one the pane's shell is in. */
@@ -6287,7 +6288,10 @@ export class ActionExecutor {
 
   private async prepareGitHubLaneShell(entry: PendingAction, paneId: string, repo: string | undefined,
     terminalId?: string, claude = true, announce = false, environment?: AgentStartEnvironment): Promise<void> {
-    if (this.githubLaneCommands === undefined) return;
+    if (this.githubLaneCommands === undefined) {
+      if (environment !== undefined && MUSE_API_KEY_NAME in environment) await this.typeMuseKeyUnset(entry, paneId, terminalId);
+      return;
+    }
     const startedAtMs = this.clock();
     const elapsed = () => Math.round(this.clock() - startedAtMs);
     try {
@@ -6298,6 +6302,14 @@ export class ActionExecutor {
       this.onDiagnostic(`GitHub lane shell setup refused after ${elapsed()} ms: ${(error as Error).message}${failureTag((error as Error).cause)}`);
       throw error;
     }
+  }
+
+  /** Without a lane-bin there is no setup to carry the unset, so it is typed alone. */
+  private async typeMuseKeyUnset(entry: PendingAction, paneId: string, terminalId: string | undefined): Promise<void> {
+    const deadline = this.laneShellDeadline(entry, this.localResumes.has(entry.request.requestId));
+    const shell = await this.readGitHubLaneShell(entry, paneId, deadline);
+    await this.sendGitHubLaneSetup(entry, paneId, terminalId, shell, typedMuseKeyUnset(shell?.kind), deadline);
+    entry.shellTyped = true;
   }
 
   private async runGitHubLaneShellSetup(entry: PendingAction, paneId: string, repo: string | undefined,

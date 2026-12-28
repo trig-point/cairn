@@ -1862,6 +1862,55 @@ void test("a muse agent.start with no Cairn agent ID launches plain through the 
   assert.deepEqual(client.calls[0]?.params, { name: "agent-a", kind: "muse", pane_id: "pane-a", args: [] });
 });
 
+void test("a muse agent.start with no repository takes Muse's key out of its terminal before the launch", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-muse-key-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const client = new FakeDaemonClient();
+  for (let read = 0; read < 8; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  let typed = "";
+  client.enqueue("pane.send_input", { result: { type: "ok" }, afterAdmission: () => {
+    typed = String(client.calls.findLast(call => call.method === "pane.send_input")?.params.text);
+    writeFileSync(/: > '([^']+ready)'/u.exec(typed)?.[1] ?? assert.fail("Missing setup receipt"), "");
+  } });
+  let typedFirst = "";
+  client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } },
+    afterAdmission: () => { typedFirst = typed; } });
+  const clock = sampledClock();
+  const world = actionWorld(client, { platform: "darwin", ...clock, githubLane: { githubLaneCommands: join(root, "lane-bin") },
+    agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "present" }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "muse-key"), world.link);
+  await until(() => typed !== "", context.signal);
+  await until(() => {
+    if (replies(world.link).length > 0) return true;
+    clock.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
+    clock.clock.runDueTimers();
+    return false;
+  }, context.signal);
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  assert.match(typedFirst, /(?:^|; )unset META_API_KEY(?:;|$)/u);
+});
+
+void test("a muse agent.start on a connector with no lane-bin types only the unset before the launch", async context => {
+  const client = new FakeDaemonClient();
+  for (let read = 0; read < 8; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  client.enqueue("pane.send_input", { result: { type: "ok" } });
+  client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } } });
+  const clock = sampledClock();
+  const world = actionWorld(client, { platform: "darwin", ...clock,
+    agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "present" }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "muse-no-lane-bin"), world.link);
+  await until(() => {
+    if (replies(world.link).length > 0) return true;
+    clock.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
+    clock.clock.runDueTimers();
+    return false;
+  }, context.signal);
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  const written = client.calls.filter(call => ["pane.send_input", "agent.start"].includes(call.method));
+  assert.deepEqual(written.map(call => call.method), ["pane.send_input", "agent.start"]);
+  assert.equal(written[0]?.params.text, "unset META_API_KEY");
+});
+
 void test("agent.start returns null when the daemon acknowledgement has no session", async () => {
   const client = new FakeDaemonClient();
   client.enqueue("agent.start", {

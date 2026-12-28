@@ -107,6 +107,25 @@ void test("a start's role reaches the agent's environment, and no start sets a C
   ]);
 });
 
+void test("only a muse start takes Muse's key out of the terminal, in each shell Cairn types into", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-muse-key-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const setupText = async (shell: "ps" | "cmd", kind: string) => {
+    const setup = join(root, `${shell}-${kind}`);
+    await mkdir(setup);
+    const text = await prepareWindowsGitHubShell(root, join(setup, "ready"), shell, undefined, false, false,
+      agentStartEnvironment({ kind, name: "lane-a" }));
+    return shell === "ps" ? text : await readFile(join(setup, "setup.cmd"), "utf8");
+  };
+  assert.match(posixAgentStartEnvironment(agentStartEnvironment({ kind: "muse", name: "lane-a" })), /; unset META_API_KEY$/u);
+  assert.match(await setupText("ps", "muse"), /\$env:META_API_KEY = \$null/u);
+  assert.match(await setupText("cmd", "muse"), /^@set "META_API_KEY="\r$/mu);
+  for (const kind of ["claude", "codex", "gemini"]) {
+    assert.doesNotMatch(posixAgentStartEnvironment(agentStartEnvironment({ kind, name: "lane-a" })), /META_API_KEY/u);
+    assert.doesNotMatch(await setupText("ps", kind), /META_API_KEY/u);
+  }
+});
+
 void test("a start with no role exports the role its name implies, directors included, and a given role wins", () => {
   const starts = [
     ["cairn-director", undefined, undefined],
