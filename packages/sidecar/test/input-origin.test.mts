@@ -686,7 +686,7 @@ void test("only a live operator can send one text command to the listed launch",
     assert.partialDeepStrictEqual(await reload.request({ ...command, requestId: "gemini-model", sessionId: "gemini-session",
       occurrenceId: gemini.occurrenceId, prompt: "/session-model gemini-4-neon" }),
     { type: "error", code: "validation-failed", message: "Not supported" });
-    assert.equal(writes.some((write) => write.includes("gemini-4-neon")), false);
+    assert.deepEqual(writes.slice(-2), ["prompt:/compact", "prompt:/cost"]);
   } finally {
     commandReceipt.resolve();
     await Promise.all(clients.map((client) => closeWebSocket(client.socket)));

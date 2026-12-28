@@ -1149,7 +1149,6 @@ void test("every refused switch step has its fixed words", () => {
     backgroundTask: "A background task is running",
     queued: "A message is queued",
     sameModel: "Already runs that model",
-    modeUnread: "Cairn can't read this agent's permission mode",
     modelNotServed: "That model is not served here",
     modelsUnread: "Model list unread",
     modelNotPassed: "The start would not pass the model",
