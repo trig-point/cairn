@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
-import type { MaskedText } from "../src/transcript/mask.ts";
+import { transcriptMask, type MaskedText } from "../src/transcript/mask.ts";
 import { MuseTranscriptReader } from "../src/transcript/muse/mapping.ts";
 import { TranscriptReaderRegistry, type TranscriptReaderPage, type TranscriptReadRequest } from "../src/transcript/registry.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeout } from "./support/await-with-deadline.mts";
@@ -49,7 +49,7 @@ void test("a recorded Muse session shows the messages, each call's output and no
   const { read, reader, diagnostics } = opened((await home(context, RECORDED)).museHome);
   const served = await new TranscriptReaderRegistry({ muse: reader }).readerFor("muse")
     .read({ sessionId: SESSION, direction: "after", limit: 200, signal: new AbortController().signal });
-  assert.deepEqual(served.entries.filter(({ item }) => item.kind === "tool").map(({ item }) => item.kind === "tool" && item.noFullOutput), [true, true]);
+  assert.deepEqual(served.entries.filter(({ item }) => item.kind === "tool").map(({ item }) => item.kind === "tool" && item.noFullOutput === true), [false, false]);
   const items = shown(await read());
   assert.deepEqual(items.slice(0, 5), [...BEFORE_COMPACTION, "divider"]);
   assert.equal(items.filter((item) => item === CALL).length, 2);
@@ -166,4 +166,44 @@ void test("a typed Muse slash command shows as typed, once", { timeout }, async 
   const accepted = museRecord("runtime.user_intent.accepted", { intent_id: "run-2", surface: "main", model_messages: [{ content: [{ kind: "text", text: "/etc/hosts" }] }] });
   const { read } = opened((await home(context, [started("run-1", "/probe-hello typed-words"), accepted, started("run-2", "/etc/hosts")])).museHome);
   assert.deepEqual(shown(await read()), ["you:/probe-hello typed-words", "you:/etc/hosts"]);
+});
+
+void test("Muse full output pages a clipped result to its last line, masked, and keeps each result of one record apart", { timeout }, async (context) => {
+  const key = `ghp_${"a".repeat(36)}`;
+  const output = Array.from({ length: 5_000 }, (_line, index) => `line ${String(index + 1)}`).join("\n").replace("line 2500\n", `line 2500 ${key}\n`);
+  const run = (event: object) => museRecord("runtime.session", { kind: "run", run_id: "run-1", event });
+  const calls = ["short", "long", "pending"].map((id) => ({ call_id: id, name: "bash", args: '{"command":"seq"}' }));
+  const results = [
+    { tool_call_id: "short", text: "other output" },
+    { tool_call_id: "long", text: JSON.stringify({ chunk_id: "exec", exit_code: 2, terminal_status: "completed", output }) },
+  ];
+  // The last record is longer than the follow anchor, so rewriting the result does not rebuild the index.
+  const session = await home(context, [
+    run({ kind: "assistant_tool_calls_committed", tool_calls: calls }), run({ kind: "tool_result_batch_committed", results }),
+    run({ kind: "assistant_message_committed", message_id: "last", text: "x".repeat(8_192) }),
+  ]);
+  const reader = new MuseTranscriptReader({ museHome: session.museHome, inlineClipBytes: 1_000, onDiagnostic: () => {}, openMask: transcriptMask([]) });
+  const signal = new AbortController().signal;
+  const page = await reader.read({ sessionId: SESSION, direction: "after", limit: 10, signal });
+  const [, long, pending] = page.entries.map(({ item }) => item);
+  assert.ok(long?.kind === "tool" && pending !== undefined);
+  assert.equal(long.clip?.clipped, true);
+  const readItem = (itemId: string, offset: number) => reader.readItem({ sessionId: SESSION, itemId, offset, maxBytes: 4_096, signal });
+
+  const parts: Buffer[] = [];
+  let offset = 0;
+  let totalBytes = 1;
+  while (offset < totalBytes) {
+    const part = await readItem(long.itemId, offset);
+    assert.ok(part.bytes.length > 0);
+    parts.push(part.bytes);
+    offset += part.bytes.length;
+    totalBytes = part.totalBytes;
+  }
+  assert.equal(Buffer.concat(parts).toString("utf8"), `Exit code 2\n${output.replace(key, "‹redacted›")}`);
+
+  await assert.rejects(readItem("missing", 0), { code: "not-found" });
+  await assert.rejects(readItem(pending.itemId, 0), { code: "output-unavailable" });
+  await writeFile(session.file, (await readFile(session.file, "utf8")).replace("line 5000", "LINE 5000"));
+  await assert.rejects(readItem(long.itemId, 0), { code: "output-unavailable" });
 });

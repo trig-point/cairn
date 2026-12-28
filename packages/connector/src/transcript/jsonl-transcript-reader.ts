@@ -4,7 +4,7 @@
  */
 import {
   changedBetween, clipOf, countDrop, describeDrops, evictIdleSessions, firstIndexAtOrAfter, itemIdFor, itemRoom,
-  makeCursorCodec, pageAfter, pageBefore, RecordChain, SentIdCounts, SessionLocks, touchLruSession,
+  makeCursorCodec, outputSliceOf, pageAfter, pageBefore, RecordChain, rereadIndexedRecord, SentIdCounts, SessionLocks, touchLruSession,
   type ClippedText, type Position,
 } from "./indexed-paging.ts";
 import { JsonlFileReaderError, type JsonlRawRecord, type ReadJsonlAfterResult, type ReadJsonlBackwardsResult } from "./jsonl-file-reader.ts";
@@ -13,6 +13,7 @@ import type { SentId } from "@cairn/contract";
 import type { MaskedItem, MaskedText, OpenMask, TextMask } from "./mask.ts";
 import {
   TranscriptReadRefusal, type TranscriptReader, type TranscriptReaderPage, type TranscriptReadRequest,
+  type TranscriptItemOutput, type TranscriptItemReadRequest,
 } from "./registry.ts";
 
 const DEFAULT_SESSIONS = 8;
@@ -113,6 +114,8 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
   protected abstract parse(record: JsonlRawRecord, mask: TextMask): TRecord;
   protected abstract readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult>;
   protected abstract readAfter(sessionId: string, cursor: FollowCursor): Promise<ReadJsonlAfterResult>;
+  /** The whole masked text of one item's result, from the line that was indexed for it. */
+  protected abstract resultTextOf(raw: string, itemId: string, mask: TextMask): MaskedText;
 
   public async read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {
     const cursor = this.codec.decode(request.cursor);
@@ -132,12 +135,36 @@ export abstract class JsonlTranscriptReader<TRecord extends ParsedJsonlRecord, T
     });
   }
 
+  public async readItem(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> {
+    return await this.withSession(request.sessionId, async (state, mask) => {
+      request.signal.throwIfAborted();
+      const item = state?.index.itemById(request.itemId);
+      if (state === undefined || item === undefined) {
+        throw new TranscriptReadRefusal("not-found", `the ${this.label} session holds no item with that id`);
+      }
+      if (item.kind !== "tool" || item.resultOffset === undefined) {
+        throw new TranscriptReadRefusal("output-unavailable", "the item is not a tool call with a recorded result");
+      }
+      const raw = await rereadIndexedRecord(
+        state.index,
+        item.resultOffset,
+        (end) => this.readBackwards(request.sessionId, {
+          sessionId: request.sessionId, device: state.device, inode: state.inode, offset: end, direction: "before",
+        }, 1),
+        this.label,
+        refusalFor,
+      );
+      request.signal.throwIfAborted();
+      return outputSliceOf(this.resultTextOf(raw, item.itemId, mask), request.offset, request.maxBytes);
+    });
+  }
+
   public droppedKinds(sessionId: string): ReadonlyMap<string, number> | undefined {
     return this.sessions.get(sessionId)?.index.drops;
   }
 
   /** Runs a task on the session's caught-up index, one at a time per session. */
-  protected async withSession<Result>(
+  private async withSession<Result>(
     sessionId: string,
     task: (state: JsonlSessionState<TIndex> | undefined, mask: TextMask) => Promise<Result>,
   ): Promise<Result> {

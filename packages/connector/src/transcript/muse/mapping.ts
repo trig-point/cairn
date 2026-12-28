@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { findSentIds, type SentId } from "@cairn/contract";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
-  boundedLine, clipText, inputSummaryOf, isRecord, kindName, recordedAtOf, sentIdProblems, stringField,
+  boundedLine, clipText, inputSummaryOf, isRecord, itemIdFor, kindName, recordedAtOf, sentIdProblems, stringField,
   type ClippedText,
 } from "../indexed-paging.ts";
 import {
@@ -20,6 +20,7 @@ import {
   JsonlSessionIndex, JsonlTranscriptReader, type IndexedItem, type JsonlTranscriptReaderOptions, type ParsedJsonlRecord,
 } from "../jsonl-transcript-reader.ts";
 import type { MaskedText, TextMask } from "../mask.ts";
+import { TranscriptReadRefusal } from "../registry.ts";
 import { MUSE_VENDOR_LABEL, openMuseSessionFile } from "./file-reader.ts";
 
 const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "query", "url", "description"] as const;
@@ -72,6 +73,14 @@ export class MuseTranscriptReader extends JsonlTranscriptReader<ParsedRecord, Mu
     return parseMuseLine(record, this.options.inlineClipBytes, mask);
   }
 
+  // One line can hold several results, so the item's id picks its own.
+  protected resultTextOf(raw: string, itemId: string, mask: TextMask): MaskedText {
+    for (const { event } of parseMuseLine({ startOffset: 0, raw }, Number.MAX_SAFE_INTEGER, mask).events) {
+      if (event.kind === "result" && itemIdFor(`tool:${event.callId}`) === itemId) return event.text.text;
+    }
+    throw new TranscriptReadRefusal("output-unavailable", "the Muse record holds no result for that item");
+  }
+
   protected async readBackwards(sessionId: string, cursor: ReadJsonlBackwardsResult["beforeCursor"] | undefined, limit: number): Promise<ReadJsonlBackwardsResult> {
     return await readJsonlBackwards({ ...this.fileOptions(sessionId), limit, ...(cursor === undefined ? {} : { cursor }) });
   }
@@ -109,7 +118,7 @@ export function museTranscriptReaderFromConfig(
   });
 }
 
-function parseMuseLine(line: JsonlRawRecord, clipBytes: number, mask: TextMask): ParsedRecord {
+function parseMuseLine(line: Pick<JsonlRawRecord, "raw" | "startOffset">, clipBytes: number, mask: TextMask): ParsedRecord {
   const events: Array<ParsedRecord["events"][number]> = [];
   const drops: string[] = [];
   const problems: string[] = [];
