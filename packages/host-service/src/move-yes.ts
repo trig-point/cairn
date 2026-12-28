@@ -56,8 +56,8 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
   function afterCheck(shown: ShownPlan<Plan>, current: Plan): ShownPlan<Plan> {
     const kept = isOver(shown.plan.madeAt, MOVE_PLAN_VALID_MILLISECONDS - RENEW_BEFORE_MILLISECONDS) ? undefined : port.keep(shown.plan, current);
     if (kept === undefined) return { plan: current, seenAt: at() };
-    // A refusal by a failed check is over with it; any other one stays, so that the person can read it.
-    return { plan: kept, seenAt: at(), ...shown.lastRefusal === undefined || shown.checkFailed !== undefined ? {} : { lastRefusal: shown.lastRefusal } };
+    // The page looks every few seconds, so a refusal stays until a new plan is made or the next yes is judged.
+    return { plan: kept, seenAt: at(), ...shown.lastRefusal === undefined ? {} : { lastRefusal: shown.lastRefusal } };
   }
 
   /** Undefined when the yes holds, else the plan to show next with the reason. */
@@ -107,8 +107,8 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
   };
 }
 
-/** The machines that haven't reported since the host's start, by name. Throws why the role may not move to `to` now. */
-async function askMachines({ role, to }: Pick<MovePlan, "role" | "to">, statePath: string, environment: ConfigEnvironment): Promise<string[]> {
+/** The machines that haven't reported since the host's start, in the order of their names. Throws why the role may not move to `to` now. */
+async function askMachines({ role, to }: Pick<MovePlan, "role" | "to">, statePath: string, environment: ConfigEnvironment): Promise<MovePlan["notReported"]> {
   const reading = await readReportedMachines(statePath);
   if (reading.kind === "unreadable") throw new Error(reading.reason);
   const target = reading.machines.find(({ nodeId }) => nodeId === to.nodeId);
@@ -117,7 +117,8 @@ async function askMachines({ role, to }: Pick<MovePlan, "role" | "to">, statePat
   // Asked last: a number that a machine reports in between must still count.
   const refusal = await readMoveRefusal(role, statePath, environment);
   if (refusal !== undefined) throw new Error(refusal);
-  return reading.machines.filter(({ hasReported }) => !hasReported).map(({ nodeId, name = nodeId }) => name).sort();
+  return reading.machines.filter(({ hasReported }) => !hasReported).map(({ nodeId, name = nodeId }) => ({ nodeId, name }))
+    .sort((one, other) => one.name === other.name ? one.nodeId.localeCompare(other.nodeId) : one.name < other.name ? -1 : 1);
 }
 
 /**
@@ -156,7 +157,9 @@ export async function agreedEntry(number: number, { statePath, environment, now 
   const entry: MoveEntry = { role, number, machine: to.nodeId, previousMachine: from.nodeId, at: yes.at, by: yes.by, how: yes.how };
   if ((await readRecordEntries(environment)).some((recorded) => isSameMove(recorded, entry))) return entry;
   if (isOlder(yes.at, MOVE_PLAN_VALID_MILLISECONDS, now())) throw new Error(YES_TOO_OLD);
-  const unseen = (await askMachines(shown.plan, statePath, environment)).filter((name) => !shown.plan.notReported.includes(name));
-  if (unseen.length > 0) throw new Error(`Not heard from since the yes: ${unseen.join(", ")}.`);
+  // By node id: two machines can carry the same name.
+  const listed = new Set(shown.plan.notReported.map(({ nodeId }) => nodeId));
+  const unseen = (await askMachines(shown.plan, statePath, environment)).filter(({ nodeId }) => !listed.has(nodeId));
+  if (unseen.length > 0) throw new Error(`Not heard from since the yes: ${unseen.map(({ name }) => name).join(", ")}.`);
   return entry;
 }

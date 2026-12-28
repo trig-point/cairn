@@ -29,7 +29,7 @@ export const movePlanSchema = z.strictObject({
   /** What the move deletes before it starts. */
   leftovers: z.array(lineSchema),
   /** Machines that haven't reported since the host's start, so nobody knows whether one has heard of a newer move. */
-  notReported: z.array(lineSchema),
+  notReported: z.array(machineSchema),
   wayBack: lineSchema,
   /** After a power cut, the new machine goes on only once somebody signs in to Windows. */
   waitsForWindowsSignIn: z.boolean(),

@@ -132,7 +132,8 @@ const REAL_PLAN: Omit<MovePlan, "madeAt" | "copyCheckedAt" | "notReported"> = {
 };
 
 /** What the registry knows about names: the operator's own name goes before the machine's. */
-const NAMES = new Map([["old", { machineName: "old-pc", operatorMachineName: "Old" }], ["third", { machineName: "third-pc" }]]);
+const NAMES = new Map([["old", { machineName: "old-pc", operatorMachineName: "Old" }], ["third", { machineName: "third-pc" }],
+  ["twin-one", { machineName: "twin" }], ["twin-two", { machineName: "twin" }]]);
 
 /** The step on the host's real files; `each` runs at every look and gets the changes the next plan shows. */
 async function realHost(context: TestContext, each: (seconds: number, change: { plan: Partial<MovePlan> }, environment: { HOME: string }) => Promise<void>) {
@@ -227,7 +228,7 @@ void test("another machine that has not reported is named in the plan and blocks
     const shown = (await readHostMove(environment))!;
     if (seconds === 5) { await saveMachines({ old: false, new: true, third: true, fourth: true }); await sayYes(); }
     if (seconds === 6) assert.equal(shown.lastRefusal, "The plan changed.");
-    if ([5, 6].includes(seconds)) named.push(shown.plan.notReported);
+    if ([5, 6].includes(seconds)) named.push(shown.plan.notReported.map(({ name }) => name));
     if (seconds === 20) await sayYes();
   });
   await saveMachines({ old: false, new: true, third: false, fourth: false });
@@ -236,7 +237,7 @@ void test("another machine that has not reported is named in the plan and blocks
   assert.equal((await agreed(5)).at, iso(START + 20_000));
 });
 
-void test("a refusal by a failed check goes once a check works again, and any other refusal stays to be read", async () => {
+void test("a refused yes keeps its reason through later good checks, until the next yes is judged", async () => {
   const seen: (string | undefined)[] = [];
   const { step } = host(({ state, sayYes }, seconds) => {
     if (seconds === 5) { state.refusal = "New is away."; sayYes(); }
@@ -246,7 +247,7 @@ void test("a refusal by a failed check goes once a check works again, and any ot
     if (seconds === 46) sayYes();
   });
   await step.run();
-  assert.deepEqual(seen, ["New is away.", undefined, "The plan changed.", "The plan changed."]);
+  assert.deepEqual(seen, ["New is away.", "New is away.", "The plan changed.", "The plan changed."]);
 });
 
 void test("after a stop between the yes and the first entry the yes has to hold once more, and once it is recorded it holds for good", async (context) => {
@@ -279,4 +280,13 @@ void test("after a stop a machine that wasn't on the yes's list of missing ones 
   assert.equal((await agreed(5)).number, 5);
   await saveMachines({ old: false, new: true, third: false, fourth: false });
   await assert.rejects(agreed(5), { message: "Not heard from since the yes: Old, fourth." });
+});
+
+void test("of two machines with one name, the one that stops reporting after the yes ends it", async (context) => {
+  const { step, agreed, sayYes, saveMachines } = await realHost(context, async (seconds) => { if (seconds === 5) await sayYes(); });
+  await saveMachines({ old: true, new: true, "twin-one": false, "twin-two": true });
+  await step.run();
+  assert.equal((await agreed(5)).number, 5);
+  await saveMachines({ old: true, new: true, "twin-one": true, "twin-two": false });
+  await assert.rejects(agreed(5), { message: "Not heard from since the yes: twin." });
 });

@@ -17,7 +17,7 @@ const plan: MovePlan = {
     { name: "lane-two-with-a-long-name-that-has-no-place-to-break-0123456789", machine: "Machine two", kind: "lane", ends: true, busy: false, unsavedFiles: null },
     { name: "crew-one", machine: "Machine one", kind: "orchestrator", ends: true, busy: true, unsavedFiles: 0 },
   ],
-  leftovers: ["old-copy"], notReported: ["Machine three"], wayBack: "The same move, the other way", waitsForWindowsSignIn: true, madeAt: AT,
+  leftovers: ["old-copy"], notReported: [{ nodeId: "three", name: "Machine three" }], wayBack: "The same move, the other way", waitsForWindowsSignIn: true, madeAt: AT,
 };
 const ready: MoveView = { kind: "ready", plan, digest: "first", validForMilliseconds: 60_000 };
 const given: MoveView = { kind: "given", plan, at: AT, programSilent: false };
