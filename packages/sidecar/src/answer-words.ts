@@ -7,7 +7,7 @@ export function typedPart(answer: string, option: string): string {
   return answer.startsWith(`${option}: `) ? answer.slice(option.length + 2) : answer;
 }
 
-export function answerResult(words: string, answer: string, option: string | null | undefined): ReceiptCheck {
+function answerResult(words: string, answer: string, option: string | null | undefined): ReceiptCheck {
   if (option === undefined) return quoteStandsIn(words, answer) ? { result: "found", how: "not-known" } : { result: "not-in-words" };
   if (quoteStandsIn(words, option === null ? answer : typedPart(answer, option))) return { result: "found", how: "said" };
   // A quote of the whole answer holds words that were only clicked.
