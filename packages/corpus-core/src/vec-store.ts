@@ -16,6 +16,7 @@ import {createHash} from "node:crypto";
 import {mkdirSync} from "node:fs";
 import {homedir} from "node:os";
 import {dirname, join} from "node:path";
+import {accountCacheFolder} from "@cairn/contract/config";
 import {DatabaseSync} from "node:sqlite";
 
 import {BUSY_TIMEOUT_MS} from "./search-store.ts";
@@ -25,7 +26,7 @@ export function hashChunk(text: string): string {
 }
 
 function dbPath(): string {
-	return process.env.CAIRN_VEC_DB ?? join(homedir(), ".cache", "cairn", "aidb-vec.db");
+	return process.env.CAIRN_VEC_DB ?? join(accountCacheFolder(homedir()), "aidb-vec.db");
 }
 
 let db: DatabaseSync | null = null;

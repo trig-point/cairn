@@ -123,6 +123,7 @@ export {
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
+  GATEWAYS_MOVING,
   GEMINI_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,
@@ -372,7 +373,6 @@ export {
   type AgentProfileRequestFrame,
   type AgentProfileResult,
 } from "./fleet/agent-profile-wire.ts";
-export { type PushCheckCount, type PushCheckSample, type PushCheckObservation, type PushCheckUnavailable } from "./fleet/push-checks.ts";
 export { parseMachineLoad, type MachineLoadSample } from "./fleet/machine-load.ts";
 export {
   REVIEW_HISTORY_PROTOCOL_VERSION, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,
@@ -403,3 +403,13 @@ export {
 export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
 export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
+export {
+  PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
+  PROMPT_DELIVERY_PASTE_WAIT_MS,
+  resolvePromptDelivery,
+  stripControlsForPaste,
+  wrapBracketedPaste,
+  type PromptDeliveryAgentKind,
+  type PromptDeliverySpec,
+  type PromptDeliveryWay,
+} from "./fleet/prompt-delivery.ts";

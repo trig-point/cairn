@@ -1,20 +1,27 @@
+import { z } from "zod";
+
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
-const WORKFLOW_CHANGE_FOLDER = ".github/workflows/";
-const WORKFLOW_CHANGE_MAX_FILES = 20;
+export const WORKFLOW_CHANGE_FOLDER = ".github/workflows/";
+export const WORKFLOW_CHANGE_MAX_FILES = 20;
 export const WORKFLOW_CHANGE_MAX_TEXT_BYTES = 256 * 1024;
-const WORKFLOW_CHANGE_MAX_TITLE_CHARS = 200;
-const WORKFLOW_CHANGE_MAX_REASON_CHARS = 500;
+export const WORKFLOW_CHANGE_MAX_TITLE_CHARS = 200;
+export const WORKFLOW_CHANGE_MAX_REASON_CHARS = 500;
 const MAX_NAME_CHARS = 255;
 
-type WorkflowChangeFile = Readonly<{ path: string; change: "added" | "changed" | "deleted"; text?: string | undefined }>;
+export type WorkflowChangeFile = Readonly<{ path: string; change: "added" | "changed" | "deleted"; text?: string | undefined }>;
 export type WorkflowChange = Readonly<{
   repository: string; branch: string; head: string; title: string;
   ticket?: string | undefined; reason?: string | undefined; files: readonly WorkflowChangeFile[];
 }>;
 
-/** The refusal for one path, or undefined. */
-function workflowPathProblem(path: string): string | undefined {
+/** A change as the host keeps it. */
+export type StoredWorkflowChange = WorkflowChange & Readonly<{
+  id: string; version: number; state: "open" | "withdrawn"; updatedAt: string; ownerName?: string | undefined;
+}>;
+
+/** The refusal for one path, or undefined. The command and the host say the same words. */
+export function workflowPathProblem(path: string): string | undefined {
   if (path.includes("\\")) return `${path}: a path cannot hold a backslash`;
   const parts = path.split("/");
   if (parts.includes("..")) return `${path}: a path cannot hold ".."`;
@@ -49,3 +56,15 @@ export function workflowChangeProblem(change: WorkflowChange): string | undefine
   }
   return bytes > WORKFLOW_CHANGE_MAX_TEXT_BYTES ? `The files can hold at most ${WORKFLOW_CHANGE_MAX_TEXT_BYTES / 1024} KiB of text together` : undefined;
 }
+
+/** What the MCP tool takes: the same words as the command, with the checkout's folder in place of the current one. */
+export const workflowChangeToolInputSchema = z.object({
+  action: z.enum(["send", "list", "withdraw"]),
+  checkout: z.string().min(1).optional(),
+  branch: z.string().min(1).optional(),
+  title: z.string().min(1).optional(),
+  ticket: z.string().min(1).optional(),
+  reason: z.string().min(1).optional(),
+  id: z.uuid().optional(),
+});
+export type WorkflowChangeToolInput = z.infer<typeof workflowChangeToolInputSchema>;
