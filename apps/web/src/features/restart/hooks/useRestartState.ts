@@ -26,7 +26,7 @@ import { beginSwitch,
 export interface RestartTransportContextValue {
   readonly store: RestartStateStore;
   /** False when the frame could not be sent; the store already records why. */
-  readonly sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode) => boolean;
+  readonly sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true) => boolean;
   /** False while the page is not connected. */
   readonly restartAvailable: () => boolean;
 }
@@ -59,6 +59,7 @@ function advanceSwitch(
         { nodeId: record.nodeId, agentId: record.agentId, occurrenceId: record.occurrenceId },
         step.epoch,
         record.permissionMode,
+        record.forRole,
       );
       return;
     case "claim":
@@ -143,7 +144,7 @@ export interface AgentRestartControl {
   readonly notice: string | null;
   readonly detail: string | undefined;
   readonly busy: boolean;
-  readonly submit: (permissionMode: AgentPermissionMode) => void;
+  readonly submit: (permissionMode: AgentPermissionMode, forRole?: true) => void;
   readonly reset: () => void;
 }
 
@@ -188,16 +189,16 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     if (key !== undefined) claimAfterSwitch(leaseTransport, key);
   }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record, sessionId, store]);
 
-  const submit = useCallback((permissionMode: AgentPermissionMode): void => {
+  const submit = useCallback((permissionMode: AgentPermissionMode, forRole?: true): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {
       return;
     }
     if (!restartTransport.restartAvailable()) {
-      store.begin(target, permissionMode, agentKind, agentName);
+      store.begin(target, permissionMode, agentKind, agentName, undefined, forRole);
       store.fail(target, "not-connected");
       return;
     }
-    beginSwitch(store, target, permissionMode, subject, leaseKey);
+    beginSwitch(store, target, permissionMode, subject, leaseKey, forRole);
   }, [agentKind, agentName, leaseKey, restartTransport, store, subject, target]);
 
   const reset = useCallback((): void => {

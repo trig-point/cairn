@@ -275,6 +275,7 @@ function world(options: Readonly<{
   admitRestart?: RestartHandlerOptions["admitRestart"];
   expectedRouteFor?: RestartHandlerOptions["expectedRouteFor"];
   onDiagnostic?: (error: unknown) => void;
+  storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
   feed.apply(options.snapshot ?? agent());
@@ -301,6 +302,7 @@ function world(options: Readonly<{
     ...(options.paidKeyRefusalFor === undefined ? {} : { paidKeyRefusalFor: options.paidKeyRefusalFor }),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
+    ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     ...WAITS,
     schedule: timers.schedule,
@@ -642,4 +644,53 @@ void test("a second browser's click during a switch takes no control, and the fi
   release("held");
   await first;
   assert.equal(switchSteps(target.port).length, 1);
+});
+
+const orchestratorSet = () => ({ cairnRef: "orchestrator" as const });
+const savedPayloads = (port: FakePort) => port.calls.flatMap((call) => call.write === "switch" && call.payload.step === "save" ? [call.payload] : []);
+
+async function clicked(target: ReturnType<typeof world>, overrides: Partial<AgentRestartMessage>) {
+  const reply = await target.handler.handle(restartMessage(overrides), OPERATOR, "operator", operatorCurrent);
+  return { reply, saved: savedPayloads(target.port).map(({ agentRole, forRole, permissionMode }) => ({ agentRole, forRole, permissionMode })) };
+}
+
+void test("a switch of either kind carries the role that is set now, and one with unread roles goes on without it", async () => {
+  for (const [snapshot, storedRoleFor, agentRole] of [
+    [claudeAgent({ live_permission_mode: "default" }), orchestratorSet, "orchestrator"],
+    [agent(), orchestratorSet, "orchestrator"],
+    [agent(), () => ({ cairnRef: null, sessionRef: null }), null],
+    [claudeAgent({ live_permission_mode: "default" }), () => "unreadable" as const, undefined],
+  ] as const) {
+    const { saved } = await clicked(world({ snapshot, storedRoleFor }), { permissionMode: "bypass" });
+    assert.deepEqual(saved, [{ agentRole, forRole: undefined, permissionMode: "bypass" }]);
+  }
+});
+
+void test("a restart for the role keeps the mode the host reads, where the set role differs or the start role is unknown", async () => {
+  for (const [snapshot, permissionMode] of [
+    [claudeAgent({ live_permission_mode: "auto", started_role: "lane" }), "default"],
+    [claudeAgent({ live_permission_mode: "bypass", started_role: "lane" }), "bypass"],
+    [claudeAgent({ live_permission_mode: "default" }), "default"],
+    [agent({ started_role: "lane" }), "default"],
+  ] as const) {
+    // The page believes the other mode.
+    const { saved } = await clicked(world({ snapshot, storedRoleFor: orchestratorSet }),
+      { forRole: true, permissionMode: permissionMode === "bypass" ? "default" : "bypass" });
+    assert.deepEqual(saved, [{ agentRole: "orchestrator", forRole: true, permissionMode }]);
+  }
+});
+
+void test("a restart for the role is refused without a new set role, readable roles or a readable mode", async () => {
+  const claude = claudeAgent({ live_permission_mode: "default", started_role: "lane" });
+  for (const [options, answer] of [
+    [{ snapshot: claude, storedRoleFor: () => ({ cairnRef: "lane" as const }) }, "same-mode"],
+    [{ snapshot: claude, storedRoleFor: () => ({ cairnRef: null, sessionRef: null }) }, "same-mode"],
+    [{ snapshot: claude, storedRoleFor: () => "unreadable" as const }, "Saved roles unreadable"],
+    [{ snapshot: claudeAgent({ started_role: "lane" }), storedRoleFor: orchestratorSet }, "Cairn can't read this agent's permission mode"],
+  ] as const) {
+    const target = world(options);
+    const { reply } = await clicked(target, { forRole: true, permissionMode: "default" });
+    assert.equal(reply.type === "agent.restart.result" ? reply.outcome : errorOf(reply).message, answer);
+    assert.deepEqual(target.port.writes(), [], answer);
+  }
 });

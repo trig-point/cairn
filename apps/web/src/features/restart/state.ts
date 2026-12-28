@@ -24,6 +24,8 @@ type RestartErrorCode = ErrorMessage["code"] | "not-sent" | "answer-lost" | "not
 
 export interface RestartRecord extends RestartTarget {
   readonly permissionMode: AgentPermissionMode;
+  /** A restart for the role: the host keeps the mode, so the mode asked for judges nothing. */
+  readonly forRole?: true;
   readonly agentKind: SupportedAgentKind | undefined;
   /** Kept for the rail's notice once the agent's own row has gone. */
   readonly agentName: string;
@@ -110,8 +112,8 @@ export function restartSubjectOf(row: AgentRow): RestartSubject {
 }
 
 export function beginSwitch(store: RestartStateStore, target: RestartTarget, permissionMode: AgentPermissionMode, subject: RestartSubject,
-  lease: LeaseKey): void {
-  store.begin(target, permissionMode, subject.agentKind, subject.name, lease);
+  lease: LeaseKey, forRole?: true): void {
+  store.begin(target, permissionMode, subject.agentKind, subject.name, lease, forRole);
 }
 
 /** The one short label beside the row, or null while there is nothing to say. */
@@ -126,11 +128,13 @@ export function restartNotice(record: RestartRecord | undefined): string | null 
     case "switching":
       return null;
     case "ended":
+      if (record.forRole === true) return record.cancelled === true ? "Restart cancelled" : "Not restarted";
       return record.cancelled === true ? "Switch cancelled" : "Not switched";
     case "restarted":
       return null;
     case "refused":
-      return record.outcome === undefined ? null : RESTART_OUTCOME_WORDS[record.outcome];
+      if (record.outcome === undefined) return null;
+      return record.forRole === true && record.outcome === "same-mode" ? "No new role" : RESTART_OUTCOME_WORDS[record.outcome];
     case "failed":
       // A refused switch comes as one plain line of its own.
       return record.errorCode === "spawn-failed" && record.errorMessage !== undefined
@@ -200,6 +204,7 @@ export class RestartStateStore {
     agentKind: SupportedAgentKind | undefined,
     agentName: string,
     lease?: LeaseKey,
+    forRole?: true,
   ): boolean {
     const held = this.get(target);
     // A saved switch keeps the input the page gives back when it is done.
@@ -207,7 +212,7 @@ export class RestartStateStore {
       return false;
     }
     this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming",
-      ...(lease === undefined ? {} : { lease }) });
+      ...(lease === undefined ? {} : { lease }), ...(forRole === undefined ? {} : { forRole }) });
     return true;
   }
 
@@ -271,10 +276,12 @@ export class RestartStateStore {
     // A lost connection drops the answer, so the row is all that tells how the switch went.
     if (record !== undefined && awaitsRow(record) && record.lease !== undefined) {
       const { sessionId } = record.lease;
-      if (saved?.permissionMode === record.permissionMode) {
+      if (saved !== undefined && (record.forRole === true ? saved.forRole === true : saved.permissionMode === record.permissionMode)) {
         record = { ...withoutError(record), status: "switching", sessionId, switchId: saved.id };
         this.set(record);
-      } else if (saved === undefined && row.away !== true && row.sessionId === sessionId && row.bypass === (record.permissionMode === "bypass")) {
+      // The row's mode cannot tell that a restart for the role happened.
+      } else if (record.forRole !== true && saved === undefined && row.away !== true && row.sessionId === sessionId
+        && row.bypass === (record.permissionMode === "bypass")) {
         this.set({ ...withoutError(record), status: "restarted", sessionId });
         return { nodeId: record.nodeId, sessionId };
       }
@@ -291,7 +298,7 @@ export class RestartStateStore {
       this.set({ ...record, status: "ended", cancelled: true });
       return { nodeId: record.nodeId, sessionId: record.sessionId };
     }
-    if (mine || row.sessionId !== record.sessionId || row.bypass !== (record.permissionMode === "bypass")) {
+    if (mine || row.sessionId !== record.sessionId || (record.forRole !== true && row.bypass !== (record.permissionMode === "bypass"))) {
       this.set({ ...record, status: "ended" });
       return undefined;
     }

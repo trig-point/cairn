@@ -9,6 +9,7 @@ import {
   switchInEffect, type SavedSwitch, without, type SaveSwitchChecks, type SaveSwitchOutcome,
 } from "./agent-identities.ts";
 import { listedTuple, markFolders } from "./agent-identity-binder.ts";
+import { isKeptClaudeMode } from "./claude-mode.ts";
 import { agentProcessId, geminiArgvBypass, harnessArgv } from "./launch-readback.ts";
 
 /** The part of the executor's identity port a switch needs, named here so neither file imports the other. */
@@ -37,7 +38,7 @@ export type AgentSwitchDependencies = Readonly<{
   newAgentId(): string;
   allowBypass: boolean;
   /** The mode the session runs in now; undefined where it cannot be read. */
-  readMode(sessionId: string): Promise<string | undefined>;
+  readMode(sessionId: string, processStartedAt?: number): Promise<string | undefined>;
   /** The route this machine recorded for a Gemini conversation; undefined is agy's own sign-in. Throws where unread. */
   geminiRoute(paneId: string, sessionId: string): ManagedRoute | undefined;
   end?: Readonly<{
@@ -248,8 +249,27 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
       home: { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) },
       deadlineAtMs: deps.nowMs() + SWITCH_STOP_DEADLINE_MS,
       ...(route === undefined ? {} : { expectedRoute: route }),
-      ...(paidKey === undefined ? {} : { paidKey }) },
+      ...(paidKey === undefined ? {} : { paidKey }),
+      ...await roleRestart(payload, deps, kind, process.startedAtMs) },
   };
+}
+
+type SwitchSave = Extract<AgentSwitchActionPayload, { step: "save" }>;
+
+/** The role the start takes, and for a restart for the role the mode Claude runs in, to name it again. */
+async function roleRestart({ agentRole, forRole, sessionId, permissionMode }: SwitchSave, deps: AgentSwitchDependencies,
+  kind: "claude" | "gemini", startedAtMs: number): Promise<Pick<SavedSwitch, "agentRole" | "forRole" | "keptMode">> {
+  const role = agentRole === undefined ? {} : { agentRole };
+  if (forRole !== true) return role;
+  const live = kind === "claude" && permissionMode === "default" ? await liveMode(deps, sessionId, startedAtMs) : undefined;
+  return { ...role, forRole, ...(isKeptClaudeMode(live) ? { keptMode: live } : {}) };
+}
+
+async function liveMode(deps: AgentSwitchDependencies, sessionId: string, startedAtMs?: number): Promise<string | undefined> {
+  return await deps.readMode(sessionId, startedAtMs).catch((error: unknown) => {
+    deps.onError?.("Could not read the session's mode", error);
+    return undefined;
+  });
 }
 
 function switchKind(listed: string | undefined): "claude" | "gemini" | undefined {
@@ -264,10 +284,7 @@ async function unrecordedMode(deps: AgentSwitchDependencies, kind: "claude" | "g
   const argv = kind === "gemini" ? harnessArgv(processInfo) : undefined;
   if (argv !== undefined) return geminiArgvBypass(argv) ? "bypass" : "default";
   if (kind === "gemini") return undefined;
-  const live = await deps.readMode(sessionId).catch((error: unknown) => {
-    deps.onError?.("Could not read the session's mode", error);
-    return undefined;
-  });
+  const live = await liveMode(deps, sessionId);
   if (live === undefined) return undefined;
   return live === "bypass" ? "bypass" : "default";
 }

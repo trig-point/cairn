@@ -1,3 +1,4 @@
+import type { AgentRole } from "./agent-role.ts";
 import type { AgentPermissionMode } from "./fleet/launch-route.ts";
 import type { ManagedRoute } from "./fleet/spawn-relay.ts";
 
@@ -25,6 +26,8 @@ export type AgentSwitch = Readonly<{
   state: AgentSwitchState;
   reason?: AgentSwitchReason;
   detail?: string;
+  /** A restart for the role, not a change of permissions. */
+  forRole?: true;
 }>;
 
 /** `cancel` of a closed switch dismisses it. */
@@ -38,6 +41,9 @@ export type AgentSwitchActionPayload =
     permissionMode: AgentPermissionMode;
     expectedRoute?: ManagedRoute;
     paidKey?: string;
+    /** The role the start takes; null is none, absent leaves the machine's saved one. */
+    agentRole?: AgentRole | null;
+    forRole?: true;
   }>
   | Readonly<{ step: "end" | "start"; switchId: string }>
   /** `onlyOpen`: a closed switch stays, for its row to say why. Without it a cancel also dismisses. */

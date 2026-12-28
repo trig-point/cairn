@@ -1765,6 +1765,7 @@ async function composeStartedSidecar(
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
+    storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     ...composeRestartLaunches(reservations, launchTarget),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
     inAgentOrder: (nodeId, sessionId, occurrenceId, operation) =>

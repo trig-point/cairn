@@ -223,3 +223,17 @@ void test("a refused Gemini switch says why on the row, and one whose answer was
   assert.equal(restartNotice(store.get(target)), "A question is waiting");
   assert.equal(awaitsRow({ ...store.get(target)!, errorCode: "answer-lost" }), true);
 });
+
+void test("a restart for the role says so on the wire and is judged done whatever mode the row shows", () => {
+  const store = new RestartStateStore();
+  const fixture = bridgeFixture(store);
+  fixture.hello(PROTOCOL_VERSION_MIN);
+  store.begin(target, "default", "claude", "scratch-lane", { nodeId: target.nodeId, sessionId: SESSION_ID }, true);
+  assert.equal(fixture.bridge.sendRestart(target, 2, "default", true), true);
+  const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as { requestId: string; forRole?: true };
+  assert.equal(sent.forRole, true);
+  fixture.deliver({ type: "agent.restart.result", requestId: sent.requestId, ...target, permissionMode: "bypass",
+    outcome: "switching", sessionId: SESSION_ID, switchId: "switch-1" });
+  // The host read bypass where the page had not.
+  assert.deepEqual(store.settleSwitch(target, row()), { nodeId: target.nodeId, sessionId: SESSION_ID });
+});

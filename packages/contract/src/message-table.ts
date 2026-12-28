@@ -54,6 +54,7 @@ const agentSwitchField = {
     state: { kind: "enum", values: AGENT_SWITCH_STATES },
     reason: { kind: "enum", values: AGENT_SWITCH_REASONS, optional: true },
     detail: { kind: "string", pattern: "^.+$", optional: true },
+    forRole: { kind: "literal", value: true, optional: true },
   },
 } as const;
 
@@ -2951,6 +2952,8 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       epoch: epochField,
       permissionMode: permissionModeField,
+      // A restart for the role set now: the host keeps the mode it reads and ignores permissionMode.
+      forRole: { kind: "literal", value: true, optional: true },
     },
   },
   // Forget has no session lease, so terminal, pane, and occurrence identify the starting launch.

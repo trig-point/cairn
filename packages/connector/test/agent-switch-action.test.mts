@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
-  CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, serializeFrame, type AgentSwitchActionPayload, type FeedEventListener, type RawAgentSnapshot,
+  CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSidecarFrame, serializeFrame, type AgentSwitchActionPayload, type FeedEventListener, type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
 
 import {
@@ -808,4 +808,17 @@ void test("a Gemini save whose conversation route cannot be read saves nothing",
   const { path, deps } = await geminiScratch(t, [], () => { throw new Error("unrecorded"); });
   await assert.rejects(runAgentSwitch(save, deps), /Conversation unreadable/u);
   assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+});
+
+void test("the role and the restart's mark cross the wire both ways", () => {
+  const payload = { ...save, agentRole: null, forRole: true } as const;
+  const request = parseSidecarFrame(serializeFrame({ type: "connector.action.request", requestId: "save", nodeId: "gateway",
+    action: "agent.switch", budgetMs: 1_000, fence: 0, daemonGeneration: 1, payload }));
+  assert.ok(request.type === "connector.action.request");
+  assert.deepEqual(request.payload, payload);
+  const shown = { id: "switch-1", permissionMode: "default", state: "waiting", forRole: true } as const;
+  const reply = parseConnectorFrame(serializeFrame({ type: "connector.action.reply", requestId: "save", nodeId: "gateway",
+    action: "agent.switch", outcome: "ok", result: { switch: shown }, fence: 0, daemonGeneration: 1 }));
+  assert.ok(reply.type === "connector.action.reply" && reply.outcome === "ok");
+  assert.deepEqual(reply.result, { switch: shown });
 });
