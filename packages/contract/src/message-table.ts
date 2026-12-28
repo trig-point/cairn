@@ -1842,15 +1842,6 @@ export const wireMessageTable = {
             } },
           } },
         },
-        decisions: {
-          decisions: { kind: "array", items: { kind: "object", fields: {
-            id: askIdField, words: { kind: "string" }, chose: { ...nonEmptyStringField, optional: true },
-            proposal: { ...nonEmptyStringField, optional: true }, saidAt: nonEmptyStringField,
-            tickets: { kind: "array", items: nonEmptyStringField }, writtenBy: { ...nonEmptyStringField, optional: true },
-            node: nonEmptyStringField, openAsk: { ...askIdField, optional: true },
-            ended: { kind: "object", optional: true, fields: { at: nonEmptyStringField, replacedBy: { ...askIdField, optional: true } } },
-          } } },
-        },
         answers: {
           answers: { kind: "array", maxItems: 50, items: { kind: "object", fields: answerSummaryFields } },
           unreadCount: { kind: "integer", min: 0 }, nextOffset: { kind: "integer", min: 1, nullable: true },
@@ -1872,6 +1863,15 @@ export const wireMessageTable = {
           knownRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
           candidates: { kind: "array", items: { kind: "object", fields: {
             ref: directorRefField, name: { ...nonEmptyStringField, nullable: true }, paneId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
+          } } },
+        },
+        decisions: {
+          decisions: { kind: "array", items: { kind: "object", fields: {
+            id: askIdField, words: { kind: "string" }, chose: { ...nonEmptyStringField, optional: true },
+            proposal: { ...nonEmptyStringField, optional: true }, saidAt: nonEmptyStringField,
+            tickets: { kind: "array", items: nonEmptyStringField }, writtenBy: { ...nonEmptyStringField, optional: true },
+            node: nonEmptyStringField, openAsk: { ...askIdField, optional: true },
+            ended: { kind: "object", optional: true, fields: { at: nonEmptyStringField, replacedBy: { ...askIdField, optional: true } } },
           } } },
         },
         run: { askId: askIdField, run: { kind: "object", fields: askRunFields } },

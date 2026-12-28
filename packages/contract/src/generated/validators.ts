@@ -1334,23 +1334,6 @@ export const operatorAskResultSchema = zod.object({
       }).strip().optional(),
     }).strip(),
   }).strict(), zod.object({
-    "kind": zod.literal("decisions"),
-    "decisions": zod.array(zod.object({
-      "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
-      "words": zod.string(),
-      "chose": zod.string().min(1).optional(),
-      "proposal": zod.string().min(1).optional(),
-      "saidAt": zod.string().min(1),
-      "tickets": zod.array(zod.string().min(1)),
-      "writtenBy": zod.string().min(1).optional(),
-      "node": zod.string().min(1),
-      "openAsk": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
-      "ended": zod.object({
-        "at": zod.string().min(1),
-        "replacedBy": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
-      }).strip().optional(),
-    }).strip()),
-  }).strict(), zod.object({
     "kind": zod.literal("answers"),
     "answers": zod.array(zod.object({
       "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
@@ -1407,6 +1390,23 @@ export const operatorAskResultSchema = zod.object({
       "name": zod.string().min(1).nullable(),
       "paneId": zod.string().min(1),
       "occurrenceId": zod.string().min(1),
+    }).strip()),
+  }).strict(), zod.object({
+    "kind": zod.literal("decisions"),
+    "decisions": zod.array(zod.object({
+      "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
+      "words": zod.string(),
+      "chose": zod.string().min(1).optional(),
+      "proposal": zod.string().min(1).optional(),
+      "saidAt": zod.string().min(1),
+      "tickets": zod.array(zod.string().min(1)),
+      "writtenBy": zod.string().min(1).optional(),
+      "node": zod.string().min(1),
+      "openAsk": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      "ended": zod.object({
+        "at": zod.string().min(1),
+        "replacedBy": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
+      }).strip().optional(),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("run"),

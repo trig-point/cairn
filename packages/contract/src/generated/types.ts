@@ -1187,23 +1187,6 @@ export type OperatorAskResultMessage = {
       } | undefined;
     };
   } | {
-    kind: "decisions";
-    decisions: Array<{
-      id: string;
-      words: string;
-      chose?: string | undefined;
-      proposal?: string | undefined;
-      saidAt: string;
-      tickets: Array<string>;
-      writtenBy?: string | undefined;
-      node: string;
-      openAsk?: string | undefined;
-      ended?: {
-        at: string;
-        replacedBy?: string | undefined;
-      } | undefined;
-    }>;
-  } | {
     kind: "answers";
     answers: Array<{
       id: string;
@@ -1260,6 +1243,23 @@ export type OperatorAskResultMessage = {
       name: string | null;
       paneId: string;
       occurrenceId: string;
+    }>;
+  } | {
+    kind: "decisions";
+    decisions: Array<{
+      id: string;
+      words: string;
+      chose?: string | undefined;
+      proposal?: string | undefined;
+      saidAt: string;
+      tickets: Array<string>;
+      writtenBy?: string | undefined;
+      node: string;
+      openAsk?: string | undefined;
+      ended?: {
+        at: string;
+        replacedBy?: string | undefined;
+      } | undefined;
     }>;
   } | {
     kind: "run";

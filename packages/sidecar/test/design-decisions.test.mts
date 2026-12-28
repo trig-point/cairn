@@ -120,7 +120,8 @@ async function fixture(context: TestContext, imageLimit?: number) {
   }
   const rows = () => Object.fromEntries(["asks", "design_decisions", "design_decision_pivots", "design_decision_endings"]
     .map((table) => [table, database().prepare(`SELECT count(*) AS total FROM ${table}`).get()!.total]));
-  return { world, errors, ask, add, listed, refusal, database, browser, question, answer, rows, delivered,
+  const postInbox = (operation: Extract<AskOperation, { action: "post" }>) => asks.postInboxAsk(host, "owner", "pane-owner", operation);
+  return { world, errors, ask, add, listed, refusal, database, browser, question, answer, rows, delivered, postInbox,
     restart: () => { asks.close(); asks = open(); } };
 }
 
@@ -464,12 +465,12 @@ void test("new words that the operator already said are asked about with their r
 });
 
 void test("a normal question with the same option names changes no decision", { timeout }, async (context) => {
-  const { add, browser, answer, question, rows, listed } = await fixture(context);
+  const { add, postInbox, answer, question, rows, listed } = await fixture(context);
   const { id } = await add();
   const askId = randomUUID();
-  await browser({ action: "post", id: askId, pane: "pane-owner", crew: "crew", title: `Change design decision ${id}?`, body: "Look",
-    options: ["Keep it", "Change it"] }, { operatorAccess: undefined, laneNodeId: host, laneAskOwner: "owner",
-    revoked: new AbortController().signal, laneCredentialCurrent: () => true });
+  // The inbox's post, because a normal one needs a public address.
+  assert.equal(postInbox({ action: "post", id: askId, crew: "crew", title: `Change design decision ${id}?`, body: "Look",
+    options: ["Keep it", "Change it"] }), undefined);
   assert.equal(await answer(askId, undefined, "Anything"), undefined);
   assert.equal((await question(askId)).status, "answered");
   assert.deepEqual([(await listed()).map((entry) => entry.id), rows().design_decision_endings], [[id], 0]);
