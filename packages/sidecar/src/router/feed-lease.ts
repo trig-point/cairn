@@ -1241,7 +1241,7 @@ export class FeedLeaseRouterController {
     if (!this.requireCurrent(requestId, context, current())) return;
     const refuse = (code: ErrorMessage["code"], text: string) => context.send({ type: "error", requestId, code, message: text });
     if (occurrenceId === undefined || message.attachments !== undefined || message.senderRef !== undefined
-      || message.expectsReply !== undefined || !isSessionCommandText(prompt)) {
+      || message.expectsReply !== undefined || message.delivery !== undefined || !isSessionCommandText(prompt)) {
       refuse("validation-failed", "Send one slash command without images");
       return;
     }

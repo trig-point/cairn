@@ -1,3 +1,4 @@
+import { GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -32,6 +33,7 @@ export type SwitchSweep = Readonly<{
   switches: SwitchStartOptions;
   now(): number;
   ready(): boolean;
+  gatewaysMoving?: (() => boolean) | undefined;
   /** The pane that holds the switch's terminal, and whether the restore gate has to pass for it. */
   home(record: AgentIdentityRecord, saved: SavedSwitch, lists: RestartLists): Readonly<{ pane: ListedPane; restored: boolean }> | undefined;
   restoreOff(generation: number): Promise<boolean>;
@@ -124,12 +126,18 @@ export class SwitchStarts {
       return;
     }
     if (restored && !await this.sweep.restoreOff(lists.generation)) return;
-    if (this.sweep.now() < (progress.until ?? 0) || !this.sweep.ready()) return;
+    if (this.heldByMove(saved) || this.sweep.now() < (progress.until ?? 0) || !this.sweep.ready()) return;
     if (!await this.atPrompt(saved, pane.paneId, progress, epoch)) return;
     progress.busy = true;
     const launched = await this.sweep.launch(record.cairnAgentId,
       async () => await this.start(record, saved, pane, checked.folder, progress, epoch).finally(() => { delete progress.busy; }));
     if (!launched) delete progress.busy;
+  }
+
+  /** Left as it is, before anything is launched: a launch that ends runs the sweep again at once. */
+  private heldByMove(saved: SavedSwitch): boolean {
+    const needsGateway = typeof saved.paidKey === "string" || saved.expectedRoute?.label === GATEWAY_ROUTE_LABEL;
+    return needsGateway && this.sweep.gatewaysMoving?.() === true;
   }
 
   /** True only in an empty shell at its own prompt; otherwise the switch waits or ends here. */
@@ -150,7 +158,8 @@ export class SwitchStarts {
       return false;
     }
     delete progress.busySince;
-    return true;
+    // The move can begin while the prompt is read.
+    return !this.heldByMove(saved);
   }
 
   /** What may pass by itself has one start's time, all of it counted together. */

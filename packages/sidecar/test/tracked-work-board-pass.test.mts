@@ -23,7 +23,7 @@ function board(context: TestContext, members: Members = { "CAI-1": "started" }, 
   const itemOf = (ref = PROJECT) => run.store.listItems().find(({ projectRef }) => projectRef.externalId === ref.externalId)!.itemId;
   const list = (...refs: readonly (typeof PROJECT)[]) => assert.equal(run.store.changeBoardSetting({ projects: refs.map(itemOf), limit: 9 }, DIRECTOR).kind, "saved");
   const fleet = () => run.fleet ?? assert.fail("no lanes");
-  const restart = () => { state.passes = new BoardPasses({ store: state.store, sessions: run.sessions, starts: state.starts, fleet: () => fleet(), questions: () => state.questions, now: () => run.now, diagnostics: (message) => state.reported.push(String(message)) }); };
+  const restart = () => { state.passes = new BoardPasses({ hasTeam: (_, prefix) => prefix !== "GONE", store: state.store, sessions: run.sessions, starts: state.starts, fleet: () => fleet(), questions: () => state.questions, now: () => run.now, diagnostics: (message) => state.reported.push(String(message)) }); };
   const pass = async (count = 1, minutes = 1) => {
     for (let index = 0; index < count; index++) {
       run.now += minutes * MINUTE;
@@ -463,7 +463,7 @@ void test("an entry that ended while the project's passes did not go on says so,
 /** A board whose ready tickets are kept as the host keeps them, with the page's next step for the same facts. */
 function readyBoard(context: TestContext) {
   const it = board(context, { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-3": "unstarted" });
-  const waits = new ReadyWaits({ store: it.run.store, fleet: () => it.run.fleet!, now: () => it.run.now });
+  const waits = new ReadyWaits({ hasTeam: () => true, store: it.run.store, fleet: () => it.run.fleet!, now: () => it.run.now });
   const plan = { tasks: ["CAI-1", "CAI-2", "CAI-3"], after: () => {} };
   it.reads = () => {
     it.run.poll(PROJECT, undefined, plan.tasks);
@@ -504,7 +504,7 @@ void test("the order of the ready tickets starts with the page's next step and i
   assert.deepEqual(settings.map((setting) => setting - settings[0]!), [0, 0, 0, 0, 1, 1]);
 });
 
-void test("an order that could not be judged and a project without a plan are stored as that, not as no ready ticket", async (context) => {
+void test("an order that could not be judged is stored as that, and a project without a plan orders its ready tickets", async (context) => {
   const it = readyBoard(context);
   it.plan.after = () => it.run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
   await it.pass(2);
@@ -514,7 +514,46 @@ void test("an order that could not be judged and a project without a plan are st
   it.plan.after = () => {};
   it.plan.tasks = [];
   await it.pass(2);
-  assert.deepEqual(it.orders(), ["1 not-judged", "3 no-plan", "5 "]);
+  assert.deepEqual(it.orders(), ["1 not-judged", "3 CAI-1 CAI-2 CAI-3"]);
+});
+
+void test("a plan name nobody can resolve starts nothing that no plan holds, until Linear names it or the name goes", async (context) => {
+  const answered = (it: Board, ticket: object | null, failure: object | null) =>
+    it.run.store.saveOutsideTickets("linear", new Map([["GONE-1", { answer: failure === null ? { readAt: new Date(it.run.now).toISOString(), ticket } : null, failure }]]) as never);
+  const unknown: Readonly<Record<string, (it: Board) => void>> = {
+    "never asked": () => {},
+    "answered with a failure": (it) => answered(it, null, { at: new Date(it.run.now).toISOString(), reason: "source-error" }),
+    "not found under a prefix no team has": (it) => answered(it, null, null),
+  };
+  const held = { issueId: "id-CAI-1", key: "CAI-1", url: `${LINEAR}/cai/issue/CAI-1`, statusName: "unstarted", category: "unstarted", blockedBy: [], descriptionWait: null };
+  for (const place of ["own", "another project's"] as const) for (const [name, answer] of Object.entries(unknown)) for (const [label, step] of [["mechanical", "start-build"], ["judgment", "approach-check"]] as const) {
+    await context.test(`${place} plan, ${name}, ${label}`, async (inner) => {
+      const it = board(inner, { "CAI-1": "unstarted" }, []);
+      it.run.classes = [label];
+      it.run.check = null as never;
+      const plan = { names: ["GONE-1"], answer: () => answer(it) };
+      const holding = place === "own" ? PROJECT : OTHER;
+      if (holding === OTHER) it.second({}, []);
+      it.reads = () => {
+        it.run.poll();
+        if (holding === OTHER) it.run.poll(OTHER, {}, []);
+        it.run.commit(holding, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: plan.names.map((ticket) =>
+          ({ task: "1.1", section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard", waitsFor: "a release" })) } });
+        it.run.links("CAI-1");
+        it.run.reviews();
+        plan.answer();
+      };
+      const said = () => it.entries().filter((entry) => entry.startsWith("CAI-1 ")).map((entry) => entry.split(" ")[1]);
+      await it.pass(7);
+      assert.deepEqual(said(), ["plan-not-read"]);
+      plan.answer = () => answered(it, held, null);
+      await it.pass(7);
+      assert.deepEqual(said(), ["plan-not-read", "waits-for-event"]);
+      plan.names = [];
+      await it.pass(7);
+      assert.deepEqual(said(), ["plan-not-read", "waits-for-event", step]);
+    });
+  }
 });
 
 void test("an error in the order is reported and costs the project no answer", async (context) => {

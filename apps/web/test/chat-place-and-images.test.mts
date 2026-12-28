@@ -19,6 +19,8 @@ interface ChatProps {
   readonly sessionId: string;
   readonly toolCalls: boolean;
   readonly sentPrompts?: readonly Readonly<{ sendId: string; text: string; sentAt: string; images: readonly string[] }>[];
+  /** What the next pages say waits at the agent. */
+  readonly waiting?: readonly string[];
 }
 
 /** Prompts with images, keyed by the number of the message they replace. */
@@ -27,6 +29,8 @@ type SentImagePrompts = Readonly<Record<number, { readonly text: string; readonl
 interface ChatHarness {
   /** The direction and cursor of every read sent, oldest first. */
   readonly sent: string[];
+  /** The send IDs each press of Cancel handed over. */
+  readonly canceled: string[];
   /** The object URLs the page made and has not released. */
   readonly liveUrls: Set<string>;
   /** Whether something is scheduled for exactly this long from now. */
@@ -75,6 +79,9 @@ async function mountChat(prompts: SentImagePrompts = {}, pageSize = 50): Promise
     const { SentImageDialog } = await import(`${origin}/src/features/chat/SentImageDialog.tsx`) as typeof import("../src/features/chat/SentImageDialog.tsx");
     const chat = await import(`${origin}/src/features/chat/AgentChat.tsx`) as typeof import("../src/features/chat/AgentChat.tsx");
     const transport = await import(`${origin}/src/features/chat/transport.ts`) as typeof import("../src/features/chat/transport.ts");
+    const { CancelWaitingContext } = await import(`${origin}/src/features/send/cancelWaiting.ts`) as typeof import("../src/features/send/cancelWaiting.ts");
+    const canceled: string[] = [];
+    const cancelRef = { current: (sends: readonly Readonly<{ sendId: string }>[]) => { canceled.push(sends.map((send) => send.sendId).join("+")); } };
     await import(`${origin}/src/styles.css`);
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     let now = 0;
@@ -125,6 +132,7 @@ async function mountChat(prompts: SentImagePrompts = {}, pageSize = 50): Promise
     };
     const harness: ChatHarness = {
       sent: [],
+      canceled,
       liveUrls,
       timerDue: (milliseconds) => timers.some((timer) => timer.at === now + milliseconds),
       advance: (milliseconds) => settled(() => {
@@ -143,11 +151,12 @@ async function mountChat(prompts: SentImagePrompts = {}, pageSize = 50): Promise
         const { cursor, before, settle } = inFlight;
         inFlight = null;
         newest += newMessages;
+        const waiting = next.waiting === undefined ? {} : { waiting: next.waiting };
         const at = cursor === undefined ? newest : Number(cursor);
         if (before) {
-          settle({ kind: "page", items: messages(at - pageSize, at).toReversed(), cursor: String(at - pageSize), reachedEnd: false });
+          settle({ kind: "page", items: messages(at - pageSize, at).toReversed(), cursor: String(at - pageSize), reachedEnd: false, ...waiting });
         } else {
-          settle({ kind: "page", items: messages(cursor === undefined ? newest - pageSize : at - 1, newest), cursor: String(newest), reachedEnd: false });
+          settle({ kind: "page", items: messages(cursor === undefined ? newest - pageSize : at - 1, newest), cursor: String(newest), reachedEnd: false, ...waiting });
         }
         render(next);
       }),
@@ -178,11 +187,11 @@ async function mountChat(prompts: SentImagePrompts = {}, pageSize = 50): Promise
     const render = (next: Partial<ChatProps>) => {
       props = { ...props, ...next };
       host.style.display = props.active ? "flex" : "none";
-      root.render(createElement(transport.ChatTranscriptProvider, { value }, createElement(sentImages.SentImagesProvider, { source: images, viewer: SentImageDialog },
+      root.render(createElement(CancelWaitingContext, { value: cancelRef }, createElement(transport.ChatTranscriptProvider, { value }, createElement(sentImages.SentImagesProvider, { source: images, viewer: SentImageDialog },
         createElement(chat.AgentChat, {
           ...props, key: props.paneId, agentName: "agent", bare: true, clock, nodeId: "orbit", vendor: "claude",
           onShowToolCalls: () => render({ toolCalls: true }),
-        }))));
+        })))));
     };
     await settled(() => render({}));
     window.chatHarness = harness;
@@ -774,6 +783,25 @@ void test("the reader's place holds when the receipt hides the canceled message 
     await page.locator("[data-chat-item=message-400]").waitFor({ state: "attached" });
     assert.equal(await page.locator("[data-chat-item=message-382]").count(), 0);
     await assertStillReading(page, under, "after the canceled message above went away");
+  } finally {
+    await page.close();
+  }
+});
+
+void test("Cancel is offered only when every waiting message has the page's own row", async () => {
+  const page = await mountChat();
+  try {
+    const sentPrompts = ["first", "second"].map((sendId) => ({ sendId, text: `Waiting ${sendId}`, sentAt: "2026-12-27T10:00:00.000Z", images: [] }));
+    const buttons = page.locator("[data-chat-echo-cancel]");
+    await chat.answer(page, 0, { sentPrompts, waiting: ["first", "elsewhere"] });
+    await page.locator("[data-chat-echo=second]").waitFor();
+    assert.equal(await buttons.count(), 0);
+    await chat.advance(page, 500);
+    await chat.answer(page, 0, { waiting: ["first", "second"] });
+    await buttons.first().waitFor();
+    assert.deepEqual(await buttons.allInnerTexts(), ["Cancel all", "Cancel all"]);
+    await buttons.first().click();
+    assert.deepEqual(await page.evaluate(() => window.chatHarness.canceled), ["first+second"]);
   } finally {
     await page.close();
   }
