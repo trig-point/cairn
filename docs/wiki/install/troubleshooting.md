@@ -150,7 +150,7 @@ leftover files the refusal names, and only while nothing is signing or updating 
 
 ### Known issues and workarounds
 
-- At the root of the folder browser, **Use this folder** can leave the working directory empty.
+- At the root of the folder browser, **use this folder** can leave the working directory empty.
   Type the full path into the spawn form instead, such as `C:\Users\yourname\project`.
 - **Behind master** means the agent config installed on a machine is not the newest one. The hourly sync
   installs it; check that the sync runs on that machine.
@@ -431,11 +431,11 @@ it was removed.
 If cleanup reports no observed gateway key, check the gateway machine:
 
 ```text
-docker ps --filter name=teamclaude --filter name=codex-lb
+docker ps --filter name=teamclaude --filter name=codex-lb --filter name=cliproxyapi
 ```
 
-Expect a running container for each gateway kind: `teamclaude` for Claude and `codex-lb`
-for Codex. Start Docker Desktop if needed and rerun that machine's install. For a host gateway:
+Expect a running container for each gateway kind: `teamclaude` for Claude, `codex-lb`
+for Codex and `cliproxyapi` for Gemini. Start Docker Desktop if needed and rerun that machine's install. For a host gateway:
 
 ```text
 cairn install --role host --node-id <host node> --model-gateway-machine <host node> --relay-hostname <relay hostname>

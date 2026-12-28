@@ -84,6 +84,14 @@ void test("accepts the no-vote mark on a seat and refuses any other weight", () 
   }
 });
 
+void test("takes the notSetUp mark on a seat and refuses any other value", () => {
+  for (const [notSetUp, ok] of [[true, true], [false, false]] as const) {
+    const changed = structuredClone(envelope);
+    Object.assign(changed.seats[1]!, { voteWeight: 0, notSetUp });
+    assert.equal(adaptReviewEnvelope(changed, transcripts).ok, ok, String(notSetUp));
+  }
+});
+
 void test("reports blank pool entries before unknown pool names", () => {
   const input = { ...envelope, billing: { ...envelope.billing, chargedPools: ["unknown", ""] } };
   assert.deepEqual(adaptReviewEnvelope(input, transcripts), {
