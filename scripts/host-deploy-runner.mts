@@ -1226,10 +1226,6 @@ async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: st
   return result.stdout.trim().split(/\r?\n/u);
 }
 
-/**
- * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
- * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
- */
 /** The sidecar reads this and tells open pages; a test keeps it equal to the product's name. */
 export const UPDATE_NOTICE_FILE = "update-notice.json";
 /** The page is still served while it gets the message. */
@@ -1258,8 +1254,8 @@ export function usualUpdateSeconds(receipts: string, track: Track): number | und
 
 /** Words for open pages only, so a failure is recorded and the update goes on. */
 async function announceUpdate({ go, paths, receipt }: Pick<Run, "go" | "paths" | "receipt">, io: DeployIo): Promise<void> {
-  const notice = join(dirname(releasePaths(io, paths).recordPath), UPDATE_NOTICE_FILE);
   try {
+    const notice = join(dirname(releasePaths(io, paths).recordPath), UPDATE_NOTICE_FILE);
     const usualSeconds = usualUpdateSeconds(paths.receipts.run, go.track);
     writeFileSync(notice, JSON.stringify({ writtenAt: new Date().toISOString(), ...(usualSeconds === undefined ? {} : { usualSeconds }) }));
     receipt.updateNotice = notice;
@@ -1267,6 +1263,10 @@ async function announceUpdate({ go, paths, receipt }: Pick<Run, "go" | "paths" |
   } catch (error) { receipt.updateNoticeProblem = message(error); }
 }
 
+/**
+ * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
+ * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
+ */
 export async function saveStores({ go, paths, digest, receipt, left, step }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<StoreBackup> {
   const fingerprint = async () => {
     try {
@@ -1721,8 +1721,12 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
         receipt.rollBackSkipped = reason ?? "Rollback did not start";
       }
     }
-    // Its removal takes the words off a page that stayed connected.
-    if (typeof receipt.updateNotice === "string") rmSync(receipt.updateNotice, { force: true });
+    // Its removal takes the words off a page that stayed connected. The next sidecar ignores a file left behind.
+    if (typeof receipt.updateNotice === "string") {
+      try {
+        rmSync(receipt.updateNotice, { force: true });
+      } catch (error) { receipt.updateNoticeProblem = message(error); }
+    }
     const body = `${JSON.stringify({ ...receipt, outcome, reason, finishedAt: new Date().toISOString() }, null, 2)}\n`;
     for (const folder of folders) (over ? replaceReceipt : writeOnce)(join(folder, `${digest}.json`), body);
     return EXIT_CODES[outcome];

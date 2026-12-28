@@ -2,7 +2,7 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -2032,4 +2032,26 @@ void test("the usual time is the median of the last five finished updates of the
   write("09", 1000, { servedAt: undefined });
   writeFileSync(join(folder, "10.json"), "{");
   assert.equal(runner.usualUpdateSeconds(folder, "cairn"), 70);
+});
+
+void test("a notice that can't be removed leaves the update's outcome and receipt as they are", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const state = join(paths.root, "state");
+  mkdirSync(state, { recursive: true });
+  const notice = join(state, runner.UPDATE_NOTICE_FILE);
+  const fake = fakeIo();
+  fake.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath: join(state, "install-record.json") };
+  const { pause } = fake.io;
+  fake.io.pause = (milliseconds) => {
+    if (existsSync(notice) && lstatSync(notice).isFile()) {
+      rmSync(notice);
+      mkdirSync(notice);
+      writeFileSync(join(notice, "held"), "");
+    }
+    return pause(milliseconds);
+  };
+  wire(steps, releaseDir, fake.io);
+  assert.equal(await runGo(paths, steps), 0);
+  const receipt = receiptsIn(paths.receipts.run)[0] as { outcome: string; updateNoticeProblem?: string };
+  assert.deepEqual([receipt.outcome, typeof receipt.updateNoticeProblem], ["DONE", "string"]);
 });
