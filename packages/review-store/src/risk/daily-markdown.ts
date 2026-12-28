@@ -67,6 +67,8 @@ function outcomes(risk: RiskDaily): string[] {
   return rows.length === 0 ? [] : ["", "| Chosen | Changes | Looking back |", "|---|---|---|", ...rows];
 }
 
+const rest = (more: number) => more === 0 ? [] : [`and ${more} more`];
+
 const list = (title: string, lines: readonly string[], empty: string) =>
   ["", `### ${title}`, "", ...lines.length === 0 ? [empty] : lines.map((line) => `- ${line}`)];
 
@@ -82,7 +84,7 @@ function countLines(risk: RiskDaily): string[] {
     `| Replay of Dec 1 to 27, score version ${RISK_REPLAY.scoreVersion}${SCORE_VERSION === RISK_REPLAY.scoreVersion ? "" : ", an older score"} | ` +
     `${RISK_REPLAY.none}% | ${RISK_REPLAY.quick}% | ${RISK_REPLAY.full}% | | | | |`,
     "", `Changes to code at "none" with nothing serious found: ${risk.asking.count} of ${risk.asking.of}.` +
-    (risk.asking.reset ? ` The count went back to zero at ${risk.asking.reset.number}.` : "")];
+    (risk.asking.reset ? ` The count went back to zero at ${risk.asking.reset.number ?? link(risk.asking.reset)}.` : "")];
 }
 
 function ranLines(risk: RiskDaily): string[] {
@@ -118,16 +120,18 @@ export function riskMarkdown(risk: RiskDaily | "unreadable"): string[] {
   const head = ["", "## Risk decisions", ""];
   if (risk === "unreadable") return [...head, "The risk decisions could not be read from the review store."];
   if (risk.recorded === 0) return [...head, "No risk decisions are recorded."];
+  const called = new Set(risk.day.filter((change) => change.numbers.some((number) => risk.calledWrong.has(number))));
   return [...head, "The risk service looks at a change before review and chooses: no review, a quick one (three reviewers), or the full panel. " +
     "So far it only logs its choice. Every review ran as before, and nothing was skipped.", "",
     `Quick seats, rules version ${RISK_RULES.version}: ${RISK_RULES.quickSeats.join(", ")}.`, ...countLines(risk), ...outcomes(risk),
-    ...list("Look at these first: too little, all days", risk.tooLittle.map(seriousLine), "None."),
+    ...list("Look at these first: too little, all days", [...risk.tooLittle.listed.map(seriousLine), ...rest(risk.tooLittle.more)], "None."),
     ...list("Could not decide, all days", [
-      ...risk.undecided.map((change) => `${named(change)}: ${why(change)}`),
-      ...risk.unreadable.length === 0 ? [] : [`This computer can't read the repository of: ${risk.unreadable.map((change) => change.number ?? change.pr).join(", ")}`],
+      ...risk.undecided.listed.map((change) => `${named(change)}: ${why(change)}`), ...rest(risk.undecided.more),
+      ...risk.unreadable.listed.length === 0 ? [] : [`This computer can't read the repository of: ${[
+        ...risk.unreadable.listed.map((change) => change.number ?? change.pr), ...rest(risk.unreadable.more)].join(", ")}`],
     ], "None."),
-    ...list("Called wrong", risk.wrong.map((call) =>
-      `**${call.number}** ${call.change ? link(call.change) : ""} should have been ${call.level}: "${cell(call.words)}"`),
+    ...list("Called wrong", [...risk.wrong.listed.map((call) =>
+      `**${call.number}** ${call.change ? link(call.change) : ""} should have been ${call.level}: "${cell(call.words)}"`), ...rest(risk.wrong.more)],
     "None. To call one wrong, say its number and what it should have been."),
     ...list("Found only by the full panel, this day", missedLines(risk), "None."),
     ...list("Fewer seats finished than selected, this day", shortRounds(risk), "None."),
@@ -136,7 +140,7 @@ export function riskMarkdown(risk: RiskDaily | "unreadable"): string[] {
     ...risk.day.length === 0 ? ["No change got its first review on this day."]
       : ["| No. | Change | Chosen | Why | What the review found | Looking back |", "|---|---|---|---|---|---|",
         ...risk.day.map((change) => `| ${change.number ?? ""} | ${link(change)}, ${eastern.format(change.at)} ET | ${levelName(change)} | ` +
-          `${cell(why(change))} | ${found(change)} | ${risk.wrong.some((call) => call.number === change.number) ? "called WRONG" : change.look} |`)],
+          `${cell(why(change))} | ${found(change)} | ${called.has(change) ? "called WRONG" : change.look} |`)],
     ...unreviewed(risk),
   ];
 }

@@ -89,7 +89,7 @@ export function dispatchReviewHistoryTool(
   const input = operation.arguments;
   try {
     if (operation.name.startsWith("judge.")) return judgeResult(operation, store, now);
-    if ((operation.name === "review_record" || operation.name === "review_disposition_record" || operation.name === "approach_record") &&
+    if ((operation.name === "review_record" || operation.name === "review_disposition_record" || operation.name === "approach_record" || operation.name === "review_risk_wrong") &&
       !isReviewReceiptId(operation.operationId)) {
       return toolError("BAD_INPUT", "Review write requires a valid operation ID");
     }

@@ -29,7 +29,7 @@ function setup(context: TestContext) {
   database.exec(`BEGIN; ${ddl}; COMMIT`);
   database.close();
   provisionReviewReceipts({ databasePath, environment: {} });
-  const github = { away: false, held: false, workflows: false, loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
+  const github = { away: false, held: false, limited: 0, workflows: false, loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
   const answer = (url: string): unknown => {
@@ -67,6 +67,7 @@ function setup(context: TestContext) {
     fetch: (input, init) => {
       github.asked.push({ url: (input as string), signal: init!.signal! });
       if (github.held) return new Promise(() => {});
+      if (github.limited) return Promise.resolve(new Response("", { status: 403, headers: github.limited === 1 ? { "x-ratelimit-remaining": "0" } : {} }));
       if (github.gone && (input as string).includes(`...${github.gone}`)) return Promise.resolve(new Response("", { status: 404 }));
       // Two workflow files are read at once: one request never answers, the other fails.
       if (github.workflows && (input as string).includes("/git/")) {
@@ -359,4 +360,47 @@ void test("a store that cannot be read is named", async (context) => {
   writeFileSync(host.databasePath, "not a database".repeat(512));
   const reply = await host.send({ name: "review_risk_read", arguments: { repo: "Owner/Repo", commit: commit("a") } });
   assert.match(JSON.stringify(reply), /Review history could not be read/u);
+});
+
+void test("only a failure that can pass is tried again, the longest waiting first, and a retry keeps the mark of the present head", async (context) => {
+  const host = setup(context);
+  const writer = host.opened(openReviewRoundWriter({ databasePath: host.databasePath, environment: {} }));
+  const unread = (index: number, cause: string, fromHead?: true) => writer.recordRiskAnswer({
+    repository: "owner/repo", commit: index.toString(16).padStart(40, "0"), scoreVersion: 1, rulesVersion: 1, base: "main", mergeBase: null, pr: 1,
+    cutOff: "2026-12-01T00:00:00.000Z", askedBy: "panel-start", answeredAt: `2026-12-01T00:${String(index).padStart(2, "0")}:00.000Z`, level: null,
+    answer: { reasons: ["unread-change"], causes: [cause], ...(fromHead && { fromHead }) },
+  });
+  const settled = ["Error: The commit is already in the base", "Error: GitHub answered 404", "Error: GitHub answered 403",
+    "Error: No GitHub token for owner: missing", "SyntaxError: the map is not valid JSON"];
+  settled.forEach((cause, index) => unread(index + 1, cause));
+  const passing = ["Error: GitHub answered 502", "Error: GitHub answered 429", "Error: GitHub answered 403 (rate limit)",
+    "Error: No GitHub token for owner: unavailable", "Error: Risk calculation ran out of time", "TypeError: fetch failed"];
+  for (let index = 0; index < 26; index += 1) unread(index + 10, passing[index % passing.length]!, index === 0 ? true : undefined);
+  await host.send({ name: "review_report", arguments: { date: "2026-12-22" } });
+  await host.until(() => host.rows().filter((row) => row.level !== null).length === 25);
+  const open = host.rows().filter((row) => row.level === null).map((row) => Number.parseInt(row.commit_sha, 16));
+  assert.deepEqual(open, [1, 2, 3, 4, 5, 35]);
+  const marked = host.rows().find((row) => Number.parseInt(row.commit_sha, 16) === 10)!;
+  assert.equal((JSON.parse(marked.answer_json) as { fromHead?: true }).fromHead, true);
+});
+
+void test("a 403 is stored as a rate limit only when GitHub says it is one", async (context) => {
+  const host = setup(context);
+  host.github.limited = 1;
+  await host.ask({ commit: commit("a") });
+  await host.until(() => host.rows().length === 1);
+  host.github.limited = 2;
+  await host.ask({ commit: commit("b") });
+  await host.until(() => host.rows().length === 2);
+  const causes = host.rows().map((row) => (JSON.parse(row.answer_json) as { causes: string[] }).causes[0]);
+  assert.deepEqual(causes, ["Error: GitHub answered 403 (rate limit)", "Error: GitHub answered 403"]);
+});
+
+void test("at most four trees are kept, so an older one is asked for again", async (context) => {
+  const host = setup(context);
+  for (const [index, letter] of ["a", "b", "d", "e", "f"].entries()) {
+    await host.record(commit(letter));
+    await host.until(() => host.rows().length === index + 1);
+  }
+  assert.ok(host.github.asked.filter((request) => request.url.includes(`/git/trees/${mergeBase}`)).length > 1);
 });

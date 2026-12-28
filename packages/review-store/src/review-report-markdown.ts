@@ -1,3 +1,4 @@
+import { riskCounts } from "./risk/daily.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { hostJudgeClock } from "./judge-owner.ts";
 import type { TokenSum } from "./report-tokens.ts";
@@ -141,5 +142,6 @@ function reportMarkdown(report: ReviewReport): string {
 
 export function queryReviewReport(database: DatabaseSync, date: string, now: string, clock = hostJudgeClock) {
   const report = reportData(database, date, now, clock);
-  return { ...report, markdown: reportMarkdown(report) };
+  const risk = report.risk === "unreadable" ? report.risk : riskCounts(report.risk);
+  return { ...report, risk, markdown: reportMarkdown(report) };
 }

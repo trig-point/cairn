@@ -1,7 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
+import { readChangeRounds, type ReportRound } from "../report-rounds.ts";
 import type { Window } from "../report-window.ts";
 import { canonicalReviewSeatId } from "../round/payload.ts";
-import { readChangeNumbers, readRiskAnswers, readWrongCalls, type StoredRiskAnswer } from "./answers.ts";
+import { botRound, readChangeNumbers, readRiskAnswers, readWrongCalls, repositorySpelling, type Spell, type StoredRiskAnswer } from "./answers.ts";
 import { RISK_RULES } from "./decide.ts";
 
 /** What the same rules chose over Dec 1 to 27, in percent, for the score version they ran with. */
@@ -10,8 +11,12 @@ export const RISK_REPLAY = { scoreVersion: 1, none: 5, quick: 48, full: 48 } as 
 export const ASK_AGAIN_AT = 100;
 const bot = /bot|cubic|coderabbit|sourcery|greptile|devin|aikido|copilot|macroscope|^caller:/iu;
 const quick: ReadonlySet<string> = new Set(RISK_RULES.quickSeats);
-// No later try of these can succeed from this computer.
-const unreadableRepository = /No GitHub token|GitHub answered 40[134]/u;
+// Only what can pass later: no answer from GitHub, a time limit, a server error, a rate limit or a busy store.
+const passing = /GitHub answered (5\d\d|429|403 \(rate limit\))|GitHub token for [^:]+: unavailable|ran out of time|TimeoutError|fetch failed|database is locked/u;
+const refused = /GitHub answered (401|404|403(?! \(rate limit\)))|GitHub token for [^:]+: (?!unavailable)/u;
+export const riskCausePasses = (causes: readonly string[]) => causes.some((cause) => passing.test(cause));
+/** The lists over all days show this many, the newest. */
+export const LISTED = 20;
 
 export type Finding = Readonly<{ text: string; by: readonly string[]; accepted: boolean }>;
 type Round = Readonly<{
@@ -19,42 +24,55 @@ type Round = Readonly<{
 }>;
 export type Level = "none" | "quick" | "full" | "could-not-decide" | "missing";
 export type Change = Readonly<{
-  number: number | null; repository: string; pr: number; level: Level; answer: StoredRiskAnswer | undefined;
+  number: number | null; numbers: readonly number[]; repository: string; pr: number; level: Level; answer: StoredRiskAnswer | undefined;
   /** The first panel round first; absent rounds mean no review is recorded. */
   rounds: readonly Round[]; at: number; look: string; shown: Finding | undefined;
 }>;
 
-type Stored = {
-  census?: { seatId: string; outcome: { status?: unknown } }[]; selectedSeatIds?: string[];
-  findings?: { summary?: unknown; severity?: unknown; critical?: unknown; assessment?: unknown; foundBy?: unknown; corroboratedBy?: string[] }[];
-};
+type StoredSeat = { seatId: string; status: unknown };
+type StoredFinding = { summary?: unknown; severity?: unknown; critical?: unknown; assessment?: unknown; foundBy?: unknown; corroboratedBy?: string[] };
+type Payload = { round_key: string; census: string; selected: string | null; findings: string | null };
+
+const named = (finding: StoredFinding) => [finding.foundBy, ...finding.corroboratedBy ?? []]
+  .filter((id): id is string => typeof id === "string").map(canonicalReviewSeatId).filter((id) => !bot.test(id));
 
 /** The commit a round's target names, as the replay reads it. */
 const commitIn = (target: string) => /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/iu.exec(target)?.[0].toLowerCase();
 
-function round(row: { recorded_at: string; target_ref: string; correlation_id: string; payload_json: string }): Round {
-  const payload = JSON.parse(row.payload_json) as Stored;
-  const seats = (payload.census ?? []).map((entry) => ({ id: canonicalReviewSeatId(entry.seatId), status: entry.outcome.status }));
-  const held = (payload.findings ?? []).filter((finding) => finding.assessment !== "false_positive" && finding.assessment !== "hallucination");
-  const serious = held.filter((finding) => finding.severity === "high" || finding.critical === true);
+function round(stored: ReportRound, payload: Payload): Round {
+  const seats = (JSON.parse(payload.census) as StoredSeat[]).map((entry) => ({ id: canonicalReviewSeatId(entry.seatId), status: entry.status }));
+  // A finding only a bot or the caller named is no panel finding, in any round.
+  const held = (JSON.parse(payload.findings ?? "[]") as StoredFinding[])
+    .filter((finding) => finding.assessment !== "false_positive" && finding.assessment !== "hallucination")
+    .map((finding) => ({ finding, by: named(finding) })).filter(({ by }) => by.length > 0);
+  const selected = JSON.parse(payload.selected ?? "null") as string[] | null;
   return {
-    at: Date.parse(row.recorded_at), commit: commitIn(row.target_ref), label: row.correlation_id, found: held.length,
+    at: stored.at, commit: commitIn(stored.commit), label: stored.label, found: held.length,
     reviewed: seats.filter((seat) => seat.status === "reviewed" && !bot.test(seat.id)).map((seat) => seat.id),
-    selected: (payload.selectedSeatIds ?? seats.map((seat) => seat.id)).filter((id) => !bot.test(id)).length,
-    serious: serious.map((finding) => ({
-      text: String(finding.summary).replaceAll(/\s+/gu, " ").slice(0, 200), accepted: finding.assessment === "accepted",
-      by: [finding.foundBy, ...finding.corroboratedBy ?? []].filter((id): id is string => typeof id === "string").map(canonicalReviewSeatId),
-    })),
+    selected: (selected ?? seats.map((seat) => seat.id)).filter((id) => !bot.test(id)).length,
+    serious: held.filter(({ finding }) => finding.severity === "high" || finding.critical === true)
+      .map(({ finding, by }) => ({ text: String(finding.summary).replaceAll(/\s+/gu, " ").slice(0, 200), accepted: finding.assessment === "accepted", by })),
   };
 }
 
+// Only these parts, so no review text is loaded.
+function readPayloads(database: DatabaseSync, keys: readonly string[]): Map<string, Payload> {
+  const rows = database.prepare(`SELECT round_key,
+      (SELECT json_group_array(json_object('seatId', value ->> '$.seatId', 'status', value ->> '$.outcome.status'))
+        FROM json_each(payload_json, '$.census')) AS census,
+      payload_json -> '$.selectedSeatIds' AS selected, payload_json -> '$.findings' AS findings
+    FROM review_round WHERE round_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(keys)) as Payload[];
+  return new Map(rows.map((row) => [row.round_key, row]));
+}
+
 export const ranFull = (judged: Round) => judged.reviewed.some((id) => !quick.has(id));
-/** Named by no quick seat, in a round that had other seats. A bot's or the caller's own finding is no panel miss. */
-export const missedByQuick = (judged: Round, finding: Finding) =>
-  ranFull(judged) && !finding.by.some((id) => quick.has(id)) && finding.by.some((id) => !bot.test(id));
+/** Named by no quick seat, in a round that had other seats. */
+export const missedByQuick = (judged: Round, finding: Finding) => ranFull(judged) && !finding.by.some((id) => quick.has(id));
 const quickSeatMissing = (judged: Round) => RISK_RULES.quickSeats.some((id) => !judged.reviewed.includes(id));
 
 type Looked = Readonly<{ look: string; shown?: Finding | undefined }>;
+// Only a full first panel can say a choice was right.
+const onlyQuick = { look: "can't tell, only a quick panel ran" } as const;
 
 function quickLook(first: Round, later: readonly Finding[]): Looked {
   const missed = first.serious.filter((finding) => missedByQuick(first, finding));
@@ -62,43 +80,49 @@ function quickLook(first: Round, later: readonly Finding[]): Looked {
   // A first round with a serious finding goes on to a second one anyway, so only a clean one is missed later.
   const missedLater = first.serious.length === 0 ? later[0] : undefined;
   if (known ?? missedLater) return { look: "too little", shown: known ?? missedLater };
+  if (!ranFull(first)) return onlyQuick;
   if (missed.length > 0) return { look: "can't tell, a quick reviewer gave no review", shown: missed[0] };
-  if (first.serious.length > 0) return { look: "right, a quick reader found it" };
-  return { look: ranFull(first) ? "right, the full panel found no more" : "can't tell, only a quick panel ran" };
+  return { look: first.serious.length > 0 ? "right, a quick reader found it" : "right, the full panel found no more" };
 }
 
 function fullLook(first: Round, later: readonly Finding[]): Looked {
+  if (!ranFull(first)) return onlyQuick;
   const missed = first.serious.find((finding) => missedByQuick(first, finding));
   if (missed) return { look: "right, only the full panel found it", shown: missed };
-  if (!ranFull(first)) return { look: "can't tell, only a quick panel ran" };
   const serious = first.serious[0] ?? later[0];
   return serious ? { look: "right", shown: serious } : { look: "careful: nothing serious found" };
 }
 
-function lookBack(level: Level, rounds: readonly Round[]): Looked {
+function noneLook(first: Round, later: readonly Finding[]): Looked {
+  const serious = first.serious[0] ?? later[0];
+  if (serious) return { look: "too little", shown: serious };
+  return ranFull(first) ? { look: "right" } : onlyQuick;
+}
+
+const looks = { none: noneLook, quick: quickLook, full: fullLook } as const;
+
+function lookBack(answer: StoredRiskAnswer | undefined, level: Level, rounds: readonly Round[]): Looked {
   const [first, ...rest] = rounds;
   if (level === "could-not-decide") return { look: "not decided, so the full panel" };
   if (level === "missing") return { look: "no answer" };
   if (first === undefined) return { look: "can't tell, no review is recorded" };
-  const later = rest.flatMap((entry) => entry.serious);
-  if (level === "quick") return quickLook(first, later);
-  if (level === "full") return fullLook(first, later);
-  const serious = first.serious[0] ?? later[0];
-  return serious ? { look: "too little", shown: serious } : { look: "right" };
+  if (answer!.answer.fromHead || answer!.commit !== first.commit) return { look: "can't tell, read at another commit" };
+  return looks[level](first, rest.flatMap((entry) => entry.serious));
 }
 
-const keyOf = (repository: string, pr: number) => `${repository.toLowerCase()}#${pr}`;
+/** Each change's panel rounds, the first one first. */
+function panelRounds(database: DatabaseSync, spell: Spell) {
+  return Map.groupBy(readChangeRounds(database).flatMap((stored) => stored.pr === null || botRound.test(stored.label) ? []
+    : [{ ...stored, change: `${spell(stored.repo)}#${stored.pr}` }]), (stored) => stored.change);
+}
 
-/** Each change's panel rounds, oldest first, chosen as the replay chooses them: review-bot rows are no review. */
-function panelRounds(database: DatabaseSync) {
-  const rows = database.prepare(`SELECT round_key, repo, correlation_id, target_ref, recorded_at, json_extract(payload_json, '$.pr') AS pr
-    FROM review_round WHERE instr(correlation_id, 'backfill:') <> 1 AND instr(correlation_id, 'bots-') <> 1
-      AND instr(correlation_id, ':bot') = 0 AND instr(correlation_id, '(bot)') = 0 ORDER BY recorded_at`)
-    .all() as { round_key: string; repo: string; correlation_id: string; target_ref: string; recorded_at: string; pr: unknown }[];
-  return Map.groupBy(rows.flatMap((row) => {
-    const pr = Number(row.pr ?? /#(\d+)/u.exec(row.correlation_id)?.[1]);
-    return !Number.isInteger(pr) || !row.repo.includes("/") ? [] : [{ ...row, pr, key: keyOf(row.repo, pr) }];
-  }), (row) => row.key);
+/** Every number of each change; a later rename link can have joined two, and the older one is shown. */
+function numbersByChange(database: DatabaseSync, spell: Spell): Map<string, number[]> {
+  const rows = [...readChangeNumbers(database)].sort((left, right) => left[1] - right[1]).map(([key, number]) => {
+    const [repository, pr] = key.split("#") as [string, string];
+    return { change: `${spell(repository)}#${pr}`, number };
+  });
+  return new Map([...Map.groupBy(rows, (row) => row.change)].map(([change, own]) => [change, own.map((row) => row.number)]));
 }
 
 /** Every change the risk service saw, or should have, since its first answer. */
@@ -106,24 +130,26 @@ function readChanges(database: DatabaseSync): Change[] {
   const answers = readRiskAnswers(database);
   if (answers.length === 0) return [];
   const since = Math.min(...answers.map((answer) => Date.parse(answer.cutOff ?? answer.answeredAt)));
-  const rounds = panelRounds(database);
-  const commits = new Map([...rounds.values()].flat().map((row) =>
-    [`${row.repo.toLowerCase()}@${commitIn(row.target_ref)}`, row.key]));
+  const spell = repositorySpelling(database, answers.map((answer) => answer.repository));
+  const rounds = panelRounds(database, spell);
+  const commits = new Map([...rounds.values()].flat().map((stored) => [`${spell(stored.repo)}@${commitIn(stored.commit)}`, stored.change]));
   const answered = Map.groupBy(answers, (answer) => answer.pr === null
-    ? commits.get(`${answer.repository}@${answer.commit}`) ?? "" : keyOf(answer.repository, answer.pr));
+    ? commits.get(`${spell(answer.repository)}@${answer.commit}`) ?? "" : `${spell(answer.repository)}#${answer.pr}`);
   answered.delete("");
-  const unanswered = [...rounds].filter(([key, rows]) => !answered.has(key) && Date.parse(rows[0]!.recorded_at) >= since);
-  const payload = database.prepare("SELECT payload_json FROM review_round WHERE round_key = ?");
-  const numbers = readChangeNumbers(database);
-  return [...new Set([...answered.keys(), ...unanswered.map(([key]) => key)])].map((key) => {
-    const own = (rounds.get(key) ?? []).map((row) => round({ ...row, payload_json: payload.get(row.round_key)!.payload_json as string }));
+  const unanswered = [...rounds].filter(([change, own]) => !answered.has(change) && own[0]!.at >= since).map(([change]) => change);
+  const keys = [...answered.keys(), ...unanswered];
+  const payloads = readPayloads(database, keys.flatMap((key) => (rounds.get(key) ?? []).map((stored) => stored.key)));
+  const numbers = numbersByChange(database, spell);
+  return keys.map((key) => {
+    const own = (rounds.get(key) ?? []).map((stored) => round(stored, payloads.get(stored.key)!));
     const all = answered.get(key) ?? [];
     const answer = all.find((entry) => entry.commit === own[0]?.commit) ?? all[0];
     const level: Level = answer === undefined ? "missing" : answer.level ?? "could-not-decide";
     const [repository, pr] = key.split("#") as [string, string];
-    const { look, shown } = lookBack(level, own);
+    const { look, shown } = lookBack(answer, level, own);
+    const held = numbers.get(key) ?? [];
     return {
-      number: numbers.get(key) ?? null, repository, pr: Number(pr), level, answer, rounds: own,
+      number: held[0] ?? null, numbers: held, repository, pr: Number(pr), level, answer, rounds: own,
       at: own[0]?.at ?? Date.parse(answer!.answeredAt), look, shown,
     };
   }).sort((left, right) => (left.number ?? Number.MAX_SAFE_INTEGER) - (right.number ?? Number.MAX_SAFE_INTEGER) || left.at - right.at);
@@ -138,7 +164,7 @@ function towardsAsking(changes: readonly Change[]) {
     if (change.rounds.some((entry) => entry.serious.length > 0)) {
       count = 0;
       reset = change;
-    } else if (change.rounds.length > 0) count += 1;
+    } else if (change.rounds[0] && ranFull(change.rounds[0])) count += 1;
   }
   return { count, of: ASK_AGAIN_AT, reset };
 }
@@ -160,18 +186,35 @@ function levels(changes: readonly Change[]) {
   };
 }
 
+// The newest of a list over all days, and how many it leaves out.
+function newest<Entry>(entries: readonly Entry[], at: (entry: Entry) => number) {
+  return { listed: [...entries].sort((left, right) => at(right) - at(left)).slice(0, LISTED), more: Math.max(0, entries.length - LISTED) };
+}
+
 export function readRiskDaily(database: DatabaseSync, window: Window) {
   const all = readChanges(database);
   const day = all.filter((change) => change.at >= window.from && change.at < window.to);
   const undecided = all.filter((change) => change.level === "could-not-decide");
-  const unreadable = (change: Change) => change.answer!.answer.causes.some((cause) => unreadableRepository.test(cause));
-  const calls = readWrongCalls(database);
+  const unreadable = (change: Change) => change.answer!.answer.causes.some((cause) => refused.test(cause));
+  const at = (change: Change) => change.at;
+  const said = readWrongCalls(database);
+  const calls = newest(said, (call) => Date.parse(call.saidAt));
   return {
     day, levels: levels(day), allLevels: levels(all), recorded: all.length,
-    tooLittle: all.filter((change) => change.look === "too little" && change.level !== "full"),
-    undecided: undecided.filter((change) => !unreadable(change)), unreadable: undecided.filter(unreadable),
-    asking: towardsAsking(all),
-    wrong: calls.map((call) => ({ ...call, change: all.find((change) => change.number === call.number) })),
+    tooLittle: newest(all.filter((change) => change.look === "too little" && change.level !== "full"), at),
+    undecided: newest(undecided.filter((change) => !unreadable(change)), at), unreadable: newest(undecided.filter(unreadable), at),
+    asking: towardsAsking(all), calledWrong: new Set(said.map((call) => call.number)),
+    wrong: { more: calls.more, listed: calls.listed.map((call) => ({ ...call, change: all.find((change) => change.numbers.includes(call.number)) })) },
+  };
+}
+
+/** What a reply carries beside the markdown, so it doesn't grow with the store. */
+export function riskCounts(risk: RiskDaily) {
+  const total = (list: { listed: readonly unknown[]; more: number }) => list.listed.length + list.more;
+  return {
+    levels: risk.levels, allLevels: risk.allLevels, recorded: risk.recorded, changes: risk.day.length,
+    tooLittle: total(risk.tooLittle), undecided: total(risk.undecided), unreadable: total(risk.unreadable), wrong: total(risk.wrong),
+    towardsAsking: { count: risk.asking.count, of: risk.asking.of },
   };
 }
 

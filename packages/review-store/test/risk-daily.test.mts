@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, type ReviewToolStore } from "../src/index.ts";
+import { hostJudgeClock } from "../src/judge-owner.ts";
+import { reportData } from "../src/review-report.ts";
 import type { StoredRiskAnswer } from "../src/risk/index.ts";
 
 const ddl = readFileSync(new URL("./fixtures/revision-5-a22f0896.sql", import.meta.url), "utf8");
@@ -15,8 +17,8 @@ const gateway = "glm-5.3-gw";
 const quickSeats = ["codex-gpt-6.2-sol", "sonnet", "conventions"];
 
 type Level = StoredRiskAnswer["level"];
-type Found = { by: string; also?: string[]; severity?: "high" | "medium"; text?: string };
-type Round = { pr: number; at?: string; commit?: string; seats?: string[]; silent?: string[]; found?: Found[]; label?: string };
+type Found = { by: string; also?: string[]; severity?: "high" | "medium"; text?: string; assessment?: "accepted" | "false_positive" };
+type Round = { pr: number; at?: string; commit?: string; seats?: string[]; silent?: string[]; found?: Found[]; label?: string; repo?: string; replaces?: string; started?: string };
 const commitOf = (pr: number) => pr.toString(16).padStart(40, "0");
 
 function store(context: TestContext) {
@@ -32,15 +34,16 @@ function store(context: TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   let count = 0;
-  const round = ({ pr, at = noon(), commit = commitOf(pr), seats = [...quickSeats, gateway], silent = [], found = [], label }: Round) => {
+  const round = ({ pr, at = noon(), commit = commitOf(pr), seats = [...quickSeats, gateway], silent = [], found = [], label, repo = "owner/repo", replaces, started }: Round) => {
     const result = writer.recordRound({
-      repo: "owner/repo", correlationId: label ?? `round-${count += 1}`, targetRef: commit, pr, changedFiles: [],
+      repo, correlationId: label ?? `round-${count += 1}`, targetRef: commit, pr, changedFiles: [], ...(replaces && { supersedesRoundKey: replaces }),
       findings: found.map((finding, index) => ({ id: `finding-${count}-${index}`, summary: finding.text ?? "a serious fault",
-        severity: finding.severity ?? "high", locations: [], foundBy: finding.by, corroboratedBy: finding.also ?? [], assessment: "accepted" })),
-      census: [...seats, ...silent].map((seatId) => ({ seatId, inspected: [],
+        severity: finding.severity ?? "high", locations: [], foundBy: finding.by, corroboratedBy: finding.also ?? [], assessment: finding.assessment ?? "accepted" })),
+      census: [...seats, ...silent].map((seatId) => ({ seatId, inspected: [], ...(started && { startedAt: started, durationMs: 1, durationSource: "measured" as const, timedOut: false }),
         outcome: silent.includes(seatId) ? { status: "unavailable", reason: "no answer" } : { status: "reviewed", text: "VERDICT: SHIP", usage: null } })),
     }, at);
     assert.ok(result.ok, JSON.stringify(result));
+    return result.roundKey;
   };
   const answer = (pr: number, level: Level, extra: Partial<StoredRiskAnswer> = {}) => writer.recordRiskAnswer({
     repository: "owner/repo", commit: commitOf(pr), scoreVersion: 1, rulesVersion: 1, base: "main", mergeBase: null, pr, cutOff: noon(),
@@ -55,9 +58,22 @@ function store(context: TestContext) {
     }
   };
   const risk = (date = day) => {
-    const part = report(date).risk;
-    assert.ok(part !== "unreadable");
-    return part;
+    const reading = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      const part = reportData(reading, date, later, hostJudgeClock).risk;
+      assert.ok(part !== "unreadable");
+      return part;
+    } finally {
+      reading.close();
+    }
+  };
+  const numbered = () => {
+    const reading = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      return reading.prepare("SELECT number, repo, pr FROM review_risk_change ORDER BY number").all().map((row) => [row.number, row.repo, row.pr]);
+    } finally {
+      reading.close();
+    }
   };
   const looks = () => risk().day.map((change) => change.look);
   let calls = 0;
@@ -67,7 +83,7 @@ function store(context: TestContext) {
     assert.ok(reply.outcome === "tool-result");
     return reply.result.isError === true;
   };
-  return { databasePath, round, answer, report, risk, looks, callWrong };
+  return { databasePath, writer, round, answer, report, risk, looks, numbered, callWrong };
 }
 
 void test("a serious finding only a gateway seat named is missed, and one Sonnet also named is not", (context) => {
@@ -176,4 +192,95 @@ void test("a decision called wrong is shown, replaced and taken back, and an unk
   assert.equal(callWrong({ number: 7, level: "full", words: "no such line" }), true);
   assert.equal(callWrong({ number: 1, takeBack: true }), false);
   assert.match(report().markdown, /None\. To call one wrong/u);
+});
+
+void test("a finding that a correction turned wrong no longer counts", (context) => {
+  const { round, answer, looks } = store(context);
+  answer(1, "none");
+  const replaces = round({ pr: 1, found: [{ by: "sonnet" }] });
+  assert.deepEqual(looks(), ["too little"]);
+  round({ pr: 1, replaces, found: [{ by: "sonnet", assessment: "false_positive" }] });
+  assert.deepEqual(looks(), ["right"]);
+});
+
+void test("one pull request is one change after a rename and under a short name", (context) => {
+  const { writer, round, answer, risk, numbered } = store(context);
+  answer(1, "quick", { repository: "owner/old" });
+  answer(2, "quick", { repository: "repo" });
+  assert.equal(writer.changeRepositoryLink({ action: "link", githubId: 7, from: "owner/old", to: "owner/repo" }).ok, true);
+  round({ pr: 1 });
+  round({ pr: 2 });
+  assert.deepEqual(risk().day.map((change) => [change.repository, change.pr, change.number, change.rounds.length]),
+    [["owner/repo", 1, 1, 1], ["owner/repo", 2, 2, 1]]);
+  assert.equal(numbered().length, 2);
+});
+
+void test("a review is on the same day in both parts of the report", (context) => {
+  const { round, answer, report, risk } = store(context);
+  answer(1, "quick");
+  round({ pr: 1, at: noon("2026-12-23"), started: noon() });
+  assert.deepEqual([report().day.rounds, risk().day.length], [1, 1]);
+});
+
+void test("only a full first panel says a choice was right, at every level", (context) => {
+  const { round, answer, risk } = store(context);
+  answer(1, "none");
+  answer(2, "quick");
+  answer(3, "full");
+  round({ pr: 1, seats: quickSeats });
+  round({ pr: 2, seats: quickSeats, found: [{ by: "sonnet" }] });
+  round({ pr: 3, seats: quickSeats, found: [{ by: "sonnet" }] });
+  const only = "can't tell, only a quick panel ran";
+  assert.deepEqual(risk().day.map((change) => change.look), [only, only, only]);
+  assert.equal(risk().asking.count, 0);
+});
+
+void test("a finding only a bot or the caller named counts in no round", (context) => {
+  const { round, answer, risk } = store(context);
+  answer(1, "none");
+  const seats = [...quickSeats, gateway, "coderabbit", "cubic", "caller:fable"];
+  round({ pr: 1, seats, found: [{ by: "coderabbit" }, { by: "caller:fable" }] });
+  round({ pr: 1, seats, at: noon("2026-12-23"), commit: commitOf(99), found: [{ by: "cubic", also: ["caller:fable"] }] });
+  assert.deepEqual(risk().day.map((change) => [change.look, change.rounds.map((entry) => entry.found)]), [["right", [0, 0]]]);
+});
+
+void test("an answer read at another commit than the review's can't tell", (context) => {
+  const { round, answer, looks } = store(context);
+  answer(1, "none", { answer: { reasons: ["ordinary"], causes: [], fromHead: true } });
+  answer(2, "none");
+  round({ pr: 1 });
+  round({ pr: 2, commit: commitOf(99) });
+  assert.deepEqual(looks(), ["can't tell, read at another commit", "can't tell, read at another commit"]);
+});
+
+void test("a change gets its number when its review is recorded, answer or not", (context) => {
+  const { round, answer, risk, numbered, callWrong } = store(context);
+  answer(1, "quick", { pr: null });
+  round({ pr: 5 });
+  round({ pr: 6, label: "review (bot)" });
+  assert.deepEqual(numbered(), [[1, "owner/repo", 5]]);
+  assert.equal(callWrong({ number: 1, level: "full", words: "it moved the data" }), false);
+  assert.deepEqual(risk().day.map((change) => [change.number, change.level]), [[1, "missing"]]);
+});
+
+void test("a list over all days shows the newest twenty, and the reply carries counts and no changes", (context) => {
+  const { round, answer, report } = store(context);
+  for (let pr = 1; pr <= 22; pr += 1) {
+    answer(pr, "none");
+    round({ pr, at: `2026-12-22T15:${String(pr).padStart(2, "0")}:00.000Z`, found: [{ by: "sonnet" }] });
+  }
+  const { markdown, risk } = report();
+  const list = markdown.split("too little, all days")[1]!.split("###")[0]!;
+  assert.deepEqual([...list.matchAll(/^- \*\*(\d+)\*\*/gmu)].map((match) => Number(match[1])), Array.from({ length: 20 }, (_, index) => 22 - index));
+  assert.match(list, /^- and 2 more$/mu);
+  assert.ok(risk !== "unreadable");
+  assert.equal(risk.tooLittle, 22);
+  assert.doesNotMatch(JSON.stringify(risk), /owner\/repo/u);
+});
+
+void test("the reset line names a change that has no number by its pull request", (context) => {
+  const { round, answer, report } = store(context);
+  round({ pr: 1, found: [{ by: "sonnet" }] });
+  answer(1, "none", { pr: null });
+  assert.match(report().markdown, /The count went back to zero at \[owner\/repo#1\]/u);
 });

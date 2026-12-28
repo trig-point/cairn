@@ -1,6 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { RiskWrongInput } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "../judge-owner.ts";
+import { repoDisplaySpellings, storedRepoCounts } from "../repo-key.ts";
+import { readRepoLinks } from "../repository-links.ts";
 import { changeOneReviewRow } from "../write-round.ts";
 import type { Assessment } from "./assess.ts";
 
@@ -44,25 +46,28 @@ export type StoredRiskAnswer = RiskAnswerKey & Readonly<{
 }>;
 
 const keyValues = (key: RiskAnswerKey) => [key.repository, key.commit, key.scoreVersion, key.rulesVersion] as const;
+const columns = "repo, commit_sha, score_version, rules_version, base, merge_base, pr, cut_off, asked_by, answered_at, level, answer_json";
+
+const stored = (row: Record<string, unknown>): StoredRiskAnswer => ({
+  repository: row.repo as string, commit: row.commit_sha as string, scoreVersion: row.score_version as number, rulesVersion: row.rules_version as number,
+  base: row.base as string, mergeBase: row.merge_base as string | null, pr: row.pr as number | null, cutOff: row.cut_off as string | null,
+  askedBy: row.asked_by as StoredRiskAnswer["askedBy"], answeredAt: row.answered_at as string,
+  level: row.level as StoredRiskAnswer["level"], answer: JSON.parse(row.answer_json as string) as StoredRiskAnswer["answer"],
+});
 
 export function readRiskAnswerWithin(database: DatabaseSync, key: RiskAnswerKey): StoredRiskAnswer | undefined {
   if (!tableExists(database)) return undefined;
-  const row = database.prepare(`SELECT base, merge_base, pr, cut_off, asked_by, answered_at, level, answer_json FROM main.${table}
+  const row = database.prepare(`SELECT ${columns} FROM main.${table}
     WHERE repo = ? AND commit_sha = ? AND score_version = ? AND rules_version = ?`).get(...keyValues(key));
-  if (row === undefined) return undefined;
-  return {
-    ...key, base: row.base as string, mergeBase: row.merge_base as string | null, pr: row.pr as number | null, cutOff: row.cut_off as string | null,
-    askedBy: row.asked_by as StoredRiskAnswer["askedBy"], answeredAt: row.answered_at as string,
-    level: row.level as StoredRiskAnswer["level"], answer: JSON.parse(row.answer_json as string) as StoredRiskAnswer["answer"],
-  };
+  return row === undefined ? undefined : stored(row);
 }
 
 /** Inside the caller's write transaction; the first write adds the table. */
 export function recordRiskAnswerWithin(database: DatabaseSync, row: StoredRiskAnswer): void {
   if (!tableExists(database)) database.exec(definition);
-  numberChanges(database, row);
-  const stored = readRiskAnswerWithin(database, row);
-  if (stored !== undefined && stored.level !== null) return;
+  if (row.pr !== null) numberChangeWithin(database, row.repository, row.pr);
+  const held = readRiskAnswerWithin(database, row);
+  if (held !== undefined && held.level !== null) return;
   changeOneReviewRow(database.prepare(`INSERT OR REPLACE INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     row.repository, row.commit, row.base, row.scoreVersion, row.rulesVersion, row.mergeBase, row.pr, row.cutOff, row.askedBy, row.answeredAt, row.level, JSON.stringify(row.answer));
 }
@@ -95,12 +100,35 @@ const wrongDefinition = `CREATE TABLE ${wrong} (
 ) STRICT`;
 const present = (database: DatabaseSync, name: string, sql: string) => exactTableExists(database, name, sql, `${name} is incompatible`);
 
-function numberChanges(database: DatabaseSync, row: StoredRiskAnswer): void {
+/** Rows the replay leaves out: review-bot sweeps and relays are no panel. */
+export const botRound = /^(backfill:|bots-)|:bot|\(bot\)/u;
+
+export type Spell = (repository: string) => string;
+
+/** One lower-case name for a repository across renames and short names, also for names no round has. */
+export function repositorySpelling(database: DatabaseSync, others: readonly string[]): Spell {
+  const counts = storedRepoCounts(database);
+  for (const name of others) if (!counts.has(name)) counts.set(name, 0);
+  const display = repoDisplaySpellings(counts, readRepoLinks(database));
+  const lower = new Map([...display].map(([held, shown]) => [held.toLowerCase(), shown.toLowerCase()]));
+  return (repository) => lower.get(repository.toLowerCase()) ?? repository.toLowerCase();
+}
+
+function numberChangeWithin(database: DatabaseSync, repository: string, pr: number): void {
   if (!present(database, numbers, numbersDefinition)) {
     database.exec(numbersDefinition);
     database.exec(`INSERT OR IGNORE INTO main.${numbers} (repo, pr) SELECT repo, pr FROM main.${table} WHERE pr IS NOT NULL ORDER BY answered_at`);
   }
-  if (row.pr !== null) database.prepare(`INSERT OR IGNORE INTO main.${numbers} (repo, pr) VALUES (?, ?)`).run(row.repository, row.pr);
+  const rows = database.prepare(`SELECT repo FROM main.${numbers} WHERE pr = ?`).all(pr) as { repo: string }[];
+  const spell = repositorySpelling(database, [repository, ...rows.map((row) => row.repo)]);
+  if (rows.some((row) => spell(row.repo) === spell(repository))) return;
+  database.prepare(`INSERT INTO main.${numbers} (repo, pr) VALUES (?, ?)`).run(spell(repository), pr);
+}
+
+/** A change gets its number with its first panel round, answered or not. */
+export function numberRoundWithin(database: DatabaseSync, repository: string, pr: number | null, label: string): void {
+  // Without the answer table the service has never run here, and no report starts before it.
+  if (pr !== null && !botRound.test(label) && repository.includes("/") && tableExists(database)) numberChangeWithin(database, repository, pr);
 }
 
 /** By \`repo#pr\`. */
@@ -110,13 +138,10 @@ export function readChangeNumbers(database: DatabaseSync): Map<string, number> {
   return new Map(rows.map((row) => [`${row.repo}#${row.pr}`, row.number]));
 }
 
-/** Every stored answer, the newest rules last. */
+/** Every stored answer: the newest versions first, then by cut-off. */
 export function readRiskAnswers(database: DatabaseSync): StoredRiskAnswer[] {
   if (!tableExists(database)) return [];
-  const rows = database.prepare(`SELECT repo, commit_sha, score_version, rules_version FROM main.${table}
-    ORDER BY score_version DESC, rules_version DESC, cut_off`).all() as { repo: string; commit_sha: string; score_version: number; rules_version: number }[];
-  return rows.map((row) => readRiskAnswerWithin(database,
-    { repository: row.repo, commit: row.commit_sha, scoreVersion: row.score_version, rulesVersion: row.rules_version })!);
+  return database.prepare(`SELECT ${columns} FROM main.${table} ORDER BY score_version DESC, rules_version DESC, cut_off`).all().map(stored);
 }
 
 export type WrongCall = Readonly<{ number: number; level: string; words: string; saidAt: string }>;

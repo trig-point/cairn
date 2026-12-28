@@ -2,7 +2,7 @@ import { accessSync, constants } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
-import { recordRiskAnswerWithin, recordWrongCallWithin, type StoredRiskAnswer } from "./risk/answers.ts";
+import { numberRoundWithin, recordRiskAnswerWithin, recordWrongCallWithin, type StoredRiskAnswer } from "./risk/answers.ts";
 import { inspectReviewHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
@@ -21,6 +21,7 @@ import { dispositionProblems, normalizeDispositionInput, recordDispositionWithin
 import type { ClusterDispositionInput, ClusterDispositionResult } from "./write-disposition.ts";
 import { invalidLegacyReactivation, reactivateLegacyWithin, validLegacyBatchId } from "./write-legacy.ts";
 import type { LegacyReactivationResult } from "./write-legacy.ts";
+import { prNumber } from "./report-rounds.ts";
 import { insertReviewRound } from "./write-round.ts";
 import { judgeRefusal, prepareHostJudgeClock } from "./judge-owner.ts";
 import { writeJudgeWithin, type JudgeWriteResult } from "./write-judge.ts";
@@ -197,6 +198,7 @@ function recordWithin(database: DatabaseSync, input: ReviewRoundInput, timestamp
     if (problems.length > 0) return { ok: false, code: "INVALID_ROUND", problems };
   }
   insertReviewRound(database, projection, timestamp);
+  numberRoundWithin(database, repo, prNumber(round.pr ?? null, round.correlationId), round.correlationId);
   return { ok: true, status: "recorded", roundKey: key, eventCount: events.length, ...supersedes };
 }
 

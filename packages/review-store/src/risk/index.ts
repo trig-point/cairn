@@ -5,6 +5,7 @@ import { scorePull, type RoundHistory } from "./score-pull.ts";
 
 export { assessReview } from "./assess.ts";
 export type { Assessment } from "./assess.ts";
+export { riskCausePasses } from "./daily.ts";
 export { decideReview, RISK_RULES } from "./decide.ts";
 export type { DecideInput, ReviewDecision, ReviewedFile, ReviewLevel, ReviewReason } from "./decide.ts";
 export { generalRiskEntries, parseRiskMap } from "./risk-map.ts";
