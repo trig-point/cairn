@@ -1,7 +1,7 @@
 import type { StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { externalRefSchema, type ExternalRef } from "@cairn/contract/tracked-work";
-import { BOARD_WINDOW_DAYS, type BoardList } from "@cairn/contract/tracked-work-page";
+import { BOARD_WINDOW_DAYS, boardPullRequestSchema, type BoardList } from "@cairn/contract/tracked-work-page";
 
 const DAY_MS = 24 * 60 * 60_000;
 export const BOARD_RECORD_KEEP_MS = 90 * DAY_MS;
@@ -41,11 +41,17 @@ export const BOARD_EVIDENCE_TABLES = `
 
 type AnswerFields = Readonly<Record<string, unknown>>;
 /** A `BoardAnswer` as stored. The names are plain text, because an old entry may hold a type that a later version no longer has. */
-type StoredAnswer = Readonly<{ notJudged: readonly string[]; oldestReadMs: number | null }> & (
+type StoredAnswer = Readonly<{ notJudged: readonly string[]; oldestReadMs: number | null; agents?: readonly unknown[] | undefined }> & (
   | Readonly<{ kind: "step"; step: string; target: AnswerFields }>
   | Readonly<{ kind: "stop"; type: string; group: string; action: string; facts: AnswerFields; cause: string }>);
 export const laterCommitsOf = ({ notJudged }: StoredAnswer): Readonly<{ laterCommits?: true }> =>
   notJudged.includes("commits-since-review") ? { laterCommits: true } : {};
+/** A stored row of a later or damaged shape shows as not read, never as "No lane". */
+const boardPullRequests = (agents: readonly unknown[]) => agents.map((stored) => {
+  const read = boardPullRequestSchema.safeParse(stored);
+  return read.success ? read.data : { pullRequest: "?", state: "not-known", agents: [] };
+});
+const pullRequestsOf = ({ agents }: StoredAnswer) => agents === undefined ? {} : { pullRequests: boardPullRequests(agents) };
 /** What an answer is about: a ticket by its issue, or a whole project that could not be judged. */
 export type BoardSubject = Readonly<{ kind: "ticket" | "project"; ref: ExternalRef }>;
 /** `ticketKey` is null for a project. `projects` are the tracked projects that hold the ticket, or the project itself. */
@@ -105,6 +111,7 @@ function checkedSubject(value: unknown): BoardSubject {
 function checkedAnswer(value: unknown): StoredAnswer {
   const answer = fields(value, "answer");
   list(answer.notJudged, "not judged").forEach((name) => text(name, "not judged"));
+  if (answer.agents !== undefined) list(answer.agents, "agents");
   if (answer.oldestReadMs !== null && !Number.isFinite(answer.oldestReadMs)) refuse("oldest read");
   if (answer.kind === "stop") {
     for (const name of ["type", "group", "action", "cause"]) text(answer[name], name);
@@ -205,6 +212,7 @@ export function writePass(database: Database, { atMs, recorded, rulesVersion, se
     if (open !== undefined && isRead(open) && sameAnswer(open.answer, finding.answer)) {
       const more = finding.projects.filter((project) => !open.projects.some((held) => isDeepStrictEqual(held, project)));
       if (more.length > 0) database.prepare("UPDATE board_entries SET projects = ? WHERE entry_id = ?").run(JSON.stringify([...open.projects, ...more]), open.entryId);
+      refreshAgents(database, open, finding.answer.agents);
       continue;
     }
     end(finding.subject, finding.firstSeenMs, open === undefined || isRead(open) ? "another-answer" : "damaged");
@@ -246,6 +254,14 @@ function recordOrder(database: Database, { project, continues, order }: NonNulla
   const last = database.prepare("SELECT setting, ready FROM board_orders WHERE connection_id = ? AND external_id = ? ORDER BY order_id DESC LIMIT 1").get(...names);
   if (continues && last?.setting === setting && last.ready === ready) return;
   database.prepare("INSERT INTO board_orders (connection_id, external_id, at_ms, setting, ready) VALUES (?, ?, ?, ?, ?)").run(...names, atMs, setting, ready);
+}
+
+/** Who works on it may change while the answer stays, and the row shows who works on it now. */
+function refreshAgents(database: Database, { entryId, answer }: BoardEntry, agents: StoredAnswer["agents"]): void {
+  if (isDeepStrictEqual(answer.agents, agents)) return;
+  // The cause has its own column.
+  const stored = JSON.stringify({ ...answer, agents, cause: undefined });
+  database.prepare("UPDATE board_entries SET answer = ? WHERE entry_id = ?").run(stored, entryId);
 }
 
 function insertEntry(database: Database, { subject, ticketKey, projects, answer, firstSeenMs }: BoardFinding, rulesVersion: number, setting: number, countedMs: number): void {
@@ -408,6 +424,7 @@ export function readBoardList(database: Database, { nowMs, projects, unreadable,
           ticket: ticketKey, kind: answer.kind, since: new Date(firstSeenMs).toISOString(),
           ...answer.kind === "stop" ? { name: answer.type, action: answer.action } : { name: answer.step, action: null },
           ...laterCommitsOf(answer),
+          ...pullRequestsOf(answer),
         })),
       }),
     }),

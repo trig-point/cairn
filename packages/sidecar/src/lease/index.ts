@@ -13,6 +13,7 @@ import {
   leaseTransferredSchema,
   sessionKeysSchema,
   type AgentGoneMessage,
+  type ErrorMessage,
   type AgentStateMessage,
   type LeaseGrantedMessage,
   type LeaseRejectedMessage,
@@ -52,6 +53,17 @@ export interface LeaseRegistryOptions {
 }
 
 export type LeaseClaimResult = LeaseGrantedMessage | LeaseRejectedMessage;
+
+/** Moves the agent's lease to the asking connection, or says why it cannot. */
+export type LeaseTakeover = (key: LeaseKey) => Readonly<{ epoch: number }> | ErrorMessage;
+
+/** The write at the epoch its takeover gave it; unchanged when the sender may not take over. */
+export function afterTakeover<M extends Readonly<{ epoch: number }>>(message: M, key: LeaseKey,
+  takeover: LeaseTakeover | undefined): M | ErrorMessage {
+  const step = takeover?.(key);
+  if (step === undefined) return message;
+  return "code" in step ? step : { ...message, epoch: step.epoch };
+}
 
 /** takeover moves a lease another owner holds to the claimant; without it that claim is refused. */
 export type LeaseClaimOptions = Readonly<{ takeover?: boolean; refresh?: boolean }>;
@@ -337,7 +349,7 @@ export class OccurrenceLeaseLifecycle {
 
   // The owner is told directly because the registry's broadcast skips the owner of a release.
   #releaseHolder(key: LeaseKey, ownerId: string, epoch: number, requestId: string): void {
-    const result = this.#leases.release(key, ownerId, epoch, requestId, "departure");
+    const result = this.#leases.release(key, ownerId, epoch, requestId);
     if (result.type !== "lease.released") {
       return;
     }
@@ -395,7 +407,6 @@ export class LeaseListenerReentrancyError extends Error {
 
 interface LeaseRecord {
   epoch: number;
-  departureEpoch?: number;
   ownerId: string | undefined;
   generation: number;
   expiresAt: string | undefined;
@@ -550,7 +561,6 @@ export class LeaseRegistry {
     ownerId: string,
     epoch: number,
     requestId: string,
-    source?: "departure",
   ): LeaseReleaseResult {
     this.#assertNotEmitting();
     this.#validateKeyAndOwner(key, ownerId);
@@ -565,7 +575,6 @@ export class LeaseRegistry {
       requestId,
     );
     this.#commitRelease(preparedRelease.leaseRecord);
-    if (source === "departure") preparedRelease.leaseRecord.departureEpoch = epoch;
     this.#emit([preparedRelease.event]);
     return preparedRelease.wireMessage;
   }
@@ -649,11 +658,6 @@ export class LeaseRegistry {
     epoch: number,
   ): LeaseAuthorization {
     return this.#authorizeAndRefresh(key, ownerId, epoch);
-  }
-
-  public releasedOnDeparture(key: LeaseKey, epoch: number): boolean {
-    const record = this.#findRecord(key);
-    return record?.ownerId === undefined && record?.epoch === epoch && record.departureEpoch === epoch;
   }
 
   public authorizeInput(key: LeaseKey, ownerId: string, epoch: number): LeaseAuthorization {

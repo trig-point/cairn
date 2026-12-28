@@ -1,5 +1,6 @@
 import { waitingOnRun } from "@cairn/contract";
 import { isFinalMergeSnapshot, pullRequestReview, REVIEWS_SUBJECT, ticketApproach, type ExternalRef, type Observation, type StoredSnapshot, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { PullRequestAgents } from "./pull-request-agents.ts";
 import type { TicketAsk } from "./operator-asks.ts";
 import { SESSION_TICKET_LIMITS, type SessionTicketStore } from "./session-ticket-store.ts";
 import { ReservationRefused, type LaneReservations } from "./spawn/reservations.ts";
@@ -33,6 +34,8 @@ export type BoardSources = Readonly<{
   fleet: FleetReading | undefined;
   questions: readonly Pick<TicketAsk, "id" | "ticket">[] | undefined;
   sessions: Pick<SessionTicketStore, "sessionsOf">;
+  /** Undefined when who works on the pull requests cannot be read. */
+  workersOf?: ReturnType<PullRequestAgents["reader"]> | undefined;
   /** Undefined on a host that keeps no record of starts. */
   starts: Pick<LaneReservations, "openStartsForTicket" | "openStartsWithoutTicket"> | undefined;
   staleAfterMs: (connectionId: string) => number | null;
@@ -156,8 +159,16 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
       lanes: { seen: seen.map(({ nodeId: node, message: { name, state, activeRun } }) => ({ node, name, state, onRun: waitingOnRun(state === "waiting", activeRun) !== undefined })),
         doubt, lastSeenOn: machines(true), silent: machines(false) },
       questions: questions === undefined ? { doubt: "not-read" } : { value: questions.filter((question) => ticketsNamed.isNameOf(issueRef, question.ticket)).map(({ id }) => id), readAt: null },
+      // A finished ticket's open pull requests come only with its delivery.
+      agents: ("value" in delivery ? delivery.value.open : pullRequests.open.map(({ id }) => id)).flatMap(agentsOf),
       pullRequests, delivery, approach: approachOf(key), requirements: requirements.get(issueRef.externalId) ?? "not-recorded",
     };
+  }
+
+  function agentsOf(id: string): BoardInput["agents"][number][] {
+    const match = PULL_REQUEST_REF.exec(id);
+    if (match === null || sources.workersOf === undefined) return [];
+    return [{ pullRequest: id, ...sources.workersOf({ repository: `${match[1]!}/${match[2]!}`, number: Number(match[3]) }) }];
   }
 
   function approachOf(key: string): BoardInput["approach"] {

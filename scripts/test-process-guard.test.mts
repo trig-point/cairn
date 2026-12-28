@@ -5,8 +5,9 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import test, { afterEach, beforeEach, describe } from "node:test";
+import { HOME_VARIABLES } from "../test-support/home-variables.mts";
 import { createRunDirectory } from "../test-support/test-run-temp.mts";
-import { appendStart, caseTracker, countingSpawn, countingSync, describeStart, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances, startsKey } from "./test-process-guard.mts";
+import { appendStart, caseTracker, countingSpawn, countingSync, describeStart, isolatedLocalAppData, isolatedWindowsVariables, isolateHome, isPowerShell, judgeStarts, readStartAllowances, sharedToolFolders, staleStartAllowances, startsKey } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
 const shimsSkipped = process.platform === "win32" ? "spawn finds only .exe files on Windows, so the guard installs no shims there" : false;
@@ -68,12 +69,12 @@ void test("the next run removes only stale guard directories", () => {
 });
 
 /** Runs a probe file under its own guard, as a test file runs under `node --test --import`. */
-function runProbe(source: string) {
+function runProbe(source: string, inherited: NodeJS.ProcessEnv = {}) {
   const directory = mkdtempSync(join(tmpdir(), "cairn-guard-probe-"));
   try {
     const probe = join(directory, "probe.mjs");
     writeFileSync(probe, `import { spawnSync } from "node:child_process";\n${source}\n`);
-    const environment: NodeJS.ProcessEnv = { ...process.env };
+    const environment: NodeJS.ProcessEnv = { ...process.env, ...inherited };
     environment.CAIRN_TEST_GIT_DIRECTORY = directory;
     if (process.platform === "win32") copyFileSync(process.execPath, join(directory, "git.exe"));
     delete environment["CAIRN_TEST_PROCESS_GUARD_DIR"];
@@ -127,25 +128,49 @@ void test("CAI-3172: a process that starts no guarded program exits as it would 
   assert.equal(run.stdout.trim().split(delimiter)[0] === run.directory, process.platform === "win32");
 });
 
-void test("CAI-6384: on Windows a test run's HOME and USERPROFILE are one folder under the guard folder and the XDG folders are unset, whether or not HOME was set", () => {
-  const guardDirectory = "C:\\Temp\\cairn-test-guard-x";
-  const home = join(guardDirectory, "home");
-  const kept = { LOCALAPPDATA: "D:\\Profiles\\runner\\AppData\\Local", APPDATA: "D:\\Profiles\\runner\\AppData\\Roaming", GH_CONFIG_DIR: "D:\\Profiles\\runner\\gh" };
-  const inheritedSet = { HOME: "D:\\Profiles\\runner", USERPROFILE: "D:\\Profiles\\runner", XDG_STATE_HOME: "D:\\Profiles\\runner\\state", XDG_CONFIG_HOME: "D:\\Profiles\\runner\\config", XDG_DATA_HOME: "D:\\Profiles\\runner\\data", XDG_CACHE_HOME: "D:\\Profiles\\runner\\cache",
-    CLAUDE_CONFIG_DIR: "D:\\Profiles\\runner\\claude", CODEX_HOME: "D:\\Profiles\\runner\\codex" };
-  for (const inherited of [inheritedSet, {}]) {
+void test("CAI-6384, CAI-7616: a test run's home is a folder under the guard folder and no other variable leads to the person's, whether or not they were set", () => {
+  const person = "/tmp/cairn-test-runner", kept = { LOCALAPPDATA: `${person}/AppData/Local`, APPDATA: `${person}/AppData/Roaming`, GH_CONFIG_DIR: `${person}/gh` };
+  const inheritedSet = { HOME: person, USERPROFILE: person, XDG_STATE_HOME: `${person}/state`, XDG_CONFIG_HOME: `${person}/config`, XDG_DATA_HOME: `${person}/data`,
+    XDG_CACHE_HOME: `${person}/cache`, CLAUDE_CONFIG_DIR: `${person}/claude`, CODEX_HOME: `${person}/codex` };
+  const guardDirectory = "/tmp/cairn-test-guard-x", home = join(guardDirectory, "home");
+  for (const [platform, folders, expected] of [
+    ["win32", [home, join(home, "AppData", "Roaming")], { HOME: home, USERPROFILE: home, ...kept }],
+    ["darwin", [home], { HOME: home }], ["linux", [home], { HOME: home }],
+  ] as const) for (const inherited of [inheritedSet, {}]) {
     const environment: NodeJS.ProcessEnv = { ...inherited, ...kept };
-    assert.deepEqual(isolateWindowsHome("win32", guardDirectory, environment), [home, join(home, "AppData", "Roaming")]);
-    assert.deepEqual(environment, { HOME: home, USERPROFILE: home, ...kept }, `inherited ${JSON.stringify(inherited)}`);
+    assert.deepEqual(isolateHome(platform, guardDirectory, environment), folders, platform);
+    assert.deepEqual(environment, expected, `${platform}, inherited ${JSON.stringify(inherited)}`);
   }
-  const posix: NodeJS.ProcessEnv = { HOME: "/tmp/cairn-test-runner", XDG_STATE_HOME: "/tmp/cairn-test-runner/state" };
-  assert.deepEqual(isolateWindowsHome("darwin", "/tmp/cairn-test-guard-x", posix), []);
-  assert.deepEqual(posix, { HOME: "/tmp/cairn-test-runner", XDG_STATE_HOME: "/tmp/cairn-test-runner/state" });
-  if (process.platform === "win32") {
-    assert.ok(process.env["HOME"]?.startsWith(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"] ?? "\0"), process.env["HOME"]);
-    assert.equal(process.env["USERPROFILE"], process.env["HOME"]);
-    assert.equal(process.env["XDG_STATE_HOME"], undefined);
-  }
+  assert.equal(process.env["HOME"], join(process.env["CAIRN_TEST_PROCESS_GUARD_DIR"]!, "home"), "this test run's own home");
+});
+
+void test("CAI-7616: a test that deletes under XDG_CONFIG_HOME can't reach the folder the run inherited, and the tools' shared folders stay named", () => {
+  const person = mkdtempSync(join(tmpdir(), "cairn-guard-person-"));
+  try {
+    // Every name leads into this made-up home, so the case is harmless without the guard too.
+    const inherited = Object.fromEntries(HOME_VARIABLES.map(name => [name, name === "HOME" || name === "USERPROFILE" ? person : join(person, name.toLowerCase())]));
+    const signIns = [join(person, "xdg_config_home", "gh", "hosts.yml"), join(person, ".config", "gh", "hosts.yml")];
+    for (const file of signIns) { mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, "made up"); }
+    const shared = ["PLAYWRIGHT_BROWSERS_PATH", "COREPACK_HOME", "pnpm_config_store_dir"];
+    const run = runProbe(`import { rmSync } from "node:fs"; import { homedir } from "node:os"; import { join } from "node:path";
+      rmSync(join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "gh"), { recursive: true, force: true });
+      console.log(JSON.stringify({ guarded: homedir().startsWith(process.env.CAIRN_TEST_PROCESS_GUARD_DIR), shared: ${JSON.stringify(shared)}.map(name => process.env[name]) }));`,
+      { ...inherited, ...Object.fromEntries([...shared, "PNPM_HOME"].map(name => [name, undefined])) });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(signIns.map(file => existsSync(file)), [true, true], "both inherited sign-in files are still there");
+    const seen = JSON.parse(run.stdout) as { guarded: boolean; shared: string[] };
+    assert.equal(seen.guarded, true);
+    if (process.platform !== "win32") assert.deepEqual(seen.shared, Object.values(sharedToolFolders(process.platform, person, inherited)));
+  } finally { rmSync(person, { recursive: true, force: true }); }
+});
+
+void test("CAI-7616: the shared folders are the ones each tool uses by default", () => {
+  const names = (platform: NodeJS.Platform, environment: NodeJS.ProcessEnv = {}) => Object.values(sharedToolFolders(platform, "/person", environment));
+  assert.deepEqual(names("darwin"), ["/person/Library/Caches/ms-playwright", "/person/.cache/node/corepack", "/person/Library/pnpm/store"].map(path => join(path)));
+  assert.deepEqual(names("linux"), ["/person/.cache/ms-playwright", "/person/.cache/node/corepack", "/person/.local/share/pnpm/store"].map(path => join(path)));
+  assert.deepEqual(names("linux", { XDG_CACHE_HOME: "/cache", XDG_DATA_HOME: "/data" }), ["/cache/ms-playwright", "/cache/node/corepack", "/data/pnpm/store"].map(path => join(path)));
+  assert.equal(names("linux", { XDG_DATA_HOME: "/data", PNPM_HOME: "/pnpm" })[2], join("/pnpm/store"));
+  assert.deepEqual(sharedToolFolders("win32", "/person", {}), {});
 });
 
 void test("a guard failure that cannot be signed exits with a status no caller excuses", () => {

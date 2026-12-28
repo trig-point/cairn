@@ -307,3 +307,10 @@ void test("an approval read waits for the connector's first acknowledgement", as
     action: "corpus.approval.read", outcome: "ok", result: state });
   assert.deepEqual((await pending).result, state);
 });
+
+void test("a local sign-in, which has no assertion, promotes and discards", async () => {
+  const local: CorpusInboxCaller = { ownerId: "local-sign-in", operatorAccess: { email: "local operator", expiresAt: Number.POSITIVE_INFINITY } };
+  const promoted = { stagedRelativePath: STAGED, promotesTo: "_global/personal/cairn/notes.md", stagedCleanupFailed: false, lockReleaseFailed: false };
+  assert.equal((await world().answer(requestFor("corpus.promote"), { outcome: "ok", result: { outcome: "promoted", promoted } }, local)).type, "corpus.promoted");
+  assert.equal((await world().answer(requestFor("corpus.discard"), { outcome: "ok", result: { outcome: "discarded", stagedRelativePath: STAGED } }, local)).type, "corpus.discarded");
+});

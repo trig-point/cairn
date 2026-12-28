@@ -13,12 +13,15 @@ import type { TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { dispatchBackfillPreview, dispatchReviewHistoryTool, dispatchScorecardVerify, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight, writeReviewMutation } from "../src/index.ts";
 import { subscriptionJudgeIdentities } from "@cairn/critic-harness/judge-identity-node";
+import { reviewPanelRoster } from "@cairn/critic-harness";
 import { judgeLeaseMilliseconds } from "../src/judge-owner.ts";
 import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCall, type SubscriptionJudgeAdmission,
   type SubscriptionJudgeChoice } from "../src/judge-round.ts";
 import { refusedMutations } from "../src/mutation-refusal.ts";
 import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
+import type { ReviewRound } from "@cairn/contract/tracked-work";
+import { countReview, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
 import { loadSql } from "./support.mts";
 
@@ -2051,7 +2054,8 @@ void test("a stored panel run takes its verdict from the text, is never replaced
     }
   };
   const at = { repository: "owner/repo", commit: "a".repeat(40) };
-  assert.deepEqual(run("one", "review_run_read", at), { page: 1, more: false, runs: [] }, "a read before the first write");
+  const before = run("one", "review_run_read", at);
+  assert.deepEqual([before.runs, (before.count as unknown as { result: string }).result], [[], "not-recorded"], "a read before the first write");
   assert.equal(run("one", "review_run_record", panelRun()).status, "recorded");
   assert.equal(run("one", "review_run_record", panelRun()).status, "already_recorded");
   for (const other of [{ cleanAfter: false }, { brief: { text: "Other", bytes: 9, sha256: "d".repeat(64) } }]) {
@@ -2069,4 +2073,248 @@ void test("a stored panel run takes its verdict from the text, is never replaced
   const later = run("one", "review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as { seats: { setUp?: string }[] };
   assert.equal(later.seats[0]!.setUp, "yes");
   assert.equal((run("one", "review_run_read", at).runs as unknown as { seats: { setUp?: string }[] }[])[0]!.seats[0]!.setUp, "yes");
+});
+
+type Seats = readonly (readonly [seatId: string, verdict: "SHIP" | "HOLD" | null, more?: object])[];
+const countRun = (runId: string, seats: Seats, more: Partial<CountRun> = {}): CountRun => ({ machine: "one", runId, commit: "a".repeat(40),
+  targetBranch: "main", mergeBase: "c".repeat(40), receivedAt: "2026-12-28T12:00:00.000Z", changedFiles: ["src/a.ts"], filesNotInPatch: [],
+  cleanBefore: true, cleanAfter: true, ...more,
+  seats: seats.map(([seatId, verdict, extra]) => ({ seatId, askedModel: `${seatId}-model`, votes: true, verdict,
+    status: verdict === null ? "unavailable" : "reviewed", ...extra })) });
+const judged = (runs: CountRun[], more: Partial<CountRound> = {}): CountRound =>
+  ({ runs: runs.map(({ machine, runId }) => ({ machine, runId })), declinedHolds: [], findings: [], ...more });
+const counted = (runs: CountRun[], more: Partial<CountInput> = {}) =>
+  countReview({ runs, others: [], rounds: [judged(runs)], setUp: [reported("2026-12-28T00:00:00.000Z", "sonnet")], required: [],
+    at: "2026-12-28T12:00:00.000Z", ...more });
+const reported = (at: string, ...seatIds: string[]) =>
+  ({ machine: "one", at, receivedAt: at, reviewers: seatIds.map((seatId) => ({ seatId, state: "set-up" as const })) });
+const sol = "codex-gpt-6.2-sol", glm = "glm-gw";
+
+void test("a commit's result is counted from its stored verdicts by companies, models, declines and recorded findings", () => {
+  const both = countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]]);
+  const split = [countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]], { changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: ["src/b.ts"] }),
+    countRun("r2", [[glm, "SHIP"], ["qwen3.8-gw", "SHIP"]], { changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: ["src/a.ts"] })];
+  const heldSplit = [split[0]!, countRun("r2", [[glm, "HOLD"], ["qwen3.8-gw", "SHIP"]], { changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: ["src/a.ts"] })];
+  const elsewhere = (seats: Seats) => countRun("r9", seats, { mergeBase: "d".repeat(40) });
+  const beside = (other: CountRun, more: Partial<CountRound> = {}) => counted([both], { others: [other], rounds: [judged([both, other], more)] });
+  const cases: [name: string, count: ReturnType<typeof countReview>, result: string][] = [
+    ["a HOLD against another merge base stays", beside(elsewhere([[sol, "HOLD"]])), "held"],
+    ["HOLDs that read nothing here count against every file", beside(elsewhere([[glm, "HOLD"], ["qwen3.8-gw", "HOLD"]])), "held"],
+    ["a run of another merge base nobody judged", counted([both], { others: [elsewhere([[glm, "SHIP"]])] }), "findings-not-recorded"],
+    ["a critical finding of another merge base", beside(elsewhere([[glm, "SHIP"]]), { findings: [{ severity: "high", critical: true }] }), "held"],
+    ["a critical finding in a round that names no run",
+      counted([both], { rounds: [judged([both]), judged([], { findings: [{ severity: "high", critical: true }] })] }), "held"],
+    ["a round that names no run and has no findings",
+      counted([both], { rounds: [judged([both]), judged([], { findings: null })] }), "findings-not-recorded"],
+    ["HOLDs of reviewers who read only a file that needs none", counted([
+      countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]], { changedFiles: ["src/a.ts", "README.md"] }),
+      countRun("r2", [[glm, "HOLD"], ["qwen3.8-gw", "HOLD"]], { changedFiles: ["src/a.ts", "README.md"], filesNotInPatch: ["src/a.ts"] })]), "held"],
+    ["nobody said what is set up", counted([both], { setUp: [] }), "no-result"],
+    ["a reviewer the list does not know", counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"], ["new-model", "HOLD"]])]), "no-result"],
+    ["three HOLDs", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "HOLD"], [glm, "HOLD"]])]), "held"],
+    ["two verdicts from one model", counted([countRun("r1", [["codex", "SHIP", { askedModel: "same" }], ["sonnet", "SHIP", { askedModel: "same-high" }]])]), "no-result"],
+    ["one company is set up", counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])]), "passed"],
+    ["two companies set up, one answers", counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])],
+      { setUp: [reported("2026-12-28T00:00:00.000Z", "sonnet", sol)] }), "no-result"],
+    ["a required company is missing", counted([both], { required: ["google"] }), "no-result"],
+    ["conventions fills no need", counted([countRun("r1", [["sonnet", "SHIP"], ["conventions", "SHIP"]])]), "no-result"],
+    ["conventions breaks a tie", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "SHIP"], ["conventions", "SHIP"]])]), "passed"],
+    ["a later SHIP leaves the HOLD", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "SHIP"]]), countRun("r2", [[sol, "SHIP"]])]), "held"],
+    ["two runs together read every file", counted(split), "passed"],
+    ["the second part is held", counted(heldSplit), "held"],
+    ["a second run nobody judged", counted([both, countRun("r2", [[glm, "SHIP"]])], { rounds: [judged([both])] }), "findings-not-recorded"],
+    ["a second run whose reviews count for nothing still needs a round",
+      counted([both, countRun("r2", [[glm, "HOLD"]], { cleanAfter: false })], { rounds: [judged([both])] }), "findings-not-recorded"],
+    ["a run without a review", counted([both, countRun("r2", [[glm, null]])], { rounds: [judged([both])] }), "passed"],
+    ["a round without findings", counted([both], { rounds: [judged([both], { findings: null })] }), "findings-not-recorded"],
+    ["a critical finding", counted([both], { rounds: [judged([both], { findings: [{ severity: "high", critical: true }] })] }), "held"],
+    ["a finding declared wrong", counted([both], { rounds: [judged([both], { findings: [{ severity: "high", critical: true, assessment: "false_positive" }] })] }), "passed"],
+    ["a dirty folder loses its readers", counted([countRun("r1", [[sol, "SHIP"], [glm, "SHIP"]], { cleanAfter: false })]), "no-result"],
+    ["only harmless and generated files", counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]], { changedFiles: ["README.md", "pnpm-lock.yaml"] })]), "passed"],
+    ["no stored run", counted([]), "not-recorded"],
+  ];
+  for (const [name, count, result] of cases) assert.equal(count.result, result, `${name}: ${count.missing.join("; ")}`);
+  const named = (name: string) => cases.find((entry) => entry[0] === name)![1].missing;
+  assert.ok(named("a critical finding").includes("a critical finding is open"));
+  assert.ok(named("a reviewer the list does not know").includes("new-model answered and is not on the reviewer list"));
+
+  for (const { id } of reviewPanelRoster) {
+    assert.ok(sameReviewer(id, id), `${id} is not on the reviewer list`);
+    const held = [countRun("r1", [[id, "HOLD"]])];
+    const [open] = counted(held).openHolds;
+    const declinedByName = counted(held, { rounds: [judged(held, { declinedHolds: [{ machine: "one", runId: "r1", reviewer: open!.reviewer, reason: "no" }] })] });
+    assert.deepEqual([declinedByName.openHolds, sameReviewer(id, open!.reviewer)], [[], true], `${id}: ${open!.reviewer}`);
+  }
+
+  const declined = counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "HOLD"], ["conventions", "SHIP"]])], { rounds: [judged(
+    [countRun("r1", [])], { declinedHolds: [{ machine: "one", runId: "r1", reviewer: sol, reason: "not reachable" }] })] });
+  assert.deepEqual([declined.result, declined.own, declined.counted], ["held", { ship: 1, hold: 2 }, { ship: 1, hold: 1 }]);
+  assert.deepEqual(declined.reviewers.find((entry) => entry.reviewer === "codex")?.reasons, ["not reachable"]);
+  assert.deepEqual(declined.openHolds, [{ machine: "one", runId: "r1", reviewer: "sonnet" }]);
+  assert.deepEqual(counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]], { changedFiles: ["fixtures/rows.json"] })]).files,
+    [{ path: "fixtures/rows.json", readers: ["codex", "sonnet"] }]);
+  assert.deepEqual(counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]], { changedFiles: ["README.md", "pnpm-lock.yaml"] })]).files, []);
+  const asked = (setUp: CountInput["setUp"]) => counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])], { setUp }).result;
+  const before = reported("2026-12-28T00:00:00.000Z", "sonnet");
+  assert.equal(asked([before, reported("2026-12-28T13:00:00.000Z", sol)]), "passed", "a later login changes nothing");
+  assert.equal(asked([before, reported("2026-11-01T00:00:00.000Z", sol)]), "passed", "a report older than 30 days");
+  assert.ok(named("nobody said what is set up").includes("a report of what is set up from the 30 days before"));
+  const unknown = { ...reported("2026-12-28T11:00:00.000Z"), reviewers: [{ seatId: sol, state: "unknown" as const }] };
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", sol), unknown]), "no-result", "an unknown answer wipes nothing");
+});
+
+void test("the store counts a commit's runs, keeps a round's declined HOLDs and never reads a broken store as passed", (context) => {
+  const { options, open, sql } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: "review_record" | "review_run_record" | "review_run_read", sent: object, node = "one") => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "review_run_read" && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: node, operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never>;
+    } finally {
+      reader.close();
+    }
+  };
+  const at = { repository: "owner/repo", commit: "a".repeat(40) };
+  const count = () => call("review_run_read", at).count as unknown as ReturnType<typeof countReview>;
+  assert.equal(count().result, "not-recorded");
+  call("review_run_record", panelRun({ seats: [panelSeat(sol, "VERDICT: HOLD"), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet" }),
+    panelSeat("conventions", "VERDICT: SHIP")], setUp: [{ seatId: sol, state: "set-up" }] }));
+  assert.equal(count().result, "findings-not-recorded");
+  const named = { machine: "one", runId: "panel-run-1" };
+  const round = { correlationId: "round-1", repo: "Owner/Repo", targetRef: "a".repeat(40), changedFiles: ["a.ts"], findings: [],
+    census: [{ seatId: "sonnet", outcome: { status: "harness_error", reason: "none" }, inspected: [] }], runs: [named] };
+  const hold = { ...named, reviewer: sol, reason: "not reachable" };
+  for (const wrong of [{ runs: [{ ...named, runId: "other" }] }, { declinedHolds: [{ ...hold, reviewer: "sonnet" }] },
+    { runs: [], declinedHolds: [hold] }]) {
+    assert.equal(call("review_record", { ...round, ...wrong }).code, "BAD_INPUT", JSON.stringify(wrong));
+  }
+  const first = call("review_record", { ...round, declinedHolds: [hold] }, "two");
+  assert.equal(first.status, "recorded", JSON.stringify(first));
+  assert.equal(call("review_record", { ...round, declinedHolds: [hold] }, "three").status, "already_recorded");
+  const stored = () => (sql.prepare("SELECT payload_json -> '$.declinedHolds' AS holds FROM review_round ORDER BY rowid DESC, recorded_at DESC")
+    .all() as { holds: string | null }[]).map((row) => row.holds === null ? null : JSON.parse(row.holds) as { recordedBy: string }[]);
+  assert.equal(stored()[0]![0]!.recordedBy, "two");
+  const passed = count();
+  assert.deepEqual([passed.result, passed.own, passed.counted], ["passed", { ship: 2, hold: 1 }, { ship: 2, hold: 0 }], passed.missing.join("; "));
+  const correction = { ...round, runs: undefined, targetRef: `again@${"a".repeat(40)}`, supersedesRoundKey: first.roundKey };
+  assert.equal(call("review_record", correction, "three").status, "recorded");
+  assert.equal(count().result, "passed", "a correction that leaves them out keeps them");
+  const cleared = { ...correction, targetRef: `cleared@${"a".repeat(40)}`, supersedesRoundKey: JSON.stringify([round.repo, round.correlationId, correction.targetRef]),
+    runs: [], declinedHolds: [] };
+  call("review_record", cleared);
+  assert.equal(count().result, "findings-not-recorded", "an empty list clears them");
+  // A run of another commit is never opened, so a broken one changes nothing here.
+  call("review_run_record", panelRun({ runId: "elsewhere", commit: "e".repeat(40), setUp: [{ seatId: sol, state: "set-up" }] }));
+  sql.exec("UPDATE review_panel_run SET body_json = 'broken' WHERE run_id = 'elsewhere'");
+  assert.equal(count().result, "findings-not-recorded");
+  // The run that started last chooses the group, although the host received it first.
+  const startedAt = (day: string) => [panelSeat("sonnet", "VERDICT: SHIP", { startedAt: `2026-12-${day}T00:00:00.000Z` })];
+  const commit = "f".repeat(40);
+  call("review_run_record", panelRun({ runId: "newer", commit, mergeBase: "d".repeat(40), seats: startedAt("27") }));
+  call("review_run_record", panelRun({ runId: "older", commit, seats: [{ ...startedAt("20")[0]!, text: "VERDICT: HOLD" }] }));
+  const chosen = call("review_run_read", { ...at, commit }).count as unknown as ReturnType<typeof countReview>;
+  // The HOLD of the other merge base stands.
+  assert.deepEqual([chosen.mergeBase, chosen.openHolds.map((open) => open.runId)], ["d".repeat(40), ["older"]]);
+  // A named branch still asks what is set up at the time of the commit's newest run.
+  const two = "8".repeat(40);
+  call("review_run_record", panelRun({ runId: "on-main", commit: two, seats: startedAt("20") }));
+  call("review_run_record", panelRun({ runId: "on-release", commit: two, targetBranch: "release", seats: startedAt("27"),
+    setUp: [{ seatId: "kimik3-gw", state: "set-up" }] }));
+  const onMain = call("review_run_read", { ...at, commit: two, targetBranch: "main" }).count as unknown as ReturnType<typeof countReview>;
+  assert.equal(onMain.oneCompany, false, onMain.missing.join("; "));
+  // After a rename the runs stored under the old name still count, and a round under the new name can name them.
+  const renamed = "9".repeat(40);
+  call("review_run_record", panelRun({ runId: "before-rename", commit: renamed }));
+  writer.changeRepositoryLink({ action: "link", githubId: 7, from: "owner/repo", to: "owner/renamed" });
+  const read = () => (call("review_run_read", { repository: "owner/renamed", commit: renamed }).count as unknown as ReturnType<typeof countReview>);
+  assert.deepEqual(read().openHolds.map((open) => open.runId), ["before-rename"]);
+  const later = call("review_record", { ...round, repo: "owner/renamed", targetRef: renamed, correlationId: "round-2",
+    runs: [{ machine: "one", runId: "before-rename" }] });
+  assert.equal(later.status, "recorded", JSON.stringify(later));
+  sql.exec("UPDATE review_round SET payload_json = json_set(payload_json, '$.findings', 'gone')");
+  assert.equal(count().result, "not-read");
+});
+
+void test("the board's read answers a head commit from the count of its stored reviews", (context) => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: "review_record" | "review_run_record" | "host_reviews", sent: object, node = "one") => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "host_reviews" && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: node, operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never>;
+    } finally {
+      reader.close();
+    }
+  };
+  const head = "a".repeat(40), unreviewed = "e".repeat(40);
+  const round = (number: number, at: object = {}) => (call("host_reviews", { pullRequests: [{ repository: "owner/repo", number, ...at }], tickets: [] })
+    .pullRequests as unknown as { round: (ReviewRound & { at: string }) | null }[])[0]!.round;
+  assert.equal(round(7, { head }), null, "nothing recorded and nothing stored");
+  const two = [panelSeat(sol, "VERDICT: SHIP"), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet" })];
+  call("review_run_record", panelRun({ seats: two, setUp: [{ seatId: sol, state: "set-up" }] }));
+  const unjudged = round(7, { head, targetBranch: "main", mergeBase: "c".repeat(40) })!;
+  assert.deepEqual([unjudged.number, unjudged.result, unjudged.worst, unjudged.commit], [1, "findings-not-recorded", "not-recorded", head]);
+  assert.match(unjudged.missing!.join(), /no recorded round/u);
+  call("review_record", { correlationId: "pr:7", repo: "owner/repo", targetRef: head, changedFiles: ["a.ts"], findings: [],
+    census: [{ seatId: "sonnet", inspected: [], outcome: { status: "reviewed", text: "VERDICT: HOLD", usage: null } }],
+    roundVerdict: "HOLD", runs: [{ machine: "one", runId: "panel-run-1" }] });
+  const passed = round(7, { head })!;
+  assert.deepEqual([passed.number, passed.result, passed.missing], [1, "SHIP", undefined]);
+  assert.equal(round(7)!.result, "HOLD", "without a head the typed result, as before");
+  assert.equal(round(7, { head, targetBranch: "release" })!.result, "not-recorded");
+  assert.deepEqual(round(7, { head: unreviewed }), round(7, { head }), "a head without a stored run answers with the last reviewed commit's count");
+  // What another commit's round found says nothing about this one.
+  assert.equal(round(7)!.worst, "none");
+  call("review_run_record", panelRun({ runId: "other-commit", commit: unreviewed, seats: two }));
+  assert.equal(round(7, { head: unreviewed })!.worst, "not-recorded");
+  // A run no round names yet is the next number.
+  call("review_run_record", panelRun({ runId: "second", seats: two }));
+  assert.deepEqual([round(7, { head })!.number, round(7, { head })!.result], [2, "findings-not-recorded"]);
+
+  const record = (pr: number, targetRef: string, correlationId: string, more: object = {}) => {
+    const reply = call("review_record", { correlationId, pr, repo: "owner/repo", targetRef, changedFiles: ["a.ts"], findings: [],
+      census: [{ seatId: "sonnet", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }], ...more });
+    assert.equal(reply.status, "recorded", JSON.stringify(reply));
+  };
+  const stored = (runId: string, commit: string, seats: object[] = two) => call("review_run_record", panelRun({ runId, commit, seats }));
+  const named = (...runIds: string[]) => ({ runs: runIds.map((runId) => ({ machine: "one", runId })) });
+  const pushed = "9".repeat(40), other = { mergeBase: "d".repeat(40), targetBranch: "main" };
+  // Nobody typed a verdict: an empty findings list of every round still says that nothing is open.
+  const clean = "6".repeat(40);
+  stored("clean", clean);
+  record(8, clean, "pr:8", named("clean"));
+  const cleared = () => [round(8, { head: clean })!, round(8, { head: pushed, ...other })!].map((own) => [own.result, own.commit, own.worst, own.touches]);
+  assert.deepEqual(cleared(), [["SHIP", clean, "none", []], ["SHIP", clean, "none", []]]);
+  const short = "5".repeat(40);
+  stored("short", short, [two[0]!]);
+  record(9, short, "pr:9", { roundVerdict: "SHIP", ...named("short") });
+  const later = round(9, { head: pushed, ...other })!;
+  assert.deepEqual([later.result, later.commit], ["no-result", short], "a typed SHIP never stands for a count without a result");
+  // A commit without any stored run keeps the typed round.
+  record(10, "4".repeat(40), "pr:10", { roundVerdict: "SHIP" });
+  assert.deepEqual(round(10, { head: pushed }), round(10));
+  const twice = "3".repeat(40);
+  stored("twice", twice);
+  record(11, twice, "first", { ...named("twice"), findings: [{ id: "a", severity: "high", summary: "Found", locations: [], foundBy: "sonnet",
+    corroboratedBy: [], critical: false, touches: ["keys"] }] });
+  record(11, `again@${twice}`, "second", named("twice"));
+  const both = round(11, { head: twice })!;
+  assert.deepEqual([both.worst, both.touches], ["high", ["keys"]], "a finding of the first round stays");
+  // More runs without a round, under longer names, than a round carries.
+  const many = "2".repeat(40), node = "n".repeat(100);
+  for (let index = 0; index < 21; index += 1) call("review_run_record", panelRun({ runId: `${"r".repeat(120)}${index}`, commit: many, seats: two }), node);
+  const lacking = round(12, { head: many })!.missing!;
+  assert.deepEqual([lacking.length, Math.max(...lacking.map((entry) => entry.length))], [20, 200]);
 });
