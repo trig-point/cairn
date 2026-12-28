@@ -8,7 +8,7 @@ import { Button } from "../../../shared/ui/button.tsx";
 import {
   ChangeNotice, CredentialSection, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
 } from "../github-access/credentialSection.tsx";
-import { forgetGitHubAppReturn, githubAppReturn, rememberStartedApp, startedApp } from "./githubAppReturn.ts";
+import { forgetGitHubAppReturn, githubAppReturn, rememberStartedApp, startedApp, type GitHubAppReturn } from "./githubAppReturn.ts";
 import { githubAppKeys } from "./queries/queryKeys.ts";
 
 const SECTION_ID = "github-apps";
@@ -51,6 +51,29 @@ function sendToGitHub(action: string, manifest: object): void {
   document.body.append(form);
   form.submit();
   form.remove();
+}
+
+/** What became of GitHub's way back, and the way on after a failure. */
+function ReturnNote({ sending, returned, apps, statuses, onRetry }: Readonly<{
+  sending: boolean; returned: GitHubAppReturn | undefined; apps: readonly GitHubApp[] | undefined; statuses: readonly GitHubAppStatus[] | undefined; onRetry: () => void;
+}>): React.JSX.Element | null {
+  if (sending) return <p className="m-0 text-ink-2" role="status">Saving the GitHub app</p>;
+  const note = returned?.note;
+  if (note === undefined) return null;
+  if (note.saved) return <p className="m-0 text-ink-2" role="status">GitHub app saved</p>;
+  const started = startedApp();
+  const savedId = apps?.find(app => app.kind === "checks" && app.owner === started?.owner)?.appId;
+  const savedPage = statuses?.find(status => status.appId === savedId)?.url;
+  return (
+    <div className="grid justify-items-start gap-2">
+      <p className="m-0 text-ink-2" role="alert">The app may already exist on GitHub</p>
+      {note.reason === undefined ? null : <p className="m-0 text-step--1 text-ink-2">{note.reason}</p>}
+      <a className="underline" href={savedPage ?? started?.settings ?? `${GITHUB_WEB_ORIGIN}/settings/apps`} rel="noreferrer" target="_blank">
+        {savedPage === undefined ? "Open GitHub app settings" : "Open the app on GitHub"}
+      </a>
+      {returned?.code !== undefined && savedId === undefined ? <Button type="button" variant="outline" onClick={onRetry}>Try again</Button> : null}
+    </div>
+  );
 }
 
 export function GitHubAppsSection({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
@@ -130,26 +153,12 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
     }
   }
 
-  const note = finishing.isFetching ? undefined : returned?.note;
-  const failure = note?.saved === false ? note : undefined;
-  const started = failure === undefined ? undefined : startedApp();
-  const savedId = apps?.find(app => app.kind === "checks" && app.owner === started?.owner)?.appId;
-  const savedPage = statuses.data?.find(status => status.appId === savedId)?.url;
-
   return (
     <CredentialSection id={SECTION_ID} title={TITLE}>
-      {finishing.isFetching ? <p className="m-0 text-ink-2" role="status">Saving the GitHub app</p> : null}
-      {note?.saved === true ? <p className="m-0 text-ink-2" role="status">GitHub app saved</p> : null}
-      {failure === undefined ? null : (
-        <div className="grid justify-items-start gap-2">
-          <p className="m-0 text-ink-2" role="alert">The app may already exist on GitHub</p>
-          {failure.reason === undefined ? null : <p className="m-0 text-step--1 text-ink-2">{failure.reason}</p>}
-          <a className="underline" href={savedPage ?? started?.settings ?? `${GITHUB_WEB_ORIGIN}/settings/apps`} rel="noreferrer" target="_blank">
-            {savedPage === undefined ? "Open GitHub app settings" : "Open the app on GitHub"}
-          </a>
-          {returned?.code !== undefined && savedId === undefined ? <Button type="button" variant="outline" onClick={() => { void finishing.refetch(); }}>Try again</Button> : null}
-        </div>
-      )}
+      <ReturnNote
+        sending={finishing.isFetching} returned={returned} apps={apps} statuses={statuses.data}
+        onRetry={() => { void finishing.refetch(); }}
+      />
       {list.isPending ? <p className="m-0 text-ink-2">Loading GitHub apps</p> : null}
       {apps !== undefined && unreadable ? <p className="m-0 text-ink-2" role="status">GitHub app credential store unavailable</p> : null}
       {apps?.length === 0 && !unreadable ? <p className="m-0 text-ink-2">No GitHub apps</p> : null}

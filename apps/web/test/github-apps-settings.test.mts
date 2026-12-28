@@ -5,18 +5,30 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp } from "@cairn/contract";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
-import { chromium, type WebSocketRoute } from "playwright";
+import { chromium, type Route, type WebSocketRoute } from "playwright";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 const ORIGIN = `https://${["cairn", "test"].join(".")}`;
 const ELSEWHERE = `https://${["elsewhere", "test"].join(".")}/new`;
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
-const TYPES: Readonly<Record<string, string>> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
+const TYPES = new Map([[".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"], [".png", "image/png"]]);
 const app: GitHubApp = { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" };
 const page = `${GITHUB_WEB_ORIGIN}/apps/renamed-on-github`;
 
 /** `saves` is a host that saved the app although its answer says otherwise. */
 type Answer = Readonly<{ status: number; body: object; saves?: boolean }>;
+
+/** The built web app, with the host's own headers on its page. */
+async function servePage(route: Route, path: string): Promise<void> {
+  if (extname(path) !== "") {
+    return route.fulfill({ contentType: TYPES.get(extname(path)) ?? "application/octet-stream", body: await readFile(join(dist, path)) });
+  }
+  return route.fulfill({
+    contentType: "text/html",
+    headers: { "content-security-policy": WEB_CONTENT_SECURITY_POLICY, "referrer-policy": WEB_REFERRER_POLICY },
+    body: await readFile(join(dist, "index.html")),
+  });
+}
 
 /** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
 async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][] }) {
@@ -42,7 +54,7 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     if (path === GITHUB_APP_STATUS_PATH) return host.statusFails ? json(503, {}) : json(200, { statuses: host.apps.map(({ appId }) => ({ appId, status: "selected", url: page })) });
     if (path === GITHUB_APPS_PATH) {
       if (request.method() === "GET") {
-        if (host.holdsFirstList !== true) return json(200, { apps: host.apps, ...(host.unreadable === undefined ? {} : { unreadable: host.unreadable }) });
+        if (host.holdsFirstList !== true) return json(200, { apps: host.apps, unreadable: host.unreadable });
         const before = { apps: [...host.apps] };
         host.holdsFirstList = false;
         answerFirstList = () => json(200, before);
@@ -61,14 +73,7 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
       await tab.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
       return answerFirstList().catch((error: unknown) => context.diagnostic(`first list read was given up: ${String(error)}`));
     }
-    if (extname(path) !== "") {
-      return route.fulfill({ contentType: TYPES[extname(path)] ?? "application/octet-stream", body: await readFile(join(dist, path)) });
-    }
-    return route.fulfill({
-      contentType: "text/html",
-      headers: { "content-security-policy": WEB_CONTENT_SECURITY_POLICY, "referrer-policy": WEB_REFERRER_POLICY },
-      body: await readFile(join(dist, "index.html")),
-    });
+    return servePage(route, path);
   });
   const section = tab.locator("#github-apps");
   const fill = () => section.getByLabel("Owner").fill("Trig-Point");
