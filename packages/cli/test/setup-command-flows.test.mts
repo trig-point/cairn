@@ -1,7 +1,9 @@
+import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { takePrivateRunLock, withSharedPowerShell } from "@cairn/host-service";
 import { setupGitConfig } from "./support/setup-git-config.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
+import { madeUpEnvironment } from "../../../test-support/made-up-environment.mts";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { chmodSync } from "node:fs";
@@ -18,7 +20,7 @@ import { SETUP_CLOUDFLARE_TOKEN_PAGE } from "@cairn/contract/config";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { saveSetupSelection, setupSelectionPath } from "../src/setup-selection.ts";
-import { buildInstallConfig, resolveHostInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
+import { buildHostInstallConfig, buildInstallConfig, resolveHostInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { encodeSetupJoin } from "../src/setup-join.ts";
 import { recordFirstHost, writeHostFault } from "@cairn/contract/host-record";
@@ -151,6 +153,18 @@ const START = ["node-version", "setup-answers", "setup-parts-started"];
 const CLOUDFLARE = ["cloudflare-token", "cloudflare-account", "cloudflare-zone", "cloudflare-organization", "cloudflare-identity-provider", "cloudflare-webhook-route", "cloudflare-tunnel",
   "cloudflare-dns-browserHostname", "cloudflare-dns-uplinkHostname", "cloudflare-access", "cloudflare-install-arguments"];
 const HOST_CORPUS = ["review-history", "host-config", "corpus-init", "review-activation"];
+/** `cairn setup agents` after a finished install. Windows reads the parts record only with its own file rights, so there the full run covers the line. */
+async function checkAgentsPart(role: "host" | "member", file: string, options: Parameters<typeof runSetupCommand>[1] & { lines: string[] }, check: () => void): Promise<void> {
+  if (options.platform !== "darwin" || process.platform === "win32") return;
+  const path = setupPartsPath(options.environment), finished = { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" };
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify({ version: 1, parts: { install: finished, ...(role === "host" ? { connect: finished } : {}) } }), { mode: 0o600 });
+  options.lines.length = 0;
+  assert.equal(await runSetupCommand(["agents", "--answers", file], options), 0, options.lines.join("\n"));
+  check();
+  await rm(path);
+}
+
 for (const role of ["host", "member"] as const) for (const platform of ["darwin", "win32"] as const) {
   await test(`default ${platform} ${role} command runs its install and applicable corpus steps with no Mac signing or Screen Recording stop`, { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
     const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-command-flows-"));
@@ -164,7 +178,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
     observed = [];
     const lines: string[] = [];
-    const environment = { ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), ...windowsChildVariables(process.env) };
+    const environment = { ...madeUpEnvironment(root), ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), ...windowsChildVariables(process.env) };
     const options = { docker: ABSENT_DOCKER, environment, platform, windowsTokenRunner: standardUser, repositoryRoot: root, print: (line: string) => { lines.push(line); } };
     if (role === "host" && platform === "darwin") {
       await saveSetupSelection({ role, nodeId: "old", agents: ["codex"], modelGatewayMachine: null }, environment, process.platform);
@@ -176,8 +190,10 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
         await mkdir(setupSelectionPath(environment)); assert.equal((await step.check(nativeContext, signal)).state, "done-and-ours");
       };
     }
+    const reviewsLine = () => lines[lines.indexOf("Setup complete.") + 1], notActive = "Reviews are not active. Run cairn review-panel activate.";
     assert.equal(await runSetupCommand(["--answers", file], options), 0, lines.join("\n"));
     assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
+    assert.equal(reviewsLine(), notActive);
     afterSteps = undefined;
     // Today's plain order, written out by hand because the nightly install runs prove it; each part is recorded after its last step.
     const readiness = platform === "win32" ? ["readiness-openssh"] : [];
@@ -191,6 +207,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
       assert.equal(await runSetupCommand(["--answers", file], options), 0, lines.join("\n"));
       assert.deepEqual(observed, [...START, "setup-probe-directory", "tool-herdr", ...readiness, "member-install", "member-corpus-read", "member-legacy-snapshots", "review-activation", "install-finished", "setup-mcp-codex", "agents-finished"]);
     }
+    await checkAgentsPart(role, file, { ...options, lines }, () => { assert.equal(reviewsLine(), notActive); });
     if (platform === "darwin" && process.platform === "darwin") {
       runCompletionSteps = true;
       context.after(() => { runCompletionSteps = false; });
@@ -200,6 +217,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
         assert.equal(await runSetupCommand([...invocation, "--answers", file], options), 0, lines.join("\n"));
         assert.ok((await readSetupParts(setupContext)).parts.agents);
         assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
+        assert.equal(reviewsLine(), notActive);
       }
       if (role === "host" && process.getuid?.() !== 0) {
         const directory = dirname(setupPartsPath(environment));
@@ -257,7 +275,7 @@ await test("CAI-3134 setup hands its browser to the runner only in an interactiv
   };
   const lines: string[] = [];
   assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, print: line => lines.push(line), isTTY: true, browser,
-    prompt: () => Promise.resolve("yes") }), 0, lines.join("\n"));
+    readSavedKeys: () => Promise.resolve({ github: "saved", linear: "saved" }), prompt: () => Promise.resolve("yes") }), 0, lines.join("\n"));
   assert.equal(observedBrowser, browser);
   assert.ok(lines.includes("Setup complete."), lines.join("\n"));
   assert.deepEqual(lines.slice(-4), ["Delete the cairn-setup token.", "Open in a browser:", SETUP_CLOUDFLARE_TOKEN_PAGE, "No model gateway. To add one: cairn setup --add-gateway"]);
@@ -318,6 +336,76 @@ for (const { args, kinds, last, key } of closingRows) for (const machine of ["ho
   assert.equal(await run(), 1);
   assert.deepEqual(lines.filter(line => line.startsWith("Gateways ")), []);
 });
+
+const keySettings = `https://${recorded.dns.name}/settings`;
+const noKeys = [`No GitHub token. Add one in Settings: ${keySettings}#github-access`, `No Linear key. Add one in Settings: ${keySettings}#linear-access`];
+for (const { args, github, linear, role, expected } of [
+  { args: [], github: "missing", linear: "missing", role: "host", expected: noKeys },
+  { args: ["connect"], github: "missing", linear: "missing", role: "host", expected: noKeys },
+  { args: [], github: "saved", linear: "missing", role: "host", expected: noKeys.slice(1) },
+  { args: [], github: "unreadable", linear: "unreadable", role: "host", expected: ["Could not check for a GitHub token.", "Could not check for a Linear key."] },
+  { args: [], github: "saved", linear: "saved", role: "host", expected: [] },
+  { args: ["install"], github: "missing", linear: "missing", role: "host", expected: [] },
+  { args: [], github: "missing", linear: "missing", role: "member", expected: [] },
+] as const) await test(`setup ${args[0] ?? "(every part)"} on a ${role} with GitHub ${github} and Linear ${linear} ends with ${expected.length} key lines`, async context => {
+  const { lines, run } = await keyLineSetup(context, role, args);
+  assert.equal(await run({ readSavedKeys: () => Promise.resolve({ github, linear }) }), 0, lines.join("\n"));
+  assert.deepEqual(lines.filter(line => /GitHub token|Linear key/u.test(line)), expected);
+  if (expected.length > 0) assert.deepEqual(lines.slice(-expected.length), expected);
+});
+
+const unchecked = ["Could not check for a GitHub token.", "Could not check for a Linear key."];
+const accountsLine = `Gateways ready. Add accounts in Settings: ${keySettings}`;
+for (const { ending, code, expected } of [
+  { ending: "fails", code: 0, expected: ["Setup complete.", ...unchecked, accountsLine] },
+  { ending: "never ends", code: 0, expected: ["Setup complete.", ...unchecked, accountsLine] },
+  { ending: "is interrupted", code: 130, expected: ["Setup cancelled."] },
+] as const) await test(`setup whose key read ${ending} exits ${code} and waits for nothing after its success line`, async context => {
+  const { lines, run } = await keyLineSetup(context, "host", [], "gateway-member");
+  const clock = new SteppedClock(), interrupt = new AbortController(), beforeRead: string[] = [];
+  const readSavedKeys = () => {
+    beforeRead.push(...lines);
+    if (ending === "fails") return Promise.reject(new Error("vault broke"));
+    queueMicrotask(() => { if (ending === "never ends" && clock.callbacks.size > 0) clock.step(); else interrupt.abort(); });
+    return new Promise<never>(() => undefined);
+  };
+  assert.equal(await run({ readSavedKeys, clock, signal: interrupt.signal }), code, lines.join("\n"));
+  assert.ok(!beforeRead.includes("Setup complete."), beforeRead.join("\n"));
+  assert.deepEqual(lines.filter(line => /^Setup (?:complete|cancelled)|GitHub token|Linear key|^Gateways /u.test(line)), expected);
+});
+
+await test("a Linear connection in the host's config counts as a key, and a config that cannot be read does not", async context => {
+  const { lines, run, environment } = await keyLineSetup(context, "host", []);
+  const config = buildHostInstallConfig({ nodeId: "host", browserOrigin: `https://${recorded.dns.name}`, uplinkHostname: `uplink.${recorded.zone.name}`, tunnelName: "cairn-host", reviewResearchHostNodeId: "host", environment, repositoryRoot: environment.HOME, nodeProgram: process.execPath, connectorLabel: "test-connector" });
+  const file = join(environment.XDG_CONFIG_HOME, "cairn", "config.json");
+  await mkdir(dirname(file), { recursive: true });
+  const linearLines = async (content: string) => {
+    lines.length = 0;
+    await writeFile(file, content, { mode: 0o600 });
+    assert.equal(await run({}), 0, lines.join("\n"));
+    return lines.filter(line => line.includes("Linear key"));
+  };
+  const linear = { connections: { personal: { tokenPath: join(environment.HOME, "linear-key"), pullRequestConnectionId: "github" } } };
+  assert.deepEqual(await linearLines(JSON.stringify(config)), noKeys.slice(1));
+  assert.deepEqual(await linearLines(JSON.stringify({ ...config, sidecar: { ...config.sidecar, linear } })), []);
+  assert.deepEqual(await linearLines("{"), ["Could not check for a Linear key."]);
+});
+
+async function keyLineSetup(context: import("node:test").TestContext, role: "host" | "member", args: readonly string[], gateway?: string) {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-key-lines-"));
+  context.after(() => { documents.clear(); return rm(root, { recursive: true, force: true }); });
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) };
+  const plain = hostAnswers();
+  const base: SetupAnswers = gateway === undefined ? plain : { ...plain, gatewayKinds: ["claude"], destination: { ...plain.destination, modelGatewayMachine: gateway }, cloudflare: { ...plain.cloudflare!, relayHostname: `relay.${recorded.zone.name}` } };
+  const answers: SetupAnswers = role === "host" ? base : { version: 1, role, nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: base.destination };
+  const file = join(root, "answers.json"), lines: string[] = [];
+  documents.set(file, { answers, confirmed: true });
+  await mkdir(dirname(setupPartsPath(environment)), { recursive: true });
+  if (args[0] === "connect") await writeFile(setupPartsPath(environment), JSON.stringify({ version: 1, parts: { install: { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" } } }), { mode: 0o600 });
+  const run = (options: Pick<Parameters<typeof runSetupCommand>[1], "readSavedKeys" | "clock" | "signal">) => runSetupCommand([...args, "--answers", file], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, isTTY: false,
+    print: line => lines.push(line), ...options });
+  return { lines, run, environment };
+}
 
 const geminiKeyLine = "Add a Gemini key on member: cairn model-gateway login gemini";
 for (const { machine, address, last, kinds, key } of [
@@ -433,7 +521,7 @@ await test("an interactive adopt run never asks for the scheduled review reposit
   const declined = adoptPrompt({ ...shared, "Continue with host": ["n", "y"] });
   const declinedAdopts: SetupAnswers[] = [];
   const declinedLines: string[] = [];
-  assert.equal(await runSetupCommand(ADOPT_FLAGS, { docker: ABSENT_DOCKER, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], isTTY: true,
+  assert.equal(await runSetupCommand(ADOPT_FLAGS, { docker: ABSENT_DOCKER, resolveAgentCli: fixtureAgentResolution, environment: { HOME: root }, platform: "darwin", repositoryRoot: root, steps: [], isTTY: true,
     prompt: declined.prompt, print: line => declinedLines.push(line), adopt: adopt(declinedAdopts) }), 0, declinedLines.join("\n"));
   assert.equal(declined.questions.filter(question => question.startsWith("Change the answers?")).length, 1);
   // The join mismatch site: a host selection that a member join line replaces.
@@ -442,7 +530,7 @@ await test("an interactive adopt run never asks for the scheduled review reposit
     "Allowed sign-in email?": recorded.policy.include[0]!.email.email, "Continue with host": "y" });
   const mismatchAdopts: SetupAnswers[] = [];
   const mismatchLines: string[] = [];
-  assert.equal(await runSetupCommand([...ADOPT_FLAGS, "--join", joinLine], { docker: ABSENT_DOCKER, platform: "darwin", repositoryRoot: root, steps: [], isTTY: true,
+  assert.equal(await runSetupCommand([...ADOPT_FLAGS, "--join", joinLine], { docker: ABSENT_DOCKER, resolveAgentCli: fixtureAgentResolution, platform: "darwin", repositoryRoot: root, steps: [], isTTY: true,
     environment: { HOME: root, CAIRN_SETUP_SELECTION: JSON.stringify({ role: "host", nodeId: "member", agents: ["claude", "codex"], modelGatewayMachine: null }) },
     readJoin: () => Promise.resolve(undefined), prompt: mismatch.prompt, print: line => mismatchLines.push(line), adopt: adopt(mismatchAdopts) }), 0, mismatchLines.join("\n"));
   assert.equal(mismatch.questions.filter(question => question.startsWith("Your domain on Cloudflare?")).length, 1);
@@ -718,7 +806,8 @@ await test("an update takes --print-admit-line and asks again after damaged answ
 });
 
 function updateSetupOptions(root: string, environment: NodeJS.ProcessEnv, lines: string[]) {
-  return { docker: ABSENT_DOCKER, environment, platform: "darwin" as const, repositoryRoot: root, steps: [], isTTY: true, print: (line: string) => lines.push(line) };
+  return { docker: ABSENT_DOCKER, environment, platform: "darwin" as const, repositoryRoot: root, steps: [], isTTY: true, print: (line: string) => lines.push(line),
+    resolveAgentCli: fixtureAgentResolution };
 }
 
 await test("setup runs every later step when an agent is left out, then ends with exit 5", context => withSharedPowerShell(async () => {

@@ -9,11 +9,12 @@ import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { test } from "node:test";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
-import { missingPrerequisites as listMissing, requirePrerequisites } from "../src/setup-prerequisites.ts";
+import { AGENT_SOURCES, missingPrerequisites as listMissing, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { fixtureAgentResolution, loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
+import { madeUpEnvironment } from "../../../test-support/made-up-environment.mts";
 const resolveAgentCli = fixtureAgentResolution;
 const missingPrerequisites = (runtime: Omit<Parameters<typeof listMissing>[0], "claudeRefusal">) => listMissing({ claudeRefusal: claudeVersionRefusalLine, ...runtime });
 
@@ -40,6 +41,21 @@ void test("macOS checks pass silently, skip unselected tools, and avoid Apple's 
     assert.deepEqual([commands, found.map(line => line.split(": ")[0])], [checked, missing]);
     if (missing.length === 0) requirePrerequisites(found);
   }
+});
+
+void test("each agent has its own install page", () => {
+  assert.deepEqual(AGENT_SOURCES, { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" });
+});
+
+void test("only a confirmed absence counts as not installed, and a cancel ends the lookup", async () => {
+  const absent = (command: string) => ({ found: false, command, absent: true, detail: "not there" }) as const;
+  const read = (codex: () => ReturnType<Parameters<typeof readAbsentAgents>[0]>, signal = new AbortController().signal) =>
+    readAbsentAgents(command => command === "claude" ? resolveAgentCli(command) : codex(), { signal });
+  assert.deepEqual(await read(() => Promise.resolve(absent("codex"))), ["codex"]);
+  assert.deepEqual(await read(() => resolveAgentCli("codex")), []);
+  assert.deepEqual(await read(() => Promise.resolve({ found: false, command: "codex", timedOut: true, detail: "took over 15 s" })), []);
+  assert.deepEqual(await read(() => Promise.reject(new Error("timed out"))), []);
+  await assert.rejects(read(() => Promise.reject(new Error("timed out")), AbortSignal.abort(new Error("Setup cancelled."))), { message: "Setup cancelled." });
 });
 
 void test("empty, malformed and failed versions stay in the list", async () => {
@@ -184,23 +200,35 @@ void test("setup finds Codex on the login shell PATH", { skip: process.platform 
   await assert.rejects(check(join(home, "setup-missing-codex.jsonl")), { message: /^Install these prerequisites, then rerun:\n {2}- Codex: missing\. https:\/\/\S+$/u });
 });
 
-void test("a new machine needs Claude Code 2.1.330, and an update names an older one and goes on", { skip: process.platform === "win32" }, async context => {
-  const answers = { nodeId: "member", agents: ["claude"], destination: { modelGatewayMachine: null } } as Parameters<typeof checkSetupPrerequisites>[0];
-  for (const [version, updating] of [["2.1.329", false], ["2.1.330", false], ["2.1.329", true]] as const) {
+void test("a Claude Code older than 2.1.330 is refused until Cairn is registered with it, and then only named", { skip: process.platform === "win32" }, async context => {
+  const old = "Update Claude Code to 2.1.330 or newer", needed = "Setup needs Claude Code 2.1.330 or newer";
+  const entry = { mcpServers: { "cairn-corpus": {} } }, other = { mcpServers: { other: {} } };
+  for (const [version, role, platform, files, refused] of [
+    ["2.1.329", "member", "linux", {}, old],
+    ["2.1.329", "member", "linux", { "config/cairn/config.json": {}, "claude/.claude.json": other }, old],
+    ["2.1.329", "member", "linux", { "claude/.claude.json": entry }, undefined],
+    ["2.1.329", "host", "darwin", { "config/cairn/config.json": {}, "claude/.claude.json": entry }, old],
+    ["2.1.329", "host", "darwin", { "state/cairn/mcp-registration.json": { version: 1, owned: {} } }, undefined],
+    ["2.1.330", "member", "linux", {}, undefined],
+    ["broken", "member", "linux", {}, `Claude Code: unexpected version (broken (Claude Code)). ${needed}`],
+    [undefined, "member", "linux", {}, `Claude Code: missing. ${needed}`],
+  ] as const) {
     const home = await mkdtemp(join(tmpdir(), "prerequisite-claude-"));
     context.after(() => rm(home, { recursive: true, force: true }));
-    const { environment } = await loginShellAgent(home, "claude", `console.log("${version} (Claude Code)");`);
-    await writeFile(join(home, "git"), "#!/bin/sh\nprintf 'git version 2\\n'\n", { mode: 0o700 });
-    if (updating) {
-      await mkdir(join(home, ".config", "cairn"), { recursive: true });
-      await writeFile(join(home, ".config", "cairn", "config.json"), "{}");
+    const { environment, executable } = await loginShellAgent(home, "claude", `console.log("${version ?? ""} (Claude Code)");`);
+    if (version === undefined) await rm(executable);
+    for (const [name, answer] of [["git", "git version 2"], ["xcode-select", "/tools"]] as const) await writeFile(join(home, name), `#!/bin/sh\necho '${answer}'\n`, { mode: 0o700 });
+    for (const [name, content] of Object.entries(files)) {
+      await mkdir(dirname(join(home, name)), { recursive: true });
+      await writeFile(join(home, name), JSON.stringify(content));
     }
+    const answers = { nodeId: "node", role, agents: ["claude"], destination: { modelGatewayMachine: null } } as unknown as Parameters<typeof checkSetupPrerequisites>[0];
     const progress: string[] = [];
-    const checked = checkSetupPrerequisites(answers, "linux", environment, context.signal, { isTerminal: false, write: text => progress.push(text) });
-    const old = "Update Claude Code to 2.1.330 or newer";
-    if (version === "2.1.329" && !updating) await assert.rejects(checked, error => error instanceof Error && error.message.split(" https://")[0] === `Install these prerequisites, then rerun:\n  - ${old}.`);
-    else await checked;
-    assert.equal(progress.includes(`cairn: ${old}\n`), updating);
+    const checked = checkSetupPrerequisites(answers, platform, { ...madeUpEnvironment(home), ...environment }, context.signal, { isTerminal: true, write: text => progress.push(text) });
+    if (refused === undefined) await checked;
+    else await assert.rejects(checked, error => { assert.equal((error as Error).message.split(" https://")[0], `Install these prerequisites, then rerun:\n  - ${refused}.`); return true; });
+    // On a terminal the wait's own line is still open, so the warning needs a new one.
+    assert.equal(progress.join("").includes(`s)\ncairn: ${old}, or it can't review.\n`), version === "2.1.329" && refused === undefined, progress.join(""));
   }
 });
 

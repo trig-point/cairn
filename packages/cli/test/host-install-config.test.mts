@@ -17,6 +17,7 @@ import { setupHostRequest } from "../src/setup-host.ts";
 import { setupReviewHistoryStep } from "../src/setup-reviews.ts";
 import { runSetupSteps } from "../src/setup-runner.ts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
+import { madeUpEnvironment } from "../../../test-support/made-up-environment.mts";
 
 const DOMAIN = ["example", "test"].join(".");
 const WEBHOOK_HOSTNAME = `webhooks.${DOMAIN}`;
@@ -31,7 +32,8 @@ const rules = (tunnelText: string | undefined): string[] =>
 async function setupPlan(context: TestContext, docker: ModelGatewayDockerAdapter = ABSENT_DOCKER) {
   const home = await mkdtemp(join(tmpdir(), "cairn-webhook-ingress-"));
   context.after(() => rm(home, { recursive: true, force: true }));
-  const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
+  const environment = madeUpEnvironment(home);
+  Object.assign(process.env, environment);
   const credentials = join(home, "tunnel.json");
   await writeFile(credentials, "");
   const paths = resolveHostInstallPaths(environment, "fixture");
@@ -54,13 +56,15 @@ async function setupPlan(context: TestContext, docker: ModelGatewayDockerAdapter
     await writeFile(paths.configPath, `${JSON.stringify(config, null, 2)}\n`);
     await writeFile(paths.publisherConfigPath, planned.publisherText);
   };
+  const waits: string[] = [];
+  const progress = { isTerminal: false, write: (text: string) => { waits.push(text.trimEnd()); } };
   const reviewStep = async () => {
     const lines: string[] = [];
     const print = (line: string) => { lines.push(line); };
-    const { exitCode } = await runSetupSteps([setupReviewHistoryStep(print)], { answers: answers(), environment, platform: installContext.platform, repositoryRoot: home }, { print });
+    const { exitCode } = await runSetupSteps([setupReviewHistoryStep(print, progress)], { answers: answers(), environment, platform: installContext.platform, repositoryRoot: home }, { print });
     return { exitCode, lines };
   };
-  return { home, paths, plan, planRequest, request, save, reviewStep, database: join(home, ".cache", "cairn", "reviews.db") };
+  return { home, environment, paths, plan, planRequest, request, save, reviewStep, waits, database: join(home, ".cache", "cairn", "reviews.db") };
 }
 
 void test("a fresh host config stores the trimmed operator email with its original case", async (context) => {
@@ -338,14 +342,15 @@ void test("setup leaves a host's review setting and database as they are, also w
 });
 
 void test("a new host stores a review round and reads it back, and a second setup or a plain install changes nothing", async (context) => {
-  const { database, home, plan, planRequest, request, reviewStep, save } = await setupPlan(context);
-  assert.deepEqual(await reviewStep(), REVIEW_STEP_DONE);
+  const { database, environment, plan, planRequest, request, reviewStep, save, waits } = await setupPlan(context);
+  assert.deepEqual(await reviewStep(), { exitCode: 0, lines: ["This host now stores review results.", "review-history: Checked"] });
+  for (const wait of ["checking the review database", "creating the review database"]) assert.ok(waits.includes(`cairn: ${wait}`), waits.join("\n"));
   const { planned, problems } = await plan();
   assert.deepEqual([problems, planned!.config.reviewHistory], [[], { dataHostNodeId: "fixture", databasePath: database, serveOnDataHost: true }]);
   await save(planned!);
   const saved = configSchema.parse(planned!.config);
   // The corpus step, which runs later, names the canonical node.
-  const route = await configureReviewHistoryHost({ config: { ...saved, corpus: { ...saved.corpus, canonicalNodeId: "fixture" } }, nodeId: "fixture", environment: { HOME: home, CAIRN_REVIEW_DB: database },
+  const route = await configureReviewHistoryHost({ config: { ...saved, corpus: { ...saved.corpus, canonicalNodeId: "fixture" } }, nodeId: "fixture", environment: { ...environment, CAIRN_REVIEW_DB: database },
     relayRead: () => assert.fail("no relay read"), localReader: { call: () => assert.fail("no corpus read") } });
   const serve = (operation: object) => route!.serve!({ requestId: "one", dataHostNodeId: "fixture", callerNodeId: "fixture", operation } as Parameters<NonNullable<NonNullable<typeof route>["serve"]>>[0]);
   const stored = await serve({ name: "review_record", operationId: "first-round", arguments: { repo: "example/repo", correlationId: "first-round", targetRef: "head", changedFiles: [], findings: [],
@@ -385,7 +390,7 @@ void test("setup names a review database it can't use in one line, finishes and 
   const { database, plan, reviewStep } = await setupPlan(context);
   await mkdir(dirname(database), { recursive: true });
   await writeFile(database, "not a database".repeat(20));
-  assert.deepEqual(await reviewStep(), { exitCode: 0, lines: [`Review answers are not stored: Cairn can't use ${database} (Review history is not a SQLite database)`, "review-history: Checked"] });
+  assert.deepEqual(await reviewStep(), { exitCode: 0, lines: [`Review results are not stored: Cairn can't use ${database} (Review history is not a SQLite database)`, "review-history: Checked"] });
   assert.equal((await plan()).planned!.config.reviewHistory, undefined);
   assert.equal(await readFile(database, "utf8"), "not a database".repeat(20));
 });

@@ -940,9 +940,10 @@ $bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
 $result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'CurrentUser')
 [Console]::Out.WriteLine([Convert]::ToBase64String($result))`;
   const input = Buffer.from(value, operation === "protect" ? "utf8" : "base64").toString("base64");
+  const signal = currentWindowsScriptSignal();
   const output = await withPowerShellScript(script, args => new Promise<string>((resolve, reject) => {
     const child = execFile(windowsScriptExecutable(POWERSHELL), [...args], {
-      encoding: "utf8", timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 256 * 1024, windowsHide: true,
+      encoding: "utf8", timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 256 * 1024, ...(signal === undefined ? {} : { signal }), windowsHide: true,
     }, (error, stdout) => {
       const encoded = stdout.trim();
       if (error !== null || !/^[a-zA-Z0-9+/]+={0,2}$/u.test(encoded)) reject(new Error("Windows credential store unavailable"));

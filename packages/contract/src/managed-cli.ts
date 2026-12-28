@@ -47,8 +47,9 @@ export function isSupportedManagedCodexVersion(version: string): boolean {
     && !isKnownBadCodexVersion(version);
 }
 
-/** The one caller line for a Claude Code older than the minimum; undefined when it is new enough. */
-export function claudeVersionRefusalLine(found: string): string | undefined {
+/** The one caller line for a Claude Code older than the minimum, or with no readable version; undefined when it is new enough. */
+export function claudeVersionRefusalLine(found: string | undefined): string | undefined {
+  if (found === undefined) return `Setup needs Claude Code ${MINIMUM_CLAUDE_VERSION} or newer`;
   return cliVersionAtLeast(found, MINIMUM_CLAUDE_VERSION) ? undefined : `Update Claude Code to ${MINIMUM_CLAUDE_VERSION} or newer`;
 }
 

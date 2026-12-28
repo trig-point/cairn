@@ -6,7 +6,8 @@ import { GITHUB_CLI_NOT_FOUND, requireWindowsGitLongPaths, resolvePosixGitHubCli
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { createSetupCliResolver, createSetupCommandRunner } from "./setup-command-runner.ts";
-import { hasCairnConfig, missingPrerequisites, requirePrerequisites } from "./setup-prerequisites.ts";
+import { missingPrerequisites, requirePrerequisites } from "./setup-prerequisites.ts";
+import { hasClaudeRegistration } from "./setup-selection.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import { checkOlderCorpusInstall, requireLegacySelection, type LegacySetup } from "./corpus-older-install.ts";
 import { preflightLegacyCorpus } from "./corpus-preflight.ts";
@@ -22,7 +23,7 @@ export async function checkSetupPrerequisites(answers: SetupAnswers, platform: N
   requireLegacySelection(proof.expected, answers);
   await preflightLegacyCorpus({ platform, environment }, proof);
   const checked = await installWait({ progress, signal }, "checking prerequisites", admissionClock,
-    () => checkPrerequisites(answers, platform, environment, signal, progress));
+    endLine => checkPrerequisites(answers, platform, environment, signal, line => { endLine(); installStep({ progress }, line); }));
   if (platform === "darwin" || platform === "linux") {
     await checkSetupGitHubCli(checked.context, progress, checked.resolveLogin);
   }
@@ -68,7 +69,7 @@ async function checkSetupGitHubCli(context: SetupToolContext, progress: InstallP
   }
 }
 
-async function checkPrerequisites(answers: SetupAnswers, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, signal: AbortSignal, progress: InstallProgress) {
+async function checkPrerequisites(answers: SetupAnswers, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, signal: AbortSignal, warn: (line: string) => void) {
   const selection = { agents: answers.agents, gateway: answers.nodeId === answers.destination.modelGatewayMachine };
   const alreadyChecked = environment.CAIRN_CHECKED_PREREQUISITES === JSON.stringify(selection);
   if (platform === "win32" && !alreadyChecked) {
@@ -85,7 +86,7 @@ async function checkPrerequisites(answers: SetupAnswers, platform: NodeJS.Platfo
   };
   if (!alreadyChecked) requirePrerequisites(await missingPrerequisites({ platform, selection, selectDockerBackend: createDockerBackendSelector,
     claudeRefusal: claudeVersionRefusalLine,
-    updating: hasCairnConfig(environment) ? { warn: line => { installStep({ progress }, line); } } : undefined,
+    updating: await hasClaudeRegistration(answers.role, platform, environment) ? { warn } : undefined,
     resolveAgentCli: resolveLogin,
     run,
     runAgent: (lookup, args, timeout) => withOutsideCommandStepFallback(timeout,

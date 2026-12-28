@@ -8,7 +8,7 @@ import type { Writable } from "node:stream";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
 import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
-import { githubRepositoryOwner } from "./github-git-relay.ts";
+import { githubRepositoryOwner, missingGitHubTokenMessage } from "./github-git-relay.ts";
 import { findRelayGit, GitHubWorktreeRefusal, posixLaneGitScript, readCheckoutRepository } from "./github-lane-environment.ts";
 import { commandRepositories, repoFlag } from "./github-lane-target.ts";
 import { loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
@@ -102,7 +102,7 @@ async function readTokenBeforeDeadline(owner: string, read: (signal: AbortSignal
     throw timeout() ?? error;
   }
   if (result.kind === "available") return result.token;
-  if (result.kind === "missing") throw new LaneCommandError(`No GitHub token for ${owner}. Add it in Settings.${missingHint}`);
+  if (result.kind === "missing") throw new LaneCommandError(missingGitHubTokenMessage(owner, result.browserOrigin) + missingHint);
   throw timeout() ?? new LaneCommandError("GitHub token unavailable.");
 }
 

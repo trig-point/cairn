@@ -20,6 +20,7 @@ import { readMachineName } from "@cairn/contract/config";
 import { runMachineRenameCommand } from "../src/machine-rename.ts";
 import { parseSetupAnswers, type SetupAnswers } from "../src/setup-answer-schema.ts";
 import { askSetupQuestions, setupSummary } from "../src/setup-questions.ts";
+import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { decodeSetupJoin, encodeSetupJoin } from "../src/setup-join.ts";
 import { readSavedSetupAnswers, readSetupDocument } from "../src/setup-answers.ts";
 import { runSetupCommand } from "../src/setup-command.ts";
@@ -61,7 +62,8 @@ async function fixture(context: TestContext) {
       : url.pathname.endsWith("/zones") ? [{ id: "b".repeat(32), name: "example.test", account: { id: "c".repeat(32) }, status: "active", type: "full" }] : [];
     return Promise.resolve(Response.json({ success: true, errors: [], result }));
   };
-  const options = { readSecret: () => Promise.resolve(Buffer.from("test".repeat(10))), environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, print: (line: string) => lines.push(line), isTTY: true, steps: [], docker: ABSENT_DOCKER };
+  const options = { readSecret: () => Promise.resolve(Buffer.from("test".repeat(10))), environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, print: (line: string) => lines.push(line), isTTY: true, steps: [], docker: ABSENT_DOCKER,
+    resolveAgentCli: fixtureAgentResolution, readSavedKeys: () => Promise.resolve({ github: "saved", linear: "saved" } as const) };
   // Windows reads the answers document only from a directory with a protected ACL.
   const documents = process.platform === "win32" ? join(root, "documents") : root;
   if (process.platform === "win32") await secureWindowsDirectories([documents]);
@@ -220,6 +222,23 @@ await test("own-logins host uses typed names and skips the gateway machine and r
   assert.deepEqual(answers.gatewayKinds, []);
   assert.equal(answers.cloudflare?.browserHostname, "browser.example.test");
   assert.deepEqual(input.questions.filter(question => /Gateway|gateway/.test(question)), ["Which model gateways (claude, codex, gemini or none)?"]);
+});
+await test("with only Claude installed, Enter alone reaches the domain question, and setup ends with the missing keys",
+  { ...testOptions, skip: process.platform === "win32" && "Each setup run starts PowerShell on Windows; the non-Windows jobs run this case" }, async (context) => {
+  const input = await fixture(context), asked: string[] = [];
+  assert.equal(await runSetupCommand([], { ...input.options, nodeId: "host",
+    resolveAgentCli: command => command === "codex" ? Promise.resolve({ found: false, command, absent: true, detail: "not there" }) : input.options.resolveAgentCli(command),
+    readSavedKeys: () => Promise.resolve({ github: "missing", linear: "missing" }),
+    prompt: question => {
+      asked.push(question);
+      return Promise.resolve(question === "Allowed sign-in email?" ? "tester@example.test" : question.startsWith("Continue") ? "yes" : "");
+    } }), 0, input.lines.join("\n"));
+  assert.deepEqual(asked.slice(0, 6), ["Host or member?", "Node ID (permanent)?", "Use Claude Code here?", "Use Codex here? (not found)",
+    "Which model gateways (claude, codex, gemini or none)?", "Your domain on Cloudflare?"]);
+  const saved = await readSavedSetupAnswers(input.environment, process.platform);
+  assert.deepEqual([saved?.agents, saved?.gatewayKinds], [["claude"], []]);
+  assert.deepEqual(input.lines.slice(-2), ["No GitHub token. Add one in Settings: https://cairn.example.test/settings#github-access",
+    "No Linear key. Add one in Settings: https://cairn.example.test/settings#linear-access"]);
 });
 await test("host asks for the token before its domain and offers unused defaults; reruns keep saved names; a folder made before the lock is not recorded", testOptions, async (context) => {
   const input = await fixture(context);
@@ -953,7 +972,7 @@ await test("CAI-4053: real setup with typed answers asks each question once, res
   assert.equal(instructions(second), 1, resumed.transcript());
   assert.deepEqual(api.writes.map(path => path.split("/").at(-1)), ["cfd_tunnel", "dns_records", "dns_records", "apps"], resumed.transcript());
   assert.equal(second.code, 1, resumed.transcript());
-  assert.ok(second.stdout.includes("cloudflare-install-arguments: Checked\nreview-history: Checked\nhost-config: Cannot verify the host install."), resumed.transcript());
+  assert.ok(second.stdout.includes("cloudflare-install-arguments: Checked\nThis host now stores review results.\nreview-history: Checked\nhost-config: Cannot verify the host install."), resumed.transcript());
   const calls = api.calls.length;
   const rerun = typedSetup(environment, replies, token);
   context.after(rerun.stop);

@@ -65,7 +65,7 @@ function neonFixture(context: TestContext, origin: string | undefined) {
     { home: string; route: string[]; args: string[]; cwd: string; env: string[]; files: string[]; hooks: boolean; uses: string;
       settings: { modelProvider: string; useG1Credits: boolean; toolPermission: string; permissions: object } };
   const geminiRoute = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
-  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; noRoute?: boolean } = {}) => {
+  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; noRoute?: boolean; exclusion?: { paths: string[]; files: string[] } } = {}) => {
     writeFileSync(join(state, "mode"), mode);
     return launchNeonReviewSeat({ repo, head, baseRef: base, prompt: "Review fixture", ...(noRoute ? {} : { geminiRoute }), ...extra });
   };
@@ -77,7 +77,7 @@ const neonSkip = { skip: process.platform === "win32" };
 
 void test("the Neon seat reviews at medium with only read access, no paid key, and removes its folder", neonSkip, async context => {
   const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
-  const { outcome } = await fixture.launch("answer");
+  const { outcome } = await fixture.launch("answer", { exclusion: { paths: ["GEMINI.md"], files: ["GEMINI.md"] } });
   assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
   assert.equal((outcome as { observedModel?: string }).observedModel, "gemini-4-neon-medium");
   const { args, cwd, env, files, hooks, settings, uses, home, route } = fixture.seen();
@@ -94,6 +94,8 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
   assert.ok(printed > 600 && printed <= 890, args.join(" "));
   // The read tool refuses a relative path, so the prompt has to say where the files are.
   assert.ok(args.at(-1)?.includes(join(cwd, "review-patch.diff")), args.at(-1));
+  assert.match(args.at(-1)!, /left out of the patch: 1\..*\n"GEMINI\.md"/u);
+  assert.doesNotMatch(args.at(-1)!, /whole patch|complete/u);
   // Only the route's two variables: not the parent's paid key, not its proxy.
   assert.deepEqual(env.filter(name => /GEMINI|GOOGLE|PROXY/iu.test(name)).sort(), ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]);
   assert.deepEqual(route, ["http://127.0.0.1:1", "cairn-gateway-placeholder"]);

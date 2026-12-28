@@ -272,7 +272,8 @@ void test("a lane's gh says GitHub access timed out once the token deadline pass
   assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "unavailable" }); }), timedOut);
   assert.equal(await run(reply => reply({ kind: "unavailable" })), "GitHub token unavailable.");
   assert.equal(await run((_reply, clock) => { clock.now += 2_000; clock.tick?.(); clock.now += limit - 2_000; clock.deadline.abort(); }), progress + "\n" + timedOut);
-  assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "missing" }); }), "No GitHub token for first. Add it in Settings.");
+  assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "missing", browserOrigin: "https://cairn-host" }); }),
+    "No GitHub token for first. Add it at https://cairn-host/settings#github-access.");
 });
 
 type StepClock = { now: number; deadline: AbortController; tick: (() => void) | undefined };
