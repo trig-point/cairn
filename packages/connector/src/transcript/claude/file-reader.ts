@@ -5,6 +5,7 @@
  * such a process can already read every file the reader can, and Node has no openat to pin the directory.
  */
 import type { Dirent } from "node:fs";
+import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   isMissingFileError,
@@ -89,6 +90,18 @@ export async function readClaudeSessionAfter(
       openSessionFile(options.claudeHome, options.sessionId, fileSystem, missingCode),
     makeError,
   });
+}
+
+/** The session's file under whichever project folder holds it; undefined while there is none. */
+export async function findClaudeSessionPath(claudeHome: string, sessionId: string): Promise<string | undefined> {
+  try {
+    const opened = await openSessionFile(claudeHome, sessionId, { readdir, open, lstat }, "not-found");
+    await opened.fileHandle.close();
+    return opened.filePath;
+  } catch (error: unknown) {
+    if (error instanceof ClaudeFileReaderError && error.code === "not-found") return undefined;
+    throw error;
+  }
 }
 
 async function openSessionFile(

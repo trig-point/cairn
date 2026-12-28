@@ -1273,15 +1273,17 @@ void test("a ready may-start answer names the ticket the page's next step puts f
     { name: "another ticket comes first", key: "CAI-2", expected: ahead },
     { name: "asked by the earlier key the plan still uses", key: "OLD-2", waits: [waiting("CAI-1"), waiting("CAI-2", "OLD-2")], expected: ahead },
     { name: "the asked ticket is first", key: "CAI-1", expected: plain },
+    { name: "one ahead of the next step could not be judged", key: "CAI-3", waits: [waiting("CAI-2"), waiting("CAI-3")], unjudged: "CAI-1", expected: plain },
     { name: "lanes were never set up", key: "CAI-2", fleet: neverSetUp, expected: plain },
     { name: "the asked ticket is not among the ready ones", key: "CAI-2", waits: [waiting("CAI-1")], expected: plain },
     { name: "the next step reads not read", key: "CAI-2", keelSource: source, expected: plain },
     { name: "the extra step throws", key: "CAI-2", throws: true, expected: plain, logged: ["Tracked work next step before CAI-2 could not be read: broken"] },
   ];
-  for (const { name, key, waits = both, fleet = lanes, keelSource, throws, expected, logged = [] } of rows) {
+  for (const { name, key, waits = both, unjudged, fleet = lanes, keelSource, throws, expected, logged = [] } of rows) {
     const { register, store, mayStart, diagnostics } = harness(context, { ...SEEDED, fleet: () => fleet, readyWaits: { answer: () => {
       if (throws) throw new Error("broken");
-      return { waits, cannotTell: [], switchedOff: [], judged: "yes" };
+      const cannotTell = unjudged === undefined ? [] : [{ issueRef: waiting(unjudged).issueRef, planKey: unjudged, reason: "lanes-not-read" as const }];
+      return { waits, cannotTell, switchedOff: [], judged: "yes" };
     } } });
     assert.equal(register(registration(keelSource === undefined ? {} : { keelSource })).type, "tracked-work.registered");
     seed(store, [{ id: "CAI-1", title: "Store it", open: true, minute: 1 }, { id: "CAI-2", title: "Show it", open: true, minute: 2 }]);

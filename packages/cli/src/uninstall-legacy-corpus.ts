@@ -1,5 +1,5 @@
 import type { RetainedOwnership } from "./uninstall-state.ts";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, realpath, rm, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -214,8 +214,11 @@ export type ProducerKeyLink = Readonly<{ path: string; memberPath: string; dev: 
 
 async function keyIdentity(path: string) {
   try { return await lstat(path, { bigint: true }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+  catch (error) { if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined; throw error; }
 }
+
+/** Exact, because Windows file numbers go beyond what a number holds, and two rounded ones can be equal. */
+const sameKeyFile = (one: BigIntStats, other: BigIntStats): boolean => one.isFile() && other.isFile() && one.dev === other.dev && one.ino === other.ino;
 
 export async function planProducerKeyLinks(environment: ConfigEnvironment, nodeId: string,
   producer: ReturnType<typeof resolveSnapshotProducerPaths>, keys: readonly string[], protectedRoots: readonly string[], left: string[]): Promise<ProducerKeyLink[]> {
@@ -229,8 +232,7 @@ export async function planProducerKeyLinks(environment: ConfigEnvironment, nodeI
       left.push(`Left ${path}: member deploy key is gone.`);
       continue;
     }
-    if (!producerEntry.isFile() || !memberEntry.isFile()
-      || producerEntry.dev !== memberEntry.dev || producerEntry.ino !== memberEntry.ino) {
+    if (!sameKeyFile(producerEntry, memberEntry)) {
       left.push(`Left ${path}: not this member's deploy key.`);
       continue;
     }
@@ -373,12 +375,12 @@ export async function unownedProducers(inputs: { platform: NodeJS.Platform; path
 
 /** A member's corpus key the producer key is a hard link of; found by inode, so it is still found once the install record is gone. */
 async function linkedMemberKeys(paths: Paths, producerKey: string): Promise<string[]> {
-  const producer = await entryAt(producerKey);
+  const producer = await keyIdentity(producerKey);
   const keys = join(paths.cairnState, "keys");
   const linked: string[] = [];
   if (producer !== undefined) for (const name of await directoryNames(keys)) if (/^cairn-[A-Za-z0-9][A-Za-z0-9._-]*-corpus$/u.test(name)) {
-    const entry = await entryAt(join(keys, name));
-    if (entry?.isFile() === true && entry.dev === producer.dev && entry.ino === producer.ino) linked.push(join(keys, name));
+    const entry = await keyIdentity(join(keys, name));
+    if (entry !== undefined && sameKeyFile(entry, producer)) linked.push(join(keys, name));
   }
   return linked;
 }
