@@ -61,6 +61,7 @@ import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
 import { codexSessionRoute } from "./codex-paid-session.ts";
 import { paidConversationsPath, paidStartAccount } from "./paid-conversations.ts";
 import { createAgentIdentities } from "./agent-identity-runtime.ts";
+import { defaultModelReader } from "./model-switch.ts";
 import { createCommandProofReader } from "./claude-command-proof.ts";
 import { createSessionSettingsReader } from "./session-settings.ts";
 import {
@@ -905,6 +906,7 @@ export async function buildConnector(
     ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic), environment, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
+    defaultModel: defaultModelReader(connectorConfig.transcript, environment),
     transcript: {
       readers: {
         codex: new CodexTranscriptReader({
