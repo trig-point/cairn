@@ -231,7 +231,7 @@
 }
 
 [data-layout-range="desktop"] .tracked-work-project__title-line {
-  flex: 0 1 auto;
+  flex: 0 4 auto;
   flex-wrap: nowrap;
 }
 
@@ -253,16 +253,19 @@
   max-width: 14rem;
 }
 
+/* The menu gives way first, so the lane count beside it is never cut. */
 [data-layout-range="desktop"] .tracked-work-project__row > .tracked-work-project__meta {
+  display: flex;
   flex: 0 1 auto;
-  overflow: hidden;
+  align-items: center;
+  gap: var(--spacing-2);
   white-space: nowrap;
 }
 
 [data-layout-range="desktop"] .tracked-work-project__orchestrator {
   flex-wrap: nowrap;
-  max-width: 18rem;
-  vertical-align: middle;
+  min-width: 0;
+  max-width: 17rem;
 }
 
 [data-layout-range="desktop"] .tracked-work-project__orchestrator label {
