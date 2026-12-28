@@ -826,7 +826,7 @@ const workflowChangeSummary: FieldDefinition = {
     branch: nonEmptyStringField,
     title: nonEmptyStringField,
     files: { kind: "array", items: { kind: "object", fields: workflowChangeFileFields } },
-    state: { kind: "enum", values: ["open", "withdrawn"] },
+    state: { kind: "enum", values: ["open", "withdrawn", "sent"] },
     updatedAt: utcMillisecondTimestampField,
   },
 };

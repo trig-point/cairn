@@ -1948,7 +1948,8 @@ void test("a muse agent.start with no Cairn agent ID launches plain through the 
   );
   await until(() => replies(world.link).length > 0);
   const typed = String(client.calls.find(call => call.method === "pane.send_input")?.params.text);
-  assert.match(typed, /export META_API_KEY='cairn-gateway-placeholder'; export MUSE_NO_AUTO_UPDATE='1'/u);
+  assert.match(typed, /export META_API_KEY='cairn-gateway-placeholder'; unset META_AI_KEY; export MUSE_NO_AUTO_UPDATE='1'/u);
+  assert.doesNotMatch(typed, /unset META_API_KEY/u);
   assert.deepEqual(client.calls.find(call => call.method === "agent.start")?.params, { name: "agent-a", kind: "muse", pane_id: "pane-a",
     args: ["--base-url", `${MUSE_GATEWAY_PORT_URL}/v1`, "-c", "telemetry.enabled=false", "-c", "tui.feedback_enabled=false", "-c", "tui.welcome_shown=true"] });
   assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "ok", result: { route: "gateway" } });
