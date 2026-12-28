@@ -40,7 +40,6 @@ import { ReviewHistoryClient, type ReviewHistoryRoute } from "./uplink/review-hi
 import { GATEWAY_HEALTH_TTL_MS, type GatewayHealth, type ManagedRoutes } from "@cairn/contract/fleet";
 import { StartAttempts, type LaunchProofTarget } from "./actions/start-attempts.ts";
 import { LaneTicketReader, stampLaneTickets } from "./lane-tickets.ts";
-import { pushCheckSampler, type ReadPushChecks } from "./push-checks.ts";
 import { machineLoadSampler } from "./machine-load.ts";
 import { AgentProfileReconciler, type ReconcileCodexHook } from "./agent-profile-reconciler.ts";
 import { AgentProfileStore } from "./agent-profile-store.ts";
@@ -291,7 +290,6 @@ export type FleetConnectorOptions = Readonly<{
   keepaliveIntervalMs?: number;
   keepaliveTimeoutMs?: number;
   keepaliveTimer?: UplinkTimer;
-  readPushChecks?: ReadPushChecks;
   /** Read once at start: the update that changes the answer also restarts the connector. */
   updateNeedsPassword?: boolean;
   /**
@@ -642,7 +640,6 @@ export class FleetConnector {
   private gatewayHealthInFlight = false;
   private gatewayAck: { link: OwnedSocket; binding: string; gemini: boolean } | undefined;
   private lastGatewayProbeAt = Number.NEGATIVE_INFINITY;
-  private pushChecks: ReturnType<typeof pushCheckSampler> | undefined;
   private usageHeartbeat: ProviderUsageHeartbeat | undefined;
   private receiptAdmittedLink: OwnedSocket | undefined;
   private readonly spawnRelay: SpawnRelayRequester;
@@ -1003,7 +1000,6 @@ export class FleetConnector {
     const judgeCancellation = this.reviewHistory.judgeCancellation;
     this.localReviewStop.abort();
     this.usageHeartbeat?.close();
-    this.pushChecks?.close();
     budget.attempt(() => this.options.reviewCapacity?.close?.());
     // Admission closes before callbacks can re-enter stop or submit another key action.
     let keyDrain: Promise<void> = Promise.resolve();
@@ -1671,8 +1667,6 @@ export class FleetConnector {
       heartbeatFields: (nonce, sentAt) => {
         const currentControl = token !== undefined && token === this.activeControlToken;
         const gatewayHealth = currentControl ? readGatewayHealth() ?? {} : undefined;
-        const pushChecks = currentControl ? this.pushChecks?.current()?.sample : undefined;
-        if (currentControl) void this.pushChecks?.refresh();
         const laneCalibration = token === this.activeControlToken ? calibration?.sample() : undefined;
         const reviewCanPublish = token !== undefined && token === this.activeControlToken
           && this.controlLink !== undefined && this.receiptAdmittedLink === this.controlLink
@@ -1695,7 +1689,6 @@ export class FleetConnector {
           ...this.memberLaunchHeartbeat(currentControl),
           ...(laneCalibration === undefined ? {} : { laneCalibration }),
           ...(currentControl ? { machineLoad: sampleLoad() } : {}),
-          ...(pushChecks === undefined ? {} : { pushChecks }),
           ...(token !== undefined && token === this.activeControlToken ? this.slashCommandField() : {}),
           ...(reviewCanPublish ? reviewCapacity?.fields(nonce) : undefined),
           ...usage?.fields(nonce, sentAt),
@@ -1755,8 +1748,6 @@ export class FleetConnector {
     }
     this.activeControlToken = token;
     this.usageHeartbeat = usage;
-    const pushChecks = this.options.readPushChecks === undefined ? undefined : pushCheckSampler(this.options.readPushChecks);
-    this.pushChecks = pushChecks;
     const link = this.book.ownSocket(socket, "machine control connection");
     if (this.controlLink !== undefined) this.localReviewJudge.linkGone(this.controlLink);
     this.controlLink = link;
@@ -1799,8 +1790,6 @@ export class FleetConnector {
         else link.release(this.revocationAwaitingReceipt);
         return;
       }
-      void pushChecks?.refresh();
-
       const hello = this.helloFrame(true);
       this.offeredKnowledgeRecordLink = hello.type === "connector.hello" && hello.knowledgeRecord === true ? link : undefined;
       this.offeredKnowledgeReadLink = hello.type === "connector.hello" && hello.knowledgeRead === true ? link : undefined;
@@ -1828,7 +1817,6 @@ export class FleetConnector {
     });
     socket.onClose((close) => {
       usage?.close();
-      pushChecks?.close();
       link.noteClosed();
       this.localReviewJudge.linkGone(link);
       this.corpusRelay?.linkGone(link);
@@ -1870,7 +1858,6 @@ export class FleetConnector {
       this.scheduleReconnect(close.reason);
     });
     socket.onUnexpectedResponse((refusal) => {
-      pushChecks?.close();
       if (this.controlLink !== link) {
         return;
       }
