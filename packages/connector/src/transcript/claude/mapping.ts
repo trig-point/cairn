@@ -66,7 +66,7 @@ import {
 } from "./file-reader.ts";
 import { ClaudeQueueTracker, unwrapPastes } from "./waiting.ts";
 import type { WaitingQueue } from "../waiting.ts";
-import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
+import { commandOutput, isCommandRecord } from "../../claude-command-records.ts";
 import { PERSISTED_OUTPUT_PATTERN, type StoredOutputFileSystem } from "../stored-output.ts";
 import { ClaudeToolResults } from "./tool-results.ts";
 

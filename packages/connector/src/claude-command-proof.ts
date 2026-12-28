@@ -1,5 +1,6 @@
 import { AGENT_COMMANDS, type AgentCommandName } from "@cairn/contract";
 import type { AgentCommandProof, AgentCompactProof } from "@cairn/contract/fleet";
+import { commandOutput, isCommandRecord } from "./claude-command-records.ts";
 import { readCompactProof } from "./claude-compact-proof.ts";
 import { ClaudeFileReaderError, readClaudeSessionBackwards } from "./transcript/claude/file-reader.ts";
 
@@ -11,18 +12,6 @@ export type CommandProofReader = Readonly<{
   read(sessionId: string, command: AgentCommandName, from: number): Promise<AgentCommandProof | undefined>;
   compact(sessionId: string, from: number, pressId?: string): Promise<AgentCompactProof>;
 }>;
-
-const COMMAND = /^<command-name>([^<]*)<\/command-name>[\s\S]*?<command-args>([\s\S]*?)<\/command-args>/u;
-const OUTPUT = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/u;
-
-/** Whether a user record's content is this command, and the output it holds. */
-export function isCommandRecord(content: string, command: AgentCommandName): boolean {
-  const { name, args } = AGENT_COMMANDS[command];
-  const match = COMMAND.exec(content);
-  return match?.[1] === name && match[2] === args;
-}
-
-export const commandOutput = (content: string): string | undefined => OUTPUT.exec(content)?.[1];
 
 type Entry = Readonly<{ uuid?: unknown; parentUuid?: unknown; isSidechain?: unknown; type?: unknown; message?: { content?: unknown } }>;
 

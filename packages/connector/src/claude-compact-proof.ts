@@ -15,9 +15,12 @@ type Newest = { kind: "open" } | { kind: "reply"; id: unknown; texts: string[]; 
 const blocksOf = (entry: Entry): readonly { type?: unknown; text?: unknown }[] =>
   Array.isArray(entry.message?.content) ? entry.message.content as { type?: unknown; text?: unknown }[] : [];
 
+/** An API error or an interrupt: a turn that ended, whose empty last words are never the line. */
+const cutOff = (): Newest => ({ kind: "reply", id: undefined, texts: [""], ended: true, tool: false });
+
 /** `newest` after one more assistant record; records that share a message ID are one reply. */
 function withReply(newest: Newest, entry: Entry): Newest {
-  if (entry.isApiErrorMessage === true) return { kind: "reply", id: undefined, texts: [], ended: true, tool: false };
+  if (entry.isApiErrorMessage === true) return cutOff();
   if (entry.message?.model === "<synthetic>") return newest;
   const id = entry.message?.id;
   const reply = newest.kind === "reply" && newest.id === id ? newest : { kind: "reply" as const, id, texts: [], ended: false, tool: false };
@@ -34,7 +37,7 @@ function after(newest: Newest, entry: Entry): Newest {
   if (entry.type === "assistant") return withReply(newest, entry);
   if (blocksOf(entry).some((block) => block.type === "tool_result") || isPersonMessage(entry)) return { kind: "open" };
   // An interrupt ends the turn with no reply to confirm anything.
-  if (entry.type === "user" && turnFromClaudeRecord(entry)) return { kind: "reply", id: undefined, texts: [], ended: true, tool: false };
+  if (entry.type === "user" && turnFromClaudeRecord(entry)) return cutOff();
   return newest;
 }
 
