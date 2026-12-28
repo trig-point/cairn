@@ -1,9 +1,10 @@
 import {execFile} from "node:child_process";
-import {constants, type BigIntStats} from "node:fs";
+import {constants, existsSync, type BigIntStats} from "node:fs";
 import {lstat, open, readdir, realpath, stat} from "node:fs/promises";
 import {basename, dirname, isAbsolute, join, parse, relative, sep} from "node:path";
 import {promisify} from "node:util";
 import {withCorpusWriteLock} from "@cairn/core";
+import {shownReason} from "./errors.ts";
 import {resolveAidbRoot} from "./aidb-root.ts";
 import {assertWriteAuthorized, corpusConfigPath, shortHostnameAsync} from "./corpus-write-guard.ts";
 import {NodeCorpusWriteLock} from "./corpus-write-lock-node.ts";
@@ -166,15 +167,37 @@ export async function readBoundPublishPolicy(binding: PublishPolicyBinding): Pro
 	}
 }
 
-export async function readDirectPublishAdmission(root = resolveAidbRoot(), privacy?: PublishPrivacy): Promise<DirectPublishAdmission | undefined> {
-	if (process.platform === "win32") return undefined;
+/** How long a rights check may take before the answer is "approval required". */
+export const RIGHTS_CHECK_MILLISECONDS = 10_000;
+
+/** `refused` hears why a stored setting did not admit; a missing one is the default and says nothing. */
+export async function readDirectPublishAdmission(root = resolveAidbRoot(), privacy?: PublishPrivacy,
+	refused: (reason: string) => void = () => undefined): Promise<DirectPublishAdmission | undefined> {
+	const report = (reason: string) => {
+		console.error("[cairn] approval off could not be confirmed:", reason);
+		refused(reason);
+	};
 	try {
 		const binding = await bindPublishPolicy(root, process.env, privacy);
 		const policy = await readBoundPublishPolicy(binding);
+		if (policy.kind === "wrong-root") report("the approval setting belongs to another corpus folder");
+		if (policy.kind === "invalid-policy") report(policy.reason ?? "the approval setting file is damaged");
 		return policy.kind === "valid" && !policy.approvalRequired ? {root: binding.root, identity: binding.identity} : undefined;
-	} catch {
-		return undefined;
+	} catch (error) {
+		return refusedWhenStored(error, report);
 	}
+}
+
+/** With no setting stored there is nothing to explain. */
+function refusedWhenStored(error: unknown, refused: (reason: string) => void): undefined {
+	if (existsSync(join(dirname(corpusConfigPath(process.env)), PUBLISH_POLICY_FILENAME))) {
+		refused(error instanceof Error ? error.message : String(error));
+	}
+	return undefined;
+}
+
+export function approvalWaitLine(reason: string): string {
+	return `Waiting for approval, because Cairn could not confirm that approval is off: ${shownReason(reason)}`;
 }
 
 export function withDocumentWriteLock<Result>(

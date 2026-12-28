@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -44,6 +44,9 @@ type SessionOptions = Readonly<{
   fileSystem?: ClaudeFileSystem;
   recordPageLimit?: number;
   replyFrameBytes?: number;
+  /** No start: the session's process is not known. */
+  unknownStart?: true;
+  processStart?: () => number | undefined;
 }>;
 
 async function withSession(options: SessionOptions, run: (session: Session) => Promise<void>): Promise<void> {
@@ -59,6 +62,7 @@ async function withSession(options: SessionOptions, run: (session: Session) => P
     claudeHome,
     inlineClipBytes: options.inlineClipBytes ?? DEFAULT_INLINE_CLIP_BYTES,
     onDiagnostic: (line) => diagnostics.push(line),
+    ...(options.unknownStart === true ? {} : { processStartedAt: () => Promise.resolve(options.processStart === undefined ? 0 : options.processStart()) }),
     ...(options.maxSessions === undefined ? {} : { maxSessions: options.maxSessions }),
     ...(options.idleMilliseconds === undefined ? {} : { idleMilliseconds: options.idleMilliseconds }),
     ...(options.now === undefined ? {} : { now: options.now }),
@@ -988,5 +992,72 @@ void test("a taken-back message does not split the reply it arrived inside", asy
     await write([await prompt("Start."), await reply("First block.", "msg_one"), popped!, await reply("Second block.", "msg_one")]);
     const items = await readAll(reader);
     assert.deepEqual(items.map((item) => item.kind), ["you", "agent", "you"]);
+  });
+});
+
+void test("a poll with nothing new in the file reads no history again and still says what waits", async () => {
+  let bytesRead = 0;
+  const fileSystem = {
+    readdir, lstat,
+    open: async (filePath: string) => {
+      const handle = await open(filePath, "r");
+      return {
+        stat: () => handle.stat({ bigint: true }),
+        read: async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+          const read = await handle.read(buffer, offset, length, position);
+          bytesRead += read.bytesRead;
+          return read;
+        },
+        close: () => handle.close(),
+      };
+    },
+  } as unknown as ClaudeFileSystem;
+  await withSession({ fileSystem }, async ({ reader, sessionPath, write }) => {
+    const enqueued = { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` };
+    const history = [];
+    for (let turn = 0; turn < 100; turn += 1) history.push(await prompt(`turn ${String(turn)}`), await reply("answer ".repeat(40)));
+    await write([...chain(history), enqueued]);
+    const request = { sessionId: SESSION_ID, limit: 10, signal };
+    const newest = await reader.read({ ...request, direction: "before" });
+    const before = bytesRead;
+    const poll = await reader.read({ ...request, direction: "after", cursor: newest.cursor });
+    await reader.readQueue(SESSION_ID);
+    // Each look reads only the few KB that show the file was not rewritten, however long its history.
+    assert.ok(bytesRead - before < (await stat(sessionPath)).size / 5, `${String(bytesRead - before)} bytes`);
+    const older = await reader.read({ ...request, direction: "before", cursor: newest.cursor });
+    assert.deepEqual([newest.waiting, poll.waiting, older.waiting], [[SENT], [SENT], undefined]);
+  });
+});
+
+void test("a queue line still being written makes the queue unreadable rather than shorter", async () => {
+  await withSession({}, async ({ reader, sessionPath, write }) => {
+    await write([...chain([await prompt("first")]), { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` }]);
+    assert.equal((await reader.readQueue(SESSION_ID))?.waiting.length, 1);
+    await appendFile(sessionPath, '{"type":"queue-operation","operation":"enqueue","content":"typed in the termi');
+    assert.equal(await reader.readQueue(SESSION_ID), undefined);
+    await appendFile(sessionPath, 'nal"}\n');
+    assert.equal((await reader.readQueue(SESSION_ID))?.waiting.length, 2);
+  });
+});
+
+void test("a session whose process start is not known offers no queue", async () => {
+  await withSession({ unknownStart: true }, async ({ reader, write }) => {
+    await write([...chain([await prompt("first")]), { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` }]);
+    assert.equal(await reader.readQueue(SESSION_ID), undefined);
+    assert.equal((await reader.read({ sessionId: SESSION_ID, limit: 10, signal, direction: "before" })).waiting, undefined);
+  });
+});
+
+void test("a start that cannot be read for one read builds nothing anew, and only another known start does", async () => {
+  let start: number | undefined = 1;
+  await withSession({ processStart: () => start }, async ({ reader, write, diagnostics }) => {
+    await write([...chain([await prompt("first")]), { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` }]);
+    const builds = () => diagnostics.filter((line) => line.includes(": indexed ")).length;
+    const looks: unknown[] = [];
+    for (const next of [1, undefined, 1, 2]) {
+      start = next;
+      looks.push([(await reader.readQueue(SESSION_ID))?.waiting.length, builds()]);
+    }
+    assert.deepEqual(looks, [[1, 1], [undefined, 1], [1, 1], [1, 2]]);
   });
 });

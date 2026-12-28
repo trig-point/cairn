@@ -1,3 +1,4 @@
+import { parseCorpusApprovalResult } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -166,4 +167,10 @@ void test("corpus replies belong to the browser message leg", () => {
       },
     );
   }
+});
+
+void test("an approval result keeps why a setting could not be proved and why it was refused", () => {
+  const unproved = { outcome: "state", approvalRequired: false, rootId: "a".repeat(64), unproved: "rights unproven" };
+  const refused = { outcome: "refused", reason: "The policy directory is unsafe" };
+  for (const result of [unproved, refused]) assert.deepEqual(parseCorpusApprovalResult(result), result);
 });

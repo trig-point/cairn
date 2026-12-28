@@ -1,7 +1,7 @@
 import { isClosedUnmerged, REVIEW_TOKENS_SUBJECT, REVIEWS_SUBJECT, type ExternalRef } from "@cairn/contract/tracked-work";
 import { BOARD_AFTER_LIMITS_TEXT, BOARD_AFTER_MAX_BYTES, BOARD_AFTER_MAX_STEPS, BOARD_WINDOW_DAYS, boardAfterSchema, type BOARD_SEEN_WORDS, type BOARD_SOURCE_WORDS, type BoardAfter } from "@cairn/contract/tracked-work-page";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
-import type { BoardEntry, BoardStep } from "./tracked-work-board-record.ts";
+import { laterCommitsOf, type BoardEntry, type BoardStep } from "./tracked-work-board-record.ts";
 import { refKey } from "./tracked-work-keys.ts";
 import { newestConfirmed } from "./tracked-work-state.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
@@ -71,7 +71,7 @@ function rowOf({ ticketKey, answer, firstSeenMs, endedMs, endedAfterGap }: Board
   const { step, target } = answer as Extract<BoardEntry["answer"], { kind: "step" }>;
   const { pullRequest, commit, run, lane } = target as Partial<Record<string, string>> & { lane?: { node: string; name: unknown } };
   return {
-    ticket: ticketKey!, step, firstSeen: timeOf(firstSeenMs), until: untilMs === null ? null : timeOf(untilMs), untilAtLatest: endedAfterGap && untilMs === endedMs,
+    ticket: ticketKey!, step, ...laterCommitsOf(answer), firstSeen: timeOf(firstSeenMs), until: untilMs === null ? null : timeOf(untilMs), untilAtLatest: endedAfterGap && untilMs === endedMs,
     about: [pullRequest, commit && `commit ${short(commit)}`, run && `check ${run}`, lane && `lane ${laneText(lane.node, lane.name)}`].filter(Boolean).join(", "),
     seen: facts.filter(({ atMs }) => atMs >= firstSeenMs && atMs < endMs && atMs <= nowMs).sort((left, right) => left.atMs - right.atMs).map(({ atMs, what, about }) => ({ at: timeOf(atMs), what, about })),
     notRead: sources.filter((source) => isUnread(source, untilMs)).map(({ source, on, goodMs }) => ({ source, on, lastRead: goodMs === null ? null : timeOf(goodMs) })),

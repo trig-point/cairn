@@ -22,7 +22,7 @@ import {join} from "node:path";
 import {isValidSlug, parseTopic, serializeTopicFile} from "@cairn/core";
 import {planTopicWrite, publishTopic, type PublishedTopic} from "./inbox-publisher.ts";
 import type {WriteDeadline} from "./stage-live.ts";
-import type {DirectPublishAdmission} from "./publish-policy.ts";
+import {approvalWaitLine, type DirectPublishAdmission} from "./publish-policy.ts";
 import {redactSecrets} from "./redact.ts";
 import {resolveAidbRoot} from "./aidb-root.ts";
 import {assertWriteAuthorized} from "./corpus-write-guard.ts";
@@ -51,6 +51,7 @@ export interface ProposeTopicRequest {
 	now?: () => Date;
 	/** Publish the topic live instead of staging it for review. */
 	directPublish?: DirectPublishAdmission;
+	approvalReason?: string | undefined;
 	deadline?: WriteDeadline | undefined;
 }
 
@@ -302,7 +303,8 @@ async function performProposeTopic(req: ProposeTopicRequest, now: Date): Promise
 	}
 
 	const stage = await prepareTopicManifest(slug, title, seedDocs, [], req.description ?? "", req, now);
-	return runInboxPromotion(stage);
+	const staged = await runInboxPromotion(stage);
+	return req.approvalReason === undefined ? staged : {...staged, topicWarning: approvalWaitLine(req.approvalReason)};
 }
 
 export async function aidbProposeTopic(req: ProposeTopicRequest): Promise<ProposedTopicResult> {
