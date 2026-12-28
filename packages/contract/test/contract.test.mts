@@ -87,6 +87,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "operator.ruling.request",
   "director.inbox.request",
   "workflow-change.request",
+  "design-decision.request",
   "pull-request-agent.request",
   "director.startup-asks.request",
   "director.gateway.request", // The gateway machine is set in config.
@@ -1132,15 +1133,15 @@ void test("every refused switch step has its fixed words", () => {
     paidUnreadable: "Paid key unreadable",
     launchUnreadable: "Could not recognize Claude in this pane",
     github: "GitHub worktree unavailable",
-    trust: "Claude workspace trust unconfirmed",
-    busy: "Agent is busy",
+    trust: "Claude workspace trust unconfirmed", geminiTrust: "Gemini workspace trust unconfirmed",
+    busy: "Agent is busy", question: "A question is waiting", geminiElsewhere: "Another Gemini agent runs here",
     draft: "Input box is not empty",
     input: "Input box unreadable",
     outsideChild: "Shell has another child",
     tree: "Process tree unreadable",
     endUnrecorded: "Could not record the end",
-    endUnconfirmed: "Could not confirm Claude ended",
+    endUnconfirmed: "Could not confirm the agent ended",
     endLate: "End took too long",
-    endFailed: "Could not end Claude",
+    endFailed: "Could not end the agent",
   });
 });
