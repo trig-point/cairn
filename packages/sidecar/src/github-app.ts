@@ -8,6 +8,7 @@ import {
   type GitHubApp, type GitHubAppChange, type GitHubAppStatus, type GitHubAppVaultRow, type GitHubWorkflowAppVaultRow,
 } from "@cairn/contract";
 import { GITHUB_API_ORIGIN, type CairnConfig } from "@cairn/contract/config";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import { SignJWT } from "jose";
 import type { AccessAssertionVerifier } from "./access/index.ts";
@@ -80,9 +81,9 @@ function appName(prefix: string, owner: string): string {
 
 function manifest(kind: Kind, owner: string, origin: string): object {
   const rights = kind === "checks"
-    ? { name: appName("Tidewaiter", owner), default_permissions: APP_PERMISSIONS }
+    ? { name: appName(PRODUCT_NAME, owner), default_permissions: APP_PERMISSIONS }
     : {
-      name: appName("Tidewaiter push", owner), default_permissions: WORKFLOW_PUSH_PERMISSIONS,
+      name: appName(`${PRODUCT_NAME} push`, owner), default_permissions: WORKFLOW_PUSH_PERMISSIONS,
       callback_urls: [`${origin}${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}`],
     };
   return {

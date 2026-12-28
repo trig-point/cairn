@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
 import type { BrowserContext, Page } from "playwright";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { checkWindowsInstalledCairn, herdrCaptureProblem, installedHerdrConfigHome, windowsWindowReport, type WindowObservation, parseWindowsReplicaInputs, refreshWindowsSavedSignIns, requireWindowsClaudeSignIn, restoreWindowsSavedSignIns, verifyWindowsSession, runWindowsInstalledJourney, requireCleanWindowsInventory, requireWindowsUninstallConfirmation, windowsRunCompleted, collectUninstallEvidence, captureRevokeEvidence, installedCairnResult, stoppedAtCeiling, waitForWindowsRemoval, WINDOWS_INSTALL_CEILING_MS, WINDOWS_UNINSTALL_CEILING_MS, windowsSignInPaths, verifyWindowsSavedBytes, disposeWindowsRun, saveWindowsBalancerSignIns, windowsBrowserEvidence, prepareWindowsRunAccess, launchWindowsBootstrap } from "../support/install-windows.mts";
 import { collectFailures } from "../support/install-inventory.mts";
 import { publish } from "../support/install-macos-host-guest.mts";
@@ -102,7 +103,7 @@ void test("installed health checks the authenticated tunnel response without a b
     assert.deepEqual(options?.headers, { "CF-Access-Client-Id": secret.clientId, "CF-Access-Client-Secret": secret.clientSecret });
     return Promise.resolve(url.pathname === "/healthz"
       ? Response.json({ status: "ok", accessVerification: "on" })
-      : new Response('<title>Tidewaiter</title><div id="root"></div>', { headers: { "content-type": "text/html; charset=utf-8" } }));
+      : new Response(`<title>${PRODUCT_NAME}</title><div id="root"></div>`, { headers: { "content-type": "text/html; charset=utf-8" } }));
   };
   await requireAuthenticatedHealth(origin, secret, healthy);
   assert.deepEqual(paths, ["/healthz", "/"]);

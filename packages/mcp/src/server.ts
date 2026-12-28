@@ -82,7 +82,8 @@ registerCorpusTools(server, {
 		? readDirectPublishAdmission(undefined, process.platform === "win32" ? windowsPublishPrivacy() : undefined, refused) : undefined,
 	forwardRead: createForwardRead(),
 	readPublication: createPublicationReader(),
-	resolveReadRoot: () => resolveReadRoot(),
+	// The connector's reader answers members, who may read what they wrote a moment ago.
+	resolveReadRoot: async () => ({...await resolveReadRoot(), forceFresh: server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME}),
 	resolveDocumentUrl,
 	publisherEnvironment: process.env,
 });
