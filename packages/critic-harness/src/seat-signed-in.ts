@@ -95,7 +95,7 @@ function reviewPrompt(input: Pick<SignedInReviewSeatInput, "kind" | "prompt">, s
   });
 }
 
-/** Adds to a refusal for size which files are the largest and what to do. */
+/** Adds the largest files and what to do to a size refusal. */
 async function sayHowToFit<Composed>(snapshot: Awaited<ReturnType<typeof createReviewSnapshot>>, compose: () => Composed): Promise<Composed> {
   try { return compose(); }
   catch (error) {
