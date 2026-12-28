@@ -20,6 +20,7 @@ process.stderr.write("");
 if (existsSync("break-${name}")) throw new Error("${name} is broken");
 const hits = files.filter((file) => existsSync(file) && readFileSync(file, "utf8").includes("${marker}"));
 for (const file of hits) process.stdout.write(file + ":1: ${name}-rule\\n");
+process.stdout.write("files read: " + files.filter((file) => !file.startsWith("skipped-by-${name}")).length + "\\n");
 if (files.length > 0) (await import("node:fs")).appendFileSync("seen-${name}", files.join(",") + "\\n");
 process.exitCode = hits.length > 0 ? 3 : 0;
 `;
@@ -108,6 +109,17 @@ void test("a push that deletes a branch or carries no commit of its own says not
   assert.deepEqual(seen("guard"), []);
 });
 
+for (const [name, check, other] of [["eslint", "ESLint", "config guard"], ["guard", "config guard", "ESLint"]] as const) {
+  void test(`a ${name} check that read none of the pushed files is not named as passed`, (context) => {
+    const { commit, push } = repository(context);
+    commit({ [`skipped-by-${name}.ts`]: "fine\n" });
+    const result = push();
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, new RegExp(`^${check} read none of the pushed files$`, "mu"));
+    assert.match(result.output, new RegExp(`^push checks passed: ${other} \\(`, "mu"));
+  });
+}
+
 void test("a pushed file that is not in the working folder is named, with no passed line", (context) => {
   const { git, commit, push, seen } = repository(context);
   git("checkout", "--quiet", "-b", "other");
@@ -168,6 +180,8 @@ void test("pnpm install switches the hook on, leaves another hooks path alone an
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   mkdirSync(join(directory, ".githooks"));
   writeFileSync(join(directory, ".githooks/pre-push"), "");
+  const { scripts } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  assert.match(scripts.prepare ?? "", /enablePushHook\(/u);
   const said: string[] = [];
   const hooksPath = () => spawnSync("git", ["config", "--local", "--get", "core.hooksPath"], { cwd: directory, encoding: "utf8", windowsHide: true }).stdout.trim();
   // No git checkout here: an install from an archive.

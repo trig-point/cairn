@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { baselineProblems, ESLINT_BASELINE_PATH, readBaseSignatures, readCommittedSignatures, repositoryPath, warningSignature } from "./baseline-utils.mts";
 import { isMainModule } from "./main-module.mts";
-import { FINDINGS_EXIT } from "./push-checks.mts";
+import { FINDINGS_EXIT, READ_PREFIX } from "./push-checks.mts";
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -52,6 +52,8 @@ async function main(): Promise<void> {
   const results = await untypedEngine().lintFiles(files);
   const findings = lintFindings(results, process.env.LINT_BASELINE_BASE_REF ?? "origin/main");
   for (const finding of findings) process.stdout.write(`${finding}\n`);
+  // ESLint returns no result for a file its config ignores.
+  process.stdout.write(`${READ_PREFIX}${results.length}\n`);
   if (findings.length > 0) process.exitCode = FINDINGS_EXIT;
 }
 

@@ -8,7 +8,7 @@ import * as ts from "typescript";
 import { isPair, isScalar, parseDocument, visit } from "yaml";
 import { completeGuardScan, recordGuardCatch } from "./guard-catches.mts";
 import { isMainModule } from "./main-module.mts";
-import { FINDINGS_EXIT } from "./push-checks.mts";
+import { FINDINGS_EXIT, READ_PREFIX } from "./push-checks.mts";
 export type ConfigGuardClass = "home path" | "hostname" | "key material" | "owner identity" | "personal home join";
 type AllowlistedGuardClass = "home path" | "hostname";
 export type ConfigGuardHit = Readonly<{ className: ConfigGuardClass; line: number; column: number; excerpt: string; }>;
@@ -1100,6 +1100,7 @@ function runFileScan(changedPaths: readonly string[]): void {
   const base = pushed.has(baselinePath) ? readBaseBaseline() : undefined;
   const findings = [...unlisted, ...fileScanFindings(scanResult, baseline, base)];
   for (const finding of findings) process.stdout.write(`${finding}\n`);
+  process.stdout.write(`${READ_PREFIX}${scanResult.filesScanned}\n`);
   if (findings.length > 0) process.exitCode = FINDINGS_EXIT;
 }
 function listFixtureSourcePaths(fixtureArgument: string): string[] {

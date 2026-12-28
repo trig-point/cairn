@@ -6,10 +6,12 @@ import { isMainModule } from "./main-module.mts";
 
 /** The exit code of a check, and of this program, that found something; any other failure is "could not run". */
 export const FINDINGS_EXIT = 3;
+/** Starts the stdout line on which a check says how many of the listed files it read; exit 0 alone does not. */
+export const READ_PREFIX = "files read: ";
 const CEILING_MS = 120_000;
 
 type Check = Readonly<{ name: string; script: string; args?: string[]; files: string[] }>;
-type CheckResult = Readonly<{ name: string; findings: string[]; notChecked?: string }>;
+type CheckResult = Readonly<{ name: string; findings: string[]; read?: number; notChecked?: string }>;
 
 export function runCheck(root: string, check: Check, base: string, signal: AbortSignal, onOutput?: () => void): Promise<CheckResult> {
   return new Promise((done) => {
@@ -19,9 +21,9 @@ export function runCheck(root: string, check: Check, base: string, signal: Abort
     const child = spawn(process.execPath, [resolve(root, check.script), ...(check.args ?? [])], { cwd: root, env, windowsHide: true });
     let stdout = "";
     let stderr = "";
-    const finish = (findings: string[], notChecked?: string) => {
+    const finish = (findings: string[], notChecked?: string, read?: number) => {
       signal.removeEventListener("abort", stop);
-      done({ name: check.name, findings, ...(notChecked === undefined ? {} : { notChecked }) });
+      done({ name: check.name, findings, ...(read === undefined ? {} : { read }), ...(notChecked === undefined ? {} : { notChecked }) });
     };
     const stop = () => {
       child.kill("SIGKILL");
@@ -31,12 +33,15 @@ export function runCheck(root: string, check: Check, base: string, signal: Abort
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
     child.on("error", (error) => finish([], `${check.name}: ${error.message}`));
     child.on("close", (status) => {
-      const findings = stdout.split("\n").filter((line) => line.length > 0);
-      if (status === 0) return finish([]);
+      const lines = stdout.split("\n").filter((line) => line.length > 0);
+      const findings = lines.filter((line) => !line.startsWith(READ_PREFIX));
+      const count = lines.find((line) => line.startsWith(READ_PREFIX))?.slice(READ_PREFIX.length);
       if (status === FINDINGS_EXIT && findings.length > 0) return finish(findings);
+      if (status === 0 && count !== undefined && /^\d+$/u.test(count)) return finish([], undefined, Number(count));
+      if (status === 0) return finish([], `${check.name} did not say how many files it read`);
       // Node prints the failing source line above the error itself, so only a line that starts as one counts.
-      const lines = stderr.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
-      const reason = lines.find((line) => /^\w*(?:Error|fatal)\b/u.test(line)) ?? lines.at(-1) ?? `exit ${status ?? "by signal"}`;
+      const errorLines = stderr.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+      const reason = errorLines.find((line) => /^\w*(?:Error|fatal)\b/u.test(line)) ?? errorLines.at(-1) ?? `exit ${status ?? "by signal"}`;
       finish([], `${check.name}: ${reason}`);
     });
     // A check that dies before reading its input is reported by its exit, not by this pipe.
@@ -96,8 +101,9 @@ async function pushChecks(root: string, updates: string, signal: AbortSignal, re
   for (const finding of findings) report(finding);
   for (const result of results) if (result.notChecked !== undefined) report(`NOT CHECKED: ${result.notChecked}`);
   for (const entry of unread) report(`NOT CHECKED: ${entry.name}: not in the working folder: ${entry.files.join(", ")}`);
+  for (const result of results) if (result.read === 0) report(`${result.name} read none of the pushed files`);
   if (findings.length > 0) return FINDINGS_EXIT;
-  const passed = results.filter((result) => result.notChecked === undefined && unread.every((entry) => entry.name !== result.name))
+  const passed = results.filter((result) => result.notChecked === undefined && result.read !== 0 && unread.every((entry) => entry.name !== result.name))
     .map((result) => result.name);
   if (passed.length === 0) return 0;
   let edited: string[] = [];
