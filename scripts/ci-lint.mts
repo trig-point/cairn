@@ -108,6 +108,8 @@ export async function runLintUnits(units: LintUnit[], root: string): Promise<Uni
     const unit = units[index]!, output = join(directory, `${index}.json`);
     const child = spawn(process.execPath, [...process.execArgv, resolve(root, "scripts/ci-lint.mts"), "--unit", JSON.stringify(unit), output], { cwd: root, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     running.add(child);
+    // Said at once: a child that hangs would otherwise not be named in the log.
+    process.stdout.write(`unit ${unitName(unit)}: started\n`);
     child.stdout.on("data", (chunk: Buffer) => printed[index]!.push([process.stdout, chunk]));
     child.stderr.on("data", (chunk: Buffer) => printed[index]!.push([process.stderr, chunk]));
     try {

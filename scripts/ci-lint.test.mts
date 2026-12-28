@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { lintEngine, lintSelection, lintUnits, runLintUnits, type LintUnit } from "./ci-lint.mts";
@@ -88,6 +88,7 @@ const [name] = JSON.parse(spec).full;
 const write = () => writeFileSync(output, JSON.stringify({ typed: [], full: [{ filePath: name }] }));
 const until = (path) => new Promise((done) => { const look = () => existsSync(path) ? done() : setImmediate(look); look(); });
 if (name === "killed") process.kill(process.pid, "SIGKILL");
+if (name === "third") writeFileSync("third-started", "");
 if (name === "waits") await new Promise(() => setInterval(() => {}, 1000));
 if (name === "first") { await until("second-ended"); console.log("from first"); write(); }
 if (name === "second") { console.log("from second"); write(); writeFileSync("second-ended", ""); }
@@ -103,8 +104,9 @@ async function withStandIn(names: string[], run: (units: LintUnit[], root: strin
 }
 
 await test("a lint child that is killed names its unit and ends the other child", async () => {
-  await withStandIn(["waits", "killed"], async (units, root) => {
+  await withStandIn(["waits", "killed", "third"], async (units, root) => {
     await assert.rejects(runLintUnits(units, root), /ESLint child failed for killed/u);
+    assert.equal(existsSync(join(root, "third-started")), false);
   });
 });
 
