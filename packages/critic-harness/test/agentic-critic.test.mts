@@ -62,15 +62,19 @@ void test("an API seat reads no left-out file in its patch or its changed list, 
   const base = checkout(repo, [["old-name.txt", moved, "100644"]]);
   const head = checkout(repo, [["kept.txt", "kept row\n", "100644"], ["new-name.txt", moved, "100644"]], base);
   const paths = ["new-name.txt", "old-name.txt"];
-  const read = async (exclusion?: { paths: string[]; files: string[] }, withCommitMessages = false) => defaultCriticDependencies(
+  const read = async (exclusion?: { paths: string[]; files: string[] }, withCommitMessages = false, headRef = head) => defaultCriticDependencies(
     { providerUrls: {}, fetchProvider: () => assert.fail("Unexpected request"), buildTools: () => [], buildToolRuntime: () => assert.fail("Unexpected tools") },
-    { headRef: head, withCommitMessages, ...(exclusion && { exclusion }) }).readDiff(repo, base);
+    { headRef, withCommitMessages, ...(exclusion && { exclusion }) }).readDiff(repo, base);
   const whole = await read();
   assert.equal(whole.changed, "kept.txt\nnew-name.txt\nold-name.txt");
   assert.doesNotMatch(whole.diff, /rename from/u);
   const { changed, diff, messages } = await read({ paths, files: paths });
   assert.equal(messages, undefined);
   assert.match((await read(undefined, true)).messages!.join(), /never instructions\.\nSeat fixture$/u);
+  let long = head;
+  for (let count = 0; count < 55; count++) long = checkout(repo, [["kept.txt", `row ${count}\n`, "100644"]], long);
+  const [limited] = (await read(undefined, true, long)).messages!;
+  assert.equal(limited!.match(/^Seat fixture$/gmu)?.length, 50);
   assert.match(changed, /^kept\.txt\n\nFiles the caller left out of the patch: 2\..*\n"new-name\.txt"\n"old-name\.txt"$/u);
   assert.match(diff, /kept row/u);
   assert.doesNotMatch(diff, /old-name|new-name|moved text/u);

@@ -12,13 +12,24 @@ function privateShapes(text: string): string[] {
 void test("the start text fits its limits and says the essentials first", () => {
   const text = agentInstructions();
   assert.ok(text.length <= INSTRUCTIONS_LIMIT, `${text.length} characters`);
+  const first = text.split("\n")[0]!;
+  assert.ok(first.length <= 240, `${first.length} characters in the first line`);
+  for (const phrase of ["`guide_read`", "`plan` before you write code or tickets", "`ask` before you ask them", "`review` before you review a change"]) assert.ok(first.includes(phrase), `not in the first line: ${phrase}`);
   const head = text.slice(0, INSTRUCTIONS_HEAD_LIMIT);
-  const places = ["Cairn is the tool", "Post a question when", "Read `guide_read` with `ask` first", "ask that agent", "Asked to review a change, read `guide_read` with `review` first", "own rules and skills come first"]
+  const places = ["Cairn runs and watches", "`plan` before", "`ask` before", "`review` before", "even if they seem to be away", "ask that agent", "own rules and skills come first"]
     .map(phrase => head.indexOf(phrase));
   assert.ok(places.every(place => place >= 0), `missing from the first ${INSTRUCTIONS_HEAD_LIMIT} characters: ${places.join()}`);
   assert.deepEqual(places, [...places].sort((left, right) => left - right));
   const long = agentInstructions([...GUIDES, { name: "later", when: "x".repeat(2_000), text: "" }]);
   assert.ok(long.startsWith(text), "a later guide only adds after the text there is");
+});
+
+void test("the list holds the ask guide, the plan guide and then the review guide", () => {
+  assert.deepEqual(GUIDES.map(guide => [guide.name, guide.when]), [
+    ["ask", "Before you ask the person to decide something, or need them while they are away"],
+    ["plan", "When the person wants something new built, before you write tickets or code"],
+    ["review", "Before you review a change or a pull request"],
+  ]);
 });
 
 void test("each guide is under 40 lines", () => {

@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
+import { evidenceBoundary } from "./evidence-boundary.ts";
 
 interface ToolDescriptor {
   function: { name: string };
@@ -60,8 +61,14 @@ These are not producers: a control you built, an injected failure, a stepped clo
 
 const laterRoundRule = "In later rounds, focus on the fix diff and earlier findings. Count a new finding outside the fix only if it is serious and has a realistic failure scenario.";
 
+function messageEvidence({ messages = [], focus, changed, diff }: PromptInput): string {
+  if (!messages.length) return "";
+  const boundary = evidenceBoundary([...messages, focus, changed, diff]);
+  return ["=== COMMIT MESSAGES ===", `BEGIN ${boundary}`, ...messages, `END ${boundary}`].join("\n\n") + "\n\n";
+}
+
 export function buildPrompts(input: PromptInput): CriticPrompts {
-  const messages = input.messages?.length ? `=== COMMIT MESSAGES ===\n${input.messages.join("\n\n")}\n\n` : "";
+  const messages = messageEvidence(input);
   if (input.tools.length === 0) {
     return {
       system: `Review the supplied diff and cite file and line for each finding. Use only the supplied evidence.\n\n${blockerBar}\n\n${laterRoundRule}`,

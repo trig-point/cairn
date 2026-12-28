@@ -392,7 +392,7 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   const over = await run("patch-fit", far);
   assert.ok(over.sizes, "the refusal names both sizes");
   assert.deepEqual([over.exitCode, over.seats, over.requests], [2, 0, 0]);
-  assert.match(errors.join(""), /Its largest files: "removed\.ts" \(\d+ bytes\)\.\nLeave generated files out with --leave-out <path>/u);
+  assert.match(errors.join(""), /Its largest files, before and after together: "removed\.ts" \(\d+ bytes\)\.\nLeave generated files out with --leave-out <path>/u);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "patch-fit")), false);
   // One prompt byte takes one byte of room, so this prompt leaves exactly the patch's size.
   const fitting = far - (Number(over.sizes[1]) - Number(over.sizes[2]));

@@ -2065,7 +2065,9 @@ void test("a make refused after the copy was added, as when its marker cannot be
   const refused = { kind: "refused", line: "Could not make the lane's own copy." } as const;
   for (const [removal, line] of [[{ kind: "removed" }, refused.line],
     [{ kind: "kept", line: "It holds changes or files.", folder: "/copies/a" }, `${refused.line} Own copy kept: It holds changes or files. /copies/a`],
-    [{ kind: "refused", line: "No answer from the machine. Repeat the start." }, `${refused.line} A copy may remain.`]] as const) {
+    [{ kind: "refused", line: "No answer from the machine. Repeat the start." }, `${refused.line} A copy may remain.`],
+    [{ kind: "kept", line: "The copy is gone; its empty folder is still open in a program:", folder: "/copies/a" },
+      `${refused.line} The copy is gone; its empty folder is still open in a program: /copies/a`]] as const) {
     const asked: string[] = [];
     const made = await makeOwnCopy(payload => { asked.push(payload.op); return Promise.resolve(payload.op === "make" ? refused : removal); },
       { attemptId: "attempt", lane: "a", ticket: "CAI-1", kind: "codex", workingDirectory: "/repo" }, 1_000, () => 10_000);

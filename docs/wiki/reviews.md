@@ -45,7 +45,7 @@ its own.
 | Count | What it means |
 |---|---|
 | `passed` | Enough reviewers say to ship. |
-| `held` | A reviewer says not to ship yet, or a critical finding is open. |
+| `held` | At least as many reviewers say not to ship as say to ship, or a critical finding is open. |
 | `no-result` | Too few reviewers gave an answer, or nobody read a file that needs a reader. |
 | `findings-not-recorded` | The agent hasn't recorded what it decided about the findings. Ask it to. |
 
@@ -72,14 +72,18 @@ main branch, use a new ID.
 | Your own questions to the reviewers | `--prompt-file <path>`. End the file by asking for one last line, `VERDICT: SHIP` or `VERDICT: HOLD`. |
 | To keep generated files out | `--leave-out <path>`, once for each file |
 
-If the change is too large, the review doesn't start and names the largest files. Leave out the
-generated ones, or run two reviews that each leave out what the other reads.
+If the change is too large for a Claude or Codex reviewer, the review doesn't start and names the
+largest files. A Gemini reviewer has its own, higher limit and says so in its result. Leave out the
+generated files, or run two reviews that each leave out what the other reads.
 
 While it runs, a line every 15 seconds says how many reviewers are done:
 
 ```text
-Review panel: 1/2 seats settled, 45s elapsed
+Review panel: 8/11 seats settled, 45s elapsed
 ```
+
+The number includes reviewers that aren't set up on this computer. They finish at once and don't
+count.
 
 The result is one long line of JSON. Each entry in `seats` is a reviewer: `outcome.verdict` is its
 verdict and `outcome.text` is what it wrote. `sidecarRunDir` names the folder with one file for each

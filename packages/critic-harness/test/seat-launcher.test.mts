@@ -843,6 +843,20 @@ void test("a CLI seat is told which files the caller left out and is not told it
   assert.doesNotMatch(outcome.text, /complete/u);
 });
 
+void test("a refusal for size stands when the largest files cannot be listed, and names no path of this machine", { skip: process.platform === "win32" }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-no-list-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const repo = join(scratch, "repo");
+  const base = checkout(repo);
+  const head = checkout(repo, [["large", "a".repeat(1025), "100644"]], base);
+  const git = join(scratch, "git");
+  writeFileSync(git, '#!/bin/sh\nfor word; do [ "$word" = --raw ] && exit 1; done\nexec /usr/bin/git "$@"\n', { mode: 0o700 });
+  const snapshot = await createReviewSnapshot(repo, scratch, head, base, snapshotGitEnvironment(process.env), Date.now() + 30_000,
+    new AbortController().signal, git, 1024);
+  assert.equal(snapshot.patchOver, 1024);
+  assert.match(await snapshot.howToFit(), /^Its largest files could not be listed \(Error\)\.\nLeave generated files out/u);
+});
+
 void test("commit messages are one block of evidence, cut at 8 KiB between characters, and none when empty", () => {
   assert.deepEqual(commitMessages("\n\n"), []);
   const [block] = commitMessages(`x${"é".repeat(5_000)}`);
@@ -874,9 +888,14 @@ void test("a left-out file, renamed or not, is in no seat patch and no longer co
   const fit = { repo, head, baseRef: base, prompt: "Review fixture", seats: [{ id: "sonnet", kind: "sonnet" as const }], signal: new AbortController().signal };
   const refused = await findPatchRefusal(fit);
   assert.equal(refused?.id, "sonnet");
-  const largest = /Its largest files: "large\.txt" \((\d+) bytes\), "(?:new|old)-name\.txt" .*"kept\.txt" \(\d+ bytes\)\.\n.*--leave-out.*two runs/u.exec(refused.reason);
-  assert.ok(Number(largest?.[1]) > 200_000, refused.reason);
+  const largest = /Its largest files, before and after together: "large\.txt" \((\d+) bytes\), "(?:new|old)-name\.txt" \(220 bytes\), .*"kept\.txt" \(9 bytes\)\.\n.*--leave-out.*two runs/u.exec(refused.reason);
+  assert.equal(Number(largest?.[1]), 200_000, refused.reason);
   assert.equal(await findPatchRefusal({ ...fit, exclusion }), undefined);
+  const named = checkout(repo, [["kept.txt", "kept row\n", "100644"], ["gr\u00f6\u00dfe liste.txt", "large row\n".repeat(20_000), "100644"]], base);
+  const spaced = await findPatchRefusal({ ...fit, head: named });
+  const [, path] = /together: "([^"]+)"/u.exec(spaced!.reason) ?? [];
+  assert.equal(path, "gr\u00f6\u00dfe liste.txt");
+  assert.equal(await findPatchRefusal({ ...fit, head: named, exclusion: { paths: [path!], files: [path!] } }), undefined, "the name fits --leave-out");
 });
 
 void test("a CLI seat that cannot prepare its inputs names the step and the path", { skip: process.platform === "win32" }, async context => {

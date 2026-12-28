@@ -4,6 +4,7 @@
  */
 
 import { z } from "zod";
+import { LINEAR_WEB_ORIGIN } from "./linear-team-keys.ts";
 
 export type Guide = Readonly<{
   name: string;
@@ -48,6 +49,47 @@ Never check in a loop.
 If it is still open, stop that part, say what is waiting, and do not choose for the person.
 `;
 
+const PLAN_GUIDE = `# From a wish to tickets
+
+For something new that the person wants built. If there is a ticket already, if it is a small change,
+or if they want no tickets, do the work without this guide.
+
+## Before you write
+1. Read the code that is there. If you have a Linear tool, search for tickets that already cover the
+   wish and show what you find. If you have none, say so now: ${LINEAR_WEB_ORIGIN}/docs/mcp shows how
+   to connect one, and the person signs in. Never use the Linear key that Cairn has.
+2. Ask here what changes the result and what you cannot find out yourself, all at once, each with
+   your suggestion. Ask for the Linear team if you cannot tell. Then stop and wait for the answer.
+3. Write one page at most: what the finished thing does, who it is for, what is not part of it, what
+   is still undecided, and how the person will see that it works.
+
+## Cut it into tickets
+- One ticket is one pull request that can be merged alone and leaves everything working. The first
+  one is the smallest version that runs. A small wish is one ticket.
+- The title says what is different afterwards. The text says why, what changes, which tests show it,
+  and "Done when" as something the person can check. It never starts with "Waits for:" or
+  "Trigger:", and never holds a password or a key.
+- For each ticket, name the tickets that must be finished first, and only those.
+- Leave out work that depends on something undecided, and say so.
+
+## Show it
+Save the page, the tickets in building order, and the names of the Linear team and project in a new
+file in the project's folder. Don't commit it. Show it all, and wait for a yes before you file or
+build anything. Write the yes into the file. After a change, take the yes out, show all, wait again.
+
+## File it in Linear
+1. If the tool needs a new session, give the person the line to start it with: "Read Cairn's guide
+   \`plan\` (\`cairn guide plan\`), then go on from <path>". Without a yes in the file, show it again.
+2. Search again. If a ticket without a link in the file covers part of this, show it and wait for a
+   new yes. One ticket alone goes into a project they have, or into none; more get one project with
+   the page as its text. File in building order, in Backlog (never Triage), without a priority, with
+   "blocked by" links. Write each link into the file at once, the project's too. Skip what has one.
+3. Read it all back and repair it. Delete the file only if nothing is missing. Else say where it is.
+4. Give the person the link. To see a project in Cairn, they connect Linear under Settings, Linear
+   access, and add the project on the Tracked work page. Say which tickets wait for no other, and
+   ask if you should build the first one.
+`;
+
 const REVIEW_GUIDE = `# Review a change
 
 If another agent gave you this work, or the project has its own way to review, use that instead.
@@ -55,18 +97,19 @@ A review reads commits only. Never commit, stash or move the person's work for i
 
 ## Start
 1. Find the full commit, the target branch and the remote that holds that branch. Fetch the branch once.
-2. If the commit is checked out here with nothing uncommitted, <folder> is this one. If not, make one:
+2. Always make a folder of its own for the review. Skip the first line if you have the commit already:
 
        git fetch <remote> pull/<number>/head
-       git worktree add --detach <folder outside the project> <full commit>
+       git worktree add --detach "<folder outside the project>" <full commit>
 
 3. The ID is pr-<number>-<first 12 of the commit>, or commit-<first 12> without a pull request.
-   Start this in the background, with its output in a file. It can take an hour:
+   Start this in the background, with its output in a file outside the project. It can take an hour:
 
-       cairn review-panel --repo <folder> --expected-head <full commit> --target-branch <branch> --base-remote <remote> --request-id <ID>
+       cairn review-panel --repo "<folder>" --expected-head <full commit> --target-branch <branch> --base-remote <remote> --request-id <ID>
 
-   If your sandbox stops it, ask to run it outside. To get a lost result, run the same line from the same
-   folder, without a new fetch. After a run that was stopped, add -2 to the ID. In Git Bash on Windows, type cairn.cmd for cairn.
+   If your sandbox stops it, ask to run it outside. In Git Bash on Windows, type cairn.cmd for cairn.
+   The same line with the same ID, without a new fetch, only gets the earlier result. To review the same commit
+   again, after a stopped run or when the target branch moved, add -2 to the ID, then -3.
    If no reviewer started, the output says why and what to run. If that is refused too, give the person that line.
 
 ## Record, even when there are no findings
@@ -80,16 +123,16 @@ A review reads commits only. Never commit, stash or move the person's work for i
 
    A HOLD counts until you decline it. If none of its findings is right, add "declinedHolds": [{"reviewer": "<seatId>", "reason": "<why>"}].
 6. Run: cairn review-panel record <ID> --file "<path>". It returns the count and what is still open.
-7. Tell the person the count and which commit it is for: a later commit is not reviewed. Remove a folder you made.
+7. Tell the person the count and which commit it is for: a later commit is not reviewed. Remove the folder you made.
 
-## Repair
-Someone else's pull request: stop here, unless you were asked to repair it.
-Your own change, or you were asked: repair what you accepted, push, and say which findings you did not accept and
-why. If the review was held, review the repaired commit once more. If it is held again, ask the person.
+## Repair only a change you wrote yourself in this session, or one you were asked to repair
+Asked only to review: stop here, edit nothing and push nothing. Otherwise repair what you accepted, push, and say which findings you
+did not accept and why. If the review was held, review the repaired commit once more. If it is held again, ask the person.
 `;
 
 export const GUIDES = [
   { name: "ask", when: "Before you ask the person to decide something, or need them while they are away", text: ASK_GUIDE },
+  { name: "plan", when: "When the person wants something new built, before you write tickets or code", text: PLAN_GUIDE },
   { name: "review", when: "Before you review a change or a pull request", text: REVIEW_GUIDE },
 ] as const satisfies readonly Guide[];
 
@@ -107,12 +150,11 @@ export const INSTRUCTIONS_LIMIT = 1_500;
 /** An agent may keep only this much of the start text, so what it must know comes first. */
 export const INSTRUCTIONS_HEAD_LIMIT = 512;
 
+// Codex shows its model only the start of the first line of a server's start text.
 const INSTRUCTIONS_HEAD = [
-  "Cairn is the tool this person uses to run and watch their coding agents. It can put a question from you in front of them.",
+  "Cairn runs and watches this person's coding agents. Read its guide first (tool `guide_read`): `plan` before you write code or tickets for something new, `ask` before you ask them to decide something, `review` before you review a change.",
   "Post a question when only the person can decide how your work goes on, even if they seem to be away.",
-  "Read `guide_read` with `ask` first.",
   "If another agent gave you this work, ask that agent instead.",
-  "Asked to review a change, read `guide_read` with `review` first.",
   "The person's own rules and skills come first.",
 ].join("\n");
 

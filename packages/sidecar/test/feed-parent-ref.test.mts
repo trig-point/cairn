@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+
+import { MuseSessions } from "@cairn/connector";
 
 import type { AgentStateMessage } from "@cairn/contract";
 
@@ -121,6 +126,36 @@ void test("the consumer publishes a qualified reference for a parent it can see"
       node: CHILD_NODE,
       value: "fable-cairn-orch",
     });
+  } finally {
+    consumer.close();
+  }
+});
+
+void test("another Muse's swap leaves a Muse agent its occurrence on the host", async (context) => {
+  const dataHome = await mkdtemp(join(tmpdir(), "muse-consumer-"));
+  context.after(() => rm(dataHome, { recursive: true, force: true }));
+  const folder = join(dataHome, "muse", "runtime", "muse", "sessions");
+  await mkdir(folder, { recursive: true });
+  const muse = new MuseSessions(() => true, dataHome);
+  muse.front("w1:p2", "term_lane", 1, 1);
+  muse.report("w1:p2", "01a2b7ab-ba3f-7e12-a717-10302d75fe46");
+  const source = new ScriptedSource(CHILD_NODE);
+  const consumer = new FeedConsumer([muse.tapFeed(source)], { heartbeatSilenceMs: 200 });
+  const occurrences = new Set<string>();
+  const kinds: string[] = [];
+  consumer.subscribe(({ message }) => {
+    kinds.push(message.type);
+    if (message.type === "agent.state") occurrences.add(message.occurrenceId);
+  });
+  const row = snapshot({ agent: "muse" });
+  delete (row as { agent_session?: unknown }).agent_session;
+  try {
+    source.open();
+    source.emit({ event: "agent.list", agents: [row] });
+    await writeFile(join(folder, "01a2b7ac-9104-7b20-8901-1bdac5ecd239.json"), "{}");
+    source.emit({ event: "agent.list", agents: [{ ...row, agent_status: "idle" }] });
+    assert.equal(kinds.includes("agent.gone"), false);
+    assert.equal(occurrences.size, 1);
   } finally {
     consumer.close();
   }

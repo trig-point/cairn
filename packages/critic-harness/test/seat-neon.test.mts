@@ -130,7 +130,7 @@ void test("a patch past the Neon seat's read limit names its largest file and wh
   const head = checkout(fixture.repo, [["generated.txt", "generated row\n".repeat(620_000), "100644"], ["small.txt", "row\n", "100644"]], fixture.base);
   const { outcome } = await fixture.launch("answer", { head });
   assert.equal(outcome.status, "truncated");
-  assert.match((outcome as { reason: string }).reason, /exceeds the review limit\nIts largest files: "generated\.txt" \(\d{7} bytes\), .*\n.*--leave-out/u);
+  assert.match((outcome as { reason: string }).reason, /exceeds the review limit\nIts largest files, before and after together: "generated\.txt" \(\d{7} bytes\), .*\n.*--leave-out/u);
   assert.equal(fixture.started(), false);
 });
 

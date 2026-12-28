@@ -1,3 +1,4 @@
+import { readPaneRunsMuse } from "../src/muse-proof.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -599,3 +600,21 @@ void test("forget goes on when the Muse pane is gone before its processes are re
   assert.equal(forgetKind(reply), "record_dropped", JSON.stringify(reply));
   assert.equal(world.writes.includes("pane.close"), true);
 });
+
+void test("forget refuses a suspended Muse, which its pane's processes show and its foreground does not", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const rows = [[100, 1, "zsh"], [101, 100, "muse-bin-1.5.5-R11585.1"]] as const;
+  const readProcesses = () => Promise.resolve({ kind: "ok" as const, durationMs: 0,
+    rows: rows.map(([pid, parentPid, basename]) => ({ kind: "unread" as const, pid, parentPid, basename, reason: "fixture" })) });
+  const world = await forgetWorld({
+    "agent.list": [listStepWithAgentPatch({ name: null, agent: "muse" })],
+    "pane.process_info": [processInfoStep],
+    "pane.close": [captured.closePane],
+  }, undefined, {}, { platform: "darwin", museProof: { held: () => Promise.resolve(false),
+    paneRuns: async (info) => await readPaneRunsMuse(info, readProcesses) } });
+  context.after(world.cleanup);
+  await writeRoster(world.rosterPath, { [`unnamed agent (${captured.paneId})`]: strandedEntry });
+  world.executor.receive(unnamedForgetRequest("forget-muse"), world.link);
+  assert.equal(forgetKind(await settledReply(world, "forget-muse")), "live_agent");
+  assert.equal(world.writes.includes("pane.close"), false);
+});
+
