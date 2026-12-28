@@ -72,3 +72,9 @@ void test("a switch that waits for another Gemini agent says so", () => {
     assert.equal(switchReading(saved({ state, detail: "Another Gemini agent runs here" }))?.line, "Another Gemini agent runs here");
   }
 });
+
+void test("a restart for the role reads as a restart, not as a switch of permissions", () => {
+  assert.equal(switchReading(saved({ state: "waiting", forRole: true }))?.line, "Restarting");
+  assert.equal(switchReading(saved({ state: "closed", reason: "not-stopped", forRole: true }))?.line, "Not restarted: the agent did not stop");
+  assert.equal(switchReading(saved({ state: "stopped", forRole: true }), { running: true })?.line, "Running, not restarted");
+});

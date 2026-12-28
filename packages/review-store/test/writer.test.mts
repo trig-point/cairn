@@ -2570,3 +2570,84 @@ void test("a computer that could tell about no reviewer leaves the state unknown
   assert.deepEqual(companiesNowOf([reported(at, sol), reported(at, "sonnet"), silent]), { state: "several" });
   assert.equal(companiesNowOf([reported(at, sol), { ...silent, reviewers: [{ seatId: sol, state: "set-up" as const }] }]).state, "one");
 });
+
+void test("a repair receipt counts for one head, is never the author's, and ends when the review's findings change", (context) => {
+  const { options, open, sql } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: ReviewHistoryOperation["name"], sent: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never> & { cause: string; count: { targetBranch?: string }; findings: { id: string; state: string }[] };
+    } finally { reader.close(); }
+  };
+  const [reviewed, head] = ["a".repeat(40), "e".repeat(40)];
+  const passing = [panelSeat(sol, "VERDICT: SHIP"), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet" })];
+  call("review_run_record", panelRun({ seats: passing, setUp: [{ seatId: sol, state: "set-up" }] }));
+  const finding = (id: string, more: object = {}) => ({ id, summary: `${id} breaks`, severity: "medium", locations: ["a.ts:1"], foundBy: "sonnet", corroboratedBy: [], critical: false, assessment: "accepted", ...more });
+  const findings = [finding("F-1"), finding("F-2", { assessment: undefined }), finding("wrong", { assessment: "false_positive" }), finding("small", { severity: "low" }),
+    finding("small-key", { severity: "low", touches: ["keys"] })];
+  const round = { correlationId: "repair-round", repo: "owner/repo", pr: 7, targetRef: reviewed, changedFiles: ["a.ts"], findings,
+    census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "Read it.", usage: null }, inspected: [] }], runs: [{ machine: "one", runId: "panel-run-1" }] };
+  const asked = { repository: "owner/repo", pr: 7, head, authors: ["claude-opus-5-6[1m]"], moved: [] as object[], startable: ["gpt-6.2-sol", "claude-opus-5-6", "claude-sonnet-5-6"] };
+  const start = (more: object = {}) => call("review_repair_start", { ...asked, ...more });
+  assert.equal(start().result, "not-checked", "no recorded review");
+  const recorded = call("review_record", round);
+  assert.equal(recorded.status, "recorded", JSON.stringify(recorded));
+  const ready = start();
+  assert.deepEqual([ready.result, ready.reviewed, ready.targetBranch, ready.models], ["ready", reviewed, "main", ["gpt-6.2-sol", "claude-sonnet-5-6"]], JSON.stringify(ready));
+  assert.deepEqual(ready.findings.map(({ id, state }) => [id, state]), [["F-1", "open"], ["F-2", "open"], ["small", "optional"], ["small-key", "open"], ["wrong", "closed"]]);
+  assert.deepEqual(start({ authors: ["paid-key/gpt-6.2-sol-high", "person"] }).models, ["claude-opus-5-6", "claude-sonnet-5-6"]);
+  assert.deepEqual(start({ authors: ["claude-opus-9"] }).models, ["gpt-6.2-sol"], "an unknown name rules out its company");
+  assert.match(start({ authors: ["opus"] }).cause, /no full model name\. Known names: .*claude-opus-5-6/u);
+  assert.match(start({ startable: ["claude-opus-5-6"] }).cause, /no model that isn't an author/u);
+  assert.match(start({ moved: [{ finding: "F-9", ticket: "ABC-1" }] }).cause, /no finding F-9/u);
+
+  const question = { repository: asked.repository, pr: asked.pr, head, authors: asked.authors, moved: asked.moved };
+  const answer = { ...question, reviewed, reviewDigest: ready.reviewDigest, askedModel: "gpt-6.2-sol", text: "Fixed.\nREPAIR: PASS" };
+  const record = (more: object = {}) => call("review_repair_record", { ...answer, ...more });
+  const read = (commit = head) => call("review_run_read", { repository: "owner/repo", commit }).repair as unknown as { result: string; cause?: string; };
+  for (const refused of [{ text: "REPAIR: FAIL" }, { text: "REPAIR: FAIL style a.ts" }, { text: "REPAIR: PASS\nThanks" }, { text: "REPAIR: FAIL new-fault a.ts" },
+    { text: "REPAIR: FAIL not-fixed wrong" }, { text: "REPAIR: FAIL not-fixed small" }, { text: "REPAIR: FAIL not-fixed F-1", moved: [{ finding: "F-1", ticket: "ABC-1" }] },
+    { askedModel: "claude-opus-5-6" }, { observedModel: "claude-opus-5-6-high" }, { reviewDigest: "old" }, { text: "REPAIR: PASS\nREPAIR: PASS" }, { text: "REPAIR: PASS\nBut no.\nREPAIR: FAIL not-fixed F-1" }]) {
+    assert.equal(record(refused).code, "REPAIR_REFUSED", JSON.stringify(refused));
+  }
+  assert.equal(read().result, "not-checked");
+  assert.deepEqual([record().status, record().status, read().result, start().result], ["recorded", "already_recorded", "pass", "pass"]);
+  assert.equal(read("d".repeat(40)).result, "not-checked", "another head");
+  assert.equal(read(reviewed).result, "not-needed");
+  assert.deepEqual([record({ text: "REPAIR: FAIL not-fixed F-2" }).result, record().result, read().result], ["fail", "fail", "fail"], "of two answers the fail stays");
+  // The same findings, but the review's newest run is against another branch now.
+  call("review_run_record", panelRun({ runId: "moved", targetBranch: "release", seats: passing.map((seat) => ({ ...seat, startedAt: "2030-01-01T00:00:00.000Z" })), setUp: [{ seatId: sol, state: "set-up" }] }));
+  assert.equal(call("review_record", { ...round, correlationId: "moved", findings: [], runs: [{ machine: "one", runId: "moved" }] }).status, "recorded");
+  assert.equal(call("review_run_read", { repository: "owner/repo", commit: reviewed }).count.targetBranch, "release");
+  assert.match(read().cause!, /findings changed after the check/u);
+  assert.equal(start().result, "not-checked");
+  assert.match(JSON.stringify(record()), /findings changed after the check/u);
+  const correction = { ...round, targetRef: `again@${reviewed}`, supersedesRoundKey: JSON.stringify(["owner/repo", "repair-round", reviewed]), findings: [...findings, finding("F-3")] };
+  assert.equal(call("review_record", correction).status, "recorded");
+  assert.match(read().cause!, /findings changed after the check/u);
+  assert.equal(start().result, "not-checked", "a head with a receipt is not checked again");
+  // A head with runs of its own answers for itself.
+  const own = "9".repeat(40);
+  const fresh = start({ head: own });
+  assert.equal(fresh.result, "ready");
+  const ownRecord = (text = answer.text) => record({ head: own, reviewDigest: fresh.reviewDigest, text });
+  assert.equal(ownRecord().status, "recorded");
+  call("review_run_record", panelRun({ runId: "own", commit: own, seats: passing }));
+  for (const word of ["findings-not-recorded", "held"]) {
+    if (word === "held") {
+      call("review_run_record", panelRun({ runId: "own-hold", commit: own, seats: [panelSeat(sol, "VERDICT: HOLD"), panelSeat("sonnet", "VERDICT: HOLD", { askedModel: "sonnet" })] }));
+      call("review_record", { ...round, correlationId: "own", targetRef: own, findings: [], runs: ["own", "own-hold"].map((runId) => ({ machine: "one", runId })) });
+    }
+    assert.deepEqual([read(own).result, start({ head: own }).result], ["not-checked", "not-checked"], word);
+    for (const told of [read(own).cause!, start({ head: own }).cause, JSON.stringify(ownRecord())]) assert.match(told, new RegExp(`own review is ${word}`, "u"));
+  }
+  sql.exec("UPDATE review_repair_receipt SET body_json = 'broken'");
+  assert.equal(read().result, "not-read");
+});

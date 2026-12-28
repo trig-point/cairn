@@ -81,7 +81,7 @@ function routeNotSetUp(kind: "gateway" | "direct", env: NodeJS.ProcessEnv): stri
  * Why this seat was never set up on this machine, so no vote is expected of it; undefined when it is set up
  * or when that cannot be told. Reads which fields of the Claude account file are set, prints none of them and starts no process.
  */
-export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "gemini" }>, login: SeatLogin, codexCommand?: string,
+export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "gemini" | "claude" }>, login: SeatLogin, codexCommand?: string,
   env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | undefined {
   if (login.kind === "unreadable") return undefined;
   // A review gateway in the config is set up, even when this run was given none of its settings.

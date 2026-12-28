@@ -6,7 +6,7 @@ import {test} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {AGENT_ROLES} from "@cairn/contract";
-import {agentInstructions, GUIDES} from "@cairn/contract/guides";
+import {agentInstructions, guideList, GUIDES} from "@cairn/contract/guides";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
@@ -25,8 +25,11 @@ void test("guide_read serves every role the guide it names, read-only", async ()
 		await client.connect(near);
 		const {tools} = await client.listTools();
 		assert.equal(tools.find((tool) => tool.name === "guide_read")?.annotations?.readOnlyHint, true, role);
-		const read = await client.callTool({name: "guide_read", arguments: {name: "ask"}});
-		assert.deepEqual(read.content, [{type: "text", text: GUIDES[0].text}], role);
+		assert.ok(tools.find((tool) => tool.name === "guide_read")?.description?.endsWith(`\n${guideList()}`), role);
+		for (const {name, text} of GUIDES) {
+			const read = await client.callTool({name: "guide_read", arguments: {name}});
+			assert.deepEqual(read.content, [{type: "text", text}], `${role} ${name}`);
+		}
 		const unknown = await client.callTool({name: "guide_read", arguments: {name: "nothing"}});
 		assert.equal(unknown.isError, true, role);
 		await client.close();

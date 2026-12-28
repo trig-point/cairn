@@ -260,7 +260,7 @@ function unpreparedView(signal: AbortSignal): Error {
 }
 
 /** Each seat's admission gate, and the end of the round's start phase once every seat has launched or ended. */
-function approachGates(options: ApproachOptions, admission: ReviewAdmission, signal: AbortSignal,
+export function approachGates(options: { requestId: string; seats: readonly Pick<ApproachSeat, "id">[] }, admission: ReviewAdmission, signal: AbortSignal,
   unverifiedDrain: (words?: string) => void, refused: (seat: string, error: unknown) => void, deadline: number) {
   // On Windows each program of a review runs in a job, as in a pull request review.
   const windowsPreparation = process.platform === "win32" ? { deadline, unverifiedDrain } : undefined;
@@ -374,11 +374,13 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
   } finally {
     clearInterval(progress);
     await logins?.release();
-    if (scratch && drained) {
-      try { setViewDirectories(join(scratch, "committed-view"), 0o700); }
-      catch { process.emitWarning("Could not unlock approach repository view"); }
-      try { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
-      catch { process.emitWarning("Could not remove approach repository view"); }
-    }
+    if (scratch && drained) removeView(scratch);
   }
+}
+
+export function removeView(scratch: string): void {
+  try { setViewDirectories(join(scratch, "committed-view"), 0o700); }
+  catch { process.emitWarning("Could not unlock approach repository view"); }
+  try { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
+  catch { process.emitWarning("Could not remove approach repository view"); }
 }

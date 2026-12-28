@@ -38,6 +38,7 @@ import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
 import { geminiElsewhereOnWindows, geminiIsBack, geminiRunningHerdr } from "../src/gemini-restart.ts";
+import { runAgentSwitch } from "../src/agent-switch-action.ts";
 import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
 import { tryTakeRunLock } from "@cairn/host-service";
@@ -2504,4 +2505,35 @@ void test("a Gemini switch is started once as agy, in its mode, with its route l
   const target = Object.fromEntries(Object.entries(first).filter(([key]) => key !== "readyLine"));
   assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "gemini", unasked: true, switchId: "switch-1", name: "lane-1",
     paneId: "w1:p1", terminalId: "new-1", cwd: FOLDER, sessionId: session, permissionMode: "default", paidKey: null }, 0]);
+});
+
+void test("a restart for the role is saved, read again from disk and started with that role in the mode Claude ran in", async (context) => {
+  for (const [live, named] of [["auto", { keptMode: "auto" }], ["default", { sayDefaultMode: true }], [undefined, {}]] as const) {
+    const made = await rig(context, [record(1, { lastBoundTerminalId: "new-1" })]);
+    const answered = await runAgentSwitch({ step: "save", switchId: "switch-1", paneId: "w1:p1", terminalId: "new-1", sessionId: sessionOf(1),
+      permissionMode: "default", agentRole: "orchestrator", forRole: true }, {
+      identities: {
+        herdrSession: "default",
+        read: async () => await readAgentIdentities(made.path),
+        saveSwitch: async (candidate, checks) => await saveAgentSwitch(made.path, candidate, checks),
+        cancelSwitch: async (switchId) => await cancelAgentSwitch(made.path, switchId),
+      },
+      listAgents: () => Promise.resolve([agent(1)]),
+      processInfo: () => Promise.resolve(inPane("default")),
+      readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 100 }),
+      nowMs: () => 0,
+      newAgentId: () => idOf(9),
+      allowBypass: true,
+      readMode: () => Promise.resolve(live),
+      geminiRoute: () => undefined,
+      settingsBypass: () => Promise.resolve("none"),
+      refuse: (code, words) => new Error(`${code}: ${words}`),
+    });
+    assert.deepEqual(answered.switch, { id: "switch-1", permissionMode: "default", state: "waiting", forRole: true });
+    await updateAgentSwitch(made.path, "switch-1", (saved) => ({ ...saved, goneAtMs: 2 }));
+    await made.list([shellPane()]);
+    const [started] = made.state.started;
+    assert.deepEqual([started?.agentRole, started?.keptMode, started?.sayDefaultMode],
+      ["orchestrator", "keptMode" in named ? named.keptMode : undefined, "sayDefaultMode" in named ? true : undefined], live);
+  }
 });

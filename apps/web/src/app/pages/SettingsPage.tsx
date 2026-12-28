@@ -31,6 +31,7 @@ import {
   newGroupMenuItem,
   useNewGroupClosesWithPage,
   needsYouItems,
+  StuckStarts,
   preSessionNavigator,
   RailResizeHandle,
   useFleetSnapshot,
@@ -38,6 +39,7 @@ import {
   useRailGroups,
   useRailWidthControls,
 } from "../../features/fleet/index.ts";
+import { STUCK_STARTS_SECTION_ID } from "@cairn/contract";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.js";
@@ -135,6 +137,7 @@ export interface SettingsPageContentProps {
   readonly githubAccess?: React.JSX.Element | undefined;
   readonly githubApps?: React.JSX.Element | undefined;
   readonly linearAccess?: React.JSX.Element | undefined;
+  readonly stuckStarts?: React.JSX.Element | undefined;
   readonly providers?: React.JSX.Element | undefined;
   readonly versionFooter?: React.JSX.Element | undefined;
 }
@@ -155,6 +158,7 @@ export function SettingsPageContent({
   githubAccess,
   githubApps,
   linearAccess,
+  stuckStarts,
   providers,
   versionFooter,
 }: SettingsPageContentProps): React.JSX.Element {
@@ -277,6 +281,7 @@ export function SettingsPageContent({
         {githubApps}
         {linearAccess}
         {fleetSettings === undefined ? null : <FleetSettingsSection view={fleetSettings} />}
+        {stuckStarts}
         {versionFooter}
       </div>
     </div>
@@ -298,11 +303,12 @@ export function SettingsPage(): React.JSX.Element {
   const railGroups = useRailGroups();
   useNewGroupClosesWithPage();
   const railWidthControls = useRailWidthControls();
-  const settingsContent = (fleetSettings?: FleetSettingsView): React.JSX.Element => (
+  const settingsContent = (fleetSettings?: FleetSettingsView, machines: readonly { machine: string }[] = []): React.JSX.Element => (
     <SettingsPageContent
       publishApproval={publishApproval}
       waitingDocuments={<WaitingDocuments />}
       fleetSettings={fleetSettings}
+      stuckStarts={<StuckStarts machines={machines} atAddress={location.hash === STUCK_STARTS_SECTION_ID} />}
       githubAccess={auth === null ? undefined : <GitHubAccessSection accessToken={accessToken} />}
       githubApps={auth === null ? undefined : <GitHubAppsSection accessToken={accessToken} />}
       linearAccess={auth === null ? undefined : <LinearAccessSection accessToken={accessToken} />}
@@ -330,13 +336,14 @@ export function SettingsPage(): React.JSX.Element {
   };
 
   if (fleetQuery.isPending) {
-    return <Shell backToAgents center={settingsContent()} />;
+    return <Shell backToAgents rememberCenterScroll={location.hash === ""} center={settingsContent()} />;
   }
 
   if (fleetQuery.isError) {
     return (
       <Shell
         backToAgents
+        rememberCenterScroll={location.hash === ""}
         center={
           <>
             <p className="m-0 p-5 text-caution" role="alert">Fleet state is unavailable.</p>
@@ -370,6 +377,7 @@ export function SettingsPage(): React.JSX.Element {
   return (
     <Shell
       backToAgents
+      rememberCenterScroll={location.hash === ""}
       railHandle={<RailResizeHandle {...railWidthControls} />}
       railWidth={railWidthControls.width}
       menuItems={[newGroupMenuItem(railGroups.snapshot, "rail")]}
@@ -407,7 +415,7 @@ export function SettingsPage(): React.JSX.Element {
           pinnedMachines={pinnedMachineNames(snapshot.feeds)}
         />
       }
-      center={settingsContent(fleetSettingsView(snapshot.feeds))}
+      center={settingsContent(fleetSettingsView(snapshot.feeds), snapshot.feeds)}
       bottomStrip={<MachineFeedsStrip feeds={snapshot.feeds} />}
     />
   );
