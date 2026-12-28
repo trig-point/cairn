@@ -9,8 +9,9 @@ import { isReviewReceiptId } from "./receipts.ts";
 import type { ReceiptedReviewOperation, ReceiptedReviewResult } from "./receipts.ts";
 import { AmbiguousRepoError } from "./repo-key.ts";
 import { roundKey } from "./round/payload.ts";
+import type { RepositoryLinkChange, RepositoryLinkResult } from "./repository-links.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
-import { approachRecordInput, backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, panelRunInput, panelRunReadInput, queryInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
+import { approachRecordInput, repositoryLinkInput, backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, panelRunInput, panelRunReadInput, queryInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
 import { LEGACY_SCORECARD_PATHS, parseLegacyScorecards, type LegacyScorecardSource } from "./legacy-scorecards/parser.ts";
 import { analyzeLegacySupersession, type LegacyPreviewBaseline } from "./legacy-supersession.ts";
 import { planRunningTotals, SCORECARD_LIVE_PATH } from "./scorecard-markdown.ts";
@@ -19,6 +20,8 @@ import { isStagedPath, verifyRunningTotals } from "./scorecard-running-totals.ts
 
 export interface ReviewToolStore extends ReviewToolReads {
   write(request: ReceiptedReviewOperation): ReceiptedReviewResult;
+  /** Absent in a store that cannot change links; the request is then denied. */
+  changeRepositoryLink?(change: RepositoryLinkChange): RepositoryLinkResult;
 }
 
 function toolResult(value: unknown, isError = false): ReviewHistoryResult {
@@ -145,6 +148,12 @@ export function dispatchReviewHistoryTool(
           : asked.tickets.length > MAX_REVIEWS_TICKETS
             ? toolError("TOO_MANY_TICKETS", `${asked.tickets.length} tickets asked for, at most ${MAX_REVIEWS_TICKETS} allowed`)
             : toolResult(store.queryLastReviews(asked)));
+      case "host_repository_link":
+        return withInput(repositoryLinkInput, input, (change) => {
+          if (store.changeRepositoryLink === undefined) return { outcome: "denied", reason: "operation-denied" };
+          const result = store.changeRepositoryLink(change);
+          return result.ok ? toolResult(result) : toolError(result.code, result.problems.join("; "));
+        });
       case "review_backfill":
         return withInput(backfillInput, input, (backfill) => {
           switch (backfillMode(backfill)) {

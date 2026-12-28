@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { githubRepositoryNameSchema } from "./github-pull-request.ts";
 import { APPROACH_WORDS, normalizeTicketKey, REVIEW_TOUCHES } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict } from "./review-panel.ts";
 
@@ -233,6 +234,13 @@ export const reviewsInput = z.strictObject({
   tokens: z.strictObject({ pullRequests: z.array(reviewedPullRequest).max(MAX_REVIEWS_PULL_REQUESTS), since: z.iso.datetime() }).exactOptional(),
 });
 export type ReviewsInput = z.infer<typeof reviewsInput>;
+
+/** A rename the host has checked with GitHub, or a former name to take out again. */
+export const repositoryLinkInput = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("link"), githubId: z.int().positive(), from: githubRepositoryNameSchema, to: githubRepositoryNameSchema }),
+  z.strictObject({ action: z.literal("forget"), name: githubRepositoryNameSchema }),
+]);
+export type RepositoryLinkInput = z.infer<typeof repositoryLinkInput>;
 
 export function reviewDateError(filters: Pick<RecurrenceFilters, "from" | "to">): string | undefined {
   const { from, to } = filters;

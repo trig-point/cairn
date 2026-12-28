@@ -23,7 +23,7 @@ If the form is empty or incomplete, choose **Create Custom Token** and add any m
 
 Create the token and copy it. Cloudflare only shows it once.
 
-On Windows, paste the token into the setup window and select **Continue**. On macOS, paste the token into the private file that opens in TextEdit, save, and close the editor. Setup deletes the file after reading it. If the token is missing or rejected, setup asks again. Over SSH or on Linux, setup asks for the token at a hidden terminal prompt. Setup keeps the token in memory for the current run.
+On Windows, paste the token into the setup window and select **Continue**. On macOS, paste the token into the private file that opens in TextEdit, save, and close the editor. Setup deletes the file after reading it. In the window or editor, if the token is missing or rejected, setup asks again. Over SSH or on Linux, setup asks for the token at a hidden terminal prompt, and a rejected token stops setup; run it again. Setup keeps the token in memory for the current run.
 
 ## Domain and hostnames
 

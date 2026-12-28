@@ -23,7 +23,7 @@ function refuse(incoming: IncomingMessage, response: ServerResponse, status: num
 }
 
 /** The body as sent on: written again from what was checked, so the balancer can't read a second model name. */
-function checkedBody(raw: Buffer, name: string): string | undefined {
+export function checkedBody(raw: Buffer, prefix: string): string | undefined {
   let body: unknown;
   try { body = JSON.parse(raw.toString("utf8")); }
   catch (error: unknown) {
@@ -31,7 +31,7 @@ function checkedBody(raw: Buffer, name: string): string | undefined {
     throw error;
   }
   const model = (body as { model?: unknown } | null)?.model;
-  return typeof model === "string" && model.startsWith(`${PAID_KEY_PREFIX}${name}/`) ? JSON.stringify(body) : undefined;
+  return typeof model === "string" && model.startsWith(prefix) ? JSON.stringify(body) : undefined;
 }
 
 /** Only this key's names leave the balancer's model list. A failure's message names its cause and quotes nothing of the answer. */
@@ -49,7 +49,7 @@ async function ownModels(reply: IncomingMessage, name: string): Promise<string> 
 }
 
 /** Read to its end even past the limit: a stream left early closes the connection before the refusal arrives. */
-async function read(stream: IncomingMessage, limit: number): Promise<Buffer | undefined> {
+export async function read(stream: IncomingMessage, limit: number): Promise<Buffer | undefined> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of stream as AsyncIterable<Buffer>) {
@@ -96,7 +96,7 @@ export function createPaidCodexServer(upstreamPort: number, readKey: () => strin
     if (!listing) {
       const raw = await read(incoming, PAID_CODEX_BODY_LIMIT);
       if (raw === undefined) return refuse(incoming, response, 413, "Paid Codex request too large");
-      body = checkedBody(raw, name);
+      body = checkedBody(raw, `${PAID_KEY_PREFIX}${name}/`);
       if (body === undefined) return refuse(incoming, response, 403, `Only ${PAID_KEY_PREFIX}${name}/ models run on this key`);
     }
     const headers: OutgoingHttpHeaders = Object.fromEntries(Object.entries(incoming.headers).filter(([header]) => !DROPPED.has(header)));
