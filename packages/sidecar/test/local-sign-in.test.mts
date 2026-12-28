@@ -15,7 +15,7 @@ import {
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
-import { WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
+import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
 import { AgentProfileRoutes } from "../src/agent-profile.ts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
@@ -26,7 +26,7 @@ import { createOperatorList } from "../src/operator-list.ts";
 import { LOCAL_SIGN_IN_IDLE_MS, LOCAL_SIGN_IN_SAVE_RETRY_MS, LOCAL_SIGN_IN_USE_SAVE_MS } from "../src/local-sign-in.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
 import { FeedLeaseRouterController, MessageRouter } from "../src/router/index.ts";
-import { serveSettingsRoute } from "../src/settings-http.ts";
+import { savesFromPage, serveSettingsRoute } from "../src/settings-http.ts";
 import { closeWhenEnded, type SidecarConnection, type SidecarHandle, type StartSidecarOptions } from "../src/sidecar.ts";
 import { createWorkflowChangeRoute } from "../src/workflow-change-route.ts";
 import { ALLOWED_ORIGIN, closeTestSidecar, rawUpgrade, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, UNTRUSTED_ORIGIN, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
@@ -40,7 +40,7 @@ for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFI
 }
 test.after(() => { rmSync(madeUpHome, { recursive: true, force: true }); });
 
-async function host(context: TestContext, extra: { access?: boolean; port?: number; bindHost?: string; passphrase?: false; storage?: true } = {}) {
+async function host(context: TestContext, extra: { access?: boolean; port?: number; bindHost?: string; passphrase?: false; storage?: true; listsItself?: true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-sign-in-"));
   const path = join(directory, "local-sign-ins.json");
   // The host's operator checks read the real clock, so the stepped one starts beside it.
@@ -55,7 +55,8 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
   const held: { gate?: Promise<void>; entered: number; stood: boolean[] } = { entered: 0, stood: [] };
   const handles: SidecarHandle[] = [];
   const start = async (port = extra.port ?? 0) => {
-    const config = { ...sidecarConfig({ ...(extra.passphrase === false ? {} : { authToken: VALID_TOKEN }), ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port };
+    const config = { ...sidecarConfig({ ...(extra.passphrase === false ? {} : { authToken: VALID_TOKEN }), ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port,
+      ...(extra.listsItself === true ? { allowedOrigins: [ALLOWED_ORIGIN, `http://localhost:${String(port)}`] } : {}) };
     const handle = await startHandshakeTestSidecar(config, {
       onConnection: connection => { connections.push(connection); },
       readTeamKeys: () => ({ teams: [], unread: false }),
@@ -410,10 +411,32 @@ void test("the host's own page saves with a live sign-in, and only from its exac
     assert.equal(await world.save(path, { origin: world.local, ...passphrase }), 403, `${path} with the passphrase`);
     assert.equal(await world.save(path, { origin: world.local, ...passphrase, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} with both`);
   }
+  for (const path of [WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH]) {
+    assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} needs GitHub's way back`);
+  }
   assert.equal(await world.save(LANE_TEMPLATES_PATH, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }, { id: "mine", kind: "claude", folder: "/work" }), 200);
   assert.deepEqual(JSON.parse(await readFile(join(world.directory, "lane-templates.json"), "utf8")), { mine: { kind: "claude", folder: "/work" } });
   assert.equal((await world.check(token, "POST", LOCAL_SIGN_IN_END_PATH)).status, 200);
   for (const path of routes) assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} after the end`);
+});
+
+void test("the host's own page needs a sign-in even when the config lists its address", async context => {
+  const world = await host(context, { listsItself: true });
+  // The port is known only now.
+  await closeTestSidecar(world.handle);
+  await world.start(world.handle.address.port);
+  const token = await world.signIn();
+  const passphrase = { authorization: `Bearer ${VALID_TOKEN}` };
+  for (const path of [LANE_TEMPLATES_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, LINEAR_TICKET_PATH]) {
+    assert.equal(await world.save(path, { origin: world.local, ...passphrase }), 403, `${path} with the passphrase`);
+    assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }), 400, path);
+    assert.equal(await world.save(path, { origin: ALLOWED_ORIGIN, ...passphrase }), 400, `${path} from the other listed address`);
+  }
+  // Another program holds the address, so not even a live sign-in counts there.
+  const live = { kind: "identity" as const, email: "", operatorAccess: { email: "", expiresAt: Date.now() + LOCAL_SIGN_IN_IDLE_MS } };
+  const verifier = (held: boolean) => ({ ownAddress: () => world.local, ownOrigin: () => held ? world.local : undefined, verify: () => Promise.resolve(live) });
+  const asked = { headers: { origin: world.local } } as never;
+  assert.deepEqual([await savesFromPage(asked, [world.local], verifier(true) as never), await savesFromPage(asked, [world.local], verifier(false) as never)], [true, false]);
 });
 
 void test("the host says how it signs people in and whether the request is the person's, and nothing else", async context => {
@@ -488,7 +511,7 @@ void test("no code is given while the host says why not, even once localhost is 
   const directory = await mkdtemp(join(tmpdir(), "cairn-sign-in-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const signIns = await openLocalSignIns({ path: join(directory, "local-sign-ins.json"), authToken: new SecretValue(VALID_TOKEN),
-    origin: () => "http://localhost:1", claim: () => Promise.resolve("The host is stopping") });
+    origin: () => "http://localhost:1", address: () => "http://localhost:1", claim: () => Promise.resolve("The host is stopping") });
   context.after(() => signIns.close());
   const answered = Promise.withResolvers<[number, string]>();
   let status = 0;

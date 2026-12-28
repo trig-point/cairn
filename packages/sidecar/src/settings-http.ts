@@ -18,12 +18,12 @@ export async function verifySettingsOperator(
     : authorization === undefined && operatorAccess !== undefined && isLiveOperator({ operatorAccess });
 }
 
-/** Whether the page that sent this may save: one at a configured address, or this host's own page while its sign-in lives. */
+/** Whether the page that sent this may save: one at a configured address, or this host's own page while its sign-in lives, also when the config lists that address. */
 export async function savesFromPage(request: IncomingMessage, configured: readonly string[], verifier: AccessAssertionVerifier | undefined): Promise<boolean> {
   const origin = request.headers.origin;
   if (origin === undefined) return false;
-  if (configured.some(allowed => canonicalBrowserOrigin(allowed) === origin)) return true;
-  if (verifier === undefined || verifier.ownOrigin?.() !== origin) return false;
+  if (verifier?.ownAddress?.() !== origin) return configured.some(allowed => canonicalBrowserOrigin(allowed) === origin);
+  if (verifier.ownOrigin?.() !== origin) return false;
   const identity = await verifier.verify(request.headers);
   return identity.kind === "identity" && identity.operatorAccess !== undefined && isLiveOperator({ operatorAccess: identity.operatorAccess });
 }

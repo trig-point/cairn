@@ -67,6 +67,8 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   authToken: SecretValue | undefined;
   /** Where the page is served, e.g. http://localhost:4319; absent while another program may answer there. */
   origin: () => string | undefined;
+  /** The same address, known as soon as the host listens. */
+  address: () => string | undefined;
   /** Tries again to take localhost; resolves to why not. */
   claim: () => Promise<string | undefined>;
 }>): Promise<LocalSignIns> {
@@ -269,6 +271,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     verifier: {
       acceptsPassphrase: true,
       ownOrigin: options.origin,
+      ownAddress: options.address,
       verify(headers) {
         const value = headers[LOCAL_SIGN_IN_HEADER];
         const signIn = typeof value === "string" ? find(value) : undefined;
