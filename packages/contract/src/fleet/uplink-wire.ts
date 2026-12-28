@@ -634,6 +634,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "Could not send GitHub lane shell setup.",
   "GitHub lane shell did not confirm setup.",
   "Lane shell processes unavailable.",
+  "Could not reset the pane's terminal.",
   "Claude resume could not be verified.",
   "Claude route settings cannot be composed.",
   "Claude settings directory is not private",

@@ -1,4 +1,5 @@
 import { shownSwitch, switchInEffect } from "./agent-identities.ts";
+import { TERMINAL_NOT_RESET } from "./shell-prompt.ts";
 import type { MissingCancel } from "./agent-switch-action.ts";
 import { isDeepStrictEqual } from "node:util";
 
@@ -588,6 +589,8 @@ export class RestartSweep {
       refusalWords: (error) => error.asks ? "waiting for you" : error.paid ? "paid key" : error.routeMissing ? "no login route"
         // The words Save refuses the same route with.
         : error.refusalCause === AGENT_SWITCH_REFUSALS.routeChanged ? error.refusalCause
+        // The words the page already has for a terminal to leave for a new one.
+        : error.refusalCause === TERMINAL_NOT_RESET ? "Prompt not proved"
         : FINAL_REASONS.get(error.code) ?? "start refused",
     });
   }

@@ -3,6 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import type { ClaudeQueue } from "../transcript/claude/waiting.ts";
+import { LEFT_TERMINAL_RESET_LINE, TERMINAL_NOT_RESET, type PromptState } from "../shell-prompt.ts";
 import {
   MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import { isProcessAlive } from "../claude-session-status.ts";
@@ -356,6 +357,8 @@ export type ActionExecutorOptions = Readonly<{
   workspaceEnvironment?: typeof prepareWindowsLaneEnvironment;
   githubLaneCommands?: string | undefined;
   githubLaneReady?: (() => boolean) | undefined;
+  /** Whether a pane's shell stands at its prompt, from one pane reading. */
+  shellPrompt?: ((processInfo: unknown) => Promise<PromptState>) | undefined;
   /** Every agent start runs inside this, from its request until it is settled, whatever its route. */
   countStart?: ((start: () => Promise<void>) => Promise<void>) | undefined;
   /** connector.githubForAgentsWithoutRepository, read at each start. */
@@ -745,6 +748,7 @@ const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
 const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
 const LANE_SHELL_UNCONFIRMED = "GitHub lane shell did not confirm setup.";
 const LANE_SHELL_PROCESSES_UNREAD = "Lane shell processes unavailable.";
+const TERMINAL_RESET_CEILING_MS = 10_000;
 // How often a transcript reply waiting on the previous one rechecks the control link's buffer.
 const TRANSCRIPT_DRAIN_POLL_MS = 10;
 // Waits before each look at Claude Code's composer after an image prompt, about 7 s in all. In
@@ -1092,7 +1096,7 @@ type LocalResumeAttempt = {
 
 const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
   LANE_SHELL_UNIDENTIFIED, LANE_SHELL_UNPREPARED, LANE_SHELL_UNSENT, LANE_SHELL_UNCONFIRMED,
-  LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE,
+  LANE_SHELL_PROCESSES_UNREAD, GITHUB_LANE_UNAVAILABLE, TERMINAL_NOT_RESET,
 ]);
 
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
@@ -1227,6 +1231,7 @@ export class ActionExecutor {
   /** Freed when the read's command ends, not when its reply goes, so a late command holds its slot. */
   private readonly observations = new Map<string, PendingAction>();
   private readonly processTable: ProcessTablePort | undefined;
+  private readonly shellPrompt: ActionExecutorOptions["shellPrompt"];
   private readonly restoredWorkspaces: ActionExecutorOptions["restoredWorkspaces"];
   private readonly endProcesses: NonNullable<ActionExecutorOptions["endProcesses"]>;
   private readonly processAlive: (pid: number) => boolean;
@@ -1383,6 +1388,7 @@ export class ActionExecutor {
     this.laneHiddenSkills = options.laneHiddenSkills;
     this.allowBypass = options.allowBypass === true;
     this.processTable = options.processTable;
+    this.shellPrompt = options.shellPrompt;
     this.restoredWorkspaces = options.restoredWorkspaces;
     this.endProcesses = options.endProcesses ?? endWindowsProcesses;
     this.processAlive = options.processAlive ?? isProcessAlive;
@@ -5635,6 +5641,41 @@ export class ActionExecutor {
     }
   }
 
+  /**
+   * A shell an ended agent left unable to read Cairn's lines gets them back before the start types any. Ctrl+C drops
+   * what stands in the input line, twice because PowerShell's first only copies a selection.
+   */
+  private async resetLeftTerminal(entry: PendingAction, paneId: string): Promise<void> {
+    const shellPrompt = this.shellPrompt;
+    if (this.platform !== "win32" || shellPrompt === undefined) return;
+    const deadline = Deadline.after(Math.min(TERMINAL_RESET_CEILING_MS, entry.deadline.remainingMs()), this.clock);
+    const read = async () => {
+      const { process_info } = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", deadline, { readOnly: true });
+      return { info: asOptionalRecord(process_info), state: await shellPrompt(process_info) };
+    };
+    if ((await read()).state !== "left") return;
+    try {
+      const terminalId = await this.readPaneTerminalId(entry, paneId);
+      await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: `\u0003\u0003${LEFT_TERMINAL_RESET_LINE}\r` }, "ok", deadline, {
+        readOnly: true,
+        beforeWrite: async () => {
+          await this.requireExpectedTerminal(entry, paneId, terminalId);
+          const again = await read();
+          const shell = windowsPaneShell(again.info);
+          if (again.state !== "left" || shell === undefined) throw new ActionRefusalError("busy", "Lane shell changed.");
+          await this.requireIdleWindowsGitHubPane(entry, shell, deadline);
+        },
+      });
+      while ((await read()).state !== "prompt") {
+        if (deadline.expired()) throw new Error("The prompt did not come back");
+        await this.waitForLaunchPoll(deadline);
+      }
+    } catch (error) {
+      this.onDiagnostic("Could not reset a terminal an ended agent left", error);
+      throw Object.assign(new ActionRefusalError("daemon-refused", TERMINAL_NOT_RESET, TERMINAL_NOT_RESET), { cause: error });
+    }
+  }
+
   private async executeAgentStart(entry: PendingAction): Promise<AgentStartActionResult> {
     if (entry.request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
@@ -5687,6 +5728,7 @@ export class ActionExecutor {
     const hiddenSkillPlan = await this.resolveHiddenSkills(entry, request.payload, resume, github);
     const hiddenSkills = hiddenSkillPlan.hiddenSkills;
     this.noteClaudeColonSkills(request.payload.kind, hiddenSkills);
+    await this.resetLeftTerminal(entry, paneId);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
       return await this.startPinnedClaude(entry, request, github, {

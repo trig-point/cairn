@@ -2194,6 +2194,21 @@ void test("a Windows PowerShell's measured console modes say prompt or busy, and
   ] as const) assert.equal(await shellPrompt(info(shell), "win32", undefined, undefined, read), expected, shell);
 });
 
+void test("a Windows PowerShell prompt in a console an ended agent left says left", async () => {
+  const info = { shell_pid: 10, foreground_processes: [{ pid: 10, name: "powershell.exe" }] };
+  for (const mode of [0x200, 0x204, 0x280]) {
+    assert.equal(await shellPrompt(info, "win32", undefined, undefined, () => Promise.resolve(mode)), "left", mode.toString(16));
+  }
+});
+
+void test("a saved switch whose pane could not be reset says the terminal is not ready", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { platform: "win32" });
+  made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "daemon-refused", true, false, true, false, false,
+    "Could not reset the pane's terminal."));
+  await made.list([shellPane()]);
+  assert.equal((await made.stored()).switch?.detail, "Prompt not proved");
+});
+
 void test("a saved switch knows its folder in a restored Windows pane that names it with a closing backslash", async (context) => {
   for (const [platform, stopped] of [["win32", undefined], ["linux", "another folder"]] as const) {
     const made = await switchRig(context, goneSwitch(), { platform });
