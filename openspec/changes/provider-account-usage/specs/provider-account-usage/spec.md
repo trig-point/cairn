@@ -159,7 +159,7 @@ The plane SHALL expire a provider when its last qualifying receipt is older than
 
 ### Requirement: Expose one authenticated usage snapshot
 
-The plane SHALL offer a read-only usage request to authenticated operators and authorized orchestrators. The web Usage page and `cairn usage --json` SHALL consume that same snapshot contract and report both providers' states. The web page SHALL show the reset and last-read times with a visible timezone. JSON SHALL use ISO UTC. When no provider has a configured source, the web page SHALL show only the line `No shared accounts in use`.
+The plane SHALL offer a read-only usage request to authenticated operators and authorized orchestrators. The web Usage page, `cairn usage` and the `account_usage_read` tool of a director or an orchestrator SHALL consume that same snapshot contract and report both providers' states. `cairn usage` SHALL print one summary line per provider, saying how many of the accounts that share the work can take requests, followed by one indented line per account; `cairn usage --json` SHALL print the snapshot alone. The tool SHALL return the same summary beside the JSON, and a lane SHALL NOT be given the tool. The web page SHALL show the reset and last-read times with a visible timezone. JSON SHALL use ISO UTC. When no provider has a configured source, the web page SHALL show only the line `No shared accounts in use`.
 
 #### Scenario: A host without a gateway
 
@@ -170,6 +170,11 @@ The plane SHALL offer a read-only usage request to authenticated operators and a
 
 - **WHEN** authorized clients request the same unchanged plane snapshot
 - **THEN** the browser and CLI report the same labels, windows, timestamps and availability states
+
+#### Scenario: An orchestrator reads a pool with one account full
+
+- **WHEN** an orchestrator reads usage while one of a provider's three working accounts is full
+- **THEN** the summary line says that 2 of 3 accounts can take requests and when the full one has room again
 
 #### Scenario: A caller lacks fleet read access
 

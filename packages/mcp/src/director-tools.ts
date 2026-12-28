@@ -52,7 +52,7 @@ import {
 } from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
-import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
+import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, usageSummary, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
 import {panelRunReadInput, panelRunReadToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, storedReport, type RiskReadInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {
@@ -394,7 +394,9 @@ function usageAnswer(reply: ServerMessage) {
 		return failure(reply.code === "internal" ? "usage-unreadable" : "refused");
 	}
 	const snapshot = reply.type === "usage.snapshot" ? decodeUsageSnapshot(reply.snapshot) : undefined;
-	return snapshot === undefined ? failure("invalid-reply") : line(JSON.stringify(snapshot));
+	if (snapshot === undefined) return failure("invalid-reply");
+	// The summary comes first, so that a client that cuts a long answer still shows the pool.
+	return {content: [...line(usageSummary(snapshot, Date.now())).content, ...line(JSON.stringify(snapshot)).content]};
 }
 
 /** One request over its own connection, closed after the answer; `answerWith` may send more over it. It sends no pane ID. */
@@ -928,9 +930,10 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: setBoardSetting.omit({action: true}),
 	}, change => askHost({action: "set-board-setting", ...change}, {undoable: true}, options));
 	registrar.registerTool("account_usage_read", {
-		roles: ROLES,
+		roles: LANE_STARTERS,
 		title: "Read every account's usage",
-		description: "Returns the host's account usage snapshot as JSON, the same as cairn usage --json: " +
+		description: "A limit shown by a CLI is one account of a pool; this reads the whole pool. " +
+			"Returns a summary, the same as cairn usage, then the snapshot as JSON, the same as cairn usage --json: " +
 			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read; " +
 			"for Gemini, each Google account and key with its requests that worked and failed since the balancer last started, and its state.",
 		annotations: {readOnlyHint: true},
