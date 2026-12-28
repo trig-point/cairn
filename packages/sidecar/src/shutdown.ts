@@ -5,7 +5,7 @@
 export const SIDECAR_DRAIN_MS = 5_000;
 // Matches the connector's ceiling and stays below launchd's 20 s ExitTimeOut.
 export const SIDECAR_SHUTDOWN_HARD_MS = 10_000;
-/** How long a browser socket gets to answer the 1012 close before it is cut; drain plus this timeout fits the hard deadline. */
+/** How long a browser socket gets to answer the 1012 close before it is cut; drain, this timeout and the 2 seconds for going machine checks fit the hard deadline. */
 export const SIDECAR_CLOSE_HANDSHAKE_MS = 2_000;
 
 /** Schedules a callback and returns its cancel; tests pass a stepped clock. */
