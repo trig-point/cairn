@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
-  BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, type ReadinessStart, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type BoardList, type NamedOrchestrator, type PageCodecResult, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
@@ -16,6 +16,7 @@ export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work show <item id> [--json]",
   "  cairn tracked-work review-tokens [--json]",
   "  cairn tracked-work may-start <ticket key> [--json]",
+  "  cairn tracked-work starts [--start <start id>] [--ticket <ticket key>] [--would-refuse] [--json]",
   "  cairn tracked-work board-setting [--projects <item id,item id or none>] [--limit <number>] [--operator-from-round <number>]",
 ].join("\n");
 
@@ -196,6 +197,63 @@ async function showReviewTokens(context: ItemsContext, json: boolean): Promise<n
   return 0;
 }
 
+/** The filters of `tracked-work starts`; undefined when the arguments are not those. */
+function startsFilter(rest: readonly string[]): { startId?: string; ticket?: string; wouldRefuse?: true } | undefined {
+  const filter: { startId?: string; ticket?: string; wouldRefuse?: true } = {};
+  for (let index = 0; index < rest.length; index += 1) {
+    const flag = rest[index];
+    if (flag === "--json") continue;
+    if (flag === "--would-refuse") { filter.wouldRefuse = true; continue; }
+    const value = rest[index += 1];
+    if (value === undefined || value.startsWith("-")) return undefined;
+    if (flag === "--start") filter.startId = value;
+    else if (flag === "--ticket") {
+      const key = normalizeTicketKey(value);
+      if (key === undefined) return undefined;
+      filter.ticket = key;
+    } else return undefined;
+  }
+  return filter;
+}
+
+function startLine(row: ReadinessStart): string {
+  const answer = row.answer === "no-ticket" ? "No ticket"
+    : row.answer === "not-read" ? `not read (${row.unreadCauses.map(({ kind }) => kind).join(", ")})` : row.answer ?? "no answer yet";
+  const by = [row.via, row.requesterName, row.requesterNode].filter(part => part !== null).join(" ");
+  return [formatEastern(row.startedAt), row.startId, `${row.agentName} on ${row.nodeId}`, row.ticket ?? "-", row.outcome ?? "open",
+    answer, ...(row.wouldRefuse === true ? ["would refuse"] : []), `by ${by}`].join("  ");
+}
+
+async function showStarts(context: ItemsContext, filter: NonNullable<ReturnType<typeof startsFilter>>, json: boolean): Promise<number> {
+  const request = encodeTrackedWorkSliceRequest({ list: "starts", ...filter });
+  if (!request.ok) throw new Error(request.detail);
+  const list = await waiting(context, "Reading agent starts", () => fetchBoard(context, { type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value },
+    TRACKED_WORK_SLICE_FRAME_MAX_BYTES, (reply) => reply.type === "tracked-work.slice.snapshot" ? decodeReadinessStartsTolerant(reply.slice) : undefined));
+  if (json) context.print(escapeUnprintable(JSON.stringify(list)));
+  else {
+    if (list.state === "not-read") context.print("Agent starts can't be read");
+    else if (list.rows.length === 0) context.print("No agent start recorded");
+    for (const row of list.rows) context.print(printable(startLine(row)));
+    if (list.leftOut > 0) context.print(`${list.leftOut} more left out`);
+    if (list.lost > 0) context.print(`${list.lost} starts lost`);
+    if (list.waiting > 0) context.print(`${list.waiting} writes waiting`);
+    if (list.recordingSince[0] !== undefined) context.print(`Recording since ${formatEastern(list.recordingSince[0])}`);
+  }
+  return list.state === "read" ? 0 : 1;
+}
+
+function commandFailed(context: ItemsContext, error: unknown): number {
+  context.warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : "Cannot reach the host")}`);
+  return 1;
+}
+
+async function startsCommand(context: ItemsContext, rest: readonly string[]): Promise<number | undefined> {
+  const filter = startsFilter(rest);
+  if (filter === undefined) return undefined;
+  try { return await showStarts(context, filter, rest.includes("--json")); }
+  catch (error) { return commandFailed(context, error); }
+}
+
 async function readMayStart({ environment, warn }: ItemsContext, key: string, clock: MayStartClock): Promise<MayStartAnswer> {
   const signal = clock.deadline(MAY_START_DEADLINE_MS);
   const report = (error: unknown) => { warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : String(error))}`); };
@@ -216,6 +274,7 @@ function mayStartText(answer: MayStartAnswer): string {
     case "ready": return answer.first === undefined ? "ready" : `ready, but ${answer.first.ticket} comes first (${answer.first.title})`;
     case "waits-for-task": return `waits for ${answer.ticket ?? `task ${answer.task}`} (${answer.title})`;
     case "waits-for-event": return `waits for: ${answer.event}`;
+    case "waits-for-blocker": return `waits for ${answer.blockers.join(", ")}`;
     case "not-in-plan": return `not in the plan: ${answer.repository} ${answer.file} on ${answer.ref ?? "the default branch"}`;
     case "no-project": return "has no project";
     case "project-not-on-board": return "project is not on the board";
@@ -292,7 +351,7 @@ async function boardSetting(context: ItemsContext, asked: BoardSettingChange | "
   return 0;
 }
 
-/** Runs list, show, review-tokens, may-start or board-setting, or points register at the web form; undefined means the arguments are not one of them. */
+/** Runs list, show, starts, review-tokens, may-start or board-setting, or points register at the web form; undefined means the arguments are not one of them. */
 export async function runTrackedWorkItems(args: readonly string[], context: ItemsContext, clock: MayStartClock = mayStartClock): Promise<number | undefined> {
   const [verb, ...rest] = args;
   if (verb === "register") {
@@ -301,6 +360,7 @@ export async function runTrackedWorkItems(args: readonly string[], context: Item
   }
   const asked = verb === "board-setting" ? boardSettingChange(rest) : undefined;
   if (verb === "board-setting" && asked === undefined) return undefined;
+  if (verb === "starts") return startsCommand(context, rest);
   if (verb !== "board-setting" && verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start") return undefined;
   const json = rest.includes("--json");
   const operands = rest.filter(argument => argument !== "--json");
@@ -314,7 +374,6 @@ export async function runTrackedWorkItems(args: readonly string[], context: Item
     if (verb === "review-tokens") return await showReviewTokens(context, json);
     return verb === "list" ? await listItems(context, json) : await showItem(context, operands[0]!, json);
   } catch (error) {
-    context.warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : "Cannot reach the host")}`);
-    return 1;
+    return commandFailed(context, error);
   }
 }

@@ -5,7 +5,7 @@ import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import { TranscriptReaderRegistry, type TranscriptReader } from "../src/transcript/registry.ts";
-import type { ClaudeQueue } from "../src/transcript/claude/waiting.ts";
+import type { WaitingQueue } from "../src/transcript/waiting.ts";
 import { renameSync, promises as fsPromises } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
@@ -74,6 +74,8 @@ import { createServer, type Socket } from "node:net";
 import { freePort, portOf, StepClock, until } from "./support/relay-harness.mts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { GeminiGatewayAcpRefusal, geminiChildEnvironment } from "../src/gemini-launch-env.ts";
+import type { LaunchRouteOutcome } from "../src/actions/launch-flags.ts";
+import { museLaunch } from "../src/muse-launch-env.ts";
 import { MuseSessionError } from "../src/muse-session.ts";
 import { shellArguments } from "../src/managed-pane-launch.ts";
 import { codexCorpusMcpFlags, codexMcpRegistrationReader, resolveCorpusMcpFlags } from "../src/actions/launch-flags.ts";
@@ -500,6 +502,16 @@ function replayHorizonRequestIdCount(executor: ActionExecutor): number {
 async function flushActionWork(rounds = 12): Promise<void> {
   for (let round = 0; round < rounds; round += 1) {
     await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+// A wait can begin after any number of turns, so the clock moves whenever one is pending, until the reply is there.
+async function repliedOnSteppedClock(world: ActionWorld): Promise<void> {
+  while (replies(world.link).length === 0) {
+    await flushActionWork(1);
+    if (!world.clock.hasTimerWithin(READINESS_SAMPLE_INTERVAL_MS)) continue;
+    world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
+    world.clock.runDueTimers();
   }
 }
 
@@ -1280,7 +1292,7 @@ void test("reserved busy retries only with proof and seals known exhaustion befo
     const writes = scenario === "busy exhausted" ? 4 : 2;
     const scripts = ambiguous === undefined ? writes : writes + 1;
     enqueueBusyRetry(client, fence, attempt.terminalId, scenario, scripts, busy, ambiguous);
-    const request = actionRequest("agent.start", { paneId: bound.paneId, name: "lane", kind: "muse", args: [], attempt }, "busy-retry");
+    const request = actionRequest("agent.start", { paneId: bound.paneId, name: "lane", kind: "claude", args: [], attempt }, "busy-retry");
     world.executor.receive(request, world.link);
     await flushActionWork();
     if (scenario === "stale before backoff" || scenario === "queued fence raise") {
@@ -1318,7 +1330,7 @@ void test("a fallback refusal write failure logs its redacted cause and keeps th
     client.enqueue("agent.start", { error: busy });
   }
 
-  world.executor.receive(actionRequest("agent.start", { paneId: pane.paneId, name: "lane", kind: "muse", args: [], attempt }, "seal-failure"), world.link);
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.paneId, name: "lane", kind: "claude", args: [], attempt }, "seal-failure"), world.link);
   await flushActionWork();
   for (let index = 1; index < 4; index++) {
     world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
@@ -1691,19 +1703,82 @@ void test("agent.start refuses an unavailable presence report before daemon writ
   assert.deepEqual(replies(world.link)[0], { type: "connector.action.reply", requestId: "unknown-cli", action: "agent.start", outcome: "refused", reason: { code: "agent-presence-unavailable" } });
 });
 
-void test("agent.start names a signed-out Muse before writing to the daemon", async () => {
+const MUSE_GATEWAY_PORT_URL = "http://127.0.0.1:18317";
+
+const museRoute: NonNullable<ActionExecutorOptions["launchRoute"]> = (_account, kind) => {
+  if (kind !== "muse") return { accepted: true, flags: [] };
+  const muse = museLaunch(MUSE_GATEWAY_PORT_URL);
+  return { accepted: true, flags: muse.flags, muse, managedRoute: { label: "Muse gateway", revision: "a".repeat(64) } };
+};
+
+/** What a Muse start needs besides its route: an idle shell that takes the lane setup and confirms it. */
+function museLane(client: FakeDaemonClient) {
+  client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+    const ready = /: > '([^']+ready)'/u.exec(String(client.calls.at(-1)?.params.text))?.[1] ?? assert.fail("No ready marker");
+    writeFileSync(ready, "");
+  } });
+  return { launchRoute: museRoute, platform: "darwin" as const, githubLane: { githubLaneCommands: tmpdir(), supportsStartRefusalCause: () => true } };
+}
+
+void test("a muse agent.start without a gateway is refused with the reason and writes nothing", async () => {
   const client = new FakeDaemonClient();
-  const world = actionWorld(client, { agentCliPresence: () => ({ muse: "present" }),
-    isAdmittedLink: () => true, probeAgentSignedOut: () => Promise.resolve(true) });
-  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "muse"), world.link);
+  const world = actionWorld(client, { githubLane: { supportsStartRefusalCause: () => true },
+    launchRoute: () => ({ accepted: false, code: "gateway-unreachable", reason: "Model gateway unreachable.", startCause: "Model gateway unreachable.", geminiGateway: true }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "no-gateway"), world.link);
   await flushActionWork();
-  assert.partialDeepStrictEqual({ writes: client.calls.length, reply: replies(world.link)[0] }, { writes: 0, reply: { outcome: "refused", reason: { code: "muse-signed-out" } } });
+  assert.equal(client.calls.length, 0);
+  assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { code: "gateway-unreachable", cause: "Model gateway unreachable." } });
+});
+
+void test("a muse start whose route changed, before the start or at the launch, is refused in Muse's words", async () => {
+  for (const [expectedRevision, atLaunch] of [["b".repeat(64), undefined], ["a".repeat(64), "Muse gateway route changed."]] as const) {
+    const client = new FakeDaemonClient();
+    const lane = museLane(client);
+    const world = actionWorld(client, { ...lane, agentCliPresence: () => ({ muse: "present" }), launchRoute: (...request) => {
+      const route = lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>;
+      return { ...route, verify: () => Promise.resolve(atLaunch) };
+    } });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [],
+      expectedRoute: { label: "Muse gateway", revision: expectedRevision } }, "muse-changed"), world.link);
+    await repliedOnSteppedClock(world);
+    assert.equal(client.calls.some(call => call.method === "agent.start"), false);
+    assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { cause: "Muse gateway route changed." } });
+  }
+});
+
+void test("a muse start is checked before the pane is typed and before each try", async context => {
+  for (const refusedFrom of [1, 3]) {
+    const root = mkdtempSync(join(tmpdir(), "cairn-muse-retry-"));
+    const store = new StartAttempts(root, NODE_ID);
+    context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+    const attempt = { id: "attempt", terminalId: "terminal-a" };
+    store.consumeCreate(attempt.id, DAEMON_GENERATION);
+    store.bind(attempt.id, DAEMON_GENERATION, { paneId: "pane-a", terminalId: attempt.terminalId, workspaceId: "workspace-a" });
+    const client = new FakeDaemonClient();
+    const lane = museLane(client);
+    for (let index = 0; index < 6; index++) client.enqueue("pane.get", { result: { pane: { terminal_id: attempt.terminalId } } });
+    for (let index = 0; index < 2; index++) client.enqueue("agent.start", { error: new HerdrDaemonResponseError("agent_pane_busy", "pane busy") });
+    let checks = 0;
+    const world = actionWorld(client, { ...lane, startAttempts: store, isAdmittedLink: () => true,
+      fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} }, agentCliPresence: () => ({ muse: "present" }),
+      launchRoute: (...request) => {
+        const route = lane.launchRoute(...request) as Extract<LaunchRouteOutcome, { accepted: true }>;
+        return { ...route, verify: () => Promise.resolve(++checks >= refusedFrom ? "Muse gateway route changed." as const : undefined) };
+      } });
+    world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", kind: "muse", name: "lane", args: [], attempt }, "muse-retry"), world.link);
+    await repliedOnSteppedClock(world);
+    const written = client.calls.filter(call => call.method === "agent.start" && call.written).length;
+    assert.equal(written, refusedFrom === 1 ? 0 : 1, `refused from check ${refusedFrom}`);
+    assert.equal(client.calls.some(call => call.method === "pane.send_input"), refusedFrom !== 1);
+    assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "refused", reason: { cause: "Muse gateway route changed." } });
+  }
 });
 
 void test("agent.start refuses missing Muse and missing Gemini before daemon writes", async () => {
   const client = new FakeDaemonClient();
   const diagnostics: string[] = [];
-  const world = actionWorld(client, { diagnostics, agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "missing", gemini: "missing" }) });
+  const world = actionWorld(client, { diagnostics, launchRoute: museRoute, agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "missing", gemini: "missing" }) });
   for (const kind of ["muse", "gemini"]) world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind, args: [] }, kind), world.link);
   await flushActionWork();
   assert.equal(client.calls.length, 0);
@@ -1728,9 +1803,9 @@ void test("agent.start re-probes unreported Muse in a defined presence report", 
   const client = new FakeDaemonClient();
   client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } } });
   const probed: string[] = [];
-  const world = actionWorld(client, { agentCliPresence: () => ({ claude: "present", codex: "missing" }), probeAgentCliPresence: (kind) => { probed.push(kind); return Promise.resolve("present"); } });
+  const world = actionWorld(client, { ...museLane(client), agentCliPresence: () => ({ claude: "present", codex: "missing" }), probeAgentCliPresence: (kind) => { probed.push(kind); return Promise.resolve("present"); } });
   world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "unreported-muse"), world.link);
-  await flushActionWork();
+  await until(() => replies(world.link).length > 0);
   assert.deepEqual(probed, ["muse"]);
   assert.equal(replies(world.link)[0]?.outcome, "ok");
 });
@@ -1866,13 +1941,18 @@ void test("a muse agent.start with no Cairn agent ID launches plain through the 
   client.enqueue("agent.start", {
     result: { type: "agent_started", agent: { terminal_id: "terminal-a", pane_id: "pane-a" } },
   });
-  const world = actionWorld(client, { agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "present" }) });
+  const world = actionWorld(client, { ...museLane(client), agentCliPresence: () => ({ claude: "present", codex: "missing", muse: "present" }) });
   world.executor.receive(
     actionRequest("agent.start", { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] }, "muse-start"),
     world.link,
   );
-  await flushActionWork();
-  assert.deepEqual(client.calls[0]?.params, { name: "agent-a", kind: "muse", pane_id: "pane-a", args: [] });
+  await until(() => replies(world.link).length > 0);
+  const typed = String(client.calls.find(call => call.method === "pane.send_input")?.params.text);
+  assert.match(typed, /export META_API_KEY='cairn-gateway-placeholder'; unset META_AI_KEY; export MUSE_NO_AUTO_UPDATE='1'/u);
+  assert.doesNotMatch(typed, /unset META_API_KEY/u);
+  assert.deepEqual(client.calls.find(call => call.method === "agent.start")?.params, { name: "agent-a", kind: "muse", pane_id: "pane-a",
+    args: ["--base-url", `${MUSE_GATEWAY_PORT_URL}/v1`, "-c", "telemetry.enabled=false", "-c", "tui.feedback_enabled=false", "-c", "tui.welcome_shown=true"] });
+  assert.partialDeepStrictEqual(replies(world.link)[0], { outcome: "ok", result: { route: "gateway" } });
 });
 
 void test("agent.start returns null when the daemon acknowledgement has no session", async () => {
@@ -7351,10 +7431,10 @@ for (const [title, waiting, told] of [
     assert.deepEqual((successfulResult(world.link) as { waiting?: unknown }).waiting, told);
   });
 }
-const cancelCases: readonly Readonly<{
-  title: string; queues: readonly ClaudeQueue[];
+const cancelCases: Readonly<{
+  title: string; queues: readonly WaitingQueue[];
   /** What the read just before the key finds, when it differs from the first. */
-  beforeKey?: ClaudeQueue; sends?: readonly string[]; maxMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
+  beforeKey?: WaitingQueue; kind?: "agy"; raw?: readonly string[]; took?: readonly string[]; sends?: readonly string[]; maxMs?: number; budgetMs?: number; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
 }>[] = [
   { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
     queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
@@ -7412,6 +7492,59 @@ const cancelCases: readonly Readonly<{
     screens: [[""], ["take me"], ["take me"]], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me"] } } },
 ];
 
+/** agy's box between its two rules, with the footer it shows while a message is queued. */
+const agyScreen = (rows: readonly string[], queued = true): string => ["─".repeat(80), `> ${rows[0] ?? ""}`, ...rows.slice(1).map((row) => `  ${row}`), "─".repeat(80),
+  queued ? "  Press up to edit queued messages" : "  ? for shortcuts"].join("\n");
+const agyWaiting = { waiting: [{ content: "take me", sendId: SEND }], popped: [], taken: [] };
+const agyDelivered = { waiting: [], popped: [], taken: [SEND] };
+cancelCases.push(
+  { title: "a Gemini Cancel clears the line once it holds the asked texts and none was delivered", kind: "agy", keys: ["up", "ctrl+u"], queues: [agyWaiting],
+    screens: [], raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], took: [SEND],
+    result: { accepted: true, cancel: "canceled", inputLine: NONE } },
+  { title: "a Gemini Cancel presses no Up without the queued footer", kind: "agy", keys: [], queues: [agyWaiting], screens: [], raw: [agyScreen([""], false)],
+    result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "a Gemini Cancel leaves a shortened line alone", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["↑ 3 more lines", "take me"]), agyScreen(["↑ 3 more lines", "take me"])],
+    took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: ["↑ 3 more lines", "take me"] } } },
+  { title: "a Gemini Cancel that was too late closes the typed history", kind: "agy", keys: ["up", "down"], queues: [agyWaiting, agyDelivered], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "a Gemini Cancel reads no footer in an answer that quotes it", kind: "agy", keys: [], queues: [agyWaiting], screens: [],
+    raw: [`Press up to edit queued messages\n${agyScreen([""], false)}`], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "a Gemini Cancel clears only the text it compared", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me, edited"]), agyScreen(["take me, edited"])], took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me, edited"] } } },
+  { title: "a Gemini Cancel clears nothing when a space was added after Up", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take  me"]), agyScreen(["take  me"])], took: [SEND],
+    result: { accepted: true, cancel: "partly", inputLine: { rows: ["take  me"] } } },
+  { title: "a Gemini Cancel says unknown for a line emptied after Up", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen([""]), agyScreen([""])], result: { accepted: true, cancel: "unknown", inputLine: NONE } },
+  { title: "a Gemini Cancel waits for agy's record before it says canceled", kind: "agy", keys: ["up", "down"], queues: [agyWaiting, agyWaiting, agyDelivered], screens: [],
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
+  { title: "a Gemini Cancel says unknown when its time runs out before agy's record was watched", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [], budgetMs: 1_200,
+    raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"])], result: { accepted: true, cancel: "unknown", inputLine: { rows: ["take me"] } } },
+  { title: "a Gemini Cancel presses nothing while another agent's message waits", kind: "agy", keys: [],
+    queues: [{ waiting: [...agyWaiting.waiting, { content: "from another agent", sendId: undefined }], popped: [], taken: [] }], screens: [], raw: [agyScreen([""])],
+    result: { accepted: true, cancel: "refused", inputLine: NONE } },
+);
+
+void test("Clear line presses a Gemini row once more when one Ctrl+U changes nothing", async () => {
+  const client = new FakeDaemonClient();
+  for (let index = 0; index < 20; index += 1) client.enqueue("agent.get", { result: { agent: { agent: "agy", pane_id: "pane-a", terminal_id: "term-a", agent_session: { kind: "id", value: "session-a" } } } });
+  // Before the key, then eleven reads that show no change, before the second key, and after it.
+  for (const rows of [...Array.from({ length: 13 }, () => ["left over"]), [""]]) client.enqueue("pane.read", { result: { read: { text: agyScreen(rows, false) } } });
+  for (let index = 0; index < 3; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  const clock = new FakeClock();
+  const world = actionWorld(client, { clock, timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["ctrl+u"], expectedTerminalId: "term-a",
+    clearLine: { sessionId: "session-a", rows: ["left over"] } }, "clear"), world.link);
+  await flushActionWork(4_000);
+  assert.deepEqual(successfulResult(world.link), { accepted: true, inputLine: NONE });
+  assert.equal(client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 2);
+});
+
 for (const [title, reply] of [["Cancel never says Not sent once the Up may have gone out", "up"]] as const) {
   void test(title, async () => {
     const client = new FakeDaemonClient();
@@ -7420,7 +7553,7 @@ for (const [title, reply] of [["Cancel never says Not sent once the Up may have 
     client.enqueue("pane.send_keys", { error: new Error(`the reply to ${reply} was lost`) });
     client.enqueue("pane.send_keys", { result: { type: "ok" } });
     class QueueReader extends ListReader {
-      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(stillWaiting); }
+      public readQueue(): Promise<WaitingQueue> { return Promise.resolve(stillWaiting); }
     }
     const world = actionWorld(client, { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } } });
     world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
@@ -7432,28 +7565,47 @@ for (const [title, reply] of [["Cancel never says Not sent once the Up may have 
   });
 }
 
+void test("Cancel answers unknown when the record is unreadable and the pane is gone", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { error: new Error("no agent in that pane") });
+  class QueueReader extends ListReader {
+    public readQueue(): Promise<WaitingQueue | undefined> { return Promise.resolve(undefined); }
+  }
+  const world = actionWorld(client, { reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } } });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
+    cancelWaiting: { sessionId: "session-a", sendIds: [SEND] } }, "cancel"), world.link);
+  await flushActionWork(200);
+  assert.deepEqual(successfulResult(world.link), { accepted: true, cancel: "unknown", inputLine: { unread: true } });
+});
+
 for (const scenario of cancelCases) {
   void test(scenario.title, async () => {
     const client = new FakeDaemonClient();
-    for (let index = 0; index < 80; index += 1) client.enqueue("agent.get", claudeHolder("session-a"));
+    const holder = scenario.kind === undefined ? claudeHolder("session-a")
+      : { result: { agent: { agent: "agy", pane_id: "pane-a", terminal_id: "term-a", agent_session: { kind: "id", value: "session-a" } } } };
+    for (let index = 0; index < 80; index += 1) client.enqueue("agent.get", holder);
+    for (const text of scenario.raw ?? []) client.enqueue("pane.read", { result: { read: { text } } });
     for (const rows of scenario.screens) client.enqueue("pane.read", rows === "no box" ? { result: { read: { text: "no box here" } } } : screenRead(rows));
     // One spare: the fake asks for a script before the check that may stop the key.
     for (let index = 0; index <= scenario.keys.length; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
     const queues = [scenario.queues[0]!, scenario.beforeKey ?? scenario.queues[0]!, ...scenario.queues.slice(1)];
     class QueueReader extends ListReader {
-      public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
+      public readQueue(): Promise<WaitingQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
+      public tookBack(_sessionId: string, sendIds: readonly string[]): void { tookBack.push(...sendIds); }
     }
+    const tookBack: string[] = [];
     const clock = new FakeClock();
-    const world = actionWorld(client, { clock, reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } },
+    const world = actionWorld(client, { clock, reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: scenario.kind === undefined ? new QueueReader() : new ListReader(), gemini: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } },
       timer: (callback, delayMs) => {
         const cancel = clock.timer(callback, delayMs);
         if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
         return cancel;
       } });
     world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
-      cancelWaiting: { sessionId: "session-a", sendIds: scenario.sends ?? [SEND] } }, "cancel"), world.link);
+      cancelWaiting: { sessionId: "session-a", sendIds: scenario.sends ?? [SEND] } }, "cancel", scenario.budgetMs), world.link);
     await flushActionWork(4_000);
     assert.deepEqual(successfulResult(world.link), scenario.result);
+    assert.deepEqual(tookBack, scenario.took ?? []);
     if (scenario.maxMs !== undefined) assert.ok(clock.nowMs <= scenario.maxMs, `waited ${String(clock.nowMs)} ms`);
     const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
     assert.deepEqual(keys.map((call) => (call.params as { keys: string[] }).keys[0]), scenario.keys);
@@ -7730,7 +7882,7 @@ void test("Rule A pre-key holds without sending key on blocked status, permissio
   const codexEmpty = [RULE, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
   const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
   const claudeAgent = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
-  const codexAgent = { agent: "codex", agent_status: "idle", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const codexAgent = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
 
   // 1. Codex queue leaving draft held NEVER sends Enter fallback (idle or working)
   const idleCodexClient = new FakeDaemonClient();
@@ -8095,7 +8247,7 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
       inputLine: { rows: ["first line draft", "second line draft"], clearable: false },
     });
 
-    // 2. agy draft with delivery + inputLineCheck refuses with clearable: false when home settings allow Queue
+    // 2. agy draft with delivery + inputLineCheck is clearable when home settings allow Queue
     const defaultGeminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-default-"));
     try {
       const geminiDraftClient = new FakeDaemonClient();
@@ -8114,7 +8266,7 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
       while (replies(geminiDraftWorld.link).length === 0) await new Promise(setImmediate);
       assert.deepEqual(refusalReason(geminiDraftWorld.link), {
         code: "prompt-draft-present",
-        inputLine: { rows: ["first line draft", "second line draft"], clearable: false },
+        inputLine: { rows: ["first line draft", "second line draft"] },
       });
     } finally {
       rmSync(defaultGeminiHome, { recursive: true, force: true });
@@ -8420,12 +8572,17 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
   const copy = { root: "/copies/a", startFolder: "/copies/a/sub", mainCheckout: "/main", branch: "agent/a" };
   const laneCopies = {
     make: () => Promise.resolve({ kind: "copy", copy }),
+    others: () => [],
     remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
+      removals += 1;
+      if (removalFails) throw new Error("locked");
       const kept = await inUse(copy.root);
-      return kept === undefined ? { removed: true } : { removed: false, kept };
+      return kept === undefined ? { removed: true } : { removed: false, kept, root: copy.root };
     },
   } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
   const trusted: string[] = [];
+  let removals = 0;
+  let removalFails = false;
   const ask = async (payload: unknown, panes: unknown) => {
     const client = new FakeDaemonClient();
     client.enqueue("pane.list", { result: { panes } });
@@ -8442,10 +8599,14 @@ void test("a lane copy goes only from a folder no terminal stands in, and a Code
   const remove = { op: "remove", attemptId: "start-1" };
   assert.deepEqual(await ask(remove, []), { kind: "removed" });
   assert.deepEqual(await ask(remove, [{ pane_id: "p", cwd: "/elsewhere", foreground_cwd: copy.startFolder }]),
-    { kind: "kept", line: "A terminal is still open there." });
+    { kind: "kept", line: "A terminal is still open there.", folder: copy.root });
   const make = { op: "make", attemptId: "start-1", lane: "a", ticket: "ABC-1", kind: "codex", workingDirectory: "/main/sub" };
+  const before = removals;
   assert.deepEqual(await ask(make, []), { kind: "refused", line: "Codex trust for the copy could not be written." });
-  assert.deepEqual(trusted, [copy.startFolder]);
+  assert.equal(removals, before + 1);
+  removalFails = true;
+  assert.deepEqual(await ask(make, []), { kind: "refused", line: `Codex trust for the copy could not be written. Own copy may remain: ${copy.root}` });
+  assert.deepEqual(trusted, [copy.startFolder, copy.startFolder]);
   verdict = "stale-fence";
   assert.equal(await ask(remove, []), undefined);
 });
@@ -8484,16 +8645,17 @@ void test("a failed lane copy removal says so, and nothing goes once the host wa
 
 void test("a lane copy stays where an agent may have started", async () => {
   const laneCopies = {
-    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => ({ removed: false, kept: await inUse("/copies/a") }),
+    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => ({ removed: false, kept: await inUse("/copies/a"), root: "/copies/a" }),
   } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
   const client = new FakeDaemonClient();
   client.enqueue("pane.list", { result: { panes: [] } });
   const world = actionWorld(client, { workspaceTrust: { laneCopies }, isAdmittedLink: () => true,
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
-    startAttempts: { launchMayBeWritten: () => true } as unknown as NonNullable<ActionExecutorOptions["startAttempts"]> });
-  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-1"), world.link);
+    // The copy's own ID names no launch; only the start's ID does.
+    startAttempts: { launchMayBeWritten: (id: string) => id === "start-1" } as unknown as NonNullable<ActionExecutorOptions["startAttempts"]> });
+  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "copy-of-start-1", startId: "start-1" }, "copy-1"), world.link);
   await flushActionWork();
-  assert.deepEqual(successfulResult(world.link), { kind: "kept", line: "An agent may have started there." });
+  assert.deepEqual(successfulResult(world.link), { kind: "kept", line: "An agent may have started there.", folder: "/copies/a" });
 });
 
 void test("after the last look a lane copy call is never answered as refused", async () => {
@@ -8538,4 +8700,116 @@ void test("only an effort key that reached its pane is reported", async () => {
   world.executor.receive(actionRequest("pane.keys", { paneId: "pane-c", keys: ["shift+up"] }, "gone"), world.link);
   await flushActionWork();
   assert.deepEqual(sent, ["pane-b"]);
+});
+
+void test("agent.prompt with delivery falls back to plain send when agent is at rest before typing or before picking keys", async () => {
+  const RULE = "─".repeat(60);
+  const codexEmpty = [RULE, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
+  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const claudeDraft = [RULE, "❯\u00a0finished mid-paste", RULE].join("\n");
+
+  // 1. Agent already idle before typing -> plain agent.prompt, zero pane.send_text or mid-turn pane.send_keys
+  const idleClient = new FakeDaemonClient();
+  const idleAgent = { agent: "codex", agent_status: "idle", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  idleClient.enqueue("agent.get", { result: { agent: idleAgent } });
+  idleClient.enqueue("agent.get", { result: { agent: idleAgent } });
+  idleClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  idleClient.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: idleAgent } });
+  const idleWorld = actionWorld(idleClient, { platform: "win32" });
+  idleWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "plain at rest", delivery: "queue" }, "idle-plain"), idleWorld.link);
+  while (replies(idleWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(idleWorld.link)[0]?.outcome, "ok");
+  assert.equal(idleClient.calls.filter((call) => call.method === "agent.prompt" && call.written).length, 1);
+  assert.equal(idleClient.calls.filter((call) => call.method === "pane.send_text" && call.written).length, 0);
+  assert.equal(idleClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 0);
+
+  // 2. Agent working at admission, finishes to "done" while pasting -> pre-key check picks ["enter"] instead of mid-turn keys
+  const raceClient = new FakeDaemonClient();
+  const claudeWorking = { agent: "claude", agent_status: "working", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const claudeDone = { ...claudeWorking, agent_status: "done" };
+  raceClient.enqueue("agent.get", { result: { agent: claudeWorking } });
+  raceClient.enqueue("agent.get", { result: { agent: claudeWorking } });
+  raceClient.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  raceClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  raceClient.enqueue("agent.get", { result: { agent: claudeWorking } });
+  raceClient.enqueue("pane.read", { result: { read: { text: claudeDraft } } });
+  raceClient.enqueue("agent.get", { result: { agent: claudeDone } });
+  raceClient.enqueue("pane.read", { result: { read: { text: claudeDraft } } });
+  raceClient.enqueue("pane.send_keys", { result: { type: "ok" } });
+  raceClient.enqueue("agent.get", { result: { agent: claudeDone } });
+  raceClient.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  const raceClock = new FakeClock();
+  const raceWorld = actionWorld(raceClient, {
+    clock: raceClock,
+    platform: "win32",
+    timer: (callback, delayMs) => {
+      const cancel = raceClock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { raceClock.advance(delayMs); raceClock.runDueTimers(); });
+      return cancel;
+    },
+  });
+  raceWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "finished mid-paste", delivery: "now" }, "rest-before-key"), raceWorld.link);
+  while (replies(raceWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(raceWorld.link)[0]?.outcome, "ok");
+  assert.deepEqual(raceClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys), [["enter"]]);
+
+  // 3. Done/idle at waitForDeliveryDraftBeforeKey, working at beforeWrite -> last look picks delivery.spec.keys, not ["enter"]
+  const reverseClient = new FakeDaemonClient();
+  const codexWorking = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const codexDone = { ...codexWorking, agent_status: "done" };
+  const codexDraft = [RULE, " \u001b[1m›\u001b[0m reversed", RULE].join("\n");
+  reverseClient.enqueue("agent.get", { result: { agent: codexWorking } });
+  reverseClient.enqueue("agent.get", { result: { agent: codexWorking } });
+  reverseClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  reverseClient.enqueue("pane.send_text", { result: { type: "ok" } });
+  reverseClient.enqueue("agent.get", { result: { agent: codexDone } });
+  reverseClient.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  reverseClient.enqueue("agent.get", { result: { agent: codexWorking } });
+  reverseClient.enqueue("pane.read", { result: { read: { text: codexDraft } } });
+  reverseClient.enqueue("pane.send_keys", { result: { type: "ok" } });
+  reverseClient.enqueue("agent.get", { result: { agent: codexWorking } });
+  reverseClient.enqueue("pane.read", { result: { read: { text: codexEmpty } } });
+  const reverseClock = new FakeClock();
+  const reverseWorld = actionWorld(reverseClient, {
+    clock: reverseClock,
+    platform: "win32",
+    timer: (callback, delayMs) => {
+      const cancel = reverseClock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { reverseClock.advance(delayMs); reverseClock.runDueTimers(); });
+      return cancel;
+    },
+  });
+  reverseWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "reversed", delivery: "queue" }, "working-before-key"), reverseWorld.link);
+  while (replies(reverseWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(reverseWorld.link)[0]?.outcome, "ok");
+  assert.deepEqual(reverseClient.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys), [["tab"]]);
+
+  // 4. Finished before connector's first look with verifySubmission: true -> runs plain text submission check (reports held when draft remains in Claude box)
+  const plainCheckClient = new FakeDaemonClient();
+  const claudeIdle = { agent: "claude", agent_status: "idle", agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };
+  const claudeStuckDraft = [RULE, "❯\u00a0still in line", RULE].join("\n");
+  plainCheckClient.enqueue("agent.get", { result: { agent: claudeIdle } });
+  plainCheckClient.enqueue("agent.get", { result: { agent: claudeIdle } });
+  plainCheckClient.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  plainCheckClient.enqueue("agent.get", { result: { agent: claudeIdle } });
+  plainCheckClient.enqueue("pane.read", { result: { read: { text: claudeEmpty } } });
+  plainCheckClient.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: claudeIdle } });
+  for (let check = 0; check < 3; check += 1) {
+    plainCheckClient.enqueue("agent.get", { result: { agent: claudeIdle } });
+    plainCheckClient.enqueue("pane.read", { result: { read: { text: claudeStuckDraft } } });
+  }
+  const plainClock = new FakeClock();
+  const plainWorld = actionWorld(plainCheckClient, {
+    clock: plainClock,
+    platform: "win32",
+    timer: (callback, delayMs) => {
+      const cancel = plainClock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { plainClock.advance(delayMs); plainClock.runDueTimers(); });
+      return cancel;
+    },
+  });
+  plainWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "still in line", delivery: "queue", verifySubmission: true }, "rest-plain-verify"), plainWorld.link);
+  while (replies(plainWorld.link).length === 0) await new Promise(setImmediate);
+  assert.equal(replies(plainWorld.link)[0]?.outcome, "ok");
+  assert.equal((successfulResult(plainWorld.link) as { submission?: string }).submission, "held");
 });

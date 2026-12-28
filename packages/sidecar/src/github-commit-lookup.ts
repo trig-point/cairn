@@ -13,7 +13,7 @@ import { record } from "./tracked-work-github.ts";
 const QUERY = `query CommitLookup($owner: String!, $name: String!, $commit: String!) {
   rateLimit { cost limit remaining resetAt }
   repository(owner: $owner, name: $name) {
-    nameWithOwner
+    nameWithOwner databaseId
     object(expression: $commit) { __typename oid ... on Commit { message authoredDate author { name } } }
   }
 }`;

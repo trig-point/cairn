@@ -179,6 +179,22 @@ void test("a closed machine refuses an agent's launch and a review seat with who
   { message: "new-machine runs the gateways." });
 });
 
+void test("a closed machine refuses a Muse start with who runs the gateways", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "done"));
+  const { gateway } = await machine.start();
+  assert.deepEqual(await launchArgsWith(null, new LaunchRouteTable({}), gateway, "muse", "w1:p1", 100,
+    new ClaudeSettingsFiles({ routeDirectory: join(machine.environment.HOME, "settings") })),
+  { accepted: false, code: "gateway-unreachable", gatewayFailure: "configuration", reason: "new-machine runs the gateways." });
+});
+
+void test("a closed machine's Muse check says who runs the gateways and asks no balancer", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "done"));
+  const { gateway } = await machine.start();
+  assert.deepEqual(await gateway.probe("muse", 100), { reachable: false, hop: "balancer", detail: "new-machine runs the gateways." });
+});
+
 void test("an unread record opens nothing at a start and is tried again, and closes nothing that runs", options, async (context) => {
   const machine = await gatewayMachine(context);
   await machine.damage();

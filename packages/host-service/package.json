@@ -36,6 +36,10 @@
       "types": "./dist/workflow-change-checkout.d.ts",
       "import": "./dist/workflow-change-checkout.js"
     },
+    "./pull-request-agent-client": {
+      "types": "./dist/pull-request-agent-client.d.ts",
+      "import": "./dist/pull-request-agent-client.js"
+    },
     "./plane-client": {
       "types": "./dist/plane-client.d.ts",
       "import": "./dist/plane-client.js"

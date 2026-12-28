@@ -20,8 +20,12 @@ import { approachRequirements, approachVerdict, classifyCompletedReview, credent
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
+import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
+import type { PanelSend } from "../src/review-request.ts";
+import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
@@ -482,7 +486,7 @@ void test("the default panel and a named include carry both Codex seats", () => 
     return options.seats.map(seat => [seat.id, seat.model, seat.pool, seat.metered]).filter(([id]) => String(id).startsWith("codex-"));
   };
   const both = [["codex-gpt-6.2-sol", "gpt-6.2-sol", "codex-cap", false], ["codex-gpt-6.1-terra", "gpt-6.1-terra", "codex-cap", false]];
-  assert.deepEqual(selected(), both);
+  assert.deepEqual(selected(), both.slice(0, 1));
   assert.deepEqual(selected("--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"), both);
 });
 
@@ -538,7 +542,7 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "--version") console.log("codex-cli 0.179.0");
 else if (args.includes("login")) console.log("Logged in using ChatGPT");
-else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }, { slug: "gpt-6.1-terra" }] }));
 else require("node:stream/consumers").text(process.stdin).then(prompt => {
   fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: prompt + "\\nVERDICT: SHIP" }));
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
@@ -2753,10 +2757,199 @@ void test("a record failure through the seat gate keeps its words after the refu
     { status: "harness_error", reason: "Launch refused for seat gemini-4-neon: outcome record failed" });
 });
 
+// A checkout of a GitHub repository with one committed change, and stand-ins whose seats answer or are unavailable.
+async function storedRunFixture(context: TestContext) {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const commit = () => {
+    gitIn(repo, ["add", "-A"]);
+    gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "change"]);
+    return gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  };
+  gitIn(repo, ["init", "-q"]);
+  writeFileSync(join(repo, "kept.txt"), "kept row\n");
+  const base = commit();
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", base]);
+  gitIn(repo, ["config", "remote.fixture.url", "http://127.0.0.1:1/cairn-github/Owner/Repo"]);
+  writeFileSync(join(repo, "kept.txt"), "changed row\n");
+  writeFileSync(join(repo, "generated.txt"), "generated row\n");
+  const head = commit();
+  const codexHome = process.env.CODEX_HOME;
+  context.after(() => { if (codexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = codexHome; });
+  process.env.CODEX_HOME = join(scratch, "authority");
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "fixture", { mode: 0o600 });
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "codex"), echoingCodex, { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  const errors: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
+  let answer: Awaited<ReturnType<PanelSend>> = { kind: "stored" };
+  const sent: { operationId?: string; arguments: PanelRunWrite }[] = [];
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()),
+    sendPanelRun: ((operation) => { sent.push(operation as never); return Promise.resolve(answer); }) as PanelSend };
+  const run = async (id: string, ...more: string[]) => {
+    const output: string[] = [];
+    const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
+      "--include", "codex-gpt-6.2-sol", ...more], line => output.push(line), execution);
+    return { exitCode, output };
+  };
+  const store = async (id: string) => {
+    const output: string[] = [];
+    const exitCode = await runReviewPanelCommand(["store", id], line => output.push(line), execution);
+    return { exitCode, output };
+  };
+  const unsent = () => { try { return readdirSync(join(scratch, "cairn", "review-unsent")).sort(); } catch { return []; } };
+  // Runs inside the stand-in seat, before it answers.
+  const seatAlso = (code: string) => writeFileSync(join(bin, "codex"), echoingCodex.replace('fs.writeFileSync(args[args.indexOf("-o") + 1]',
+    `${code}\n  fs.writeFileSync(args[args.indexOf("-o") + 1]`), { mode: 0o700 });
+  return { repo, prompt, base, head, commit, run, store, sent, errors, unsent, execution, seatAlso, answers: (next: typeof answer) => { answer = next; } };
+}
+
+void test("a pull request panel stores each answer for the exact commit without a call from an agent", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  assert.equal((await fixture.run("stored-run-1", "--leave-out", "generated.txt", "--include", "neon-agy")).exitCode, 0);
+  const [{ arguments: write }] = fixture.sent as [typeof fixture.sent[number]];
+  assert.deepEqual([write.repository, write.commit, write.targetBranch, write.targetCommit, write.mergeBase],
+    ["owner/repo", fixture.head, "main", fixture.base, fixture.base]);
+  assert.equal(write.tree, gitIn(fixture.repo, ["rev-parse", `${fixture.head}^{tree}`]).trim());
+  assert.deepEqual([write.changedFiles, write.filesNotInPatch], [["generated.txt", "kept.txt"], ["generated.txt"]]);
+  assert.deepEqual([write.complete, write.stopCode, write.cleanBefore, write.cleanAfter], [true, null, true, true]);
+  assert.equal(write.brief.text, "Check the committed change.");
+  // The Gemini reviewer is not set up here, so it is stored without a vote.
+  assert.deepEqual(write.seats.map(seat => [seat.seatId, seat.status, seat.text.endsWith("VERDICT: SHIP"), seat.cannotRunHere, seat.votes]).sort(),
+    [["codex-gpt-6.2-sol", "reviewed", true, false, true], ["neon-agy", "unavailable", false, true, false]]);
+  assert.deepEqual(fixture.unsent(), []);
+  // With Claude gone, Codex is alone here, so Terra joins the default choice and its stored seat has a vote.
+  rmSync(join(process.env.HOME!, ".claude"), { recursive: true });
+  const output: string[] = [];
+  await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "one-company-run", "--repo", fixture.repo, "--base-remote", "fixture"],
+    line => output.push(line), fixture.execution);
+  assert.deepEqual(fixture.sent.at(-1)!.arguments.seats.filter(seat => seat.seatId.startsWith("codex-")).map(seat => [seat.seatId, seat.status, seat.votes]).sort(),
+    [["codex-gpt-6.1-terra", "reviewed", true], ["codex-gpt-6.2-sol", "reviewed", true]]);
+});
+
+void test("a run the host cannot be reached for keeps its result, and store sends the saved write whatever changed since", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  fixture.answers({ kind: "unreached", why: "host down" });
+  const first = await fixture.run("stored-run-2");
+  assert.equal(first.exitCode, 0);
+  assert.equal(first.output.length, 1);
+  assert.match(fixture.errors.join(""), /Store it with: cairn review-panel store stored-run-2\n/u);
+  const saved = fixture.sent[0];
+  const changes: [string, () => void][] = [
+    ["main moved", () => { gitIn(fixture.repo, ["update-ref", "refs/remotes/fixture/main", fixture.head]); }],
+    ["the branch moved", () => { writeFileSync(join(fixture.repo, "later.txt"), "later\n"); fixture.commit(); }],
+    ["the brief was deleted", () => { rmSync(fixture.prompt); }],
+    ["the host stored it and its answer was lost", () => {}],
+  ];
+  for (const [name, change] of changes) {
+    change();
+    assert.equal((await fixture.store("stored-run-2")).exitCode, 2, name);
+    assert.deepEqual(fixture.sent.at(-1), saved, name);
+  }
+  fixture.answers({ kind: "stored" });
+  assert.deepEqual(await fixture.store("stored-run-2"), { exitCode: 0, output: ["Stored review run stored-run-2"] });
+  assert.deepEqual(fixture.unsent(), []);
+});
+
+void test("the next run gives its own result and sends itself before the waiting ones, and a refused write is not sent twice", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  fixture.answers({ kind: "unreached", why: "host down" });
+  await fixture.run("waiting-run");
+  fixture.answers({ kind: "refused", why: "RUN_CONFLICT" });
+  fixture.sent.length = 0;
+  assert.equal((await fixture.run("own-run-3")).exitCode, 0);
+  assert.equal(fixture.sent.length, 2);
+  assert.deepEqual(fixture.sent.map(entry => entry.arguments.runId), ["own-run-3", "waiting-run"]);
+  assert.deepEqual(fixture.unsent(), ["own-run-3.json.refused", "waiting-run.json.refused"]);
+  assert.equal((await fixture.run("own-run-4")).exitCode, 0);
+  assert.equal(fixture.sent.length, 3, "only the new run");
+  assert.equal((await fixture.store("waiting-run")).exitCode, 2);
+  assert.equal(fixture.sent.length, 3);
+  fixture.answers({ kind: "stored" });
+  await fixture.run("named.refused");
+  assert.equal(fixture.sent.at(-1)!.arguments.runId, "named.refused");
+});
+
+void test("a run whose checkout moved keeps its answers, and one with no merge base is not stored", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  writeFileSync(join(process.env.PATH!.split(delimiter)[0]!, "codex"), echoingCodex.replace('fs.writeFileSync(args[args.indexOf("-o") + 1]',
+    `require("node:fs").appendFileSync(${JSON.stringify(join(fixture.repo, "kept.txt"))}, "moved");\n  fs.writeFileSync(args[args.indexOf("-o") + 1]`), { mode: 0o700 });
+  assert.equal((await fixture.run("moved-run-1", "--expected-head", fixture.head)).exitCode, 2);
+  const [{ arguments: write }] = fixture.sent as [typeof fixture.sent[number]];
+  assert.deepEqual([write.complete, write.stopCode, write.cleanAfter, write.seats[0]!.status], [false, "checkout-changed", false, "reviewed"]);
+  writeFileSync(join(fixture.repo, "kept.txt"), "changed row\n");
+  const orphan = gitIn(fixture.repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit-tree", "-m", "orphan", `${fixture.head}^{tree}`]).trim();
+  gitIn(fixture.repo, ["update-ref", "refs/remotes/fixture/main", orphan]);
+  fixture.errors.length = 0;
+  await fixture.run("orphan-run-1");
+  assert.equal(fixture.sent.length, 1);
+  assert.match(fixture.errors.join(""), /Run orphan-run-1 is not stored: no merge base/u);
+});
+
+void test("a run too large for one request is not saved, and no answer is cut", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const seat = { seatId: "codex", askedModel: "model", cannotRunHere: false, votes: true, status: "reviewed",
+    startedAt: "2026-12-22T00:00:00.000Z", durationMs: 1, text: `${"long finding\n".repeat(300_000)}VERDICT: HOLD` };
+  savePanelRun({ runId: "large-run", seats: [seat] } as unknown as Parameters<typeof savePanelRun>[0], { cleanAfter: true, stopCode: null });
+  assert.deepEqual(fixture.unsent(), []);
+  assert.match(fixture.errors.join(""), /Run large-run was not saved, so it cannot be stored: the run is too large for one request\n/u);
+});
+
+void test("a checkout that cannot be read after the run is stored as unverified, not as changed", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  fixture.seatAlso(`require("node:fs").writeFileSync(${JSON.stringify(join(fixture.repo, ".git", "index"))}, "not an index");`);
+  assert.equal((await fixture.run("unread-run-1", "--expected-head", fixture.head)).exitCode, 2);
+  const [{ arguments: write }] = fixture.sent as [typeof fixture.sent[number]];
+  assert.deepEqual([write.complete, write.stopCode, write.cleanAfter], [false, "checkout-unverified", false]);
+  assert.match(fixture.errors.join(""), /Review checkout could not be read after the run/u);
+});
+
+void test("a run whose command ends badly after its seats is not stored as complete", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  // A folder where the run's own record belongs, so its last write fails.
+  const record = join(fixture.repo, "..", "cairn", "review-runs", "unrecorded-run-1", "run.json");
+  fixture.seatAlso(`fs.rmSync(${JSON.stringify(record)}); fs.mkdirSync(${JSON.stringify(record)});`);
+  assert.equal((await fixture.run("unrecorded-run-1", "--expected-head", fixture.head, "--sidecar-dir", join(fixture.repo, "..", "sidecars"))).exitCode, 2);
+  const [{ arguments: write }] = fixture.sent as [typeof fixture.sent[number]];
+  assert.deepEqual([write.complete, write.stopCode, write.seats[0]!.status], [false, "results-not-written", "reviewed"]);
+});
+
+void test("ship run prints its result before the saved run is sent", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const printed: string[] = [];
+  const printedAtSend: string[][] = [];
+  const exitCode = await runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "ship-run-1", "--prompt-file", fixture.prompt,
+    "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], line => printed.push(line),
+    { ...fixture.execution, sendPanelRun: () => { printedAtSend.push([...printed]); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
+  assert.equal(exitCode, 0);
+  assert.equal((JSON.parse(printed[0]!) as { ok: boolean }).ok, true);
+  assert.deepEqual(printedAtSend, [printed]);
+});
+
+void test("each way a run ends badly has its own stop code", () => {
+  const ended = { endedWell: false, checkout: undefined, outOfTime: false, stopped: false, unwritten: false };
+  const cases: [Partial<Parameters<typeof panelStopCode>[0]>, ReturnType<typeof panelStopCode>][] = [
+    [{ endedWell: true }, null],
+    [{ stopped: true }, "stopped"],
+    [{ outOfTime: true, stopped: true }, "time-limit"],
+    [{ checkout: "unread" }, "checkout-unverified"],
+    [{ checkout: "changed" }, "checkout-changed"],
+    [{ unwritten: true }, "results-not-written"],
+    [{}, "failed"],
+  ];
+  for (const [end, code] of cases) assert.equal(panelStopCode({ ...ended, ...end }), code, JSON.stringify(end));
+});
+
 /** An empty home and the settings that point at it, so that nothing this machine has set up is seen. */
 function emptyMachine(context: TestContext, scratch: string) {
   const names = ["HOME", "CODEX_HOME", "XDG_DATA_HOME", "MUSE_AUTH_PATH", "CLAUDE_CONFIG_DIR", "YO_PROXY_URL", "YO_PROXY_SECRET",
-    "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE"];
+    "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE", "CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE"];
   const prior = names.map(name => [name, process.env[name]] as const);
   context.after(() => { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
   for (const name of names) delete process.env[name];
@@ -2772,7 +2965,8 @@ void test("a reviewer never set up here is named and raises no bar, and with non
   const bin = join(scratch, "bin");
   emptyCommitCheckout(repo);
   mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), poolClaude.replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
+  // The stand-in's Opus answers as an approach check does; here it reviews like the others.
+  writeFileSync(join(bin, "claude"), poolClaude.replace('model.includes("opus") ? "APPROVE" : ', "").replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
   mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
   process.env.PATH = [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
   const round = async (id: string, base = "fixture") => {
@@ -2786,8 +2980,13 @@ void test("a reviewer never set up here is named and raises no bar, and with non
       counted: envelope.seats.filter(seat => !seat.notSetUp).map(seat => seat.id), absent: absent.length, seats: envelope.seats.length };
   };
   const claude = await round("only-claude");
-  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 2, ["sonnet", "conventions"]]);
-  assert.equal(claude.absent, claude.seats - 2);
+  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 3, ["sonnet", "conventions", "opus"]]);
+  assert.equal(claude.absent, claude.seats - 3);
+  // Codex is set up between the two calls, so the second choice would leave Opus out.
+  mkdirSync(join(process.env.HOME!, ".codex"));
+  writeFileSync(join(process.env.HOME!, ".codex", "auth.json"), "{}");
+  assert.deepEqual(await round("only-claude"), claude);
+  rmSync(join(process.env.HOME!, ".codex"), { recursive: true });
   // A round that cannot verify its base still says why each of these seats was never asked.
   assert.equal((await round("missing-base", "missing")).absent, claude.absent);
   rmSync(join(bin, "claude"));
@@ -2795,6 +2994,62 @@ void test("a reviewer never set up here is named and raises no bar, and with non
   process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
   const none = await round("no-reviewer");
   assert.deepEqual([none.status, none.verdicts, none.counted], ["failed", 0, []]);
+});
+
+void test("a second model joins only where its company is the one set up", posix, context => {
+  const { scratch } = requestSandbox(context);
+  emptyMachine(context, scratch);
+  const home = process.env.HOME!;
+  const claude = { ".claude/projects/one": "" };
+  const codex = { ".codex/auth.json": "{}" };
+  const gemini = { connector: { modelGateway: { gemini: { port: 1 } } } as NonNullable<CairnConfig["connector"]> };
+  const namedCodex = ["--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra"];
+  type Row = { name: string; files?: Record<string, string>; config?: Parameters<typeof joinAloneSeats>[1]; args?: string[]; joined: string[] };
+  const rows: Row[] = [
+    { name: "only Claude", files: claude, joined: ["opus:1"] },
+    { name: "only Claude, Opus excluded", files: claude, args: ["--exclude", "opus"], joined: [] },
+    { name: "Claude and Codex", files: { ...claude, ...codex }, joined: [] },
+    { name: "Claude and a Codex that cannot be judged", files: { ...claude, ".codex": "" }, joined: [] },
+    { name: "Claude, config unreadable", files: claude, config: { unreadable: "fixture" }, joined: [] },
+    { name: "Claude and Codex, Opus named", files: { ...claude, ...codex }, args: ["--include", "opus"], joined: ["opus:1"] },
+    { name: "only Codex", files: codex, joined: ["codex-gpt-6.1-terra:1"] },
+    { name: "only Codex, Terra named", files: codex, args: namedCodex, joined: ["codex-gpt-6.1-terra:1"] },
+    { name: "Claude and Codex, Terra named", files: { ...claude, ...codex }, args: namedCodex, joined: ["codex-gpt-6.1-terra:0"] },
+    { name: "only Gemini", config: gemini, joined: ["hydrogen-agy:1"] },
+    { name: "Gemini and Claude", files: claude, config: gemini, joined: [] },
+    { name: "Gemini and Codex", files: codex, config: gemini, joined: [] },
+  ];
+  for (const row of rows) {
+    rmSync(home, { recursive: true, force: true });
+    mkdirSync(home);
+    for (const [file, body] of Object.entries(row.files ?? {})) {
+      mkdirSync(dirname(join(home, file)), { recursive: true });
+      writeFileSync(join(home, file), body);
+    }
+    const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "alone-seats", ...row.args ?? []]);
+    assert.ok(options !== "help");
+    const joined = joinAloneSeats(options, row.config ?? {}).seats.filter(seat => seat.whenAlone);
+    assert.deepEqual(joined.map(seat => `${seat.id}:${seat.voteWeight ?? 1}`), row.joined, row.name);
+  }
+});
+
+void test("with another company set up the request and the profile are named as before", posix, context => {
+  const { scratch } = requestSandbox(context);
+  emptyMachine(context, scratch);
+  mkdirSync(join(process.env.HOME!, ".codex"), { recursive: true });
+  writeFileSync(join(process.env.HOME!, ".codex", "auth.json"), "{}");
+  mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
+  const options = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture"]);
+  assert.ok(options !== "help");
+  const round = joinAloneSeats(options, {});
+  assert.equal(requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
+    "66f4d6b15a966e3f71752c9e8caf4ef46e1e5046d0c474cb594b1e5b4c306824");
+  const excluding = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "opus"]);
+  assert.ok(excluding !== "help");
+  assert.notEqual(requestFingerprint(excluding, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
+    requestFingerprint(options, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
+  const { key: profileName } = reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" });
+  assert.equal(profileName, "review-panel-v1:578e4f51632a067aaef38bcd184ad43510abde35d9a483f5f809b320e59c1b63");
 });
 
 void test("only a reviewer that is plainly not set up is called so", posix, context => {
@@ -2833,7 +3088,7 @@ void test("only a reviewer that is plainly not set up is called so", posix, cont
     { name: "muse is not installed", kind: "muse", absent: true },
     { name: "muse is below its floor", kind: "muse", absent: false, programs: ["muse"],
       files: { "bin/.muse-version": "1.0.0\n", ".config/muse/settings.json": "{}" } },
-    { name: "the config has no Gemini gateway", kind: "neon", absent: true, programs: ["agy"] },
+    { name: "the config has no Gemini gateway", kind: "neon", absent: true, programs: ["agy"], says: /on the host: cairn setup --add-gateway/u },
     { name: "agy is not installed", kind: "neon", absent: false, login: gemini },
     { name: "the Gemini gateway and agy are there", kind: "neon", absent: false, programs: ["agy"], login: gemini },
     { name: "the config cannot be read", kind: "neon", absent: false, login: unreadable },

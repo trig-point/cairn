@@ -8,7 +8,7 @@ import { dispatchReviewHistoryTool, openReviewHistory, type ReviewToolStore } fr
 import { loadSql } from "./support.mts";
 import { serializeRoundPayload } from "../src/round/payload.ts";
 
-type Seat = { id: string; status?: string; reason?: string; vote?: string; start?: string; minutes?: number; usage?: object; model?: string };
+type Seat = { voteWeight?: 1; id: string; status?: string; reason?: string; vote?: string; start?: string; minutes?: number; usage?: object; model?: string };
 type Round = {
   label?: string; commit?: string; repo?: string; pr?: number; verdict?: string; recordedAt?: string; supersedes?: string | undefined;
   selected?: string[]; seats?: Seat[]; findings?: unknown; neonVotes?: boolean;
@@ -33,8 +33,8 @@ function store(context: TestContext) {
     const { seats = [{ id: "codex", start: noon("2026-12-22") }] } = round;
     const payload = {
       pr: round.pr, roundVerdict: round.verdict, selectedSeatIds: round.selected,
-      census: seats.map(({ id, status = "reviewed", reason, vote, usage, model }) =>
-        ({ seatId: id, outcome: { status, reason, verdict: vote, usage, observedModel: model } })),
+      census: seats.map(({ id, status = "reviewed", reason, vote, usage, model, voteWeight }) =>
+        ({ seatId: id, voteWeight, outcome: { status, reason, verdict: vote, usage, observedModel: model } })),
       findings: "findings" in round ? round.findings : [],
       neonVotes: round.neonVotes,
     };
@@ -103,6 +103,28 @@ void test("the host's read gives each pull request's recorded rounds, without on
   const [answer, unknown] = tokens(noon("2026-11-01"), ["owner/repo", 7], ["owner/none", 7]).pullRequests as { recorded: unknown }[];
   assert.deepEqual(answer?.recorded, [{ recordedAt: noon("2026-12-03"), startedAt: noon("2026-11-30"), commit: first, judged: true }, { recordedAt: noon("2026-12-02"), commit: second, judged: false }]);
   assert.deepEqual(unknown?.recorded, []);
+});
+
+void test("a recorded round without a stored panel run of its repository and commit is counted, a bot round is not", (context) => {
+  const { writer, add, report } = store(context);
+  const commit = "a".repeat(40);
+  add({ commit, repo: "Owner/Repo" });
+  add({ commit: `owner/repo@${"b".repeat(40)}` });
+  add({ commit: "c".repeat(40), label: "backfill:swept" });
+  assert.equal(report().day.withoutStoredRun, 2);
+  writer.exec(`CREATE TABLE review_panel_run (
+  node_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  repository TEXT NOT NULL,
+  commit_id TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  body_json TEXT NOT NULL,
+  brief_gzip BLOB NOT NULL,
+  PRIMARY KEY (node_id, run_id)
+) STRICT, WITHOUT ROWID`);
+  writer.prepare("INSERT INTO review_panel_run VALUES ('node', 'run', 'owner/repo', ?, ?, '{}', x'00')").run(commit, noon("2026-12-22"));
+  assert.equal(report().day.withoutStoredRun, 1);
+  assert.match(report().markdown, /^- Rounds without a stored panel run: 1$/mu);
 });
 
 void test("a day that is not over stays out of the week and an empty one says so", (context) => {
@@ -484,6 +506,24 @@ void test("the review tokens of a pull request count all its rounds, keep unknow
   const answer = tokens(noon("2026-12-20"), ...cases.map(([, repository, number]): [string, number] => [repository, number]));
   for (const [index, [name, repository, number, expected]] of cases.entries()) assert.partialDeepStrictEqual(answer.pullRequests[index], { repository, number, ...expected }, name);
   assert.deepEqual(answer.unnamedRounds, [{ repository: "owner/repo", rounds: 1 }]);
+});
+
+void test("Terra counts in a round that marks its vote, and Hydrogen needs no mark", (context) => {
+  const { add, report } = store(context);
+  const start = noon("2026-12-22");
+  add({ pr: 1, commit: "one", seats: [{ id: "codex-gpt-6.1-terra", vote: "HOLD", start }] });
+  add({ pr: 2, commit: "two", seats: [{ id: "codex-gpt-6.1-terra", vote: "SHIP", voteWeight: 1, start },
+    { id: "hydrogen-agy", vote: "SHIP", start }] });
+  const votes = (id: string) => report().day.seats.find((seat) => seat.seat === id)?.votes;
+  assert.deepEqual([votes("codex-gpt-6.1-terra"), votes("hydrogen-agy")],
+    [{ ship: 1, hold: 0, notRecorded: 0 }, { ship: 1, hold: 0, notRecorded: 0 }]);
+});
+
+void test("a stored round keeps a seat's vote weight", () => {
+  const stored = JSON.parse(serializeRoundPayload({ repo: "owner/repo", targetRef: "sha", correlationId: "c", changedFiles: [], findings: [],
+    census: [{ seatId: "codex-gpt-6.1-terra", voteWeight: 1, outcome: { status: "reviewed" }, inspected: [] }] } as unknown as
+    Parameters<typeof serializeRoundPayload>[0])) as { census: { voteWeight?: number }[] };
+  assert.equal(stored.census[0]?.voteWeight, 1);
 });
 
 void test("a stored round carries the Neon mark only when its input does", () => {

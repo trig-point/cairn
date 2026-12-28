@@ -7,17 +7,23 @@ export const UPDATE_RUNNING_CLOSE = "Update is running. Stop it?";
 export const CANNOT_RUN_COMMANDS = "Can't run commands";
 
 export type MachineUpdateRun = MachineUpdateListMessage["runs"][number];
+/** How the host's check of an updated machine stands. A failure has a fault, a code and the reason. */
+export type MachineUpdateCheck = NonNullable<MachineUpdateRun["check"]>;
 
 /**
  * How a machine's update stands. The installer's exit code and the machine's own report may come in any order.
- * A machine that reports the wanted build is updated, however the run ended. `waiting` is exit code 0 with no
- * report since the click.
+ * A machine that reports the wanted build is updated, however the run ended, once the host's check of it passed.
+ * A run from before there was a check has none and stays updated. `waiting` is exit code 0 with no report since
+ * the click.
  */
 export function machineUpdateOutcome(
-  { state, exitCode, wantedBuild, reportedBuild }: Pick<MachineUpdateRun, "state" | "exitCode" | "wantedBuild" | "reportedBuild">,
-): "unfinished" | "waiting" | "updated" | "failed" {
+  { state, exitCode, wantedBuild, reportedBuild, check }: Pick<MachineUpdateRun, "state" | "exitCode" | "wantedBuild" | "reportedBuild" | "check">,
+): "unfinished" | "waiting" | "checking" | "updated" | "failed" {
   if (state === "opening" || state === "sending" || state === "running") return "unfinished";
-  if (reportedBuild === wantedBuild) return "updated";
+  if (reportedBuild === wantedBuild) {
+    if (check?.state === "checking") return "checking";
+    return check?.state === "failed" ? "failed" : "updated";
+  }
   if (state === "exited" && exitCode !== 0) return "failed";
   return state === "exited" && reportedBuild === undefined ? "waiting" : "failed";
 }
@@ -27,8 +33,10 @@ export function updateLine(run: MachineUpdateRun): string {
   switch (machineUpdateOutcome(run)) {
     case "unfinished":
     case "waiting": return "Updating";
+    case "checking": return "Checking";
     case "updated": return "Updated";
     case "failed":
+      if (run.check?.state === "failed") return run.check.reason ?? "Check failed";
       if (run.state === "not-started") return "Update did not start";
       if (run.exitCode === undefined) return run.state === "ended" || run.state === "exited" ? "Terminal closed early" : "Update failed";
       return run.exitCode === 0 ? `Still on build ${run.reportedBuild?.slice(0, 7) ?? "unknown"}` : `Update failed (code ${String(run.exitCode)})`;
@@ -37,6 +45,8 @@ export function updateLine(run: MachineUpdateRun): string {
 
 /** The host's reason for a run that failed. A machine with no folder for terminals can still be updated by hand. */
 export function updateReason(run: MachineUpdateRun, hasCommand: boolean): string | undefined {
+  // The check's reason is the line itself.
+  if (run.check?.state === "failed") return undefined;
   if (run.note !== "Folder is invalid") return run.note;
   return hasCommand ? "Copy the command and run it on that machine" : undefined;
 }
@@ -48,8 +58,15 @@ export type MachineUpdateStatus = Readonly<{
 type MachineUpdateStanding =
   | Readonly<{ kind: "host"; text: string }>
   | Readonly<{ kind: "updating" }>
+  | Readonly<{ kind: "checking" }>
   | Readonly<{ kind: "updated" }>
   | Readonly<{ kind: "offer"; offered: boolean; failure?: MachineUpdateRun }>;
+
+/** Whether the check alone can be run again. Installing the same build once more would repair nothing. */
+export const checkOffered = (run: MachineUpdateRun): boolean =>
+  machineUpdateOutcome(run) === "failed" && run.check?.state === "failed";
+
+const isGoing = (outcome: ReturnType<typeof machineUpdateOutcome>): boolean => outcome === "unfinished" || outcome === "checking";
 
 /** The reason beside a machine whose update has to be copied. An unconnected machine's own state says why. */
 export function updateBlockedReason({ updateBlocked, unavailable }: MachineUpdateStatus): string | undefined {
@@ -61,12 +78,15 @@ export function updateBlockedReason({ updateBlocked, unavailable }: MachineUpdat
 export function updateOffered(machine: MachineUpdateStatus, run: MachineUpdateRun | undefined): boolean {
   if (machine.updateCommand === undefined || machine.updateBlocked === "updating") return false;
   // A page's own list of runs can be ahead of the machine's status.
-  return run === undefined || machineUpdateOutcome(run) !== "unfinished";
+  return run === undefined || !isGoing(machineUpdateOutcome(run));
 }
 
-/** A failure goes once the host has no update for its machine, as after an update by the copied command. */
+/**
+ * A failed update goes once the host has no update for its machine, as after an update by the copied command.
+ * A failed check stays: its machine is on the wanted build, so the host has nothing for it.
+ */
 export function isFailureOver(run: MachineUpdateRun, machine: MachineUpdateStatus | undefined): boolean {
-  return machineUpdateOutcome(run) === "failed" && machine?.updateCommand === undefined;
+  return machineUpdateOutcome(run) === "failed" && run.check === undefined && machine?.updateCommand === undefined;
 }
 
 /** What a machine's update line says, from its status and its latest run. Undefined for no line. */
@@ -77,6 +97,7 @@ export function machineUpdateStanding(machine: MachineUpdateStatus, run: Machine
     return { kind: "host", text: unchecked === undefined ? text : `${text}, ${unchecked.join(", ")} not checked` };
   }
   const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
+  if (outcome === "checking") return { kind: "checking" };
   // A refused machine sends no report, so its waiting run gives way to the command.
   if (machine.updateBlocked === "updating" || outcome === "unfinished"
     || (outcome === "waiting" && machine.unavailable !== "version-mismatch")) return { kind: "updating" };
@@ -92,6 +113,7 @@ export function machineUpdateLine(machine: MachineUpdateStatus, run: MachineUpda
   const standing = machineUpdateStanding(machine, run);
   if (standing === undefined) return undefined;
   if (standing.kind === "host") return standing.text;
+  if (standing.kind === "checking") return "Checking";
   if (standing.kind !== "offer") return standing.kind === "updating" ? "Updating" : "Updated";
   const { failure } = standing;
   const parts = [

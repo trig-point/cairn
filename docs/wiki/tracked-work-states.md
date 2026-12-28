@@ -51,17 +51,22 @@ A task with a ticket reads **Ready** only when the plan's order, the ticket's Li
 - **After a webhook or a retry.** When Cairn reads the tickets again on their own, it reads the plan too if the plan would otherwise be too far behind them to use.
 - A task without a ticket follows the plan's order alone.
 
-## Tickets outside the plan
+## The notice about ready tickets
 
-When a project has a plan, Cairn tells its orchestrator about open tickets that the plan does not name. The message is typed into the orchestrator's pane, starts with "Automated notice:", and is sent as one message per project (`dueTickets`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
+Cairn types a message into an orchestrator's pane about ready tickets that have no lane and no open pull request. It starts with "Automated notice:". A crew gets one message for all of its projects, with or without a plan.
 
-- **When.** After a ticket has been outside the plan for 6 hours, and once more a day later. A project gets at most one message an hour, ready tickets included; the crew's message and the director's copy of the same round count as one.
-- **What it names.** Up to 40 tickets, the first 10 with their titles. "and 5 more" counts the rest, which come in the next message. Tickets in triage are not named.
-- **What counts as told.** Only a typed message. When Cairn cannot tell whether it was typed, it sends the message again a day later. A refused or expired message is tried again after the next refresh.
+- **Off at first.** `sidecar.readyTicketNotices` in the host's config is unset at first, which counts as `log`. With `log`, no crew or director is told about any ticket: the host's log records what would be sent and to whom. Set it to `send` and restart the host.
+- **When.** After 6 hours of the time that the page shows, and once more a day later. A crew gets at most one message an hour, and so does the director about one crew.
+- **What it names.** The 3 tickets with the highest priority, and one number for the rest. Tickets with Low or no priority are only in that number. The number counts all of the crew's other tickets that wait with nobody on them, told before or not. When no other ticket is due, nothing is sent.
+- **What counts as told.** Only a ticket named in a typed message. When Cairn cannot tell whether it was typed, it sends the message again a day later. A refused or expired message is tried again after the next refresh.
 - **A new orchestrator.** When you name another orchestrator for the project, the new one is told of every ticket again.
-- **The director.** The director hears of a ticket once, a day after the crew was told, if it is still outside the plan. This holds only for a project of a crew the director directs.
-- **No orchestrator to reach.** The director hears in the next round, without the 6 hours, of the tickets no crew was told of and of those told a day ago or more. The message says that the orchestrator "could not be reached" and why: it is not running, more than one agent has its name, or it had no session in two rounds. While Cairn cannot tell, the message waits. An orchestrator that comes back still gets every ticket it never heard of.
-- **How to end it.** Add the ticket to the plan, close it or move it to another project.
+- **The director.** The director hears of a ticket once, a day after the crew was told. This holds only for a project of a crew the director directs.
+- **No orchestrator to reach.** The director hears after the same 6 hours. The message says that the orchestrator "could not be reached" and why: it is not running, more than one agent has its name, or it had no session in two rounds. While Cairn cannot tell, the message waits.
+- **An open question.** A ticket named by an open ask (`--ticket`) is left out. After the answer, a notice that is still due waits 6 hours more. Retrying the delivery of the answer starts these 6 hours again. When the asks cannot be read, the ready tickets wait for the next round and the host's log says so.
+- **A merged pull request.** A ticket with one is left out of the notice, and stays on the page.
+- **Two plans.** A ticket that waits in the plans of two projects is told once, by the project that holds it, or else by the one tracked first.
+- **Tickets that cannot be judged.** A ticket that Cairn cannot judge is not named, and the host's log says so once for its project. The others are still named.
+- **How to end it.** Start a lane, open a pull request, block the ticket in the plan or in Linear, start its description with `Waits for:` or `Trigger:` (plain or bold), or close it. While blockers or the leading description wait have not been read yet, the ticket is never called ready: the page says it cannot tell and keeps the stored wait time. If a held ticket becomes ready again later, that is a new wait.
 
 ## A plan that cannot be read
 
@@ -100,37 +105,41 @@ A ready ticket waits when no lane and no open pull request is on it. The host st
 
 A started ticket gets no time. Its task shows Stalled, with "No lane or PR", only when a machine reports its lanes and no connected machine's list is missing or old (`lanesKnown`, `packages/sidecar/src/tracked-work-page.ts`).
 
-### The notice about ready tickets
-
-The message about tickets outside the plan also names the ready tickets that wait, under the same rules: the crew hears twice, a day apart, and the director once. These points differ:
-
-- **Off at first.** `sidecar.readyTicketNotices` in the host's config is `log` until you change it. With `log`, the host's log records once per notice what would be sent and to whom, and nothing about ready tickets is sent. Set it to `send` and restart the host; the waiting tickets are then told as new. After a change back to `log` and to `send` again, what was told stays told.
-- **When.** After 6 hours of the time that the page shows. The director waits these 6 hours too when no orchestrator can be reached.
-- **An open question.** A ticket named by an open ask (`--ticket`) is left out. After the answer, a notice that is still due waits 6 hours more. Retrying the delivery of the answer starts these 6 hours again. When the asks cannot be read, the ready tickets wait for the next round and the host's log says so.
-- **The names.** Both kinds share the 40 names of a message, and tickets outside the plan come first.
-- **A merged pull request.** A ticket with one is left out of the notice, and stays on the page.
-- **Two plans.** A ticket that waits in the plans of two projects is told once, by the project that holds it, or else by the one tracked first.
-- **How to end it.** Start a lane, open a pull request, block the ticket in the plan or in Linear, start its description with `Waits for:` or `Trigger:` (plain or bold), or close it. While blockers or the leading description wait have not been read yet, the ticket is never called ready: the page says it cannot tell and keeps the stored wait time. If a held ticket becomes ready again later, that is a new wait, told as new.
-
 ## Whether a lane may start
 
 `cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket. The host reads the plan from GitHub and the tickets from Linear when you ask, so the answer can be newer than the page. It changes nothing. Directors and orchestrators have the same answer as the tool `tracked_work_may_start` (`packages/sidecar/src/tracked-work-may-start.ts`).
 
 | `kind` with `--json` | Meaning |
 |---|---|
-| `ready` | Every earlier task is finished. `first`, with `ticket` and `title`, is there when the page's next step for the project is another ticket. |
+| `ready` | No earlier task, outside event, description wait or open Linear blocker holds the ticket. `first`, with `ticket` and `title`, is there when the page's next step for the project is another ticket. |
 | `already-started`, `finished` | The ticket's own Linear status. The plan is not read. |
 | `waits-for-task` | The first open earlier task in plan order: `task`, `title`, and `ticket`, which is null when the task has none. |
-| `waits-for-event` | Every earlier task that could be read is finished, and the task waits for an outside `event`. |
-| `not-in-plan` | No plan on the board names the ticket. A plan whose file is missing names none. `repository`, `ref` and `file` say where to add it; a null `ref` is the default branch. It is no reason not to start, and it does not say whether the ticket is blocked; the page and the ready read do. |
-| `no-project`, `project-not-on-board`, `project-has-no-plan` | No plan on the board names the ticket, and its own project has none to add it to. |
+| `waits-for-event` | The ticket waits for an outside `event`. `heldBy` is `plan` for the task's own wait, and `ticket` for a description that starts with `Waits for:` or `Trigger:`. |
+| `waits-for-blocker` | Open Linear tickets block this one; `blockers` lists their keys. |
+| `not-in-plan` | The ticket is in triage, and no plan on the board names it. A plan whose file is missing names none. `repository`, `ref` and `file` say where to add it; a null `ref` is the default branch. It does not prevent a start or say whether the ticket is blocked. |
+| `no-project`, `project-not-on-board` | No plan on the board names the ticket, and it has no project or its project is not on the board. Its blockers and description are not judged. |
+| `project-has-no-plan` | The ticket is in triage, and its project has no plan. |
 | `not-read` | The host could not tell, and `reason` says why. It says nothing about the ticket. |
 
-- **Which plan.** The ticket's own project's plan first, then every other plan on the same Linear connection. The host asks Linear for their Keel links at that moment, so a link changed a minute ago counts. A ticket that moved to another team is also found by its earlier keys.
-- **A broken plan.** While one plan or one project's Keel link cannot be read, a ticket that no other plan names reads `not-read` instead of `not-in-plan`. The reason names that project, and the file when there is one; repair it there.
+- **The same rule as the page.** An earlier task comes first, then the plan's outside event, then the description wait, then an open blocker. A ticket without a row in a project on the board is judged on its description and blockers. A ticket in triage is judged by the plan alone. With more than one page of blockers and none open on the first, the answer is `not-read`.
+- **Which plan.** Every plan on the same Linear connection that names the ticket counts. A hold in any of them answers, and `ready` needs all of them. The ticket's own project's plan is asked first, and a hold there answers at once. The host asks Linear for the Keel links at that moment, so a link changed a minute ago counts. A ticket that moved to another team is also found by its earlier keys. A ticket that its own plan calls ready also costs the request for the other projects' Keel links, one for ten projects.
+- **A broken plan.** While one plan or one project's Keel link cannot be read, a ticket that no other plan names reads `not-read`, never `ready`. A ticket that a readable plan calls ready reads `not-read` only if the last good read of the broken plan named it. A project deleted in Linear counts the same way, for a ticket its last read plan named. The reason names that project, and the file when there is one; repair it there.
+- **The ticket's own hold.** For a ticket in a project on the board, outside triage, a description wait or open blocker answers even when a plan cannot be read, the host runs out of time or a later read fails.
 - **Exit code.** 75 for `not-read`, which includes an older host, a host that cannot be reached and an answer this version does not know. 0 for every other kind.
 - **Time.** The host gives up after 10 seconds, and the command after 15.
-- **What a lane start does with it.** The lane check of agent-config asks this command for `cairn lane start` and `cairn lane set-ticket`. It refuses on `waits-for-task` and `waits-for-event`, and on an open blocker that it reads in Linear itself. For `not-in-plan` the start goes on with one line that says so. For `not-read`, an older Cairn or no answer in time, the start goes on with one line that says why the plan was not checked.
+- **What a lane start does with it.** The lane check of agent-config asks this command for `cairn lane start` and `cairn lane set-ticket`. It refuses on `waits-for-task`, `waits-for-blocker` and `waits-for-event`, and on an open blocker that it reads in Linear itself. For `not-in-plan`, the start goes on with one line that says so. For `not-read`, an older Cairn or no answer in time, the start goes on with one line that says why the plan was not checked.
+
+## Recorded agent starts
+
+The host records every agent it starts, and every resume into a new pane: the ticket, who started it, how it ended, and the readiness answer. A relaunch in the same pane and the check that only starts an agent are not recorded. Recording never refuses or delays a start.
+
+Read the records with `cairn tracked-work starts`, or with the MCP tool `tracked_work_starts_read` (director and orchestrators). Both work without Linear.
+
+- `--start <id>` shows one start, also by the ID of one still pending.
+- `--ticket <key>` shows one ticket's starts.
+- `--would-refuse` shows the starts that would have been refused.
+
+Newest comes first. A line under the list says how many rows did not fit. "No ticket" means the start had none; "not read" means Cairn could not tell, with the reason in brackets. "Recording since" is when the host last began to record.
 
 ## Where Needs you comes from
 

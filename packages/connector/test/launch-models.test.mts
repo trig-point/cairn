@@ -306,6 +306,15 @@ void test("absent optional muse and agy binaries are left unreported, never miss
   assert.equal(presence === undefined || Object.hasOwn(presence, "gemini"), false);
 });
 
+void test("a missing agy is reported by name when it is the only installed agent", async () => {
+  const read = (installedAgentKinds: NonNullable<AgentCliPresenceOptions["installedAgentKinds"]>) => probeAgentCliPresence({
+    platform: "darwin", installedAgentKinds, resolveCli: fixtureAgentResolution,
+    run: (command) => Promise.resolve(basename(command) === "claude" ? { kind: "exited", code: 0, stdout: "1.2.3" }
+      : { kind: "spawn-error", code: "ENOENT", message: `spawn ${command} ENOENT` }) });
+  assert.deepEqual(await read(["gemini"]), { gemini: "missing" });
+  assert.deepEqual(await read(["claude", "gemini"]), { claude: "present" });
+});
+
 function failingOptionalCliOptions(fail: (error: Error) => Promise<never>): AgentCliPresenceOptions {
   return {
     platform: "darwin",
@@ -356,12 +365,12 @@ void test("current emits no unhandled rejection when optional CLIs throw on star
   }
 });
 
-for (const installed of [["claude"], ["codex"]] as const) void test(`presence probes only installed ${installed.join(", ")} and optional Muse and agy`, async () => {
+for (const [installed, probed] of [[["claude"], ["claude", "agy", "muse"]], [["codex"], ["codex", "agy", "muse"]], [["gemini"], ["agy", "muse"]]] as const) void test(`presence probes only installed ${installed.join(", ")} and optional Muse and agy`, async () => {
   const commands: string[] = [];
   const options = Object.assign({ installedAgentKinds: installed }, { platform: "darwin" as const, resolveCli: fixtureAgentResolution,
-    run: (command: string) => { commands.push(basename(command)); return Promise.resolve(command === "muse" || command === "agy" ? { kind: "spawn-error" as const, code: "ENOENT", message: "missing" } : { kind: "exited" as const, code: 0, stdout: "1.2.3" }); } });
+    run: (command: string) => { commands.push(basename(command)); return Promise.resolve(basename(command) === "muse" || basename(command) === "agy" && installed[0] !== "gemini" ? { kind: "spawn-error" as const, code: "ENOENT", message: "missing" } : { kind: "exited" as const, code: 0, stdout: "1.2.3" }); } });
   assert.deepEqual(await probeAgentCliPresence(options), Object.fromEntries(installed.map((kind) => [kind, "present"])));
-  assert.deepEqual(commands.sort(), [...installed, "agy", "muse"].sort());
+  assert.deepEqual(commands.sort(), [...probed].sort());
 });
 
 void test("the connector reports each CLI lookup as present, missing, or unreported on lookup failure", async () => {
@@ -437,14 +446,6 @@ void test("only a machine on its own Claude login is asked about the first start
     assert.equal(await claudeStopsAtFirstStart(ownSignIn, () => { reads++; return Promise.resolve(true); }), ownSignIn);
     assert.equal(reads, ownSignIn ? 1 : 0);
   }
-});
-
-void test("Muse reads signed-out status from its native usage command", async () => {
-  const run = (command: string, args: readonly string[]) => {
-    assert.deepEqual([command, ...args], ["muse", "usage", "--json"]);
-    return Promise.resolve({ kind: "exited", code: 0, stdout: '{"schemaVersion":1,"allowance":null,"reason":"not logged in"}' } as const);
-  };
-  assert.deepEqual(await readAgentSignIn("muse", { platform: "linux", run }), { reading: "signed-out" });
 });
 
 void test("an unreadable Codex version preserves Claude's confirmed presence", async () => {

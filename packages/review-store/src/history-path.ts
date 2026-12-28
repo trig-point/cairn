@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -82,6 +82,11 @@ export function inspectReviewHistory(options: ReviewHistoryOptions) {
 
   if (header[18] === 2 || header[19] === 2) requireWalSidecars(path);
   return { path, identity };
+}
+
+export function requireWritableHistory(path: string, mode = statSync(path).mode): void {
+  if ((mode & 0o222) === 0) throw new ReviewHistoryError("unreadable", "Review history file is not writable");
+  accessSync(path, constants.W_OK);
 }
 
 function requireWalSidecars(path: string): void {

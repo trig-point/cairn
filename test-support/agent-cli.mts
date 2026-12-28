@@ -8,6 +8,13 @@ export function writeFixtureLoginShell(path: string, profile = ""): Promise<void
   return writeFile(path, `#!/bin/sh\n${profile}\nexec /bin/bash --noprofile --norc "$@"\n`, { mode: 0o755 });
 }
 
+/** An agy that is missing, fails or answers nothing, and the reason setup gives when it goes on without it. */
+export const UNUSABLE_AGY = [
+  { state: "missing", script: undefined, reason: "missing" },
+  { state: "broken", script: "#!/bin/sh\nexit 1\n", reason: "cannot verify" },
+  { state: "silent", script: "#!/bin/sh\nexit 0\n", reason: "unexpected version (empty output)" },
+] as const;
+
 /** A login shell that starts a worker holding stdout, then exits fatally. */
 export async function fatalShellHoldingStdout(context: TestContext, home: string, shell: string) {
   const own = await mkdtemp(join(tmpdir(), "cairn-worker-"));
