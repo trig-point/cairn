@@ -21,7 +21,12 @@ const PHONE = { width: 48, height: 12 };
 /** A real lease registry and machine authority, with the connector's replies and the clock in the test's hands. */
 async function world(context: test.TestContext) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "cairn-pinned-size-")));
-  context.after(() => rm(directory, { recursive: true, force: true }));
+  // Every database is closed before its folder goes: Windows cannot delete an open file.
+  const closers: (() => void)[] = [];
+  context.after(async () => {
+    for (const close of closers) close();
+    await rm(directory, { recursive: true, force: true });
+  });
   const sent: { payload: unknown; reply: (outcome: "applied" | "reverted") => void }[] = [];
   const dispatcher: AuthorityDispatcherPort = {
     dispatch<TAction extends UplinkActionName>(_nodeId: string, _action: TAction, payload: unknown): Promise<DispatchedSettlement<TAction>> {
@@ -43,7 +48,6 @@ async function world(context: test.TestContext) {
   };
   const timers: { run: () => void; delayMs: number; cancelled: boolean }[] = [];
   let nowMs = 1_000;
-  const open: PinnedSizes[] = [];
   const store = (): PinnedSizes => {
     const pinned = new PinnedSizes({ path: join(directory, "pinned.sqlite"), authority, callDeadlineMs: 5_000, nowMs: () => nowMs,
       onDiagnostic: () => undefined,
@@ -52,10 +56,9 @@ async function world(context: test.TestContext) {
         timers.push(timer);
         return () => { timer.cancelled = true; };
       } });
-    open.push(pinned);
+    closers.push(() => pinned.close());
     return pinned;
   };
-  context.after(() => { for (const pinned of open) pinned.close(); });
   const state = (pinned: PinnedSizes, size: { width: number; height: number } | undefined, extra: Partial<Record<string, unknown>> = {}) => {
     const message = { type: "agent.state", nodeId: NODE, agentId: "terminal-1", paneId: PANE, occurrenceId: "occurrence-1", sessionId: "session-1",
       cairnAgentId: "cairn-one", cairnAgentIdStatus: "bound", ...(size === undefined ? {} : { nativeColumns: size.width, nativeRows: size.height }),
@@ -68,7 +71,7 @@ async function world(context: test.TestContext) {
     timer.run();
     return timer.delayMs;
   };
-  return { directory, admit, leases, sent, store, state, elapse, advance: (ms: number) => { nowMs += ms; } };
+  return { directory, closers, admit, leases, sent, store, state, elapse, advance: (ms: number) => { nowMs += ms; } };
 }
 
 void test("a pane that keeps a size gets it in place of every viewer's size, and off is the viewer's own", async (context) => {
@@ -89,6 +92,12 @@ void test("a pane that keeps a size gets it in place of every viewer's size, and
 
   pinned.set(NODE, "cairn-one", false);
   assert.equal(pinned.sizeFor(NODE, PANE, PHONE), PHONE);
+
+  pinned.close();
+  pinned.close();
+  state(pinned, PHONE);
+  pinned.retry(NODE);
+  assert.equal(sent.length, 1, "nothing is sent or read after the close");
 });
 
 void test("a size that keeps coming back is set again with longer pauses and then left, and says so", async (context) => {
@@ -140,9 +149,9 @@ void test("the setting outlives the host and a new session, follows only its Cai
 });
 
 void test("only the named director reads or changes the setting, and only of an agent with a confirmed ID", async (context) => {
-  const { store, state, directory } = await world(context);
+  const { store, state, directory, closers } = await world(context);
   const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
-  context.after(() => identities.close());
+  closers.push(() => identities.close());
   const pinned = store();
   const forgotten: string[] = [];
   const listed = (name: string, status: string) => ({ nodeId: NODE, message: { paneId: PANE, occurrenceId: `occurrence-${name}`, agentKind: "claude",
@@ -186,6 +195,7 @@ void test("a settings file that is broken or locked stops nothing and is reporte
   state(locked, PHONE);
   assert.deepEqual(locked.sizeFor(NODE, PANE, PHONE), PINNED);
   other.close();
+  locked.close();
 
   await writeFile(join(directory, "pinned.sqlite"), "not a database ".repeat(100));
   const broken = store();

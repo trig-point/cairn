@@ -2394,6 +2394,7 @@ async function composeStartedSidecar(
           consumer.close();
           turnCheckpoint.close();
           sessionTickets.close();
+          pinnedSizes.close();
           await sentImages?.close();
           // Last, so the lock outlives every other shutdown step: a second sidecar starting the
           // instant this one released would otherwise meet a half-closed uplink.

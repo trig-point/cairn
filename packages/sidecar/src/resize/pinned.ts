@@ -58,6 +58,7 @@ export class PinnedSizes {
   readonly #pinned = new Map<string, number>();
   readonly #listed = new Map<string, Listed>();
   readonly #keeping = new Map<string, Keeping>();
+  #closed = false;
 
   public constructor(options: PinnedSizesOptions) {
     this.#options = options;
@@ -105,7 +106,7 @@ export class PinnedSizes {
 
   public set(nodeId: string, cairnAgentId: string, on: boolean): void {
     const key = agentKey(nodeId, cairnAgentId);
-    if (this.#database === undefined) throw new Error("pinned sizes are unavailable");
+    if (this.#database === undefined || this.#closed) throw new Error("pinned sizes are unavailable");
     this.#stop(key);
     if (!on) {
       this.#database.prepare("DELETE FROM pinned_sizes WHERE node_id = ? AND cairn_agent_id = ?").run(nodeId, cairnAgentId);
@@ -117,6 +118,8 @@ export class PinnedSizes {
   }
 
   public observeFeed({ nodeId, message }: FeedEvent): void {
+    // The feed can still deliver while the host shuts down.
+    if (this.#closed) return;
     if (message.type === "agent.gone") {
       const listed = this.#listed.get(paneKey(nodeId, message.paneId));
       if (listed?.occurrenceId !== message.occurrenceId) return;
@@ -148,6 +151,8 @@ export class PinnedSizes {
   }
 
   public close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
     for (const key of [...this.#keeping.keys()]) this.#stop(key);
     this.#database?.close();
   }
@@ -168,6 +173,7 @@ export class PinnedSizes {
 
   /** A machine can take a resize again. */
   public retry(nodeId: string): void {
+    if (this.#closed) return;
     for (const listed of this.#listed.values()) {
       if (listed.nodeId === nodeId && this.#pinned.has(agentKey(nodeId, listed.cairnAgentId))) this.#keep(listed);
     }
