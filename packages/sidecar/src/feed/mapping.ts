@@ -4,6 +4,8 @@ import {
   parseServerMessage,
   supportedAgentKindFor,
   stableAgentRef,
+  AGENT_REPORT_MODEL_PATTERN,
+  UNRECORDED_LAUNCH_VALUE,
   type AgentParentLink,
   type AgentStateMessage,
   type FleetParentRef,
@@ -16,6 +18,8 @@ import type {
 } from "./types.ts";
 import { reportedLaunch, type LaunchRecordLookup } from "./launch-records.ts";
 import { NOT_READ, inferInputState, type ScreenReadOutcome } from "./input-inference.ts";
+
+const modelPattern = new RegExp(AGENT_REPORT_MODEL_PATTERN, "u");
 
 /**
  * What the mapper needs to qualify a legacy reference: the node the snapshot came from, and the
@@ -182,9 +186,28 @@ function agentKindField(
 function launchFields(
   snapshot: RawAgentSnapshot,
   mappingContext: SnapshotMappingContext | undefined,
-): Pick<AgentStateMessage, "harness" | "model" | "effort" | "launchSource"> {
+): Pick<AgentStateMessage, "harness" | "model" | "effort" | "launchSource" | "modelObservation" | "effortObservation"> {
   const record = mappingContext?.launchRecordFor?.(snapshot.pane_id, snapshot.name ?? "", snapshot.terminal_id, snapshot.cairn_agent_id);
-  return reportedLaunch(record, agentKindForSnapshot(snapshot), snapshot.observed_launch);
+  const kind = agentKindForSnapshot(snapshot);
+  const reported = reportedLaunch(record, kind, snapshot.observed_launch);
+  // Muse has no session reader, so its start values are never marked as waiting for an answer.
+  return kind === undefined || kind === "muse" ? reported : { ...reported, ...launchObservations(reported, snapshot.live_launch) };
+}
+
+// The last answer's value where there is one, else the start value, and which of the two it is.
+function launchObservations(
+  start: Pick<AgentStateMessage, "model" | "effort">,
+  live: RawAgentSnapshot["live_launch"],
+): Pick<AgentStateMessage, "modelObservation" | "effortObservation"> {
+  const model = live?.model ?? start.model;
+  const effort = live?.effort ?? (start.effort === UNRECORDED_LAUNCH_VALUE ? undefined : start.effort);
+  const effortSource = live?.unconfirmed === true ? "unconfirmed" : live?.effort === undefined ? "at-start" : "live";
+  return {
+    // A start alias such as `opus[1m]` is not a model name the field accepts.
+    ...(model === undefined || model === UNRECORDED_LAUNCH_VALUE || !modelPattern.test(model) ? {}
+      : { modelObservation: { value: model, source: live?.model === undefined ? "at-start" : "live" } }),
+    ...(effort === undefined ? {} : { effortObservation: { value: effort, source: effortSource } }),
+  };
 }
 
 function roleField(

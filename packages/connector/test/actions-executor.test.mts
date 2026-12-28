@@ -347,7 +347,7 @@ function actionWorld(
     platform?: NodeJS.Platform;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
-    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "commandShell">;
+    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "commandShell" | "onEffortKey">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
     reading?: Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes">;
@@ -7915,4 +7915,20 @@ void test("the old gateway machine refuses every change by its own record, howev
   moving = false;
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);
+});
+
+void test("only an effort key that reached its pane is reported", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { error: new HerdrDaemonResponseError("pane_not_found", "pane not found") });
+  const sent: string[] = [];
+  const world = actionWorld(client, { terminals: { onEffortKey: (paneId) => sent.push(paneId) } });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["enter"] }, "enter"), world.link);
+  await flushActionWork();
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-b", keys: ["shift+down"] }, "effort"), world.link);
+  await flushActionWork();
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-c", keys: ["shift+up"] }, "gone"), world.link);
+  await flushActionWork();
+  assert.deepEqual(sent, ["pane-b"]);
 });

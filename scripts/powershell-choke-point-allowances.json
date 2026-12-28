@@ -2965,6 +2965,12 @@
     "packages/sidecar/src/credential-vault.ts#githubAppsVault": {
       "reason": "githubAppsVault starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/credential-vault.ts#githubWorkflowAppsProbeVault": {
+      "reason": "githubWorkflowAppsProbeVault starts PowerShell inside and hands callers data only"
+    },
+    "packages/sidecar/src/credential-vault.ts#githubWorkflowAppsVault": {
+      "reason": "githubWorkflowAppsVault starts PowerShell inside and hands callers data only"
+    },
     "packages/sidecar/src/credential-vault.ts#linearConnectionsVault": {
       "reason": "linearConnectionsVault starts PowerShell inside and hands callers data only"
     },
