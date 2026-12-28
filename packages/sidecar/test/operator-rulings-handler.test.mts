@@ -211,7 +211,7 @@ void test("a result sent with a ruling request is refused and nothing is written
     { ...add, receipts: { raw: { result: "found" } } },
     { ...add, rawSource: { ...source, result: "found" } },
   ]) {
-    const reply = await send(claimed as Operation);
+    const reply = await send(claimed);
     assert.ok(reply.type === "error" && reply.code === "validation-failed", JSON.stringify(reply));
   }
   assert.equal(existsSync(path), false);

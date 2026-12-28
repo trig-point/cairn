@@ -128,7 +128,7 @@ export function briefSource(check: CheckedDesignDecision["check"] & ReceiptSourc
 export function sourceTexts(answer: ReturnType<typeof checkReceipt>): ReceiptSource | undefined {
   if ("refused" in answer) return undefined;
   const { text, textLength, question } = answer;
-  return Object.fromEntries(Object.entries({ text, textLength, question }).filter(([, value]) => value !== undefined)) as ReceiptSource;
+  return Object.fromEntries(Object.entries({ text, textLength, question }).filter(([, value]) => value !== undefined));
 }
 
 /** The entry with the whole message beside it, read from its row; no second copy is kept. */

@@ -461,7 +461,7 @@ void test("wrong words, a refused source and no source at all never stop a rulin
   const refused = resultKind(store.mutate({ action: "add", entry: ruling("unknown"), rawSource: unknown }, creator), "entry");
   assert.deepEqual(refused.receipts, { raw: unchecked, confirmed: unchecked, earlier: [] });
   assert.equal(refused.notes?.length, 1);
-  assert.match(refused.notes![0]!, /^The words behind the rule: not checked\. The host knows no message/u);
+  assert.match(refused.notes![0], /^The words behind the rule: not checked\. The host knows no message/u);
   const bare = resultKind(store.mutate({ action: "retire", id: "wrong", retired: retired("done") }, closer), "entry");
   assert.deepEqual(bare.receipts?.ended, unchecked);
   assert.equal(bare.notes, undefined);
@@ -491,7 +491,7 @@ void test("a clear whose words hold a key says once that they are not stored", a
     const cleared = resultKind(store.mutate(
       { action: "clear", id, setAt: now, clearedAt: later, words: `drop ${KEY}`, ...given }, closer), "entry");
     assert.equal(cleared.notes?.length, 1, id);
-    assert.match(cleared.notes![0]!, /^The words that end it: .*hold a key/u, id);
+    assert.match(cleared.notes![0], /^The words that end it: .*hold a key/u, id);
     assert.equal(JSON.stringify(cleared).includes(KEY), false, id);
   }
 });
