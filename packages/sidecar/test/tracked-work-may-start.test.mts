@@ -40,6 +40,8 @@ type World = {
   extraProjects?: number;
   /** What Linear holds on a ticket: the start of its description, and its blockers as key and state type. */
   holds?: Record<string, Holds>;
+  /** Tickets the stored read of the other project's plan names. */
+  storedOther?: readonly string[];
 };
 type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean }>;
 const holdFields = ({ description, blockers = [], morePages = false }: Holds = {}) => ({ description: description ?? null, inverseRelations: {
@@ -94,6 +96,14 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
   store.commitRefresh(keel.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { sections: [{ section: 1, title: "Build" }],
     tasks: STORED.map(({ task, ticket, dependsOn }) => ({ task, section: 1, title: task, text: task, checked: false, ticket, noPr: null, dependsOn: [...dependsOn ?? []], complexity: null })) } });
 
+  if (world.storedOther !== undefined) {
+    const item = store.listItems().find(({ words }) => words === "other")!;
+    const stored = store.beginRefresh(item.projectRef, { role: "keel", ...source("other-plan") }, readAt, item.itemId);
+    if (stored.kind !== "begun") return assert.fail(stored.kind);
+    store.commitRefresh(stored.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { sections: [{ section: 1, title: "Build" }],
+      tasks: world.storedOther.map((ticket, index) => ({ task: `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: null })) } });
+  }
+
   const ticketOf = (key: unknown) => {
     const ticket = world.tickets[String(key)];
     return ticket === undefined ? undefined : typeof ticket === "string" ? { type: ticket, project: "board" as const } : ticket;
@@ -116,6 +126,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
   } });
   const plansAsked: string[][] = [];
   const github = { wait: undefined as Promise<void> | undefined };
+  const reported: unknown[] = [];
   const fetchPlans = (async (_url: string, init: RequestInit) => {
     const { variables } = JSON.parse(init.body as string) as { variables: Record<string, string> };
     const changes = Object.entries(variables).filter(([name]) => name.startsWith("expression")).map(([, expression]) => /^main:openspec\/changes\/([^/]+)\/tasks\.md$/u.exec(expression)![1]!);
@@ -134,13 +145,13 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
   const timers = new Set<() => void>();
   const delays: number[] = [];
   const mayStart = createMayStart({
-    store: () => store, reads: new KeptReads<MayStartAnswer>(0), shutdown: new AbortController().signal, diagnostics: (message) => assert.fail(String(message)),
+    store: () => store, reads: new KeptReads<MayStartAnswer>(0), shutdown: new AbortController().signal, diagnostics: (message) => reported.push(message),
     choose: (teamKey) => chooseTicketConnection([["work", driver]], true, teamKeys, teamKey),
     github: new GitHubMergeReader({ access: () => Promise.resolve({ kind: "ready", token: "fixture", generation: "one" }), refreshIntervalMs: 900_000, fetchRequest: fetchPlans, now }),
     schedule: (delay, callback) => { delays.push(delay); timers.add(callback); return () => void timers.delete(callback); },
   });
   const ready = teamKeys.read("work", driver, new AbortController().signal).then(() => { linear.calls.length = 0; });
-  return { store, driver, github, plansAsked, linearCalls: linear.calls, delays, fireTimers: () => { for (const callback of [...timers]) callback(); },
+  return { store, driver, github, reported, plansAsked, linearCalls: linear.calls, delays, fireTimers: () => { for (const callback of [...timers]) callback(); },
     ask: async (key: string) => { await ready; return mayStart(key, (work) => work()); } };
 }
 
@@ -189,7 +200,7 @@ void test("each state of the ticket, its plan and its earlier tasks gives its ow
     ["its plan names the key it had in another team", { tickets: { "CAI-1": open, "CAI-2": open }, plans: { "board-plan": [one[0]!, { ...one[1]!, ticket: "OLD-9" }] }, earlierKeys: ["OLD-9"] }, waitsFor("CAI-1", "1.1")],
     ["its plan names both its keys", { tickets: { "CAI-2": open }, plans: { "board-plan": [{ task: "1.1", ticket: "OLD-9" }, { task: "1.2", ticket: "CAI-2" }] }, earlierKeys: ["OLD-9"] }, notRead("Tasks 1.1 and 1.2 both name this ticket")],
     ["another project's plan holds it", { tickets: { "CAI-2": open, "CAI-7": open }, plans: { "board-plan": lone, "other-plan": elsewhere } }, waitsFor("CAI-7", "7.1")],
-    ["two plans hold it, and its own project's decides", { tickets: { "CAI-1": "completed", "CAI-2": open, "CAI-7": open }, plans: { "board-plan": one, "other-plan": elsewhere } }, { kind: "ready" }],
+    ["two plans hold it, and a hold in either counts", { tickets: { "CAI-1": "completed", "CAI-2": open, "CAI-7": open }, plans: { "board-plan": one, "other-plan": elsewhere } }, waitsFor("CAI-7", "7.1")],
     ["its own project's plan decides when that is not the first on the board", { tickets: { "CAI-1": "completed", "CAI-2": other(open), "CAI-7": open }, plans: { "board-plan": one, "other-plan": elsewhere } }, waitsFor("CAI-7", "7.1")],
     ["no project", { tickets: { "CAI-2": { type: open, project: null } }, plans: { "board-plan": lone, "other-plan": [] } }, { kind: "no-project" }],
     ["no project, but a plan holds it", { tickets: { "CAI-1": "completed", "CAI-2": { type: open, project: null } }, plans: { "board-plan": one, "other-plan": [] } }, { kind: "ready" }],
@@ -248,6 +259,35 @@ void test("a ticket without a row is judged only when its project is on the boar
   for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
 });
 
+void test("a ready answer needs every plan that names the ticket, and doubts an unread one only if it named it before", async (context) => {
+  const own: Rows = [{ task: "1.1", ticket: "CAI-2" }];
+  const open = { "CAI-2": "unstarted", "CAI-7": "unstarted" };
+  const unreadOther = { "board-plan": own, "other-plan": "# Tasks\n" };
+  const rows: readonly (readonly [string, World, unknown])[] = [
+    ["both ready", { tickets: open, plans: { "board-plan": own, "other-plan": [{ task: "7.2", ticket: "CAI-2" }] } }, { kind: "ready" }],
+    ["held in the other", { tickets: open, plans: { "board-plan": own, "other-plan": [{ task: "7.1", ticket: "CAI-7" }, { task: "7.2", ticket: "CAI-2", dependsOn: ["7.1"] }] } }, waitsFor("CAI-7", "7.1")],
+    ["an unread plan that named it", { tickets: open, plans: unreadOther, storedOther: ["CAI-2"] }, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-unavailable")],
+    ["an unread plan that did not name it", { tickets: open, plans: unreadOther, storedOther: ["CAI-7"] }, { kind: "ready" }],
+  ];
+  for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
+});
+
+void test("the ticket's own hold answers when the plans are slow or a read throws", async (context) => {
+  const world: World = { tickets: { "CAI-1": "completed", "CAI-2": "unstarted" }, plans: { "board-plan": planned }, holds: { "CAI-2": waiting } };
+  const slow = setup(context, world);
+  const never = Promise.withResolvers<void>();
+  slow.github.wait = never.promise;
+  const asked = slow.ask("CAI-2");
+  // The plans are asked only after the ticket is read.
+  while (slow.plansAsked.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  slow.fireTimers();
+  assert.deepEqual(await asked, waitsForForm);
+  never.resolve();
+  const broken = setup(context, world);
+  broken.driver.readTickets = () => Promise.reject(new Error("broken read"));
+  assert.deepEqual([await broken.ask("CAI-2"), broken.reported.length], [waitsForForm, 1]);
+});
+
 void test("the board and may-start judge the same ticket alike", async (context) => {
   const rows: readonly (readonly [Holds, ReadinessVerdict, unknown])[] = [
     [{}, { kind: "ready" }, { kind: "ready" }],
@@ -277,7 +317,7 @@ void test("one question asks for the ticket, one plan and its earlier tickets tw
   const kept = () => run.store.listItems().map((item) => (["project", "membership", "keel"] as const).map((role) => run.store.listObservations(role, item.projectRef)));
   const before = kept();
   assert.deepEqual(await run.ask("CAI-2"), { kind: "ready" });
-  assert.deepEqual([run.linearCalls.map(({ name, variables }) => `${name} ${Object.keys(variables).length}`), run.plansAsked], [["TicketByKey 1", "IssueTickets 25", "IssueTickets 2"], [["board-plan"]]]);
+  assert.deepEqual([run.linearCalls.map(({ name, variables }) => `${name} ${Object.keys(variables).length}`), run.plansAsked], [["TicketByKey 1", "IssueTickets 25", "IssueTickets 2", "ProjectLinks 2"], [["board-plan"], ["other-plan"]]]);
   assert.deepEqual([kept(), run.store.outsideTickets("work").size], [before, 0]);
   const wide = setup(context, { tickets: { "CAI-2": "backlog" }, plans: { "board-plan": [], "other-plan": [] }, extraProjects: 9 });
   assert.deepEqual(await wide.ask("CAI-2"), { kind: "ready" });

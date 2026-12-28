@@ -57,14 +57,17 @@ export function createMayStart(options: MayStartOptions): MayStart {
     const cancel = options.schedule(MAY_START_LIMIT_MS, () => limit.abort());
     running += 1;
     asked += 1;
+    const known: Known = {};
+    // Every way out that could not read something answers with the ticket's own hold instead, once that is known.
+    const settle = (found: MayStartAnswer) => found.kind === "not-read" ? known.hold ?? found : found;
     try {
       // The count is part of the key, so a question never joins a read that began before it was asked.
-      const read = await options.reads.read(chosen.scope, `${key} ${asked}`, async (signal) => ({ value: await answer(options, key, chosen, meter, signal), keep: false }), AbortSignal.any([options.shutdown, limit.signal]));
-      if (read !== undefined) return read.value;
-      return mayStartNotRead(limit.signal.aborted ? "Host ran out of time" : "Host stopped the read");
+      const read = await options.reads.read(chosen.scope, `${key} ${asked}`, async (signal) => ({ value: await answer(options, key, chosen, meter, signal, known), keep: false }), AbortSignal.any([options.shutdown, limit.signal]));
+      if (read !== undefined) return settle(read.value);
+      return limit.signal.aborted ? settle(mayStartNotRead("Host ran out of time")) : mayStartNotRead("Host stopped the read");
     } catch (error) {
       options.diagnostics(`Whether a lane may start on ${key} could not be read: ${error instanceof Error ? error.message : String(error)}`);
-      return mayStartNotRead("Read failed on the host");
+      return settle(mayStartNotRead("Read failed on the host"));
     } finally {
       // Freed with the answer, not when the aborted read ends, so a source that never settles cannot keep the slot.
       running -= 1;
@@ -73,76 +76,101 @@ export function createMayStart(options: MayStartOptions): MayStart {
   };
 }
 
-async function answer(options: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer> {
+async function answer(options: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, meter: Meter, signal: AbortSignal, known: Known): Promise<MayStartAnswer> {
   const read = await reader.readTicket(key, signal, true);
   if (read.kind !== "read") return mayStartNotRead(REFUSED[read.kind]);
   const { category } = read.ticket.status;
   if (category === "completed" || category === "canceled") return { kind: "finished" };
   if (category === "started") return { kind: "already-started" };
-  // The board does not judge a ticket in triage, so its own holds are left out.
+  // A ticket in triage is judged by its plan alone, though the page also weighs its own holds on a plan row.
   const own = category === "triage" ? undefined : { descriptionWait: descriptionWaitOf(read.start?.descriptionWait), blockers: read.start?.blockers };
-  return answerFromPlans(options, key, { scope, reader }, read, own, meter, signal);
+  return answerFromPlans(options, key, { scope, reader }, read, own, meter, signal, known);
 }
 
 /** What the ticket itself says it waits for; undefined for a ticket that is not judged. */
 type OwnFacts = Pick<ReadinessFacts, "descriptionWait" | "blockers"> | undefined;
 type ReadTicket = Extract<TicketRead, { kind: "read" }>;
+type Known = { hold?: MayStartAnswer };
 
-async function answerFromPlans({ store, github }: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, read: ReadTicket, facts: OwnFacts, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer> {
+async function answerFromPlans({ store, github }: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, read: ReadTicket, facts: OwnFacts, meter: Meter, signal: AbortSignal, known: Known): Promise<MayStartAnswer> {
   const { category } = read.ticket.status;
-  if (github === undefined || !readsOutsideTickets(reader) || !readsProjectLinks(reader)) return mayStartNotRead("Plans are not read on this host");
   const board = meter(() => boardOf(store(), scope.holder, read.project));
   if (board === undefined) return mayStartNotRead("Tracked work is not available");
   const { own, others } = board;
   // The board judges a ticket without a row only when its project is on the board.
   const judgedAlone = own === "not-on-board" ? undefined : facts;
-  // It holds such a ticket on its own facts, whatever could not be read around it.
-  const unreadable = (found: MayStartAnswer): MayStartAnswer => {
-    if (found.kind !== "not-read" || judgedAlone === undefined) return found;
+  if (judgedAlone !== undefined) {
     const verdict = judgeReadiness({ planTasks: [], planEvents: [], earlierTaskUnread: true, ...judgedAlone });
-    return verdict.kind === "held" ? heldAnswer(verdict) : found;
-  };
-  if (own === "unknown") return unreadable(mayStartNotRead("The project's Keel link names no plan"));
+    if (verdict.kind === "held") known.hold = heldAnswer(verdict);
+  }
+  if (github === undefined || !readsOutsideTickets(reader) || !readsProjectLinks(reader)) return mayStartNotRead("Plans are not read on this host");
+  if (own === "unknown") return mayStartNotRead("The project's Keel link names no plan");
   const keys = new Set([key, read.ticket.key, ...read.earlierKeys]);
   const judge: Judge = (plan) => {
     const [held, second] = plan.tasks.filter(({ ticket }) => ticket !== null && keys.has(ticket));
     if (second !== undefined) return Promise.resolve(mayStartNotRead(`Tasks ${held!.task} and ${second.task} both name this ticket`));
     return held === undefined ? undefined : judgeTask(plan, held, { identifier: held.ticket!, category }, facts, reader, meter, signal);
   };
-  const readPlans = (plans: readonly PlacedPlan[]) => judgePlans(plans, github, judge, meter, signal);
+  const readPlans = (plans: readonly PlacedPlan[], found?: MayStartAnswer) => judgePlans(plans, github, judge, meter, signal, found);
   const ownPlans = typeof own === "object" ? [{ project: read.ticket.project ?? "", plan: own }] : [];
-  const judged = await readPlans(ownPlans);
-  if (judged !== undefined) return unreadable(judged);
+  const first = await readPlans(ownPlans);
+  if (first.found !== undefined && isHold(first.found)) return first.found;
+  if (first.found === undefined && first.unread[0] !== undefined) return mayStartNotRead(first.unread[0].reason);
   const placed = await placeOthers(others, own, reader, signal);
-  const elsewhere = await readPlans(placed.filter(isPlaced));
-  if (elsewhere !== undefined) return unreadable(elsewhere);
-  const unplaced = placed.find(({ plan }) => plan === "unknown");
+  const { found, unread } = await readPlans(placed.filter(isPlaced), first.found);
+  const unplaced = placed.filter(({ plan }) => plan === "unknown")
+    .map(({ project, item }) => ({ reason: `Plan of ${project}: its Keel link is not read or names no plan`, item }));
+  if (found !== undefined) {
+    // As on the board, an unread plan can hide a hold only when its last good read named the ticket.
+    const hiding = found.kind === "ready" ? meter(() => [...unread, ...unplaced].find(({ item }) => item !== undefined && namedBefore(store(), item, keys))) : undefined;
+    return hiding === undefined ? found : mayStartNotRead(hiding.reason);
+  }
   // The reason names the plan to repair: while it is unread, no ticket on this connection can be told it is in no plan.
-  if (unplaced !== undefined) return unreadable(mayStartNotRead(`Plan of ${unplaced.project}: its Keel link is not read or names no plan`));
-  // Every plan is read and none names it: a ticket without a row, judged on its own facts.
-  if (judgedAlone !== undefined) return answerOf(judgeReadiness({ planTasks: [], planEvents: [], earlierTaskUnread: false, ...judgedAlone }), key);
+  const [repair] = [...unread, ...unplaced];
+  if (repair !== undefined) return mayStartNotRead(repair.reason);
+  return noPlanAnswer(key, own, read.project, judgedAlone);
+}
+
+/** Every plan is read and none names it: a ticket without a row, judged on its own facts where the board judges it. */
+function noPlanAnswer(key: string, own: Exclude<Address, "unknown"> | "not-on-board", project: TicketProject | null, facts: OwnFacts): MayStartAnswer {
+  if (facts !== undefined) return answerOf(judgeReadiness({ planTasks: [], planEvents: [], earlierTaskUnread: false, ...facts }), key);
   if (typeof own === "object") return { kind: "not-in-plan", repository: own.repository, ref: own.ref ?? null, file: keelFilePath(own) };
   if (own === "none") return { kind: "project-has-no-plan" };
-  return { kind: read.project === null ? "no-project" : "project-not-on-board" };
+  return { kind: project === null ? "no-project" : "project-not-on-board" };
 }
 
 type Judge = (plan: Plan) => Promise<MayStartAnswer> | undefined;
 
-/** The answer of the first plan that holds the ticket, else `not-read` for the first unread plan, else undefined. */
-async function judgePlans(plans: readonly PlacedPlan[], github: Pick<GitHubMergeReader, "readPlansNow">, judge: Judge, meter: Meter, signal: AbortSignal): Promise<MayStartAnswer | undefined> {
-  if (plans.length === 0) return undefined;
+const isHold = ({ kind }: MayStartAnswer): boolean => kind === "waits-for-task" || kind === "waits-for-event" || kind === "waits-for-blocker";
+
+type Unread = Readonly<{ reason: string; item: TrackedItem | undefined }>;
+
+/**
+ * What the plans that name the ticket say together with `found`: the first hold, else the first doubt, else ready.
+ * `unread` lists the plans that could not be read.
+ */
+async function judgePlans(plans: readonly PlacedPlan[], github: Pick<GitHubMergeReader, "readPlansNow">, judge: Judge, meter: Meter, signal: AbortSignal, found?: MayStartAnswer): Promise<Readonly<{ found: MayStartAnswer | undefined; unread: readonly Unread[] }>> {
+  const unread: Unread[] = [];
+  if (plans.length === 0) return { found, unread };
   const reads = await github.readPlansNow(plans.map(({ plan }) => plan), signal);
-  let unread: string | undefined;
-  for (const [index, { project, plan: source }] of plans.entries()) {
+  for (const [index, { project, plan: source, item }] of plans.entries()) {
     // Parsing a plan holds the event loop, so each one gets a turn of its own.
     await yieldToEventLoop();
     const plan = meter(reads[index]!);
     const missing = plan.outcome === "failed" && plan.failure === KEEL_NOT_FOUND;
-    if (plan.outcome !== "read" && !missing) unread ??= planFailure(project, source, plan);
-    const judged = plan.outcome === "read" ? judge(plan.snapshot) : undefined;
-    if (judged !== undefined) return judged;
+    if (plan.outcome !== "read" && !missing) unread.push({ reason: planFailure(project, source, plan), item });
+    const judged = plan.outcome === "read" ? await judge(plan.snapshot) : undefined;
+    if (judged === undefined) continue;
+    if (isHold(judged)) return { found: judged, unread };
+    if (found === undefined || found.kind === "ready") found = judged;
   }
-  return unread === undefined ? undefined : mayStartNotRead(unread);
+  return { found, unread };
+}
+
+/** Whether the last good read of the project's plan named the ticket. */
+function namedBefore(store: TrackedWorkStore | undefined, item: TrackedItem, keys: ReadonlySet<string>): boolean {
+  const stored = store && newestConfirmed(store.listObservations("keel", item.projectRef))?.snapshot;
+  return stored?.tasks.some(({ ticket }) => ticket !== null && keys.has(ticket)) ?? false;
 }
 
 const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"keel">): string =>
@@ -150,8 +178,8 @@ const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"k
 
 /** `none` is a project without a plan; `unknown` is one whose Keel link was not read or names no plan. */
 type Address = KeelSource | "none" | "unknown";
-type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none"> }>;
-type PlacedPlan = Readonly<{ project: string; plan: KeelSource }>;
+type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none">; item?: TrackedItem }>;
+type PlacedPlan = Readonly<{ project: string; plan: KeelSource; item?: TrackedItem }>;
 const isPlaced = (other: OtherPlan): other is PlacedPlan => other.plan !== "unknown";
 
 type OtherProject = Readonly<{ project: string; item: TrackedItem; id: string }>;
@@ -172,7 +200,7 @@ async function placeOthers(others: readonly OtherProject[], own: Address | "not-
   for (const { project, item, id } of others) {
     const read = reads.get(id);
     const plan = read?.kind === "answered" && read.link === null ? "none" : addressOf(item, read?.kind === "answered" ? read.link : null);
-    if (plan !== "none") placed.set(plan === "unknown" ? id : idOf(plan), { project, plan });
+    if (plan !== "none") placed.set(plan === "unknown" ? id : idOf(plan), { project, plan, item });
   }
   if (typeof own === "object") placed.delete(idOf(own));
   return [...placed.values()];
