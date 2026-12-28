@@ -2005,7 +2005,7 @@ void test("a copy call asks for no more time than the machine allows, waits out 
   assert.equal(await ask([{ outcome: "refused", reason: { code: "budget-expired" } }]), "unanswered");
 
   const line = async (answers: readonly unknown[]) => {
-    const made = await makeOwnCopy(async () => answers[next++] as "unanswered", { ...make }, 1_000, () => 10_000);
+    const made = await makeOwnCopy(() => Promise.resolve(answers[next++] as "unanswered"), { ...make }, 1_000, () => 10_000);
     next = 0;
     return (made as { line: string }).line;
   };
@@ -2019,7 +2019,7 @@ void test("a make refused after the copy was added, as when its marker cannot be
   for (const [removal, line] of [[{ kind: "removed" }, refused.line],
     [{ kind: "kept", line: "It holds changes or files." }, `${refused.line} A copy may remain.`]] as const) {
     const asked: string[] = [];
-    const made = await makeOwnCopy(async payload => { asked.push(payload.op); return payload.op === "make" ? refused : removal; },
+    const made = await makeOwnCopy(payload => { asked.push(payload.op); return Promise.resolve(payload.op === "make" ? refused : removal); },
       { attemptId: "attempt", lane: "a", ticket: "CAI-1", kind: "codex", workingDirectory: "/repo" }, 1_000, () => 10_000);
     assert.deepEqual([asked, made], [["make", "remove"], { kind: "refused", line }]);
   }
