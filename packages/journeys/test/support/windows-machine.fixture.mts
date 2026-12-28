@@ -81,6 +81,9 @@ export async function fakeWindowsMachine(context: TestContext) {
         const release = source.split("'").at(-4);
         console.log("Fixture: codex install " + release);
         codexVersion = "codex-cli " + release;
+        const bin = join(process.env.LOCALAPPDATA, "Programs", "OpenAI", "Codex", "bin");
+        mkdirSync(bin, { recursive: true });
+        writeFileSync(join(bin, "codex.exe"), "new");
       }
       else if (source.includes("| iex")) {
         console.log("Claude Code install after stand-in: " + existsSync(join(home, ".claude/settings.json")) + ", old copy there: " + existsSync(claude) + ", token: " + Object.keys(options.env).some(name => /TOKEN$/u.test(name)));

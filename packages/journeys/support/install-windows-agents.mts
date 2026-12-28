@@ -44,20 +44,23 @@ const guestPowerShell: GuestCommand = source => new Promise((settle, reject) => 
   child.once("close", code => { clearTimeout(timer); settle({ code: timedOut ? null : code, ...captured(), timedOut }); });
 });
 
-/** What is at the path afterwards must come from this run, so the old copy waits beside it and returns when the install fails. */
-async function replaceClaude(current: string, install: () => Promise<unknown>): Promise<void> {
-  const aside = `${current}.before-install`, there = async (path: string) => (await existingPaths([path])).length > 0;
+/** What is at the path afterwards must come from this run, so the old copy waits beside it and returns when the install fails.
+ *  `old` is a file, a folder or a link; rename and rm act on a link itself, never on the folder behind it. */
+async function replaceCopy(name: string, old: string, program: string, install: () => Promise<unknown>): Promise<void> {
+  const aside = `${old}.before-install`, there = async (path: string) => (await existingPaths([path])).length > 0;
   const reason = (error: NodeJS.ErrnoException) => error.code ?? error.message;
-  const moved = await there(current);
-  if (moved) await rename(current, aside).catch((error: Error) => { throw new Error(`The old Claude Code can't be moved aside: ${current}, ${reason(error)}`, { cause: error }); });
+  const moved = await there(old);
+  if (moved) await rename(old, aside).catch((error: Error) => { throw new Error(`The old ${name} can't be moved aside: ${old}, ${reason(error)}`, { cause: error }); });
   try {
     await install();
-    if (!await there(current)) throw new Error(`The installer left no Claude Code at ${current}`);
+    if (!await there(program)) throw new Error(`The installer left no ${name} at ${program}`);
   } catch (error) {
-    if (moved) await rename(aside, current).catch((cause: Error) => { throw new AggregateError([error, cause], `${(error as Error).message}; the old Claude Code is still at ${aside}, ${reason(cause)}`); });
+    // The installer may have left a new folder or link there, and Windows moves nothing onto either.
+    if (moved) await rm(old, { recursive: true, force: true }).then(() => rename(aside, old))
+      .catch((cause: Error) => { throw new AggregateError([error, cause], `${(error as Error).message}; the old ${name} is still at ${aside}, ${reason(cause)}`); });
     throw error;
   }
-  if (moved) await rm(aside).catch((error: Error) => { console.log(`The old Claude Code is still at ${aside}: ${reason(error)}`); });
+  if (moved) await rm(aside, { recursive: true }).catch((error: Error) => { console.log(`The old ${name} is still at ${aside}: ${reason(error)}`); });
 }
 
 export type WindowsGuest = { home: string; localAppData: string; agents: readonly string[]; pathFile: string };
@@ -79,12 +82,15 @@ async function installAgents({ home, localAppData, agents, pathFile }: WindowsGu
     return found.version;
   };
   if (agents.includes("claude")) {
-    await replaceClaude(join(home, ".local", "bin", "claude.exe"), () => step("Claude Code install", CLAUDE_INSTALL));
+    const program = join(home, ".local", "bin", "claude.exe");
+    await replaceCopy("Claude Code", program, program, () => step("Claude Code install", CLAUDE_INSTALL));
     await step("Claude Code PATH entry", PATH_FIRST);
     await versionInNewShell("Claude Code", win32.join(home, ".local", "bin", "claude.exe"));
   }
   if (agents.includes("codex")) {
-    await step(`Codex ${MANAGED_CODEX_VERSION} install`, managedCodexWindowsInstall());
+    // Without a person to ask, OpenAI's installer refuses to replace the folder that its older versions made.
+    const folder = join(localAppData, "Programs", "OpenAI", "Codex", "bin");
+    await replaceCopy("Codex", folder, join(folder, "codex.exe"), () => step(`Codex ${MANAGED_CODEX_VERSION} install`, managedCodexWindowsInstall()));
     const version = await versionInNewShell("Codex", win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"));
     if (version !== `codex-cli ${MANAGED_CODEX_VERSION}`) throw new Error(`A new shell finds ${version}, not Codex ${MANAGED_CODEX_VERSION}`);
   }
