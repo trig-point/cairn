@@ -1386,12 +1386,13 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
-void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another", async (context) => {
+// One connector also shows the live tool report: another one passes this file's PowerShell start allowance.
+void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another, and each heartbeat names Claude's tool as the file holds it now", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
   const nodeId = "following-member";
   const credentialPath = join(root, "machine.json");
   await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "following-member-test-secret" }));
-  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
+  const environment = { HOME: root, CLAUDE_CONFIG_DIR: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
   const certificate = (name: string) => readFile(new URL(`./fixtures/${name}.pem`, import.meta.url), "utf8");
   const caA = await certificate("gateway-ca"), caB = await certificate("gateway-ca-b");
   const relayUrl = "ws://127.0.0.1:18454", caPath = join(root, "fleet-ca"), stateRoot = join(root, "connector"), answersPath = resolveSetupAnswersPath(environment);
@@ -1438,7 +1439,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   assert.deepEqual(await parts(), whole("gateway-b", 3));
   connector.start();
   assert.deepEqual((await uplink.waitFor(hello.promise)).roles, [{ role: "gateways", number: 3, machine: "gateway-b" }]);
-  assert.equal(((await hello.promise).corpusTools as { codex?: string } | undefined)?.codex, "missing");
+  assert.deepEqual((await hello.promise).corpusTools, { claude: "missing", codex: "missing" });
   greet!(choice("gateway-a", 4, caA));
   await uplink.until(() => !existsSync(join(stateRoot, "fleet-gateway-change.json")) && readFileSync(join(stateRoot, "fleet-mode.json"), "utf8").includes("gateway-a"));
   assert.deepEqual(await parts(), whole("gateway-a", 4));
@@ -1464,6 +1465,19 @@ void test("the connector finishes an unfinished move at start, follows the host'
     echo(moving);
     await uplink.waitFor(answered!());
     assert.equal(connector.gatewaysMoving(), moving);
+  }
+  for (const [content, expected] of [
+    [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing" }],
+    [JSON.stringify({ mcpServers: {} }), { claude: "missing", codex: "missing" }],
+    ["{", { codex: "missing" }],
+  ] as const) {
+    await writeFile(join(root, ".claude.json"), content);
+    const before = heartbeats.length;
+    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+    await uplink.until(() => heartbeats.length > before);
+    assert.deepEqual(heartbeats.at(-1)!.corpusTools, expected, content);
+    echo(false);
+    await uplink.waitFor(answered!());
   }
 });
 
