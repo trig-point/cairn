@@ -25,7 +25,7 @@ import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { MessageRouter, type RouterDispositionTable, type RouterHandlerContext } from "../src/router/router.ts";
 import { serveBrowserSocket, startSidecar, type SidecarConnection } from "../src/sidecar.ts";
-import { recordingAuthority, sidecarConfig, TEST_HANG_CEILING_MILLISECONDS as ceiling } from "./helpers.mts";
+import { recordingAuthority, sidecarConfig, TEST_HANG_CEILING_MILLISECONDS as ceiling, waitForTestCondition } from "./helpers.mts";
 import { agentList, rawAgent as agentSnapshot, ScriptedFeedSource, ScriptedPaneReader, RecordingQuestionObserver, CLAUDE_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
 
 const rawAgent = (name: string, overrides?: Parameters<typeof agentSnapshot>[1]) =>
@@ -1638,7 +1638,8 @@ void test("CAI-6822: an ask post is refused for a folder its machine does not re
   assert.equal(await first, "stored");
 });
 
-async function repositoryHost(context: TestContext, agents: Parameters<typeof agentList>[0]) {
+async function repositoryHost(context: TestContext, agents: Parameters<typeof agentList>[0],
+  sendResult: Awaited<ReturnType<AskDelivery["send"]>> = { delivery: "delivered" }) {
   const directory = await mkdtemp(join(tmpdir(), "operator-asks-repository-"));
   const source = new ScriptedFeedSource("member");
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: ceiling });
@@ -1647,7 +1648,7 @@ async function repositoryHost(context: TestContext, agents: Parameters<typeof ag
   const leases = new LeaseRegistry({ ttlMs: ceiling, schedule: () => () => undefined });
   const real = askAnswerDelivery(feed, leases, {} as SessionInputHandler, () => "owner", error => assert.fail(error.message), () => []);
   const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true,
-    { ...real, send: () => Promise.resolve({ delivery: "delivered" }) });
+    { ...real, send: () => Promise.resolve(sendResult) });
   context.after(() => { disposition.close(); feed.close(); return rm(directory, { recursive: true, force: true }); });
   async function send(operation: AskOperation, caller: object = { laneNodeId: "member", laneAskOwner: "owner",
     revoked: { aborted: false }, laneCredentialCurrent: () => true }) {
@@ -1702,6 +1703,22 @@ void test("an answer keeps the option that was clicked, as sent, or that none wa
   const open = await send(askPost());
   const record = String(disposition.openDatabase()!.prepare("SELECT record FROM asks WHERE id = ?").get(open.id)?.record);
   assert.equal(Object.hasOwn(JSON.parse(record) as object, "answeredOption"), false, "not known until answered");
+});
+
+void test("the time of an answer stays when the answer is delivered again", async context => {
+  const { disposition, send } = await repositoryHost(context, [rawAgent("poster")], { delivery: "not-delivered", retryableDelivery: true });
+  const ask = await send(askPost("pane-poster"));
+  const stored = () => JSON.parse(String(disposition.openDatabase()!.prepare("SELECT record FROM asks WHERE id = ?").get(ask.id)?.record)) as
+    { answeredAt?: string; updatedAt: string; delivery?: string };
+  assert.ok("updatedAt" in ask);
+  assert.equal(stored().answeredAt, undefined);
+  await send({ action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Yes" }, operatorCaller);
+  await waitForTestCondition(() => stored().delivery === "not-delivered", "the first delivery to fail");
+  const answered = stored();
+  assert.equal(answered.answeredAt, answered.updatedAt);
+  await send({ action: "retry", id: ask.id }, operatorCaller);
+  assert.notEqual(stored().updatedAt, answered.updatedAt);
+  assert.equal(stored().answeredAt, answered.answeredAt);
 });
 
 void test("an agent relaunched without a checked repository posts none", async context => {
