@@ -73,8 +73,9 @@ export async function waitFor<Value>(condition: () => Promise<Value | undefined>
 export function isAlive(processId: number): boolean {
   try {
     process.kill(processId, 0);
-  } catch {
-    return false;
+  } catch (error: unknown) {
+    // Only "no such process" is proof: access denied also answers for a living one.
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
   }
   if (process.platform === "win32") return true;
   try {
