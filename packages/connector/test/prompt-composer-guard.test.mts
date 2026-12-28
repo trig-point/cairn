@@ -151,6 +151,7 @@ class SteppedTime {
 
 type SendOptions = Readonly<{
   attachments?: PromptAttachmentPort; platform?: NodeJS.Platform; firstBrief?: string; clock?: () => number; frames?: string[]; diagnostics?: string[];
+  causes?: unknown[];
   budgetMs?: number; time?: SteppedTime; resizePane?: ActionExecutorOptions["resizePane"];
   verifySubmission?: true;
   expectedAgent?: { terminalId: string; sessionId: string };
@@ -176,7 +177,7 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     maxOutstandingActions: 4,
     isCurrentLink: (candidate) => candidate === link,
     ...(options.attachments === undefined ? {} : { promptAttachments: options.attachments }),
-    ...(options.diagnostics === undefined ? {} : { onDiagnostic: (message: string) => options.diagnostics?.push(message) }),
+    ...(options.diagnostics === undefined ? {} : { onDiagnostic: (message: string, cause?: unknown) => { options.diagnostics?.push(message); options.causes?.push(cause); } }),
   });
   const base = { paneId: PANE_ID, text: options.sessionCommand ?? options.firstBrief ?? REPORT_TEXT, ...(options.firstBrief === undefined ? {} : { firstClaudeBrief: { sessionId: SESSION_ID, terminalId: "term_fixture" } }) };
   const prompt = { ...base, ...(options.expectedAgent === undefined ? {} : { expectedAgent: options.expectedAgent }), ...(options.verifySubmission ? { verifySubmission: true as const } : {}) };
@@ -839,6 +840,8 @@ void test("a retry types nothing and names what failed", hang, async () => {
     const { daemon, reply } = await retry(kind, screen, status, turn, sessionId);
     assert.equal(reply.outcome, "refused", name);
     assert.equal(refusalCode(reply), code, name);
+    // A draft's rows go only to a sender that asked for them.
+    assert.deepEqual(reply.outcome === "refused" ? reply.reason : reply, { code }, name);
     assert.equal(daemon.typed(), false, name);
   }
   // Two checks at once: the retry's path would drop the other one unread.
@@ -852,4 +855,23 @@ void test("a retry whose write got no answer is reported as unknown, not as refu
   const { daemon, reply } = await retry("claude", AFTER_ERROR_SCREEN, "idle", FAILED, SESSION_ID, new Error("socket closed"));
   assert.equal(daemon.typed(), true);
   assert.equal(reply.outcome, "unknown");
+});
+
+void test("a retry over queued messages or an unreadable turn file says so, and the log says what it read", hang, async () => {
+  const unread = new Error("turn file gone");
+  for (const [screen, readTurn, code, guard] of [
+    [[RULE, "❯\u00a0\u001b[2mPress up to edit queued messages\u001b[22m", RULE].join("\n"), () => Promise.resolve(FAILED), "prompt-messages-queued", "queued"],
+    [AFTER_ERROR_SCREEN, () => Promise.reject(unread), "prompt-pane-unread", "not-reached"],
+  ] as const) {
+    const daemon = new GuardDaemon("claude", screen);
+    daemon.status = "idle";
+    const diagnostics: string[] = [];
+    const causes: unknown[] = [];
+    const reply = await sendPrompt(daemon, false, { requireFailedTurn: { sessionId: SESSION_ID, turnId: "turn-1" },
+      failedTurns: { readTurn }, diagnostics, causes });
+    assert.equal(refusalCode(reply), code);
+    assert.equal(daemon.typed(), false);
+    assert.match(diagnostics.join("\n"), new RegExp(`guard=${guard} `, "u"));
+    assert.equal(causes.includes(unread), code === "prompt-pane-unread");
+  }
 });

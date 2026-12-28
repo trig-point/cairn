@@ -718,6 +718,15 @@ const MAX_SEEN_REQUEST_IDS_PER_LEG = 1_024;
 const SESSION_COMMAND_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([
   ["draft", "prompt-draft-present"], ["queued", "prompt-messages-queued"], ["busy", "busy"],
 ]);
+const RETRY_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([...SESSION_COMMAND_SCREEN_REFUSALS, ["menu", "prompt-menu-open"]]);
+
+/** What a retry finds on the screen; "ready" only over an empty input line with no turn and nothing open. */
+function retryScreenReading(kind: "claude" | "codex", screen: string): string {
+  if (readAgentInputLine(kind, screen).state === "text") return "draft";
+  if (kind === "claude") return readIdleEmptyComposer(screen);
+  const { state } = readDeliveryScreen(kind, screen);
+  return state === "blocked" ? "menu" : state === "empty" ? "ready" : "unconfirmed";
+}
 const REPLAY_EVICTION_LOG_INTERVAL_MS = 60_000;
 // At the measured collapse rate of about one in two, three screen-high replies in a row is about one in 8.
 const MAX_RECENT_READS = 3;
@@ -4019,16 +4028,19 @@ export class ActionExecutor {
     const kind = supportedAgentKindFor(typeof agent?.agent === "string" ? agent.agent : undefined);
     if ((kind !== "claude" && kind !== "codex") || this.failedTurns === undefined) return refuse("unsupported-action", "no failed turn is read for this agent");
     if (asOptionalRecord(agent?.agent_session)?.value !== sessionId) refuse("not-found", "the pane does not hold that session");
-    const turn = await this.failedTurns.readTurn(kind, sessionId);
+    const turn = await this.failedTurns.readTurn(kind, sessionId).catch((error: unknown) => {
+      this.onDiagnostic("Failed turn unreadable", error);
+      return refuse("prompt-pane-unread", "the session file could not be read");
+    });
     if (turn?.id !== turnId || turn.error === undefined) refuse("failed-turn-changed", "that failed turn is not the last one");
     // Read last, so it is the newest thing known at the write.
     const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi");
-    const line = readAgentInputLine(kind, screen);
-    if (line.state === "text") throw new InputLineRefusalError(line.rows, false);
-    const reading = kind === "claude" ? readIdleEmptyComposer(screen) : readDeliveryScreen(kind, screen).state;
-    if (reading === "menu" || reading === "blocked") refuse("prompt-menu-open", "a question or menu is open");
-    if (reading === "busy" || (agent?.agent_status !== "idle" && agent?.agent_status !== "done")) refuse("busy", "the agent is not idle");
-    if (reading !== "ready" && reading !== "empty") refuse("prompt-composer-unconfirmed", "the input line could not be read as empty");
+    const reading = retryScreenReading(kind, screen);
+    const idle = agent?.agent_status === "idle" || agent?.agent_status === "done";
+    const shown = !idle && (reading === "ready" || reading === "unconfirmed") ? "busy" : reading;
+    entry.composerReads += 1;
+    entry.composerReading = shown;
+    if (shown !== "ready") refuse(RETRY_SCREEN_REFUSALS.get(shown) ?? "prompt-composer-unconfirmed", `the retry's check reads ${shown}`);
   }
 
   /** Waits for the command's own output: Claude writes it only once the command ends. */
@@ -9113,7 +9125,8 @@ export class ActionExecutor {
     if (request.action !== "agent.prompt") {
       return;
     }
-    const guard = seen.composer ?? (request.payload.composerGuard === true || request.payload.requireIdleEmpty !== undefined ? "not-reached" : "unguarded");
+    const guard = seen.composer ?? (request.payload.composerGuard === true || request.payload.requireIdleEmpty !== undefined
+      || request.payload.requireFailedTurn !== undefined ? "not-reached" : "unguarded");
     const submission = reply.outcome === "ok" ? asOptionalRecord(reply.result)?.submission : undefined;
     const submissionLabel = submission === "confirmed" ? "submitted"
       : submission === "held" ? "still-in-box" : submission === "unconfirmed" ? "unconfirmed" : "not-checked";
