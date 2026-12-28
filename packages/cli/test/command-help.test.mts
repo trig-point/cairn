@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_ITSELF } from "@cairn/contract/command-help";
+import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_GUIDE_TERMS, CAIRN_ITSELF } from "@cairn/contract/command-help";
 import GithubSlugger from "github-slugger";
 
 const source = (file: string): Promise<string> => readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
@@ -65,7 +65,7 @@ void test("every command the program answers has a help row, and every row is a 
 });
 
 void test("every help row names a guide page and heading that exist", async () => {
-  for (const [does, page] of [CAIRN_ITSELF, ...CAIRN_COMMANDS.values(), ...CAIRN_COMMAND_GROUPS.values()]) {
+  for (const [does, page] of [CAIRN_ITSELF, ...CAIRN_COMMANDS.values(), ...CAIRN_COMMAND_GROUPS.values(), ...CAIRN_GUIDE_TERMS.values()]) {
     const [file, anchor] = page.split("#");
     const slugger = new GithubSlugger();
     const headings = [...(await readFile(new URL(`../../../docs/wiki/${file}`, import.meta.url), "utf8")).matchAll(/^#{1,6} +(.+)$/gmu)]

@@ -252,3 +252,12 @@ void test("a saved guess about a Cairn command is not shown again", async () => 
     assert.equal(reply.definition, CAIRN_COMMANDS.get("usage")?.[0]);
   });
 });
+
+void test("a word only Cairn uses shows the guide's sentence and asks no model", async () => {
+  await withCacheFolder(async (cachePath) => {
+    const model = answering({ definition: "A guess." });
+    const reply = await make({ model, cachePath, diagnostics: () => undefined }).define(request("waits-for-task", ""));
+    assert.deepEqual([reply.definition, reply.learnMoreUrl, model.requests.length],
+      ["An earlier task in the plan is still open.", "https://github.com/trig-point/cairn/blob/main/docs/wiki/tracked-work-states.md#whether-a-lane-may-start", 0]);
+  });
+});

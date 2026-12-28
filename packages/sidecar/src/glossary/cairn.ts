@@ -1,5 +1,5 @@
 import { CAIRN_PROGRAMS, CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract";
-import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_ITSELF, type CommandHelp } from "@cairn/contract/command-help";
+import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_GUIDE_TERMS, CAIRN_ITSELF, type CommandHelp } from "@cairn/contract/command-help";
 
 export type CairnAnswer = Readonly<{ definition: string; learnMoreUrl: string; learnMoreLabel: string }>;
 
@@ -11,8 +11,10 @@ const answer = ([definition, page]: CommandHelp): CairnAnswer => ({
   learnMoreLabel: "Open in the Cairn guide",
 });
 
-/** What Cairn itself says about a term that starts with its program name; undefined for every other term. */
+/** What Cairn itself says about one of its commands or words; undefined for every other term. */
 export function cairnAnswer(term: string): CairnAnswer | undefined {
+  const explained = CAIRN_GUIDE_TERMS.get(term.trim());
+  if (explained !== undefined) return answer(explained);
   const [program, ...words] = term.trim().split(/\s+/u);
   if (program === undefined || !CAIRN_PROGRAMS.includes(program)) return undefined;
   if (words.length === 0 || words[0]?.startsWith("-") === true) return answer(CAIRN_ITSELF);
