@@ -19,7 +19,8 @@ const PRINT_MARGIN_MS = 10_000;
 const AGENT = "neon-seat";
 
 export type NeonReviewSeatInput = Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "timeoutMs" | "signal"
-  | "processGate" | "preparationGate" | "drainClock" | "exclusion" | "unverifiedDrain"> & { readonly geminiRoute?: GeminiGatewayRoute };
+  | "processGate" | "preparationGate" | "drainClock" | "exclusion" | "unverifiedDrain"> & {
+  readonly geminiRoute?: GeminiGatewayRoute; readonly gitCommand?: string };
 
 type Line = {
   readonly init?: { readonly model?: unknown };
@@ -87,7 +88,7 @@ export function captureNeonOutput(patchPath: string, logPath?: string, platform 
     },
     finish({ code }) {
       // agy calls such a turn a success, whatever part of an answer it holds.
-      if (printTimedOut()) return gateway() ?? limitPassed(timeoutMs);
+      if (printTimedOut()) return limitPassed(timeoutMs);
       const answer = typeof result?.response === "string" ? result.response.trim() : "";
       if (code === 0 && result?.status === "SUCCESS" && answer) {
         if (model !== NEON_AGY_MODEL) return { status: "harness_error", reason: "agy did not report the requested model and effort" };
@@ -112,14 +113,21 @@ function neonSettings(folder: string) {
       deny: ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"] } };
 }
 
+/** Node fills in the user's own value for any of these omitted from a Windows child, so all are set. */
+function neonWindowsVariables(home: string, source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const windows = windowsSeatVariables(home, home, source);
+  const drive = win32.parse(home).root.slice(0, 2);
+  // The machine's own AppData can hold a Google sign-in, so agy gets the seat's folder instead.
+  return { ...windows, APPDATA: home, LOCALAPPDATA: home, HOMEDRIVE: drive, HOMEPATH: home.slice(drive.length),
+    USERNAME: AGENT, USERDOMAIN: AGENT, LOGONSERVER: AGENT, PATH: win32.join(windows.SystemRoot ?? "", "System32") };
+}
+
 /** An allowlist: no Google or proxy variable of this process reaches agy, only the round's own route. */
 export function neonEnvironment(home: string, route: GeminiGatewayRoute, source: NodeJS.ProcessEnv = process.env,
   platform = process.platform): NodeJS.ProcessEnv {
-  const windows = windowsSeatVariables(home, home, source);
-  // The machine's own AppData can hold a Google sign-in, so agy gets the seat's folder instead.
-  const system = platform === "win32" ? { ...windows, APPDATA: home, LOCALAPPDATA: home, PATH: win32.join(windows.SystemRoot ?? "", "System32") }
-    : { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: source.TMPDIR };
-  return { ...route.env, ...system, HOME: home, USER: source.USER, LANG: "en_US.UTF-8",
+  const system = platform === "win32" ? neonWindowsVariables(home, source)
+    : { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: source.TMPDIR, USER: source.USER };
+  return { ...route.env, ...system, HOME: home, LANG: "en_US.UTF-8",
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true",
     // An update in the middle of a review would change what the permissions mean.
     AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
@@ -161,7 +169,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     signal.throwIfAborted();
     const repo = realpathSync.native(input.repo);
     const paths = trustedSeatPath(repo, process.env.PATH);
-    const git = resolveReviewExecutable(repo, paths, "git");
+    const git = input.gitCommand ?? resolveReviewExecutable(repo, paths, "git");
     if (!git) return done(unavailable("Git is unavailable for the Neon seat"));
     const gitEnv = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
     const preparationGate = snapshotPreparationGate(input.preparationGate, deadline, unverified);
@@ -176,7 +184,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
       preparationGate, input.exclusion);
     if (snapshot.patchOver !== undefined) return done({ status: "truncated", reason: "Committed patch exceeds the review limit", usage: null });
     const view = await createApproachView({ path: repo, commit: input.head }, scratch, signal,
-      preparationGate ?? (start => Promise.resolve(start(() => undefined))), unverified, repo, undefined, { everyFile: true });
+      preparationGate ?? (start => Promise.resolve(start(() => undefined))), unverified, repo, undefined, { everyFile: true, gitCommand: git });
     setViewDirectories(view.root, 0o700);
     await writeNeonContext(view.root, snapshot.patch, signal);
     const agents = join(view.root, ".agents", "agents");

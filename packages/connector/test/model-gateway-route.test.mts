@@ -7,7 +7,8 @@ import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createConnection, createServer, Server, type AddressInfo, type Socket } from "node:net";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -242,7 +243,7 @@ void test("on Windows a Codex review route sends the key only after judging its 
   assert.equal(heads.length, before);
 });
 
-void test("on Windows a Gemini review route sends the key only after judging its file private", async context => {
+void test("on Windows a Gemini review route reads the key only after judging its file private", async context => {
   const paths = scratch(context);
   const heads: string[] = [];
   const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
@@ -257,7 +258,15 @@ void test("on Windows a Gemini review route sends the key only after judging its
   const calls: PrivacyCalls = { files: [], directories: [] };
   const open = (file: boolean) => openReviewGeminiRoute(connector,
     { platform: "win32", windowsPrivacy: fakePrivacy({ file, directory: true }, calls) });
-  assert.deepEqual(await open(false), { refusal: "The pool route is unusable: gateway-key-unsafe" });
+  const reads = context.mock.method(fs, "readSync");
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await open(false), { refusal: "The pool route is unusable: gateway-key-unsafe" });
+    assert.equal(reads.mock.callCount(), 0);
+  } finally {
+    reads.mock.restore();
+    syncBuiltinESMExports();
+  }
   assert.deepEqual([heads.length, calls.files], [0, [paths.keyPath]]);
   const opened = await open(true);
   assert.ok("env" in opened, JSON.stringify(opened));

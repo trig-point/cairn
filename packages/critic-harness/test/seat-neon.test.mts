@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { setImmediate as checkpoint } from "node:timers/promises";
 import { captureNeonOutput, launchNeonReviewSeat, neonEnvironment } from "../src/seat-neon.ts";
 import { reviewSeatScratchRoot } from "../src/seat-signed-in.ts";
-import type { SeatProcessGate } from "../src/seat-cli-process.ts";
+import { runSeatCli, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { checkout } from "./fixtures/unpacked-git.mts";
 
 // Answers as agy's stream-json does. Its HOME is removed with the round, so the test steers and observes it in a folder of its own.
@@ -67,11 +67,11 @@ function neonFixture(context: TestContext, origin: string | undefined) {
     { home: string; route: string[]; args: string[]; input: string; cwd: string; env: string[]; files: string[]; hooks: boolean; uses: string;
       settings: { modelProvider: string; useG1Credits: boolean; toolPermission: string; permissions: object } };
   const geminiRoute = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
-  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; prompt?: string; noRoute?: boolean; exclusion?: { paths: string[]; files: string[] } } = {}) => {
+  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; prompt?: string; noRoute?: boolean; gitCommand?: string; exclusion?: { paths: string[]; files: string[] } } = {}) => {
     writeFileSync(join(state, "mode"), mode);
     return launchNeonReviewSeat({ repo, head, baseRef: base, prompt: "Review fixture", ...(noRoute ? {} : { geminiRoute }), ...extra });
   };
-  return { repo, state, launch, seen, started: () => existsSync(join(state, "seen.json")) };
+  return { repo, bin, state, launch, seen, started: () => existsSync(join(state, "seen.json")) };
 }
 
 const neonGithub = `https://${["github", "com"].join(".")}`;
@@ -142,15 +142,21 @@ void test("a captured stdin turn is read, and a turn that ended in an error is n
   assert.equal(read(partial, review).status, "no_output");
 });
 
-void test("a turn agy ended at its print timeout names the seat's time limit, even with part of an answer", () => {
-  const outcome = (response: string) => {
-    const capture = captureNeonOutput("/work/review-patch.diff", undefined, "linux", 45_000);
+void test("a turn agy ended at its print timeout names the seat's time limit, even with part of an answer or an earlier gateway error", context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-neon-limit-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const log = join(folder, "agy.log");
+  writeFileSync(log, "I1226 16:36:58.028559     587 machine_generate.go:599] Run: attempt 1 failed (Error 503, Message: probe, Status: X)\n");
+  const outcome = (response: string, gatewayFailed = false) => {
+    const capture = captureNeonOutput("/work/review-patch.diff", log, "linux", 45_000);
     capture.record(JSON.stringify({ step_update: { step_type: "tool", state: "DONE", tool_name: "read_file", tool_info: { parameters: { Path: "/work/review-patch.diff" } } } }));
+    if (gatewayFailed) capture.record(JSON.stringify({ step_update: { step_type: "error_message", state: "DONE" } }));
     for (const row of turns.timedOut.output) capture.record(row.replace('"response":""', `"response":${JSON.stringify(response)}`));
     return [capture.finish({ code: turns.timedOut.exit, diagnostic: "", droppedRow: false }), capture.printTimedOut()];
   };
   const limit = [{ status: "unavailable", reason: "The Neon seat passed its time limit of 45 s" }, true];
   assert.deepEqual(outcome(""), limit);
+  assert.deepEqual(outcome("", true), limit);
   assert.deepEqual(outcome("No findings so far: the change adds one function and its one caller still holds.\nVERDICT: SHIP"), limit);
 });
 
@@ -159,12 +165,29 @@ void test("agy's Windows environment holds the route and system names only, all 
   const route = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
   const machine = { SystemRoot: "C:\\Windows", SystemDrive: "C:", WINDIR: "C:\\Windows", ProgramData: "C:\\ProgramData", ProgramFiles: "C:\\Program Files",
     APPDATA: "D:\\person\\AppData\\Roaming", LOCALAPPDATA: "D:\\person\\AppData\\Local", USERPROFILE: "D:\\person",
+    HOMEDRIVE: "D:", HOMEPATH: "\\person", USERNAME: "person", USERDOMAIN: "person", LOGONSERVER: "person", USER: "person",
     PATH: "D:\\person\\bin", GEMINI_API_KEY: "paid-key", GOOGLE_API_KEY: "paid-key", GOOGLE_APPLICATION_CREDENTIALS: "C:\\key.json",
     HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9" };
   assert.deepEqual(JSON.parse(JSON.stringify(neonEnvironment(home, route, machine, "win32"))), {
-    ...route.env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: home, TMP: home, PATH: "C:\\Windows\\System32",
+    ...route.env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: home, TMP: home,
+    HOMEDRIVE: "C:", HOMEPATH: "\\seat\\home", USERNAME: "neon-seat", USERDOMAIN: "neon-seat", LOGONSERVER: "neon-seat", PATH: "C:\\Windows\\System32",
     SystemRoot: "C:\\Windows", SystemDrive: "C:", WINDIR: "C:\\Windows", ProgramData: "C:\\ProgramData", ProgramFiles: "C:\\Program Files",
     NoDefaultCurrentDirectoryInExePath: "1", LANG: "en_US.UTF-8", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true", AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
+});
+
+void test("on Windows the program a Neon seat starts gets exactly the listed variables, none that Node adds", { skip: process.platform !== "win32" }, async context => {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-neon-environment-")));
+  context.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
+  const env = neonEnvironment(home, { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } });
+  const lines: string[] = [];
+  const gate: SeatProcessGate = action => Promise.resolve(action(() => {}));
+  await runSeatCli({ command: process.execPath, args: ["-e", "console.log(JSON.stringify(process.env))"], cwd: home, env, windowsDeadline: Date.now() + 60_000 },
+    context.signal, { record: line => { lines.push(line); }, finish: () => ({ status: "no_output", reason: "fixture", usage: null }) }, gate);
+  const received = JSON.parse(lines.join("")) as Record<string, string>;
+  assert.deepEqual(Object.keys(received).map(name => name.toUpperCase()).sort(), ["AGY_CLI_DISABLE_AUTO_UPDATE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "APPDATA",
+    "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "HOME", "HOMEDRIVE", "HOMEPATH", "LANG", "LOCALAPPDATA", "LOGONSERVER", "NODEFAULTCURRENTDIRECTORYINEXEPATH", "PATH",
+    "PROGRAMDATA", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"]);
+  assert.deepEqual(received, JSON.parse(JSON.stringify(env)));
 });
 
 void test("on Windows a patch read under another spelling of its path counts as read", () => {
@@ -215,6 +238,14 @@ void test("the Neon seat reviews a checkout of any owner, or with no remote, and
   const { outcome } = await fixture.launch("answer", { noRoute: true });
   assert.deepEqual(outcome, { status: "unavailable", reason: "This machine's config has no Gemini gateway route" });
   assert.equal(fixture.started(), false);
+});
+
+void test("the Neon seat uses the git the panel found when its own search finds none", neonSkip, async context => {
+  const fixture = neonFixture(context, undefined);
+  rmSync(join(fixture.bin, "git"));
+  assert.deepEqual((await fixture.launch("answer")).outcome, { status: "unavailable", reason: "Git is unavailable for the Neon seat" });
+  const { outcome } = await fixture.launch("answer", { gitCommand: "/usr/bin/git" });
+  assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
 });
 
 void test("a Git that fails is named by the Neon seat, which starts nothing", neonSkip, async context => {

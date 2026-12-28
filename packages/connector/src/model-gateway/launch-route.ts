@@ -16,7 +16,7 @@ import { hookCommand } from "../claude-profile-probe.ts";
 import { protectGeminiLaunchRoot } from "../gemini-windows-launcher.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
-import { readClientKey, type ClientKeyRead } from "./client-key.ts";
+import { clientKeyIdentity, readClientKey, type ClientKeyRead } from "./client-key.ts";
 import { powershellPrivacy, type WindowsPrivacy } from "./windows-privacy.ts";
 import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import type { RelayClock } from "@cairn/model-relay";
@@ -589,10 +589,10 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     return { refusal: unreachable ? "This machine's gateway listener is not reachable" : tunnelRefusal(reply) };
   }
 
-  /** The key is handed out only once a verdict is cached, so a review route judges the file before any use of it. */
+  /** A review route judges the file before it reads the key in it. */
   private async reviewKeyFileIsUnsafe(): Promise<boolean> {
-    const key = this.readKey(this.gatewayOptions.clientKeyPath);
-    return key.kind === "read" && !await this.windowsKeyIsPrivate(key.identity);
+    const identity = clientKeyIdentity(this.gatewayOptions.clientKeyPath);
+    return identity !== undefined && !await this.windowsKeyIsPrivate(identity);
   }
 
   /** A saved number is reused, so a program that outlived a connector restart keeps its route. */
