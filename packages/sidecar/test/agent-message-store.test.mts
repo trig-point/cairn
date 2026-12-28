@@ -39,7 +39,7 @@ const standings: Record<string, readonly AgentMessageMove[]> = {
   held: [], unconfirmed: ["attempt"], lost: ["attempt", "unproven"], delivered: ["posted"], "given-up": ["abandon"],
 };
 const allowed: Record<AgentMessageMove, readonly string[]> = {
-  attempt: ["held"], untyped: ["unconfirmed"], unproven: ["unconfirmed"], proven: ["unconfirmed", "lost"],
+  attempt: ["held"], untyped: ["unconfirmed"], unproven: ["unconfirmed", "lost"], proven: ["unconfirmed", "lost"],
   disproven: ["unconfirmed", "lost"], posted: ["held"], abandon: ["held"],
 };
 

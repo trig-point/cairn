@@ -1,0 +1,309 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import {
+  AgentMessageDelivery, MESSAGE_ABSENT_MS, MESSAGE_KEPT_MS, MESSAGE_LIFE_MS, openAgentMessages,
+} from "../src/agent-message-delivery.ts";
+import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
+import { SessionInputHandler } from "../src/input/index.ts";
+import { RemoteInputPort } from "../src/input/remote-port.ts";
+import { occupiedLineReason } from "../src/input/occupied-line.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
+import { drainMicrotasks } from "./spawn-stages-harness.mts";
+
+type Agent = { node: string; occurrenceId: string; sessionId: string; cairnAgentId: string; name: string; kind: string; state: string };
+type Answer = "typed" | "untyped" | "unknown" | "not-proven" | "hangs";
+type Typed = { node: string; sessionId: string; prompt: string; delivery: string | undefined; terminal: string | undefined; answerNeeded: boolean | undefined; checked: boolean };
+
+/** A host with a stepped clock; `restart` keeps the file and the fleet, nothing else. */
+function host(context: TestContext) {
+  const folder = mkdtempSync(join(tmpdir(), "agent-delivery-"));
+  const path = join(folder, "messages.sqlite");
+  const world = {
+    now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon"]), screen: undefined as string | undefined,
+    answers: [] as Answer[], typed: [] as Typed[], events: [] as string[],
+  };
+  let ticks: (() => void)[] = [];
+  let wake = () => undefined as void;
+  const agent = (more: Partial<Agent> = {}): Agent => {
+    const added = { node: "jetragon", occurrenceId: "o1", sessionId: "s1", cairnAgentId: "c1", name: "orch", kind: "claude", state: "running", ...more };
+    world.agents.push(added);
+    return added;
+  };
+  let open: { store: AgentMessageStore; delivery: AgentMessageDelivery } | undefined;
+  const stop = () => { open?.delivery.close(); open?.store.close(); open = undefined; ticks = []; };
+  const start = () => {
+    stop();
+    const store = new AgentMessageStore(path, () => world.now);
+    const delivery = new AgentMessageDelivery({
+      store, now: () => world.now, diagnostics: (error) => { throw error; },
+      timer: (callback) => { ticks.push(callback); return () => { ticks = ticks.filter((each) => each !== callback); }; },
+      feed: {
+        getRoster: () => world.agents.filter((each) => world.connected.has(each.node)).map((each) => ({ nodeId: each.node, message: {
+          occurrenceId: each.occurrenceId, sessionId: each.sessionId, cairnAgentId: each.cairnAgentId, cairnAgentIdStatus: "bound",
+          agentKind: each.kind, state: each.state, name: each.name } }) as never),
+        rosterTargets: (node) => world.agents.filter((each) => each.node === node).map((each) => ({ occurrenceId: each.occurrenceId, terminalId: `t-${each.occurrenceId}` }) as never),
+        absenceProvenFor: (node) => world.connected.has(node),
+        onRosterComplete: (listener) => { wake = () => { listener("m5" as never); }; return (() => undefined) as never; },
+        subscribe: () => (() => undefined) as never,
+      },
+      leases: new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined }),
+      holderOf: () => undefined, holdsOperatorView: () => false,
+      input: {
+        occupiedLine: () => Promise.resolve(world.screen),
+        handleClientMessage: (message, _owner, _late, _delivered, _signal, _origin, _takeover, _issued, notTyped, options) => {
+          assert.ok(message.type === "session.prompt");
+          world.typed.push({ node: message.nodeId, sessionId: message.sessionId, prompt: message.prompt, delivery: message.delivery,
+            terminal: options?.expectedTerminalId, answerNeeded: options?.senderLine?.answerNeeded, checked: options?.idleEmpty !== undefined });
+          const answer = world.answers.shift() ?? "typed";
+          if (answer === "hangs") return new Promise(() => undefined);
+          if (answer === "untyped" || answer === "not-proven") notTyped?.(false);
+          return Promise.resolve(answer === "typed" ? { type: "prompt.delivered", requestId: message.requestId } as never
+            : { type: "error", requestId: message.requestId, code: "internal",
+              message: answer === "not-proven" ? "Prompt not typed: this delivery way is not proven for this agent on this machine" : "failed" } as never);
+        },
+      },
+    });
+    delivery.onReportAttempts({
+      queued: (report) => { world.events.push(`queued ${report.attemptId} ${report.sender?.occurrenceId ?? "-"} ${report.completionHeadline ?? "-"}`); },
+      written: (id) => { world.events.push(`written ${id}`); },
+      settled: (id, outcome) => { world.events.push(`settled ${id} ${outcome}`); },
+    });
+    open = { store, delivery };
+    delivery.start();
+    return open;
+  };
+  context.after(() => { stop(); rmSync(folder, { recursive: true, force: true }); });
+  /** One round of the host looking again. */
+  const tick = async (after = 0) => {
+    world.now += after;
+    for (const callback of ticks.splice(0)) callback();
+    wake();
+    await drainMicrotasks();
+  };
+  return { world, agent, start, stop, tick, path };
+}
+
+const message = (id: string, more: Partial<NewAgentMessage> = {}, target: Record<string, unknown> = {}): NewAgentMessage => ({
+  id, senderKey: "m5:p1", written: "orch@jetragon", question: false, text: `text ${id}`, targetKey: "c1",
+  sender: { node: "m5", agentKind: "claude", sessionId: "lane-session", cairnAgentId: "lane", name: "lane-1", role: "lane" },
+  target: { node: "jetragon", agentKind: "claude", sessionId: "s1", cairnAgentId: "c1", name: "orch", ...target }, ...more,
+});
+const DONE_TEXT = `DONE ${"a".repeat(40)} none\nrest`;
+const lane = { node: "m5", occurrenceId: "lane-o", sessionId: "lane-session", cairnAgentId: "lane", name: "lane-1" };
+
+void test("a message is typed once, queued, into the terminal of its agent, wherever that is now", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  const target = agent();
+  agent(lane);
+  const { delivery } = start();
+  world.screen = "draft";
+  assert.deepEqual(await delivery.submit(message("a", { question: true, text: DONE_TEXT })), { state: "pending" });
+  assert.deepEqual(world.typed, [], "a draft keeps it waiting");
+  assert.deepEqual(["lane-session", "other"].map((session) => delivery.waitingFrom("m5", session)), [true, false]);
+  // Renamed and moved to another machine while it waited.
+  Object.assign(target, { name: "other", node: "m5", occurrenceId: "o2" });
+  world.screen = undefined;
+  await tick();
+  await tick();
+  assert.deepEqual(world.typed, [{ node: "m5", sessionId: "s1", prompt: DONE_TEXT, delivery: "queue", terminal: "t-o2", answerNeeded: true, checked: false }]);
+  assert.equal(delivery.waitingFrom("m5", "lane-session"), false);
+  assert.deepEqual(world.events, ["queued a lane-o rest", "written a", "settled a written"]);
+});
+
+void test("a try that typed nothing is repeated and is no end; one without proof is never repeated", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  agent();
+  agent(lane);
+  const { delivery, store } = start();
+  world.answers = ["untyped", "unknown"];
+  assert.deepEqual(await delivery.submit(message("a")), { state: "pending" });
+  assert.deepEqual(world.events, ["queued a lane-o -"]);
+  await tick();
+  await tick();
+  assert.deepEqual(world.typed.map((typed) => typed.prompt), ["text a", "text a", "Message a to orch was not confirmed: it may or may not have been typed."]);
+  assert.equal(store.answered(message("a"))?.kind, "saved");
+  assert.deepEqual(world.events.slice(1), ["settled a possibly-written"]);
+});
+
+void test("two messages for one agent keep their order, and a slow agent holds up only its own", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  agent();
+  agent({ occurrenceId: "o2", sessionId: "s2", cairnAgentId: "c2" });
+  const { delivery } = start();
+  world.answers = ["hangs"];
+  void delivery.submit(message("a"));
+  await drainMicrotasks();
+  assert.deepEqual(await delivery.submit(message("b")), { state: "pending" });
+  assert.deepEqual(await delivery.submit(message("c", { targetKey: "c2" }, { sessionId: "s2", cairnAgentId: "c2" })), { state: "delivered" });
+  await tick();
+  assert.deepEqual(world.typed.map((typed) => typed.prompt), ["text a", "text c"]);
+});
+
+void test("after a restart a try that was cut off is not typed again, and its sender hears once", async (context) => {
+  for (const cut of ["before typing", "after typing", "after the end without proof"] as const) {
+    await context.test(cut, async (inner) => {
+      const { world, agent, start, stop, tick, path } = host(inner);
+      agent();
+      agent(lane);
+      stop();
+      const seed = new AgentMessageStore(path, () => world.now);
+      seed.accept(message("a"));
+      seed.move("a", "attempt");
+      if (cut === "after the end without proof") seed.move("a", "unproven");
+      seed.close();
+      start();
+      await tick();
+      start();
+      await tick();
+      assert.deepEqual(world.typed.map((typed) => typed.prompt), ["Message a to orch was not confirmed: it may or may not have been typed."]);
+    });
+  }
+});
+
+void test("a message is given up after a clear, a long absence or a day, and follows --parent over a clear", async (context) => {
+  for (const [name, change, target, wait, typed] of [
+    ["cleared", (_world, to) => { to.sessionId = "s9"; }, {}, 0, /was not delivered: its conversation was cleared/u],
+    ["cleared, --parent", (_world, to) => { to.sessionId = "s9"; }, { byParent: true }, 0, /^text a$/u],
+    ["gone", (world) => { world.agents.shift(); }, {}, MESSAGE_ABSENT_MS, /was not delivered: the agent is gone/u],
+    ["a day", (world) => { world.screen = "draft"; }, {}, MESSAGE_LIFE_MS, /was not delivered: it was not delivered within 24 hours/u],
+  ] as [string, (world: ReturnType<typeof host>["world"], to: Agent) => void, Record<string, unknown>, number, RegExp][]) {
+    await context.test(name, async (inner) => {
+      const { world, agent, start, tick } = host(inner);
+      const to = agent();
+      agent(lane);
+      const { delivery } = start();
+      world.screen = "draft";
+      await delivery.submit(message("a", {}, target));
+      change(world, to);
+      if (name !== "a day") world.screen = undefined;
+      await tick();
+      await tick(wait);
+      world.screen = undefined;
+      await tick();
+      await tick();
+      assert.equal(world.typed.length, 1);
+      assert.match(world.typed[0]!.prompt, typed);
+    });
+  }
+});
+
+void test("a disconnected machine is a gap and not an absence, and an old message says when it was sent", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  agent();
+  const { delivery } = start();
+  world.connected.delete("jetragon");
+  await delivery.submit(message("a"));
+  await tick(MESSAGE_ABSENT_MS);
+  await tick(MESSAGE_ABSENT_MS);
+  world.connected.add("jetragon");
+  await tick();
+  assert.deepEqual(world.typed.map((typed) => typed.prompt), [`Sent ${new Date(1_000_000).toISOString()}.\ntext a`]);
+});
+
+void test("an agent without queued delivery gets it only while idle, a Claude one checked and proven", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  const claude = agent();
+  const { delivery } = start();
+  world.answers = ["not-proven"];
+  await delivery.submit(message("a"));
+  await tick();
+  assert.equal(world.typed.length, 1, "it waits for the turn to end");
+  claude.state = "idle";
+  await tick();
+  assert.deepEqual(world.typed[1] && [world.typed[1].delivery, world.typed[1].checked], [undefined, true]);
+  const muse = agent({ occurrenceId: "o3", sessionId: "s3", cairnAgentId: "c3", kind: "muse" });
+  await delivery.submit(message("m", { targetKey: "c3" }, { sessionId: "s3", cairnAgentId: "c3", agentKind: "muse" }));
+  assert.equal(world.typed.length, 2);
+  muse.state = "idle";
+  await tick();
+  assert.equal(world.typed[2]?.delivery, undefined);
+});
+
+void test("ended messages go after 30 days, and a shutdown waits for no try", async (context) => {
+  const { world, agent, start, stop, tick } = host(context);
+  agent();
+  const first = start();
+  await first.delivery.submit(message("old"));
+  world.now += MESSAGE_KEPT_MS + 1;
+  world.answers = ["hangs"];
+  void first.delivery.submit(message("cut"));
+  await drainMicrotasks();
+  stop();
+  const second = start();
+  await tick();
+  assert.equal(second.store.answered(message("old")), undefined);
+  assert.equal(second.store.answered(message("cut"))?.kind, "saved");
+});
+
+void test("a message file this program cannot read turns messages off and lets the host start", (context) => {
+  const { path } = host(context);
+  const written = new AgentMessageStore(path);
+  written.close();
+  const failures: unknown[] = [];
+  assert.equal(openAgentMessages(join(path, "below-a-file"), { diagnostics: (error: unknown) => failures.push(error) } as never), undefined);
+  assert.equal(failures.length, 1);
+});
+
+/** The real input handler, so the sender line and the screen reads are its own. */
+function input(recorded: boolean, screen: string, status: string) {
+  const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined });
+  const lease = leases.claim({ nodeId: "n", sessionId: "s" }, "owner", "claim");
+  assert.equal(lease.type, "lease.granted");
+  const prompts: string[] = [];
+  const handler = new SessionInputHandler({
+    leases, deliveryTimeoutMs: 1_000, pollIntervalMs: 1, observationLines: 10,
+    locator: { locate: () => ({ paneId: "p", occurrenceId: "o" }) },
+    occurrenceLocator: { locateOccurrence: () => ({ paneId: "p", agentId: "a", sessionId: "s", agentKind: "claude", agentStatus: status }) },
+    readScreen: () => Promise.resolve(screen), occupiedLineReason,
+    promptSender: { mintDeliveryId: () => "0123456789ab", recordDelivery: () => recorded ? "recorded" : "failed", deleteDelivery: () => true },
+    port: { submitPrompt: (_node: string, _pane: string, text: string) => { prompts.push(text); return Promise.resolve(); } },
+    observer: { readRecent: () => Promise.resolve("") },
+  } as never);
+  const send = () => handler.handleClientMessage(
+    { type: "session.prompt", requestId: "r", nodeId: "n", sessionId: "s", occurrenceId: "o", epoch: 1, prompt: "/clear", delivery: "queue" } as never,
+    "owner", undefined, undefined, undefined, "automation", undefined, undefined, undefined,
+    { receiptOnly: true, senderLine: { answerNeeded: true }, sender: { kind: "lane", relation: "your", name: "lane-1", machine: "m5" } });
+  return { handler, prompts, send };
+}
+
+void test("another agent's text gets its sender line first, also before a slash, or is not typed", async () => {
+  const recorded = input(true, "", "idle");
+  // The screen is the machine's to check for a queued send; this one stands for a resting agent's.
+  recorded.handler.occupiedLine = () => Promise.resolve(undefined);
+  assert.equal((await recorded.send()).type, "prompt.delivered");
+  assert.deepEqual(recorded.prompts, ["[cairn-sender: your-lane name=lane-1 machine=m5 answer=needed id=0123456789ab]\n/clear"]);
+  const failed = input(false, "", "idle");
+  failed.handler.occupiedLine = () => Promise.resolve(undefined);
+  assert.equal((await failed.send()).type, "error");
+  assert.deepEqual(failed.prompts, []);
+});
+
+void test("a working agent's line is read when asked, and only an empty one passes", async () => {
+  const rule = "─".repeat(40);
+  for (const [box, passes] of [["❯ ", true], ["❯ half a thought", false]] as const) {
+    const { handler } = input(true, `⏺ work\n\n${rule}\n${box}\n${rule}\n  ? for shortcuts`, "working");
+    const at = { nodeId: "n", sessionId: "s", occurrenceId: "o" };
+    assert.equal(await handler.occupiedLine(at), undefined);
+    assert.equal(await handler.occupiedLine(at, { whileWorking: true }) === undefined, passes, box);
+  }
+});
+
+void test("a resting agent on a machine without queued delivery is asked to prove the submission", async () => {
+  const payloads: Record<string, unknown>[] = [];
+  const remote = new RemoteInputPort({
+    authority: { dispatch: (_node, _caller, action, payload) => {
+      payloads.push(payload as Record<string, unknown>);
+      return { kind: "dispatched", settled: Promise.resolve({ provenance: "not-applicable",
+        settlement: { requestId: "u", action, outcome: "ok", cause: "reply", result: { accepted: true, submission: "confirmed" } } }) } as never;
+    } },
+    capabilitiesFor: () => ["agent.prompt"], callDeadlineMs: 2_000, clock: () => 1_000,
+  });
+  const admission = { inputAdmission: { nodeId: "n", sessionId: "s", ownerId: "o", epoch: 1, paneId: "p", origin: "automation" },
+    admit: () => ({ kind: "ok" }) } as never;
+  await remote.submitPrompt("n", "p", "text", admission, undefined, undefined, { requireSubmissionProof: true });
+  assert.equal(payloads[0]?.verifySubmission, true);
+});

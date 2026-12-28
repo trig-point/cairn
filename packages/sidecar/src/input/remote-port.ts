@@ -198,7 +198,7 @@ export class RemoteInputPort implements DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{
-      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; delivery?: PromptDeliveryWay;
+      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean; delivery?: PromptDeliveryWay;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
     }>,
@@ -222,7 +222,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined
       && !confirmationMissing(result);
     const verify = options?.delivery !== "queue"
-      && (requireImageSubmission || verifiesTextPrompt(attachments, options?.composerGuard, prompt));
+      && (requireImageSubmission || options?.requireSubmissionProof === true || verifiesTextPrompt(attachments, options?.composerGuard, prompt));
     const deliveryDeadlineMs = options?.delivery === undefined ? undefined : PROMPT_DELIVERY_DEADLINE_MILLISECONDS;
     let result: unknown;
     try {

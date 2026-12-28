@@ -15,7 +15,7 @@ export type AgentMessageState = "held" | "unconfirmed" | "delivered" | "given-up
 export const AGENT_MESSAGE_MOVES = {
   attempt: { from: "held", to: "unconfirmed", needsText: true, dropsText: false },
   untyped: { from: "unconfirmed", to: "held", needsText: true, dropsText: false },
-  unproven: { from: "unconfirmed", to: "unconfirmed", needsText: true, dropsText: true },
+  unproven: { from: "unconfirmed", to: "unconfirmed", needsText: false, dropsText: true },
   proven: { from: "unconfirmed", to: "delivered", needsText: false, dropsText: true },
   disproven: { from: "unconfirmed", to: "given-up", needsText: false, dropsText: true },
   posted: { from: "held", to: "delivered", needsText: true, dropsText: true },
@@ -87,7 +87,7 @@ export class AgentMessageStore {
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, sender_key TEXT NOT NULL, written TEXT NOT NULL, question INTEGER NOT NULL, hash TEXT NOT NULL,
         target_key TEXT NOT NULL, sender TEXT NOT NULL, target TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, text TEXT,
-        pending INTEGER NOT NULL DEFAULT 0, notice INTEGER NOT NULL, created_at INTEGER NOT NULL
+        pending INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0, notice INTEGER NOT NULL, created_at INTEGER NOT NULL
       ) STRICT;
       CREATE INDEX IF NOT EXISTS messages_with_text ON messages (target_key) WHERE text IS NOT NULL;
       PRAGMA user_version = ${String(FORM)};
@@ -125,13 +125,31 @@ export class AgentMessageStore {
     return inTransaction(this.#db, () => {
       const moved = this.#db.prepare(`UPDATE messages SET state = ?, reason = ?${dropsText ? ", text = NULL" : ""}
         WHERE id = ? AND state = ?${needsText ? " AND text IS NOT NULL" : ""}`).run(to, reason ?? null, id, from).changes > 0;
-      if (moved && notice !== undefined) this.#insert(notice, true);
+      if (moved && notice !== undefined) {
+        this.#insert(notice, true);
+        this.told(id);
+      }
       return moved;
     });
   }
 
   public toldPending(id: string): void {
     this.#db.prepare("UPDATE messages SET pending = 1 WHERE id = ?").run(id);
+  }
+
+  /** The sender has the end of it, so a restart owes them nothing. */
+  public told(id: string): void {
+    this.#db.prepare("UPDATE messages SET told = 1 WHERE id = ?").run(id);
+  }
+
+  /** Tries that ended without proof, or were cut off, whose sender has no word of it. */
+  public untold(): SavedAgentMessage[] {
+    return this.#db.prepare("SELECT * FROM messages WHERE state = 'unconfirmed' AND told = 0 ORDER BY rowid").all().map(row);
+  }
+
+  /** Drops messages made before `before` that ended, hold no text and owe their sender nothing. */
+  public purge(before: number): void {
+    this.#db.prepare("DELETE FROM messages WHERE created_at < ? AND text IS NULL AND (state != 'unconfirmed' OR told = 1)").run(before);
   }
 
   /** Messages still to be typed, and those with a try still running, oldest first. */
