@@ -3256,6 +3256,20 @@ export const wireMessageTable = {
       // The mode the agent's launch record asked for; the feed sends it only for bypass (CAI-2458).
       permissionMode: { ...permissionModeField, optional: true },
       livePermissionMode: { kind: "enum", values: LIVE_PERMISSION_MODES, optional: true },
+      // How the newest turn ended; absent means not known, as while a turn runs.
+      lastTurn: {
+        kind: "object",
+        optional: true,
+        fields: {
+          id: nonEmptyStringField,
+          at: nonEmptyStringField,
+          error: {
+            kind: "object",
+            optional: true,
+            fields: { curable: { kind: "boolean" }, code: nonEmptyStringField, message: { kind: "string" } },
+          },
+        },
+      },
       // Sent only for a Gemini lane on the gateway, which cannot switch permissions.
       geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
       // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.

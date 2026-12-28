@@ -2651,6 +2651,15 @@ export type AgentStateMessage = {
   cairnAgentIdStatus?: "bound" | "unproven" | "none" | "store-unreadable" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
+  lastTurn?: {
+    id: string;
+    at: string;
+    error?: {
+      curable: boolean;
+      code: string;
+      message: string;
+    } | undefined;
+  } | undefined;
   geminiRoute?: "gateway" | undefined;
   paidKey?: string | undefined;
   paidRecord?: "unreadable" | "unmatched" | undefined;

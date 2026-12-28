@@ -449,6 +449,8 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     spawnRoot: connector.paths.spawnRoot,
     agentRoutes: connector.agentRoutes,
     claudeReader: claudePermissionModeReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    // The host holds no mask of its own: known key shapes are masked.
+    openMask: undefined,
     claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex session files are found by ID.
     codexServer: undefined,
