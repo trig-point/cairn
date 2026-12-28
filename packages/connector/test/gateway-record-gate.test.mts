@@ -36,18 +36,22 @@ async function gatewayMachine(context: TestContext) {
   const relay = await startRelay(2);
   const config = { mode: "gateway" as const, relayUrl: relay.relayUrl, clientKeyPath, codex: { port: balancer.port } };
   const lines: string[] = [];
-  const running: ModelGateway[] = [];
+  // node:test runs `after` steps in the order added and stops at the first that throws, so one step stops everything.
+  const stops: (() => unknown)[] = [];
   const member = new GatewayClientPorts({ relayUrl: relay.relayUrl, secret: FLEET_SECRET, ports: { codex: 0 }, clock: relay.clock });
   const { codex: memberPort } = await member.start();
   context.after(async () => {
-    for (const gateway of running) await gateway.stop();
-    await member.stop();
-    await relay.close();
-    await balancer.close();
-    await rm(root, { recursive: true, force: true });
+    const failures: unknown[] = [];
+    for (const stop of [...stops, () => member.stop(), () => relay.close(), () => balancer.close(),
+      () => rm(root, { recursive: true, force: true })]) {
+      try { await stop(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length > 0) throw new AggregateError(failures, "the gateway machine did not stop cleanly");
   });
   return {
     environment, config, lines, relay, memberPort: memberPort!,
+    /** Stopped before the machine's folder is removed. */
+    stops: (stop: () => unknown) => { stops.push(stop); },
     reached: () => reached,
     record: async (...entries: HostRecordEntry[]) => {
       await writeFile(recordPath, JSON.stringify({ version: 1, entries }));
@@ -63,7 +67,7 @@ async function gatewayMachine(context: TestContext) {
       const gate = new GatewayRecordGate({ environment, nodeId: GATEWAY_NODE, onDiagnostic, clock: relay.clock, ...(watchFolder === undefined ? {} : { watchFolder }) });
       const gateway = new ModelGateway({ config, secret: GATEWAY_SECRET, nodeId: GATEWAY_NODE, stateRoot: join(root, "connector"),
         claudeHome: root, installRecordPath: join(root, "no-install-record.json"), recordGate: gate, clock: relay.clock, onDiagnostic });
-      running.push(gateway);
+      stops.push(() => gateway.stop());
       await gateway.startRecorded();
       return { gate, gateway };
     },
@@ -116,7 +120,7 @@ void test("an open move leaves the old machine serving, an answer in flight incl
   const { gate, gateway } = await machine.start();
   await machine.pooled();
   const answer = connect({ host: "127.0.0.1", port: machine.memberPort, allowHalfOpen: true });
-  context.after(() => answer.destroy());
+  machine.stops(() => answer.destroy());
   let received = "";
   answer.on("data", (bytes: Buffer) => { received += bytes.toString(); });
   answer.write("first ");
@@ -276,7 +280,7 @@ void test("the connector gates a gateway machine and tells the stores it is clos
   const config = { connector: { paths: { stateRoot: join(machine.environment.HOME, "connector") }, transcript: {}, daemon: { protocolVersion: 20 }, modelGateway: machine.config } };
   const gateway = createModelGateway(config as unknown as Parameters<typeof createModelGateway>[0], GATEWAY_SECRET, GATEWAY_NODE,
     { environment: machine.environment, clock: machine.relay.clock })!;
-  context.after(() => gateway.stop());
+  machine.stops(() => gateway.stop());
   await gateway.startRecorded();
   assert.equal(gatewayOptions(gateway, {}, machine.environment, () => undefined).gatewaysClosed?.(), true);
 });
@@ -323,7 +327,7 @@ void test("a closing that fails is applied again", options, async (context) => {
   const machine = await gatewayMachine(context);
   const applied: string[] = [];
   const gate = new GatewayRecordGate({ environment: machine.environment, nodeId: GATEWAY_NODE, clock: machine.relay.clock, onDiagnostic: () => undefined });
-  context.after(() => gate.stop());
+  machine.stops(() => gate.stop());
   await gate.start((access) => {
     applied.push(access.kind);
     return applied.length === 2 ? Promise.reject(new Error("a port stayed open")) : Promise.resolve();
