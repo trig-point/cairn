@@ -48,6 +48,7 @@ const DIRECTOR_TOOLS = [
 	"repository_renamed",
 	"review_report_read",
 	"review_risk_read",
+	"review_risk_wrong",
 	"review_run_read",
 	"startup_asks_read",
 	"tracked_work_add_project",
@@ -59,7 +60,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change", "pull_request_agent"];
+const EVERY_AGENT_TOOLS = ["design_decision", "receipt_check", "workflow_change", "pull_request_agent"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -728,11 +729,17 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	await refused("2026-12-22", /^\[STORE_ERROR\] Review history could not be opened$/u);
 	answer = stored({date: "2026-12-22", markdown: ""});
 	await refused("2026-12-22", /^\[invalid-reply\]/u);
-	const reached = asked.length;
+	let reached = asked.length;
 	await refused("2026-02-30", /date/u);
 	assert.equal(asked.length, reached);
 
-	// The risk answer takes the same route.
+	// The risk answer and a wrong decision take the same route.
+	answer = stored({ok: true, status: "recorded", number: 4});
+	const wrong = {name: "review_risk_wrong", arguments: {number: 4, level: "full", words: "it moved data"}};
+	assert.deepEqual(await call(wrong), {text: JSON.stringify({ok: true, status: "recorded", number: 4}), isError: false});
+	const sent = asked.at(-1) as {name: string; arguments: unknown; operationId: string};
+	assert.deepEqual([sent.name, sent.arguments, typeof sent.operationId], [wrong.name, wrong.arguments, "string"]);
+	reached = asked.length;
 	answer = stored({state: "calculating"});
 	const request = {name: "review_risk_read", arguments: {repo: "owner/repo", commit: "a".repeat(40)}};
 	assert.deepEqual(await call(request), {text: JSON.stringify({state: "calculating"}), isError: false});
@@ -741,6 +748,8 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	const unanswered = await call(request);
 	assert.equal(unanswered.isError, true);
 	assert.match(unanswered.text, /^\[data-host-unavailable\] /u);
+	answer = {outcome: "delivery-unconfirmed"};
+	assert.match((await call(wrong)).text, /^\[delivery-unconfirmed\] /u);
 	await listener.close();
 	await refused("2026-12-22", /^\[stopped\] Could not reach the connector's review socket; see the connector log\.$/u);
 	await writeFile(configPath, "{");
@@ -898,6 +907,14 @@ void test("design_decision lists without a pane on a Mac host's shared process, 
 	const own = await machine(context, sidecar.port);
 	assert.equal((await own.call({name: "design_decision", arguments: {action: "add", result: "found"}})).isError, true);
 	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("receipt_check asks the host without a pane and shows the result with the whole message", async context => {
+	const sidecar = await host(context, () => ({type: ["receipt-check", "result"].join("."), result: {kind: "checked", check: {result: "found", how: "chosen", text: "Yes"}}}));
+	const shared = await machine(context, sidecar.port, {MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({name: "receipt_check", arguments: {words: "Yes", ask: "one"}}),
+		{text: "found (chosen, not said)\n  Whole message: \"Yes\"", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "receipt-check.request", words: "Yes", ask: "one"});
 });
 
 void test("design_decision lowers a build's ID, and a lost answer to a different entry says to read the list first", async context => {

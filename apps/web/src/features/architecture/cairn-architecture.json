@@ -677,9 +677,13 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. The sidecar sends actions down these connections (such as send keys) and matches each reply to the request, with time limits. Connectors send back pane states, spawn requests and action replies. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
+      "details": "Only an open move's two machines get its record question. Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, with time limits; pane states, spawn requests and replies come back. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
       "parent": "sidecar",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/move-record-route.ts",
+          "symbol": "export function createMoveRecordRoute("
+        },
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "export class ConnectorUplinkServer implements PaneSourceProvider {"
@@ -796,7 +800,7 @@
       "name": "Review risk",
       "technology": "TypeScript, data host",
       "description": "Calculates how much review a commit needs and records the answer.",
-      "details": "Only the connector on the data host does this. It reads the commit's change from GitHub with a token from the sidecar, gives the calculation ten seconds, runs two at once at most, and stores one answer for each commit. It records only: every review panel runs as before.",
+      "details": "Only the connector on the data host does this. It reads the commit's change from GitHub with a token from the sidecar, gives the calculation ten seconds, runs two at once at most, and stores one answer for each commit. It records only: every review panel runs as before. Reading the daily review report tries again, oldest first and 25 at a time, the answers that failed on something that can pass, such as a time-out, a server error or a rate limit.",
       "pointers": [
         {
           "path": "packages/connector/src/review-risk.ts",
@@ -923,7 +927,7 @@
       "name": "Corpus reader",
       "technology": "MCP over stdio",
       "description": "On the host, keeps one MCP read helper running to answer member reads.",
-      "details": "On the machine that holds the corpus, the reader keeps one MCP helper process running over stdio and uses it to answer corpus and knowledge reads that members ask for through the sidecar. A machine that is not the corpus host refuses reads. If the helper exits, it restarts it with a growing delay; a read waits up to 20 s for it. A helper over its memory limit is replaced between reads. Its state (ready, restarting or failing) is reported to the sidecar.",
+      "details": "On the machine that holds the corpus, the reader keeps one MCP helper process running over stdio and uses it to answer corpus and knowledge reads that members ask for through the sidecar. A machine that is not the corpus host refuses reads. If the helper exits, it restarts it with a growing delay; a read waits up to 20 s for it. A helper over its memory limit is replaced between reads. So is one that stops answering. Its state (ready, restarting or failing) is reported to the sidecar.",
       "parent": "connector",
       "pointers": [
         {
@@ -953,7 +957,7 @@
       "name": "Model gateway bridge",
       "technology": "HTTP proxy, ws client",
       "description": "Proxies model traffic from lanes and from programs started by hand through the relay to the gateway machine's balancer.",
-      "details": "Lanes send model requests to a local port (Muse: Gemini's), where the bridge drops their credential headers and adds the connector's key. A paid Claude lane has its own port, which names the key; paid Codex lanes share one that checks it and lists its models. A resume bills only the key it names. cairn-move reads paid-sessions. WebSocket streams carry traffic through the relay to the gateway machine's balancer, unless the record names another; gateway-fault.json keeps that stop. A hand-started Claude has its own port; a member's own Codex uses the lane port, named in its config.",
+      "details": "Lanes send model requests to a local port (Muse: Gemini's), where the bridge drops their credential headers and adds the connector's key. A paid Claude lane has its own port, which names the key; paid Codex lanes share one that checks it and lists its models. A resume bills only the key it names. cairn-move reads paid-sessions. WebSocket streams carry traffic through the relay to the gateway machine's balancer, unless the record names another; gateway-fault.json keeps that stop. It reports old running gateways. A hand-started Claude has its own port; a member's own Codex uses the lane port.",
       "parent": "connector",
       "pointers": [
         {
@@ -2027,6 +2031,19 @@
       ]
     },
     {
+      "id": "connector-lists-gateway-containers",
+      "from": "connector-gateway",
+      "to": "model-gateway",
+      "kind": "process",
+      "label": "Lists containers to find old gateways",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-gateway/leftover-look.ts",
+          "symbol": "export class GatewayLeftoverLook {"
+        }
+      ]
+    },
+    {
       "id": "gateway-to-balancer",
       "from": "connector-gateway",
       "to": "model-gateway",
@@ -2342,6 +2359,19 @@
       "pointers": [
         {
           "path": "packages/cli/src/decision-command.ts",
+          "symbol": "const connection = await openPlaneConnection("
+        }
+      ]
+    },
+    {
+      "id": "cli-receipt-check",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn receipt check: whether the operator wrote these words",
+      "pointers": [
+        {
+          "path": "packages/cli/src/receipt-command.ts",
           "symbol": "const connection = await openPlaneConnection("
         }
       ]
