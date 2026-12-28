@@ -32,6 +32,10 @@
       "types": "./dist/cliproxy-management.d.ts",
       "import": "./dist/cliproxy-management.js"
     },
+    "./workflow-change-checkout": {
+      "types": "./dist/workflow-change-checkout.d.ts",
+      "import": "./dist/workflow-change-checkout.js"
+    },
     "./plane-client": {
       "types": "./dist/plane-client.d.ts",
       "import": "./dist/plane-client.js"

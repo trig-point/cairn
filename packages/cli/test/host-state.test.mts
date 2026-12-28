@@ -175,7 +175,7 @@ cases.push(suite.test("a way back puts back what the installer writes, with its 
 
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.deepEqual(words(), entries.map(({ name, kind, after: rule }) => {
-    const word = rule === "stays" ? "new" : "old";
+    const word = rule === "stays" || rule === "kept" ? "new" : "old";
     return [name, kind === "sqlite" ? [{ words: word }] : `${word} ${basename(live(name))}`];
   }));
   assert.deepEqual([existsSync(added), existsSync(ownPicture)], [false, true]);
@@ -185,6 +185,27 @@ cases.push(suite.test("a way back puts back what the installer writes, with its 
   assert.equal(lines.at(-4), "Tasks and settings put back: cairn.sidecar, cairn.extra, HERDR_SOCKET_PATH, HERDR_CONFIG_PATH.");
   assert.equal(lines.at(-3), "Removed what the update added: service-launchers.", "Herdr's task did not change, so nobody is asked to restart it");
   assert.equal(new Set(hostStateFiles(paths).map(({ entry }) => entry.name)).size, HOST_STATE.length);
+}));
+
+cases.push(suite.test("a way back never writes the saved messages back, also over a changed form or a missing file", async (context) => {
+  for (const change of [reshape, (path: string) => { rmSync(path); }]) {
+    const { live, lines, folder, host: saved } = host(context);
+    const messages = live("agent-messages");
+    assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+    change(messages);
+    const left = existsSync(messages) ? contents(messages) : "missing";
+    assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+    assert.deepEqual(existsSync(messages) ? contents(messages) : "missing", left, lines.join("\n"));
+  }
+  // Messages sent after a restore stopped are not changes to it.
+  const { live, lines, folder, host: saved } = smallHost(context, ["agent-messages"]), templates = live("lane-templates");
+  assert.equal(await saveHostState(saved, folder), 0);
+  rmSync(templates);
+  writeFileSync(live("config"), "{}");
+  assert.equal(await restoreHostState(stoppingAfter(saved, templates), folder), 1);
+  run(live("agent-messages"), "UPDATE kept SET words = 'sent since'");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(live("agent-messages"), "SELECT words FROM kept"), [{ words: "sent since" }]);
 }));
 
 cases.push(suite.test("a file that stays goes back, and is named, when the update changed its form or it is missing", async (context) => {
@@ -857,7 +878,7 @@ cases.push(suite.test("the way back needs only the saved set, also when the fail
 }));
 
 cases.push(suite.test("a key that changed after the save stays, and a missing one comes back", async (context) => {
-  const kept = ["github-access", "linear-connections", "linear-webhooks", "connector-gateway-keys"];
+  const kept = ["github-access", "linear-connections", "linear-webhooks", "github-apps", "github-workflow-push", "connector-gateway-keys"];
   for (const missing of [false, true]) {
     const { live, lines, folder, host: saved } = host(context);
     assert.equal(await saveHostState(saved, folder), 0);

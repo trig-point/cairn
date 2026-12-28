@@ -47,6 +47,7 @@
         "ci/install-stage-result.mts",
         "ci/install-watcher.mts",
         "ci/installed-product.mts",
+        "ci/one-computer-result.mts",
         "ci/keep-install-build.mts",
         "test-support/fixture-privacy.mts",
         "test-support/private-directory.mts",
@@ -94,6 +95,7 @@
         "src/host-record.ts",
         "src/host-move.ts",
         "src/host-move-view.ts", // The web app imports it by this subpath.
+        "src/workflow-change-view.ts", // The sidecar and, later, the web app import it by this subpath.
         "src/program-run.ts",
         "src/notification-event.ts",
         "src/operator-ruling.ts",
@@ -184,6 +186,7 @@
       "entry": [
         "src/index.ts",
         "src/bin.ts",
+        "src/workflow-change-send.ts", // CAI-7570, the press routes, calls it.
         "test/**/*.test.mts",
         "smoke/**/*.mts"
       ],
@@ -209,6 +212,7 @@
         "src/native-file.testing.ts",
         "src/cliproxy-paid-keys.ts", // The connector loads it on first use, through the package export.
         "src/cliproxy-page-asset.ts", // The CLI loads it through the package export.
+        "src/workflow-change-checkout.ts", // The CLI and the MCP server load it through the package export.
         "scripts/**/*.mts",
         "test/**/*.test.mts",
         "smoke/**/*.mts"

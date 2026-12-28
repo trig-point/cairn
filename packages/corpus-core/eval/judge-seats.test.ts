@@ -1,5 +1,5 @@
 import {mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile} from "node:fs/promises";
-import {tmpdir} from "node:os";
+import {homedir, tmpdir} from "node:os";
 import path, {dirname, join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
@@ -17,6 +17,7 @@ import {
 	runInvocation,
 	streamAnswer,
 	type Invocation,
+	defaultSeatHomes,
 } from "./judge-seats.ts";
 
 const EVAL_DIR = dirname(fileURLToPath(import.meta.url));
@@ -233,6 +234,14 @@ describe("running a seat process", () => {
 });
 
 describe("the judge working directory and seat homes", () => {
+	it("reads the panel key file from the config home, moved by XDG_CONFIG_HOME", () => {
+		vi.stubEnv("XDG_CONFIG_HOME", "/moved/config");
+		expect(defaultSeatHomes("provider", null).metaKeyFile).toBe(path.join("/moved/config", "cairn", "panel.env"));
+		vi.stubEnv("XDG_CONFIG_HOME", undefined);
+		expect(defaultSeatHomes("provider", null).metaKeyFile).toBe(path.join(homedir(), ".config", "cairn", "panel.env"));
+		vi.unstubAllEnvs();
+	});
+
 	let scratch: string;
 	beforeEach(async () => {
 		scratch = await realpath(await mkdtemp(join(tmpdir(), "cai2375-cwd-")));

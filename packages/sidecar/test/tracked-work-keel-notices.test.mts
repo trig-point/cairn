@@ -6,6 +6,7 @@ import test, { type TestContext } from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope, SourceSnapshot, WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { NotReportingMachine } from "@cairn/contract/tracked-work-page";
+import { planResolver } from "../src/tracked-work-plan-reading.ts";
 import type { TicketAskState } from "../src/operator-asks.ts";
 import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import type { TrackerDriver } from "../src/tracked-work-drivers.ts";
@@ -145,7 +146,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
   const state = { clock: NOW, fleet: { roster: [BOSS, BUILDER], stamping: new Set(["m5"]), notReporting: new Map<string, NotReportingMachine>(), ...initial } as FleetReading };
   state.clock = startedAt;
   const reads = { policy: POLICY, asks: [] as readonly TicketAskState[] | undefined, asksRead: 0 };
-  const waits = new ReadyWaits({ store, fleet: () => state.fleet, now: () => state.clock });
+  const waits = new ReadyWaits({ hasTeam: () => true, store, fleet: () => state.fleet, now: () => state.clock });
   const notices = new KeelNotices({
     store,
     reports: { submitNotice: (target, text, receipts) => {
@@ -667,7 +668,7 @@ void test("CAI-6167: the board's outside-keel count equals the notifier's confir
     return page.selection.detail;
   };
   const item = store.item(itemId)!;
-  const outside = outsideKeel(item, loadItemEvidence(store, item), READY, POLICY.staleAfterMs);
+  const outside = outsideKeel(item, loadItemEvidence(store, item), planResolver([{ item, evidence: loadItemEvidence(store, item) }])(item), READY, POLICY.staleAfterMs);
   assert.ok(outside.kind === "confirmed");
   assert.deepEqual(outside.members.map(({ issueRef }) => issueRef), readPage().keelNotes.notInKeel);
   assert.deepEqual(outside.members.map(({ key }) => key), ["CAI-2", "CAI-3", "CAI-5"]);
@@ -1265,12 +1266,37 @@ void test("CAI-5281: ready tickets and those outside the plan share one message,
     const copy = board.run.sent.find(({ target }) => target === DIRECTOR)!.text;
     assert.ok(copy.endsWith(` Its orchestrator providers-orch was told at least a day ago.${ENDS.replace("A ticket", "A ticket outside the keel")}${READY_ENDS}`), copy);
   });
-  await context.test("a ticket that counts as both during a move", (inner) => {
+  await context.test("a plan that still has a moved ticket's old key keeps it inside the keel, and tells it once as ready", (inner) => {
     const board = readyBoard(inner, { reads: MOVED });
     leftProject(board.store);
     for (const hours of [0, 6, 7, 8, 30, 31, 60]) board.hour(hours);
     assert.deepEqual(board.run.waits.answer(board.store.item(board.itemId)!, null).waits.length, 1);
-    assert.deepEqual(board.run.sent.map(({ target, text }) => [target === DIRECTOR, text.includes("is outside its keel: WEB-4"), text.includes("ready ticket")]), [[false, true, false], [false, true, false], [true, true, false]]);
+    assert.deepEqual(board.run.sent.map(({ target, text }) => [target === DIRECTOR, text.includes("is outside its keel: WEB-4"), text.includes("ready ticket")]), [[false, false, true], [false, false, true], [true, false, true]]);
+  });
+  await context.test("a ticket moved after it was told under the plan's key is not told again", (inner) => {
+    const board = readyBoard(inner);
+    board.hour(6);
+    board.restart("send");
+    const waits = () => board.run.waits.answer(board.store.item(board.itemId)!, null).waits.map(({ since }) => since);
+    const before = waits();
+    for (const hours of [7, 8]) board.hour(hours, { members: [{ ...member("CAI-2"), identifier: "WEB-4", previousIdentifiers: ["CAI-2"] }], keel: ["CAI-2"] });
+    assert.deepEqual([board.heard(), before.length, waits()], [[], 1, before]);
+  });
+  await context.test("a question under the new key of a ticket no project holds stops the ready message", (inner) => {
+    const board = readyBoard(inner, { reads: { members: [], keel: ["OLD-9"] } });
+    board.store.saveOutsideTickets("linear", new Map([["OLD-9", { failure: null, answer: { readAt: at(READY), ticket: { issueId: "id-NEW-9", key: "NEW-9",
+      url: `${LINEAR}/issue/NEW-9`, statusName: "Todo", category: "unstarted", blockedBy: [], descriptionWait: null } } }]]));
+    const hour = (hours: number) => {
+      commit(board.store, { connectionId: "linear", externalId: "id-NEW-9" }, { role: "open-links" }, { outcome: "read", snapshot: { links: [] } }, READY + hours * HOUR);
+      board.hour(hours);
+    };
+    board.run.reads.policy = { ...LASTING, staleAfterMs: null };
+    board.run.reads.asks = [{ ticket: "NEW-9", settledAt: null }];
+    for (const hours of [0, 6, 7]) hour(hours);
+    assert.equal(board.run.sent.length, 0);
+    board.run.reads.asks = [];
+    hour(8);
+    assert.equal(board.run.sent.length, 1);
   });
   await context.test("the hour after a ready ticket, across a restart", (inner) => {
     const board = readyBoard(inner);
@@ -1590,6 +1616,7 @@ void test("CAI-6921: which plans count, since when and with which reason", async
     { name: "the project read failed", reads: { members, keel: ["CAI-2"], linked: true }, reason: "Project not read: source-error",
       change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "project" }, { outcome: "failed", failure: "source-error" }, NOW + 1) },
     { name: "a plan that is not merged", reads: { members }, change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "keel-not-found" }, NOW) },
+    { name: "a plan ref that is not found", reads: { members }, neverRead: true, change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "keel-ref-not-found" }, NOW) },
     { name: "abandoned", reads: { members, keelFails: true }, change: (store, itemId) => assert.equal(store.updateInputs(itemId, store.item(itemId)!.version, { abandoned: true }).kind, "updated") },
   ];
   for (const { name, reads, reason, plan, neverRead, asleep, change } of cases) await context.test(name, (inner) => {
@@ -1752,4 +1779,11 @@ void test("CAI-6921: a message about a plan holds back no notice about the proje
   observe(board.store, "project-1", { members: [member("CAI-2")], keel: [], readAt: NOW + 26 * HOUR });
   board.run.evaluate(NOW + 26 * HOUR + MINUTE);
   assert.equal(board.run.sent.length, 2);
+});
+
+void test("a ready ticket that no plan names is listed as waiting and no notice calls it ready", (context) => {
+  const board = readyBoard(context, { reads: IN_BOTH });
+  board.hour(6);
+  assert.deepEqual(board.run.waits.answer(board.store.item(board.itemId)!, null).waits.map(({ issueRef }) => issueRef.externalId), ["id-CAI-2", "id-CAI-3"]);
+  assert.match(board.run.sent[0]!.text, /1 ready ticket [^:]+: CAI-2 /u);
 });

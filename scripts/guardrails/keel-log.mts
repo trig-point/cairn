@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { emitHelperRun } from "../../packages/cli/src/command-telemetry.ts";
 import { checkKeelLog, checkKeelLogAlone, KEEL_LOG_FILE, keelLogRefusal } from "../../packages/contract/src/keel-log.ts";
+import { refusedSectionNames, sectionNameRefusal } from "../../packages/contract/src/keel.ts";
 import { isMainModule } from "../main-module.mts";
 
 const CHANGE_FOLDER = /^openspec\/changes\/(?!archive\/)[^/]+$/u;
@@ -20,7 +21,11 @@ function checkKeelLogs(input: { changed: string[]; before: Reader; after: Reader
     if (!changed.has(path)) return report(log, checkKeelLogAlone(input.after(log) ?? ""), input.date);
     const document = input.after(path);
     if (document === null) throw new Error(`Missing keel at the PR head: ${path}`);
-    return report(path, checkKeelLog({ before: input.before(path), after: document, oldLog: input.before(log), newLog: input.after(log) }), input.date);
+    const names = refusedSectionNames(document).map(sectionNameRefusal);
+    return [
+      ...(names.length === 0 ? [] : [`${path}:`, ...names]),
+      ...report(path, checkKeelLog({ before: input.before(path), after: document, oldLog: input.before(log), newLog: input.after(log) }), input.date),
+    ];
   });
 }
 

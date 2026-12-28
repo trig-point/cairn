@@ -24,11 +24,6 @@
  * That is what makes process-death recovery correct without a lease.
  */
 
-/** Under `$HOME`. Deliberately not the research evidence store: a mandatory lock inside that store
- *  would make every ordinary promotion depend on it existing, being writable and matching schema,
- *  which is the opposite of the absent-store and waivable-unreadable-store behaviour CAI-1576 ships. */
-export const CORPUS_WRITE_LOCK_RELATIVE_PATH = ".local/state/cairn/corpus-write-lock.db";
-
 /** Test seam. An override that cannot be opened is a refusal, never a fall back to the default. */
 export const CORPUS_WRITE_LOCK_DB_ENV = "CAIRN_CORPUS_WRITE_LOCK_DB";
 

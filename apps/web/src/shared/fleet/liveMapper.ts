@@ -137,6 +137,17 @@ function livePermissionModeField(
   return livePermissionMode === undefined ? {} : { livePermissionMode };
 }
 
+function launchValueFields({ model, effort, modelObservation, effortObservation }: AgentStateMessage): Pick<AgentRow, "model" | "effort" | "modelSource" | "effortSource"> {
+  const shownModel = modelObservation?.value ?? model;
+  const shownEffort = effortObservation?.value ?? effort;
+  return {
+    ...(shownModel === undefined ? {} : { model: shownModel }),
+    ...(shownEffort === undefined ? {} : { effort: shownEffort }),
+    ...(modelObservation === undefined ? {} : { modelSource: modelObservation.source }),
+    ...(effortObservation === undefined ? {} : { effortSource: effortObservation.source }),
+  };
+}
+
 function geminiRouteField(geminiRoute: AgentStateMessage["geminiRoute"]): Pick<AgentRow, "geminiRoute"> {
   return geminiRoute === undefined ? {} : { geminiRoute };
 }
@@ -183,10 +194,10 @@ export function mapAgentStateMessage(
     parentId: message.parentAgentId,
     ...parentRefField(message.parentRef),
     ...(message.role === undefined ? {} : { role: message.role }),
+    ...(message.startedRole === undefined ? {} : { startedRole: message.startedRole }),
     ...(message.agentKind === undefined ? {} : { agentKind: message.agentKind }),
     ...(message.harness === undefined ? {} : { harness: message.harness }),
-    ...(message.model === undefined ? {} : { model: message.model }),
-    ...(message.effort === undefined ? {} : { effort: message.effort }),
+    ...launchValueFields(message),
     ...(message.launchSource === undefined ? {} : { launchSource: message.launchSource }),
     ...(message.parentLabel === undefined ? {} : { parentLabel: message.parentLabel }),
     sessionId: message.sessionId,

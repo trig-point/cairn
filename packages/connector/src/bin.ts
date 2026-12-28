@@ -1,10 +1,11 @@
 #!/usr/bin/env node
+import { reportCorpusTools } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind } from "@cairn/contract";
-import { readLocalPushChecks } from "./push-checks.ts";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
-import { readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
 import { startLocalReviewHistoryListener } from "./local-review-history.ts";
@@ -33,7 +34,8 @@ import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
 import { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 import { startSettingsResetServer } from "./settings-reset.ts";
-import { ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
+import {
+  ownReleasePath, resolveModelSettingsPaths, runningRelease } from "@cairn/contract/config";
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 import { configuredReviewRoundWriter } from "./review-round-writer.ts";
@@ -93,6 +95,7 @@ import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } fro
 import { createWindowsHarnessObserver, type WindowsHarnessPort } from "./windows-pane-harness.ts";
 import { resolveCodexHome, type CodexAppServer } from "./transcript/codex/app-server.ts";
 import { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
+import { museTranscriptReaderFromConfig } from "./transcript/muse/mapping.ts";
 import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { transcriptMask } from "./transcript/mask.ts";
 import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts";
@@ -291,9 +294,9 @@ function installedAgentLookup(installed: readonly string[] | undefined, environm
     : { resolveCli: (command: string) => Promise.resolve(resolveServiceAgentCli(command, environment)) };
 }
 
-async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, nodeId: string, environment: NodeJS.ProcessEnv,
+export async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, nodeId: string, environment: NodeJS.ProcessEnv,
   keySet: AccessVerifierOptions["keySet"], onDiagnostic: typeof writeDiagnostic) {
-  if (process.platform === "win32" || !enabled || config.connector === undefined) return {};
+  if (!enabled || config.connector === undefined) return {};
   const access = config.connector.corpusApprovalAccess ?? config.sidecar.access;
   if (access === undefined) {
     onDiagnostic("Corpus approval requires Access verification settings");
@@ -304,14 +307,16 @@ async function canonicalApprovalOptions(config: CairnConfig, enabled: boolean, n
     onDiagnostic("Corpus approval requires a direct loopback connector URL");
     return {};
   }
-  const [{ CanonicalCorpusApproval }, { createAccessTokenVerifier }] = await Promise.all([
+  const [{ CanonicalCorpusApproval }, { windowsPublishPrivacy }, { createAccessTokenVerifier }] = await Promise.all([
     import("./corpus/publish-approval.ts"),
+    import("./corpus/windows-publish-privacy.ts"),
     import("@cairn/host-service/access-assertion"),
   ]);
   return { corpusApprovalVerifier: createAccessTokenVerifier({ ...access, ...(keySet === undefined ? {} : { keySet }) }),
     corpusApproval: new CanonicalCorpusApproval({
     environment,
     managedConfigPath: resolveConfigFilePath(environment),
+    ...(process.platform === "win32" ? { privacy: windowsPublishPrivacy() } : {}),
     async root() {
       const current = await loadConfig({ environment });
       const currentAccess = current.connector?.corpusApprovalAccess ?? current.sidecar.access;
@@ -432,12 +437,19 @@ export async function buildConnector(
     keepaliveTimer?: UplinkTimer;
     stopReviewGateway?: () => void | Promise<void>;
     windowsGitHubReady?: () => boolean;
+    /** The running GitHub relay and lane access, which only exist once the listeners are up. */
+    githubRelayRoute?: () => Readonly<{ port: number; access: string }> | undefined;
     reviewAdmissionService?: (nodeId: string) => ReviewAdmissionService;
+    verifyClaudeResume?: typeof verifyMemberClaudeResume;
+    prepareClaudeResume?: typeof prepareMemberClaudeResume;
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
-  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady,
-    reviewAdmissionService = installedReviewAdmissionService, onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
+  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute,
+    reviewAdmissionService = installedReviewAdmissionService,
+    verifyClaudeResume = verifyMemberClaudeResume,
+    prepareClaudeResume = prepareMemberClaudeResume,
+    onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
   const connectorConfig = requireConnectorConfig(config);
   const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
   const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
@@ -449,7 +461,8 @@ export async function buildConnector(
   const windowsPrivacy = process.platform === "win32" ? powershellPrivacy() : undefined;
   const gatewayPlaces = { route: connectorConfig.modelGateway, recordPath: fleetModeRecordPath(connectorConfig.paths.stateRoot), answersPath: resolveSetupAnswersPath(environment), windowsPrivacy, onDiagnostic: writeDiagnostic };
   await finishFleetGatewayChange(gatewayPlaces);
-  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, ...gatewayPlaces });
+  const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, ...gatewayPlaces,
+    recordedMove: () => readGatewaysMovingSync(environment, (error) => onDiagnostic("The host record can't be read.", error)) });
   const corpusInbox = connectorConfig.corpusPublisher === undefined
     ? undefined
     : await canonicalCorpusInbox(config.corpus.canonicalNodeId, credential.nodeId, undefined, {config, environment});
@@ -465,7 +478,6 @@ export async function buildConnector(
   let reportLockFailure: (() => void) | undefined;
   const sharedCodexAppServer = codexAppServer ?? createCodexAppServer(connectorConfig.transcript, onDiagnostic, undefined, [], undefined, environment);
   const openMask = transcriptMask([credential.secret], { path: connectorConfig.modelGateway?.clientKeyPath, onDiagnostic });
-  const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
   const claudeSessionStatus = claudeSessionStatusReaderFor({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     platform: process.platform,
@@ -474,7 +486,10 @@ export async function buildConnector(
     heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
     onDiagnostic,
   });
+  const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask, process.env,
+    async (sessionId) => await claudeSessionStatus?.processStartedAt(sessionId));
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
+  const museReader = museTranscriptReaderFromConfig(connectorConfig.transcript, onDiagnostic, openMask);
   const sessionSettings = createSessionSettingsReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
@@ -616,7 +631,6 @@ export async function buildConnector(
     ? new PublicationJobReader({ paths: resolveCorpusSyncPaths(environment), environment, nodeId: credential.nodeId })
     : undefined;
   const publication = await corpusPublication(connectorConfig);
-  const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
   const claudeExecutable = () => {
     const { claude } = inspectAgentEnvironment({ environment, workingDirectory: homedir() });
     return claude.status === "found" ? claude.path : undefined;
@@ -631,7 +645,14 @@ export async function buildConnector(
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
   const resolveWindowsAgy = windowsAgyResolver(environment);
-  const connector = new FleetConnector({
+  const corpusTools = await reportCorpusTools(process.env, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic);
+  const laneCopies = await createLaneCopies({
+    stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
+    environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
+  });
+  const connector: FleetConnector = new FleetConnector({
+    corpusTools,
+    laneCopies,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
@@ -652,10 +673,9 @@ export async function buildConnector(
     reviewHistory: reviewHistoryHost ?? config.reviewHistory,
     paidJudge: createPaidJudge(connectorConfig.paths.stateRoot, admissionService),
     judgeReservationSettled: id => ReviewAdmission.paidReservationSettled(admissionService, id),
-    ...reviewJudge((options) => openReviewCodexRoute(connectorConfig, options),
-      (options) => openReviewClaudeRoute(connectorConfig, options), config.reviewHistory, admissionService,
+    ...reviewJudge(async (options) => await fleetGateway.countedRoute(async () => await openReviewCodexRoute(connectorConfig, options)),
+      async (options) => await fleetGateway.countedRoute(async () => await openReviewClaudeRoute(connectorConfig, options)), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
-    readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
     updateNeedsPassword: await updateNeedsPassword(onDiagnostic),
     shutdown,
     slashCommands,
@@ -679,14 +699,15 @@ export async function buildConnector(
     },
     startAttemptStateRoot: connectorConfig.paths.stateRoot,
     claudeResume: {
-      verify: (sessionId, cwd, signal) => verifyMemberClaudeResume(connectorConfig, credential.nodeId, sessionId, cwd,
+      verify: (sessionId, cwd, signal) => verifyClaudeResume(connectorConfig, credential.nodeId, sessionId, cwd,
         { executable: claudeExecutable(), environment, signal, readApproval: readResumeApproval }),
       launchInPane: resumeClaudeInPane,
-      launch: async ({ sessionId, cwd, paneId, permissionMode, identity, flags, signal, invoke, seedTrust }) => {
+      launch: async ({ sessionId, cwd, paneId, permissionMode, identity, flags, skillOverrides, signal, invoke, seedTrust }) => {
         const executable = claudeExecutable();
         if (executable === undefined) throw new Error("Qualified Claude executable is unavailable.");
-        const launch = await prepareMemberClaudeResume(connectorConfig, credential, {
+        const launch = await prepareClaudeResume(connectorConfig, credential, {
           sessionId, cwd, paneId, permissionMode, executable, environment, signal, invoke, seedTrust, additionalFlags: flags,
+          skillOverrides,
           ownedGateway: modelGateway !== undefined,
           route: (pane, settings) => fleetGateway.launchRoute((account, kind, boundPane, waitMs, directory) => launchArgsWith(
             account, launchRouteTable, modelGateway, kind, boundPane, waitMs, claudeSettingsFiles,
@@ -743,6 +764,7 @@ export async function buildConnector(
       readinessWaitMs: CORPUS_RELAY_READINESS_WAIT_MS,
     },
     allowBypass: connectorConfig.allowBypass,
+    laneHiddenSkills: connectorConfig.laneHiddenSkills,
     restartResume: connectorConfig.restartResume,
     herdrUpgradeStateRoot: connectorConfig.paths.stateRoot,
     reviewRoundCheckpoint: configuredReviewRoundCheckpoint(connectorConfig.paths.reviewRoundTokenDirectory, environment),
@@ -821,7 +843,7 @@ export async function buildConnector(
     corpusMcpFlags: async (kind) => await resolveCorpusMcpFlags({
       kind,
       host: connectorConfig.corpusMcpHost,
-      readRegistrations: codexMcpRegistrationReader(serviceProbeOptions),
+      readRegistrations: codexMcpRegistrationReader(probeOptions),
     }),
     launchModels: () => launchModelProbe.current(),
     readLaunchModels: () => launchModelProbe.reading(),
@@ -848,7 +870,7 @@ export async function buildConnector(
     codexSessionRoute: (sessionId, signal, codexHome, note) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, note ?? onDiagnostic),
     newGeminiStart: () => fleetGateway.newGeminiStart(),
-    launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
+    launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway, extraSettings) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       workingDirectory,
@@ -858,9 +880,10 @@ export async function buildConnector(
         if (typeof pane?.cwd !== "string" || pane.cwd.length === 0) throw new Error("Pane directory unavailable");
         return pane.cwd;
       },
-      undefined, managed, requireGateway,
+      undefined, managed, requireGateway, extraSettings, onDiagnostic,
     )),
     onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
+    gatewayMove: fleetGateway,
     roles: (answer) => fleetGateway.roles(answer),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
@@ -883,6 +906,7 @@ export async function buildConnector(
         }),
         claude: claudeReader,
         gemini: geminiReader,
+        muse: museReader,
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
@@ -1148,6 +1172,10 @@ export function shutdownConnector(options: Readonly<{
   } };
 }
 
+function laneRelayRoute(port: number | undefined, access: string | undefined): Readonly<{ port: number; access: string }> | undefined {
+  return port === undefined || access === undefined ? undefined : { port, access };
+}
+
 async function runConnector(
   config: CairnConfig,
   nodeLockProvider?: ConnectorNodeLockProvider,
@@ -1187,12 +1215,13 @@ async function runConnector(
   },
     operationStoreClose: () => closeOperationStore(connector),
     relayClose: () => closeLocalListeners(), gatewayStop: () => modelGateway?.stop(), codexStop: () => codexAppServer.stop() });
+  let githubRelayRoute: Readonly<{ port: number; access: string }> | undefined;
   const connector = await buildConnector(config, (error) => {
     shutdown.arm(true);
     budget.attempt(() => writeLine(process.stderr, `${error.name}: ${error.message}`));
     announceStopped();
   }, undefined, nodeLockProvider, codexAppServer, process.env, modelGateway, budget,
-    { ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
+    { githubRelayRoute: () => githubRelayRoute, ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
       ...(windows ? { windowsGitHubReady: () => windowsGitHubReady } : {}) });
   let stopPipe: WindowsStopListener | undefined;
   const shutDown = (signal: string): void => {
@@ -1235,6 +1264,7 @@ async function runConnector(
       const closeOthers = closeLocalListeners;
       const relay = await startConnectorGitHubRelay(listenerConfig.paths.stateRoot, githubGit, writeDiagnostic);
       closeGitHubRelay = relay?.close;
+      githubRelayRoute = laneRelayRoute(relay?.port, githubGit?.access.lane);
       windowsGitHubReady = windows && relay?.ready === true && githubGit?.failureSignal.aborted === false;
       closeLocalListeners = async () => { await Promise.all([closeGitHubRelay?.(), closeOthers()]); };
     }

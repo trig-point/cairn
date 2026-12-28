@@ -188,19 +188,19 @@ void test("another project's unread plan holds a ticket only when it named the t
   const deleted = (run: Run) => run.commit(OTHER, { role: "project" }, { outcome: "absent" });
   const rows: Readonly<Record<string, readonly [held: boolean, change: (run: Run) => void]>> = {
     "it named the ticket and failed since": [true, (run) => { plan(run, "CAI-1"); failed(run); }],
-    "it did not name the ticket and failed since": [false, (run) => { plan(run, "CAI-9"); failed(run); }],
+    "it did not name the ticket and failed since": [false, (run) => { plan(run, "CAI-2"); failed(run); }],
     "it was never read": [true, (run) => project(run, { keelSource: KEEL_SOURCE })],
     "its link cannot be read": [true, (run) => project(run, { keelLinkUnreadable: true })],
     "its project was never read": [true, () => {}],
     "it named the ticket and its project was deleted": [true, (run) => { plan(run, "CAI-1"); deleted(run); }],
-    "it did not name the ticket and its project was deleted": [false, (run) => { plan(run, "CAI-9"); deleted(run); }],
+    "it did not name the ticket and its project was deleted": [false, (run) => { plan(run, "CAI-2"); deleted(run); }],
     "its project had no plan and was deleted": [false, (run) => { project(run); deleted(run); }],
   };
   for (const [name, [held, change]] of Object.entries(rows)) await context.test(name, (inner) => {
     const run = host(inner, { "CAI-1": "unstarted", "CAI-2": "unstarted" }, ["CAI-2"]);
     assert.ok(run.store.register({ projectRef: OTHER, words: "other", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
     change(run);
-    assert.equal(nameOf(run.facts()), held ? "plan-not-read" : "not-in-plan");
+    assert.equal(nameOf(run.facts()), held ? "plan-not-read" : "pull-requests-not-read");
   });
   const run = host(context, { "CAI-1": "unstarted" }, ["CAI-9"]);
   assert.equal(run.load().incomplete, "plan-ticket-not-read");
@@ -209,6 +209,62 @@ void test("another project's unread plan holds a ticket only when it named the t
   const blind = host(context, { "CAI-1": "unstarted" }, ["CAI-9"]);
   blind.sessions.close();
   assert.equal(blind.load().incomplete, "sessions-not-read", "it covers every ticket, so it goes before one that is missing");
+});
+
+void test("a moved ticket that a failed plan names by its old key is not offered to start, and a missing file holds nothing", (context) => {
+  const run = host(context);
+  run.renamed = { "CAI-1": "WEB-4" };
+  run.poll(PROJECT, undefined, []);
+  run.commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }],
+    tasks: [{ task: "1.1", section: 1, title: "CAI-1", text: "CAI-1", checked: false, ticket: "CAI-1", noPr: null, dependsOn: [], complexity: "standard", waitsFor: "a release" }] } });
+  run.outside("CAI-1", "unstarted");
+  run.links("CAI-1");
+  run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
+  assert.equal(nameOf(run.facts("WEB-4")), "plan-not-read");
+  run.commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "keel-not-found" });
+  assert.equal(nameOf(run.facts("WEB-4")), "start-build");
+});
+
+void test("a ticket two projects list from reads started together is offered to start by its own project's read", (context) => {
+  const run = host(context);
+  assert.ok(run.store.register({ projectRef: OTHER, words: "other", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
+  run.poll(OTHER, { "CAI-1": "started" }, []);
+  run.links("CAI-1");
+  assert.equal(nameOf(run.facts()), "start-build");
+});
+
+void test("an unknown name in another plan changes nothing about a ticket that is started", async (context) => {
+  const rows: Readonly<Record<string, (run: ReturnType<typeof host>) => void>> = {
+    "with a pull request": (run) => { run.links("CAI-1", 7); run.status(7); run.reviews(7); },
+    "with a lane": (run) => { run.links("CAI-1"); run.see(fleetOf([laneOn("box", "CAI-1", "waiting")])); },
+  };
+  for (const [name, work] of Object.entries(rows)) await context.test(name, (inner) => {
+    const run = host(inner, { "CAI-1": "started", "CAI-2": "unstarted" }, ["CAI-2"]);
+    work(run);
+    const without = boardStep(run.facts(), SETTINGS);
+    assert.ok(run.store.register({ projectRef: OTHER, words: "other", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
+    run.poll(OTHER, {}, ["CAI-9"]);
+    assert.deepEqual(boardStep(run.facts(), SETTINGS), without);
+  });
+});
+
+void test("a ticket started under its new key is not offered to start by an older answer under its old one", (context) => {
+  const run = host(context, {}, ["OLD-1"]);
+  const answer = (category: "unstarted" | "started", minutes: number) => ({ failure: null, answer: { readAt: at(run.now - minutes * MINUTE),
+    ticket: { issueId: "id-X", key: "NEW-1", url: `${LINEAR}/cai/issue/NEW-1`, statusName: category, category, blockedBy: [], descriptionWait: null } } });
+  run.store.saveOutsideTickets("linear", new Map([["OLD-1", answer("unstarted", 5)], ["NEW-1", answer("started", 0)]]));
+  assert.deepEqual(run.load().inputs.map(({ ticket }) => "value" in ticket && ticket.value.category), ["started"]);
+});
+
+void test("a ticket that two tasks name is not offered to start", (context) => {
+  const run = host(context);
+  run.renamed = { "CAI-1": "WEB-4" };
+  run.poll(PROJECT, undefined, []);
+  run.commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: ["CAI-1", "WEB-4"].map((ticket, index) =>
+    ({ task: `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard" })) } });
+  run.outside("CAI-1", "unstarted", false, { issueId: "id-CAI-1", key: "WEB-4" });
+  run.links("CAI-1");
+  assert.equal(nameOf(run.facts("WEB-4")), "plan-not-read");
 });
 
 void test("a finished ticket outside the plan stays listed while a session of it may still be open", (context) => {
@@ -409,7 +465,7 @@ void test("the facts of a project read each stored row once", (context) => {
   const item = run.store.listItems()[0]!;
   reads.clear();
   const began = performance.now();
-  const { inputs } = loadBoardFacts(item, { store: run.store, evidenceOf: (tracked) => loadItemEvidence(run.store, tracked), fleet: run.fleet, sessions: run.sessions, starts: run.pool,
+  const { inputs } = loadBoardFacts(item, { hasTeam: () => true, store: run.store, evidenceOf: (tracked) => loadItemEvidence(run.store, tracked), fleet: run.fleet, sessions: run.sessions, starts: run.pool,
     questions: [], staleAfterMs: () => 60 * MINUTE, now: run.now, startedAt: START - 60 * MINUTE });
   const loaded = performance.now();
   const answers = inputs.map((input) => boardStep(input, SETTINGS));
@@ -467,4 +523,10 @@ void test("a blocker reopened after the ticket read restores waits-for-blocker b
   const retainedAfterFailure = boardStep(run.facts("CAI-1"), SETTINGS);
   assert.ok(retainedAfterFailure.kind === "stop");
   assert.deepEqual([retainedAfterFailure.type, retainedAfterFailure.facts], ["waits-for-blocker", { blockers: ["OPS-8"] }], "retained blocker answer still holds after a later failed refresh");
+});
+
+void test("a failed read of the project's own plan puts only the tickets it names in doubt", (context) => {
+  const run = host(context, { "CAI-1": "unstarted", "CAI-2": "unstarted" }, ["CAI-2"]);
+  run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
+  assert.deepEqual(run.load().inputs.map(({ key, plan }) => [key, "doubt" in plan]).sort(), [["CAI-1", false], ["CAI-2", true]]);
 });

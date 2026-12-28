@@ -114,7 +114,7 @@ import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/f
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
-import { compactSender, type CompactActions } from "../../features/agent/compactRun.ts";
+import { commandSender, type CommandActions } from "../../features/agent/commandRun.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
@@ -129,6 +129,7 @@ import {
   sendKeysForStartingAgent,
   namedSend,
   sendPromptForAgent,
+  cancelWaitingForAgent,
   clearLineForAgent,
   sendPromptForStartingAgent,
 } from "./agentSend.ts";
@@ -274,18 +275,18 @@ function terminalProtocolError(
     : { line: formatMachineFailure("transport-failed").line, details: `Agent feed is ${feedState}.` };
 }
 
-function compactActions(
+function commandActions(
   agent: SessionAgentRow,
   leaseState: LeaseState,
   sendTransport: SendTransportContextValue,
   followTranscript: FollowTranscript,
-): CompactActions | undefined {
-  const send = compactSender(agent, leaseState, sendTransport);
+): CommandActions | undefined {
+  const send = commandSender(agent, leaseState, sendTransport);
   const sessionId = agent.sessionId;
   return send === undefined ? undefined : { send, follow: () => followTranscript(agent.machine, sessionId) };
 }
 
-type FollowTranscript = (nodeId: string, sessionId: string) => ReturnType<CompactActions["follow"]>;
+type FollowTranscript = (nodeId: string, sessionId: string) => ReturnType<CommandActions["follow"]>;
 
 /** The chat's own transcript of a Claude session, which an open chat shares. */
 function useFollowTranscript(): FollowTranscript {
@@ -338,6 +339,7 @@ function createAgentSurfaceProps({
     sends: sends ?? [],
     sendStore: sendTransport.store,
     onClearLine: clearLineForAgent(agent, machineFeed, leaseState, sendTransport),
+    onCancelWaiting: cancelWaitingForAgent(agent, leaseState, sendTransport),
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
     onSendPrompt: (prompt, attachments) => {
       return namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
@@ -349,7 +351,7 @@ function createAgentSurfaceProps({
       const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
     },
-    onCompact: compactActions(agent, leaseState, sendTransport, followTranscript),
+    onCommand: commandActions(agent, leaseState, sendTransport, followTranscript),
     onAnswer: (questionId, answer, freeText, open): string | null => {
       if (agent.questionId !== questionId) {
         return null;
@@ -605,7 +607,7 @@ export function fleetShellChrome({
         rows={snapshot.agents}
         selection={selection}
         renderStuckActions={stuckRailActions(snapshot.feeds)}
-        renderRowShell={railRowShell(snapshot.feeds)}
+        renderRowShell={railRowShell(snapshot.feeds, snapshot.agents)}
         terminals={<TerminalGroup feeds={snapshot.feeds} />}
         railNotices={<><OperatorAskIndicator connecting={snapshot.transport.state === "connecting"} pinned /><RestartNotices rows={snapshot.agents} /></>}
         railGroups={railGroups}

@@ -4,7 +4,7 @@ import test from "node:test";
 import { finishPairedMember, firstMemberUninstallError, installUntilCleanup, memberBootstrap, memberConfig, memberLegPassed, memberUninstallFailureSummary, stopMemberTask, verifyMemberReinstall } from "../support/install-macos-member.mts";
 
 const config = { root: "/tart", image: "example/macos@sha256:abc", namePrefix: "cairn-member-nightly-", home: "/guest-home",
-  workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", codex: "/usr/local/bin/codex",
+  workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", gh: "/opt/homebrew/bin/gh", codex: "/usr/local/bin/codex",
   claude: "/usr/local/bin/claude", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/usr/bin:/bin", provision: [] };
 
 void test("the member guest takes only the member prefix", () => {

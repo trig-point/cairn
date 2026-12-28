@@ -30,6 +30,7 @@ import { GITHUB_API_ORIGIN, resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_C
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { bootstrapKeys, publicKeys, RELEASE_DOWNLOADS } from "../../../scripts/archive-names.mts";
+import { oneComputerResults } from "../../../ci/one-computer-result.mts";
 import { installedProductResults, memberResults, recordMacPairOutcome, recordPairFixture, recordProductBrowser, recordProductStep, requireProductDispatch, writeMacProductReceiptBundle, writeMemberResults } from "../../../ci/installed-product.mts";
 import { decryptInstallScreen, encryptInstallScreen } from "../../../ci/install-screens.mts";
 import { teardown } from "../support/install-macos-host-guest.mts";
@@ -41,7 +42,7 @@ import { runUninstallChecks } from "../support/install-inventory.mts";
 
 const guestTool = fileURLToPath(new URL("../support/install-guests.mts", import.meta.url));
 const config = { root: "/tart", image: "example/macos@sha256:abc", namePrefix: "cai3840-host-", home: "/guest-home",
-  workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", codex: "/usr/local/bin/codex",
+  workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", gh: "/opt/homebrew/bin/gh", codex: "/usr/local/bin/codex",
   claude: "/usr/local/bin/claude", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/guest-home/.local/bin:/usr/bin:/bin", provision: [] };
 
 void test("capture export diagnostics retain the OS error without exception text", () => {
@@ -146,7 +147,7 @@ void test("Windows browser evidence requires final desktops and names receipt wr
 });
 
 void test("Windows browser evidence is complete with only Claude's screen when the guest has only Claude", async context => {
-  const root = await mkdtemp(join(tmpdir(), "windows-only-claude-"));
+  const root = await mkdtemp(join(tmpdir(), "windows-one-computer-"));
   process.env.CAIRN_INSTALLED_AGENT = "claude";
   context.after(() => { delete process.env.CAIRN_INSTALLED_AGENT; return rm(root, { recursive: true, force: true }); });
   const fixture = await windowsCaptureFixture(root);
@@ -325,6 +326,30 @@ void test("host completion rejects a task that never started or missed its exit 
   await assert.rejects(finishGuest(guestConfig({ ...config }), identity, 0), /never started; host cleanup is unconfirmed/u);
   started = true;
   await assert.rejects(finishGuest(guestConfig({ ...config }), identity, 0), /did not exit before the cleanup deadline/u);
+});
+
+void test("a Mac guest's one-computer result reaches the results job before the driver judges the guest, and a missing day is named", async context => {
+  const root = await mkdtemp(join(tmpdir(), "one-computer-result-"));
+  const job = { GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1", CAIRN_INSTALL_BUILD: "a".repeat(40), CAIRN_ONE_COMPUTER_ACCOUNT: "claude" };
+  const settings = { ...job, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_PAIR_STARTED: "", GITHUB_STEP_SUMMARY: join(root, "summary"), GITHUB_OUTPUT: join(root, "output") };
+  const before = Object.keys(settings).map(name => [name, process.env[name]] as const);
+  context.after(() => { for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value; return rm(root, { recursive: true, force: true }); });
+  Object.assign(process.env, settings);
+  const identity = { run: "1", attempt: "1", sha: "a".repeat(40) };
+  const report = { ...identity, image: config.image, desktop: true, finished: true, stages: { install: 0, "machine-check": 0, journey: 1, "cleanup-complete": 0 } };
+  let day: string | undefined = JSON.stringify([{ part: "the day's steps", outcome: "not tested", detail: "not built yet" }]);
+  mockCaptureCommands(context, (_program, args) => {
+    const contents = ({ "started.json": "{}", "exit-code": "1", "report.json": JSON.stringify(report), "one-computer.json": day } as Record<string, string | undefined>)[basename(args.at(-1) ?? "")];
+    return [contents === undefined ? "ABSENT" : Buffer.from(contents).toString("base64"), 0];
+  });
+  for (const detail of ["not built yet", "no result"]) {
+    await writeFile(settings.GITHUB_OUTPUT, "");
+    await assert.rejects(finishGuest(guestConfig({ ...config }), identity), /Guest stages failed/u);
+    const system = /^one_computer=(.+)$/mu.exec(await readFile(settings.GITHUB_OUTPUT, "utf8"))?.[1];
+    assert.deepEqual(oneComputerResults({ ...job, MACOS_SYSTEM: system, MACOS_JOB: "failure" }).summary.split("\n").slice(1, 6), ["claude, macos, setup: passed", "claude, macos, agent started and stopped: passed",
+      "claude, macos, agent started by command: failed", "claude, macos, agent answered in the browser: not tested", `claude, macos, the day's steps: not tested (${detail})`]);
+    day = undefined;
+  }
 });
 
 void test("a finished host without persisted cleanup proof cannot be destroyed", async () => {
@@ -892,15 +917,15 @@ void test("run answers use a local corpus on both platforms without a repository
 });
 
 void test("with only Claude chosen, the setup answers name Claude and no gateway; otherwise they stay as they are", async context => {
-  const root = await mkdtemp(join(tmpdir(), "only-claude-answers-")), source = join(root, "source.json");
-  context.after(() => { delete process.env.CAIRN_RUN_WITHOUT_CODEX; return rm(root, { recursive: true, force: true }); });
+  const root = await mkdtemp(join(tmpdir(), "one-computer-answers-")), source = join(root, "source.json");
+  context.after(() => { delete process.env.CAIRN_ONE_COMPUTER_ACCOUNT; return rm(root, { recursive: true, force: true }); });
   const saved = { nodeId: "fixture", agents: ["claude", "codex"], gatewayKinds: ["codex"], destination: { modelGatewayMachine: "fixture" }, cloudflare: { domain: "localhost", relayHostname: "fixture" } };
   await writeFile(source, JSON.stringify({ answers: saved }));
   for (const [choice, expected] of [
-    ["true", { nodeId: "fixture", agents: ["claude"], gatewayKinds: [], destination: { modelGatewayMachine: null }, cloudflare: { domain: "localhost" } }],
-    ["false", saved], ["", saved],
+    ["claude", { nodeId: "fixture", agents: ["claude"], gatewayKinds: [], destination: { modelGatewayMachine: null }, cloudflare: { domain: "localhost" } }],
+    ["", saved],
   ] as const) {
-    process.env.CAIRN_RUN_WITHOUT_CODEX = choice;
+    process.env.CAIRN_ONE_COMPUTER_ACCOUNT = choice;
     const { answers } = JSON.parse(await readFile(await prepareRunAnswers(source, root, join(root, `answers-${choice}.json`)), "utf8")) as { answers: Record<string, unknown> };
     delete answers.corpus;
     assert.deepEqual(answers, expected, choice);
@@ -1267,7 +1292,7 @@ void test("readiness failure retains timestamped desktop and pane samples", asyn
 });
 
 type GuestCall = { command: string[]; input: unknown; timeoutMs: number | undefined };
-const GUEST_AGENTS = { agent: "codex" as const, codex: "/opt/agents/bin/codex", provision: [["/usr/bin/brew", "install", "jq"], ["npm", "install", "old-codex"]] };
+const GUEST_AGENTS = { agent: "codex" as const, codex: "/opt/agents/bin/codex", gh: "/opt/agents/bin/gh", provision: [["/usr/bin/brew", "install", "jq"], ["npm", "install", "old-codex"]] };
 const CODEX_INSTALL = ["npm", "install", "--global", "--ignore-scripts", "--prefix", "/opt/agents", `@openai/codex@${MANAGED_CODEX_VERSION}`];
 
 /** Each command takes a minute; the one whose name holds `failing` ends as `ended` says. */
@@ -1295,38 +1320,50 @@ void test("a guest gets Cairn's Codex over the one it was provisioned with, then
 });
 
 void test("a run that chooses only Claude overrides the Mac's configuration, and its guest loses Codex after provisioning", async context => {
-  for (const [environment, agent] of [[{}, "codex"], [{ CAIRN_RUN_WITHOUT_CODEX: "" }, "codex"], [{ CAIRN_PRODUCT_BROWSER_FAILURE: "off" }, "both"],
-    [{ CAIRN_RUN_WITHOUT_CODEX: "true", CAIRN_PRODUCT_BROWSER_FAILURE: "off" }, "claude"]] as const) {
+  for (const [environment, agent] of [[{}, "codex"], [{ CAIRN_ONE_COMPUTER_ACCOUNT: "" }, "codex"], [{ CAIRN_PRODUCT_BROWSER_FAILURE: "off" }, "both"],
+    [{ CAIRN_ONE_COMPUTER_ACCOUNT: "claude", CAIRN_PRODUCT_BROWSER_FAILURE: "off" }, "claude"]] as const) {
     const chosen: Parameters<typeof chooseGuestAgent>[0] = { agent: "codex" };
     chooseGuestAgent(chosen, environment);
     assert.equal(chosen.agent, agent);
   }
   const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
-  process.env.CAIRN_RUN_WITHOUT_CODEX = "true"; process.env.CAIRN_MACOS_GUEST = "1";
+  // The last three name the real sign-in folder of the computer that runs this test.
+  const settings = { CAIRN_ONE_COMPUTER_ACCOUNT: "claude", CAIRN_MACOS_GUEST: "1", GH_CONFIG_DIR: "", XDG_CONFIG_HOME: "", APPDATA: "" };
+  const before = Object.keys(settings).map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, settings);
   // The nightly runs this file on Linux.
   const system = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { ...system, value: "linux" });
   context.after(() => {
     Object.defineProperty(process, "platform", system);
-    delete process.env.CAIRN_RUN_WITHOUT_CODEX; delete process.env.CAIRN_MACOS_GUEST;
+    for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     return rm(home, { recursive: true, force: true });
   });
-  assert.deepEqual(guestAgentEnvironment({ agent: "claude" }), { CAIRN_INSTALLED_AGENT: "claude", CAIRN_RUN_WITHOUT_CODEX: "true" });
-  const { calls, run, left } = guestCommands();
+  const repository = { CAIRN_ONE_COMPUTER_ACCOUNT: "claude", CAIRN_ONE_COMPUTER_REPOSITORY: "fixture/repo", CAIRN_ONE_COMPUTER_REPOSITORY_ID: "7" };
+  assert.deepEqual(guestAgentEnvironment({ agent: "claude" }, repository), { CAIRN_INSTALLED_AGENT: "claude", ...repository });
+  const { calls, run: guestRun, left } = guestCommands("auth token");
+  const signedOut = (run: typeof execute): typeof execute => async (program, args, options) => ({ ...await run(program, args, options), ...(program === "git" ? { exitCode: 128, stderr: "fatal: could not read Username: terminal prompts disabled" } : {}) });
+  const run = signedOut(guestRun);
+  await mkdir(join(home, ".config/gh"), { recursive: true });
+  await writeFile(join(home, ".config/gh/hosts.yml"), "oauth_token: fixture");
   await prepareGuestAgents({ home, ...GUEST_AGENTS, agent: "claude" }, 1, left, run, () => Promise.resolve(calls.length < 5
     ? { found: true, command: "codex", directory: "/opt/agents/bin", executable: "/opt/agents/bin/codex", environment: {} }
     : { found: false, command: "codex", absent: true, detail: "absent" }), "darwin");
   const commands = calls.map(({ command }) => command);
-  assert.deepEqual([...commands.slice(0, 2), ...commands.slice(4)], [...GUEST_AGENTS.provision, ["npm", "uninstall", "--global", "--prefix", "/opt/agents", "@openai/codex"]]);
+  assert.deepEqual([...commands.slice(0, 2), ...commands.slice(4)], [...GUEST_AGENTS.provision, ["npm", "uninstall", "--global", "--prefix", "/opt/agents", "@openai/codex"], ["/opt/agents/bin/gh", "--version"], ["/opt/agents/bin/gh", "auth", "token"], ["git", "credential", "fill"]]);
+  assert.deepEqual(await readdir(join(home, ".config/gh")), []);
+  const killed: typeof execute = async (program, args, options) => ({ ...await guestRun(program, args, options), ...(args[0] === "auth" ? { code: 1, exitCode: null } : {}) });
+  for (const [guest, refusal] of [[signedOut(guestCommands().run), /The guest still has a GitHub sign-in/u], [killed, /it ended with a signal/u], [guestRun, /Git in the guest still has a GitHub sign-in/u]] as const)
+    await assert.rejects(prepareGuestAgents({ home, ...GUEST_AGENTS, agent: "claude" }, 1, () => 60_000, guest, () => Promise.resolve({ found: false, command: "codex", absent: true, detail: "absent" }), "darwin"), refusal);
   assert.match(commands[2]!.join(" "), /^\/bin\/bash -c .*install\.sh \| bash$/u);
   assert.match(commands[3]!.join(" "), /claude --version/u);
-  assert.deepEqual((await readdir(home)).sort(), [".claude", ".claude.json"]);
+  assert.deepEqual((await readdir(home)).sort(), [".claude", ".claude.json", ".config"]);
 });
 
 void test("a Mac configured for Claude keeps its Codex when the run didn't choose otherwise", async context => {
   const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
   const passedOn = guestAgentEnvironment({ agent: "claude" });
-  assert.deepEqual(passedOn, { CAIRN_INSTALLED_AGENT: "claude", CAIRN_RUN_WITHOUT_CODEX: "false" });
+  assert.deepEqual(passedOn, { CAIRN_INSTALLED_AGENT: "claude", CAIRN_ONE_COMPUTER_ACCOUNT: "" });
   Object.assign(process.env, passedOn);
   context.after(() => { for (const name of Object.keys(passedOn)) delete process.env[name]; return rm(home, { recursive: true, force: true }); });
   const { calls, run, left } = guestCommands();
@@ -1334,22 +1371,22 @@ void test("a Mac configured for Claude keeps its Codex when the run didn't choos
   assert.ok(calls.some(({ command }) => command.join(" ") === CODEX_INSTALL.join(" ")));
 });
 
-void test("a Mac capture refuses a run without Codex before it reads its configuration", async () => {
+void test("a Mac capture refuses a one-computer run before it reads its configuration", async () => {
   const mac = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "platform", { value: "darwin" });')}`;
   const result = await execute(process.execPath, ["--import", mac, join(harnessRoot, "packages/journeys/support/install-macos-host-guest.mts"), "capture"], { timeoutMs: HANG_CEILING_MS,
-    env: { PATH: process.env.PATH, CAIRN_RUN_WITHOUT_CODEX: "true" } });
-  assert.deepEqual([result.code, result.stderr], [1, "A Mac capture can't run with CAIRN_RUN_WITHOUT_CODEX=true\n"]);
+    env: { PATH: process.env.PATH, CAIRN_ONE_COMPUTER_ACCOUNT: "claude" } });
+  assert.deepEqual([result.code, result.stderr], [1, "A Mac capture can't run with CAIRN_ONE_COMPUTER_ACCOUNT\n"]);
 });
 
-void test("the Mac driver applies the run's choice to the configuration it loads", async context => {
+void test("the Mac driver refuses an account without steps before it starts a guest", async context => {
   const root = await mkdtemp(join(tmpdir(), "guest-choice-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const file = join(root, "guest.json");
   await writeFile(file, JSON.stringify(config), { mode: 0o600 });
   const mac = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "platform", { value: "darwin" });')}`;
   const result = await execute(process.execPath, ["--import", mac, join(harnessRoot, "packages/journeys/support/install-macos-host-guest.mts"), "run"], { timeoutMs: HANG_CEILING_MS,
-    env: { PATH: process.env.PATH, HOME: root, CAIRN_MACOS_GUEST_CONFIG: file, CAIRN_RUN_WITHOUT_CODEX: "codex" } });
-  assert.deepEqual([result.code, result.stderr], [1, "CAIRN_RUN_WITHOUT_CODEX must be true or false, not codex\n"]);
+    env: { PATH: process.env.PATH, HOME: root, CAIRN_MACOS_GUEST_CONFIG: file, CAIRN_ONE_COMPUTER_ACCOUNT: "codex" } });
+  assert.deepEqual([result.code, result.stderr], [1, "The account codex has no steps on macos yet\n"]);
 });
 
 void test("a guest that uses Claude gets the Claude Code a new person gets, over the one it was provisioned with, and its log names the version", async context => {
@@ -1711,11 +1748,11 @@ void test("published stages survive interruption and cannot be replaced", async 
 });
 
 void test("Mac receipt controller and its descendants exclude action credentials", async () => {
-  const program = 'if (Object.keys(process.env).some(name => /^(ACTIONS_|INPUT_)|TOKEN/i.test(name)) || !process.env.CAIRN_PRODUCT_BROWSER_FAILURE || process.env.CAIRN_RUN_WITHOUT_CODEX !== "true") process.exit(4);';
+  const program = 'if (Object.keys(process.env).some(name => /^(ACTIONS_|INPUT_)|TOKEN/i.test(name)) || !process.env.CAIRN_PRODUCT_BROWSER_FAILURE || process.env.CAIRN_ONE_COMPUTER_ACCOUNT !== "claude" || !process.env.CAIRN_ONE_COMPUTER_REPOSITORY || !process.env.CAIRN_ONE_COMPUTER_REPOSITORY_ID) process.exit(4);';
   const controller = program + 'const child = require("node:child_process").spawnSync(process.execPath, ["-e", process.argv[1]]); process.exit(child.status ?? 5);';
   const credentials = Object.fromEntries(["ACTIONS_RUNTIME_TOKEN", "ACTIONS_RUNTIME_URL", "ACTIONS_RESULTS_URL", "INPUT_GITHUB-TOKEN", "GITHUB_TOKEN", "GH_TOKEN"].map(name => [name, "fixture"]));
   await assert.doesNotReject(launchReceiptController(["-e", controller, program], () => Promise.resolve(undefined),
-    { ...credentials, PATH: process.env.PATH, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_RUN_WITHOUT_CODEX: "true" }));
+    { ...credentials, PATH: process.env.PATH, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_ONE_COMPUTER_ACCOUNT: "claude", CAIRN_ONE_COMPUTER_REPOSITORY: "fixture/repo", CAIRN_ONE_COMPUTER_REPOSITORY_ID: "7" }));
 });
 
 void test("Mac receipts reject a valid health payload in setup.json", async context => {
@@ -1798,6 +1835,7 @@ void test("Mac Install keeps health independent of the browser", () => {
   assert.deepEqual(macHostInstallStages(route), [...start, "health"]);
   assert.deepEqual(macHostInstallStages({ ...route, reinstall: true }), [...start, "health", "signins", "reinstall", "machine-check-reinstall"]);
   assert.deepEqual(macHostInstallStages({ ...route, product: true }), [...start, "signins", "machine-check", "journey", "access", "browser"]);
+  assert.deepEqual(macHostInstallStages({ ...route, product: true, oneComputer: true }), [...start, "signins", "machine-check", "journey", "access", "browser", "one-computer"]);
   assert.deepEqual(macHostInstallStages({ ...route, product: true, pair: true }), start);
 });
 
@@ -1852,13 +1890,12 @@ void test("product receipts distinguish each browser and fail on missing evidenc
   const noOutput = await result();
   assert.equal(noOutput.passed, false);
   assert.match(noOutput.summary, /macos browser-claude: not tested\nmacos browser-codex: not tested/u);
-  assert.match((await installedProductResults(directory, { ...env, CAIRN_RUN_WITHOUT_CODEX: "true" })).summary, /^Partial rerun refused\nThe results job has CAIRN_RUN_WITHOUT_CODEX=true, but this run started with false\n[^]*macos browser-claude: not tested\nmacos agent-start-stop: passed/u);
-  process.env.CAIRN_RUN_WITHOUT_CODEX = "true";
+  process.env.CAIRN_ONE_COMPUTER_ACCOUNT = "claude";
   await recordProductStep("access", false);
-  delete process.env.CAIRN_RUN_WITHOUT_CODEX;
-  assert.match((await result()).summary, /The results job has CAIRN_RUN_WITHOUT_CODEX=false, but this run started with true/u);
+  delete process.env.CAIRN_ONE_COMPUTER_ACCOUNT;
+  assert.match((await result()).summary, /The results job has no account, but this run started with the account claude/u);
   await recordProductStep("access", false);
-  assert.doesNotMatch((await result()).summary, /CAIRN_RUN_WITHOUT_CODEX/u);
+  assert.doesNotMatch((await result()).summary, /The results job has/u);
   await assert.rejects(readFile(claudeReceipt), { code: "ENOENT" });
   await assert.rejects(readFile(codexReceipt), { code: "ENOENT" });
   const codexPass = "INSTALLED browser=codex running=observed reply=observed stopped=confirmed";
@@ -1912,7 +1949,7 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   const id = { run: "41", attempt: "1", sha: "a".repeat(40) }, folder = join(root, `${config.namePrefix}41-1`);
   const guest = guestConfig({ ...config, root, stateDirectory: root });
   const settings = { GITHUB_RUN_ID: id.run, GITHUB_RUN_ATTEMPT: id.attempt, GITHUB_REPOSITORY: "fixture/repo", RUNNER_TEMP: root,
-    CAIRN_INSTALL_BUILD: id.sha, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_RUN_WITHOUT_CODEX: "", CAIRN_REPLICA_INPUT: join(root, "replica"),
+    CAIRN_INSTALL_BUILD: id.sha, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_ONE_COMPUTER_ACCOUNT: "", CAIRN_REPLICA_INPUT: join(root, "replica"),
     NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE: join(root, "token"), CAIRN_REPLICA_ACCESS_FILE: join(root, "access"),
     CAIRN_MEMBER_MACHINE: "member", CAIRN_MEMBER_JOIN_UPLOAD_OUTCOME: "", CAIRN_PAIR_STARTED: "", CAIRN_INSTALL_CONTROLLER_RECEIPTS: "", GITHUB_OUTPUT: "", GITHUB_STEP_SUMMARY: join(root, "summary") };
   const previous = Object.entries(settings).map(([key]) => [key, process.env[key]] as const);
@@ -1969,15 +2006,15 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   for (const [index, output] of outputs.slice(1).entries()) assert.match(output, /pair_receipt=.*"stage":"pair-macos-host","role":"host","outcome":"failed"/u, index === 0 ? "failed join" : "missing cleanup proof");
   await rm(join(root, "cairn-guest-evidence-41-1-macos"), { recursive: true });
   await rm(join(root, "cairn-guest-staging-41-1-macos"), { recursive: true, force: true });
-  Object.assign(process.env, { CAIRN_RUN_WITHOUT_CODEX: "", CAIRN_PAIR_STARTED: "", CAIRN_MEMBER_JOIN_UPLOAD_OUTCOME: "skipped", CAIRN_INSTALL_CONTROLLER_RECEIPTS: "", GITHUB_OUTPUT: join(root, "output-without-codex") });
+  Object.assign(process.env, { CAIRN_ONE_COMPUTER_ACCOUNT: "", CAIRN_PAIR_STARTED: "", CAIRN_MEMBER_JOIN_UPLOAD_OUTCOME: "skipped", CAIRN_INSTALL_CONTROLLER_RECEIPTS: "", GITHUB_OUTPUT: join(root, "output-one-computer") });
   report.stages = { browser: 1 };
   await mkdir(folder, { recursive: true });
   await writeFile(join(folder, "carried"), "");
-  await writeFile(join(folder, "without-codex"), "true");
+  await writeFile(join(folder, "one-computer-account"), "claude");
   await finish();
   assert.deepEqual((await readdir(join(root, "cairn-guest-evidence-41-1-macos"))).filter(name => name.startsWith("panes-browser")), ["panes-browser-claude.enc"]);
   assert.equal(printed.mock.calls.filter(call => call.arguments[0] === "::warning::BROWSER_PANE_READ_FAILED panes-browser-codex.log").length, 1, "only the run with both agents misses Codex's screen");
-  assert.ok(printed.mock.calls.some(call => call.arguments[0] === "::error::Mac teardown has CAIRN_RUN_WITHOUT_CODEX=false, but this run started with true"));
+  assert.ok(printed.mock.calls.some(call => call.arguments[0] === "::error::Mac teardown has no account, but this run started with the account claude"));
   assert.equal(process.exitCode, 1);
   await everyLoginProblemIsNamed(async (stages, lines) => {
     report.stages = stages;

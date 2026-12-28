@@ -10,11 +10,12 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, AgentSwitch, GeminiConversationRoute, PromptSubmission, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
+import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, ManagedRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
 import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
-  claudeFooterShowing, geminiTaskStripShowing, promptPermissionMode, recognizeClaudeDraft, recognizeEmptyPrompt,
+  geminiTaskStripShowing, recognizeEmptyPrompt,
   recognizeGeminiDraft, recognizeGeminiIdleDraft, recognizeGeminiWorkingEmptyPrompt, recognizeTurnInProgress,
 } from "../answer/index.ts";
 import { monotonicNowMs } from "@cairn/herdr-client";
@@ -30,10 +31,14 @@ import type {
 import type { InputOrigin } from "../input/index.ts";
 import type { LeaseRegistry } from "../lease/index.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
+import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
+import { runSavedSwitch, type SavedSwitchDependencies, type SavedSwitchOutcome, type SavedSwitchPort } from "./saved-switch.ts";
 import { differentProcess, sameProcess, type RestartPhase, type RestartAdmission, type RestartEffect, type RestartProcess } from "./holds.ts";
 
 /** The prompt a working agent gets before it is stopped. */
 export const WRAP_UP_PROMPT = "Cairn is restarting you to change your permission mode. Finish your current step, then stop and wait.";
+
+export type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer };
 
 export type RestartableKind = "claude" | "gemini";
 type ObservedRestartProcess = RestartProcess & Readonly<{
@@ -47,18 +52,6 @@ const RELAUNCH_ATTEMPTS = 3;
 /** A relaunch is repeated only while this much of the start wait is left to resume in. */
 export const RELAUNCH_REPEAT_MIN_MS = 20_000;
 export const RESTART_OPERATOR_REQUIRED = "operator-session-required";
-
-export type RestartCaller = AuthorityCaller & Readonly<{ operatorCurrent?: () => boolean }>;
-
-/** What one machine write did: done, refused with the machine's code, or sent with no answer. */
-export type RestartStep =
-  | Readonly<{ kind: "done"; replacement?: AgentStartActionResult; switch?: AgentSwitch; submission?: PromptSubmission }>
-  | Readonly<{ kind: "refused"; code: string }>
-  | Readonly<{ kind: "unknown" }>;
-
-export type RestartScreenRead =
-  | Readonly<{ kind: "read"; text: string }>
-  | Readonly<{ kind: "failed"; reason: string }>;
 
 /** Whether the machine holds the conversation for the folder; unknown when its list cannot say. */
 export type ConversationHeld = ConversationCheck | "unknown";
@@ -77,7 +70,6 @@ export type RestartStartLimits = Readonly<{ leftMs: number; minimumMs: number }>
 export interface RestartPort {
   readScreen(nodeId: string, paneId: string): Promise<RestartScreenRead>;
   holdsConversation(nodeId: string, kind: RestartableKind, workingDirectory: string, sessionId: string): Promise<ConversationHeld>;
-  readSettings?(nodeId: string, payload: AgentSettingsReadActionPayload): Promise<AgentSettingsReadResult | undefined>;
   readPaidModel?(nodeId: string, payload: AgentPaidModelReadActionPayload): Promise<AgentPaidModelReadResult>;
   readProcess?(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): Promise<ObservedRestartProcess | undefined>;
   processExited?(nodeId: string, process: RestartProcess): Promise<boolean>;
@@ -95,9 +87,10 @@ export interface RestartFeedView {
   lookupKillTarget(nodeId: string, agentId: string): KillTargetRecord | undefined;
   observeRawRecords(nodeId: string, observer: RawRecordObserver): FeedSubscription;
   onRosterComplete(listener: RosterCompleteListener): FeedSubscription;
+  onAuthoritativeList: SavedSwitchDependencies["feed"]["onAuthoritativeList"];
+  /** Whether an open saved switch holds this pane. */
+  switchHolds?(nodeId: string, paneId: string): boolean;
 }
-
-export type RestartTimer = (callback: () => void, delayMs: number) => () => void;
 
 /**
  * Runs an operation in turn with every input frame for that agent, by session and by occurrence.
@@ -118,11 +111,17 @@ export type RestartHandlerOptions = Readonly<{
   /** The role stored for the restarted agent, under its Cairn ref or its session ref. */
   storedRoleFor?: (nodeId: string, kind: string, sessionId: string, identity: IdentityRead) => StoredRoleRead;
   port: RestartPort;
+  /** Carries a Claude agent's saved switch. */
+  switchPort: SavedSwitchPort;
+  /** The gateway route a gateway machine's agent has to come back on; undefined on its own login. */
+  expectedRouteFor?: (nodeId: string) => ManagedRoute | undefined;
   leases: Pick<LeaseRegistry, "authorizeSessionMutation">;
   isConnectedFor: (nodeId: string) => boolean;
   resumeFor: (nodeId: string) => boolean;
   bypassFor: (nodeId: string) => "allowed" | "not-allowed" | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  /** Asked before the stop, so an agent is never stopped for a start that would be refused. */
+  gatewayStartRefusal?: (nodeId: string, kind: string, paid: boolean) => string | undefined;
   /** Why a relaunch on that paid key is refused; without it, every paid switch is. */
   paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
   holdManagedRestart?: (nodeId: string, occurrenceId: string) => (() => void) | undefined;
@@ -271,10 +270,9 @@ function restartableKind(snapshot: RawAgentSnapshot): RestartableKind | undefine
 }
 
 /**
- * Switches an agent between default and bypass permissions (CAI-2354): asks a working agent to
- * wrap up, stops it at an empty input box, and resumes its conversation in the same pane in the
- * chosen mode. The stop counts once the agent has left the feed and its box has left the pane;
- * success requires the session back in the same pane and independent evidence of its mode.
+ * Switches an agent between default and bypass permissions (CAI-2354). A Claude switch is saved on
+ * the agent's own machine, which ends the process and starts it again (CAI-7062). A Gemini agent is
+ * asked to wrap up, stopped at an empty input box and resumed here until CAI-7068.
  *
  * Who may switch: with Access configured, only a signed-in operator. Without Access the token is
  * the operator's credential, and a token holder can already start a bypass agent with agent.start,
@@ -320,24 +318,20 @@ export class AgentRestartHandler {
       return this.#result(message, "in-progress");
     }
     const { target } = prepared;
-    let admission: RestartAdmission | undefined;
-    try {
-      admission = this.#options.admitRestart?.(message.nodeId, {
-        paneId: target.record.paneId, sessionId: target.sessionId,
-      }, target.caller);
-    } catch {
-      return errorMessage(message.requestId, "spawn-failed", "Source admission unavailable");
-    }
-    if (this.#options.admitRestart !== undefined && admission === undefined) {
-      return errorMessage(message.requestId, "spawn-failed", "Source admission unavailable");
-    }
+    const admitted = this.#admit(target);
+    if (admitted === "refused") return this.#unavailable(message);
+    const { admission } = admitted;
     this.#inFlight.add(flightKey);
     const progress: Progress = { enterSent: false, stopSeen: false, relaunchSent: false };
     try {
+      if (target.kind === "gemini" && this.#options.feed.switchHolds?.(message.nodeId, target.record.paneId) === true) {
+        return this.#unavailable(message, AGENT_SWITCH_REFUSALS.open);
+      }
       // The exact row, before anything is stopped. The connector's record keeps the relaunch paid.
       if (target.snapshot.paid_record !== undefined) return this.#unavailable(message, PAID_RECORD_REFUSALS[target.snapshot.paid_record]);
       const refusal = await this.#paidRowRefusal(target);
       if (refusal !== undefined) return this.#unavailable(message, refusal);
+      if (target.kind === "claude") return await this.#switch(target, admission);
       return this.#noteStartFailure(target, await this.#run(target, admission, progress));
     } catch (error) {
       this.#options.onDiagnostic?.(error);
@@ -345,6 +339,18 @@ export class AgentRestartHandler {
     } finally {
       this.#inFlight.delete(flightKey);
       admission?.finish();
+    }
+  }
+
+  /** A move of the machine refuses a switch before anything is saved or typed. */
+  #admit({ message, record, sessionId, caller }: Switch): Readonly<{ admission: RestartAdmission | undefined }> | "refused" {
+    if (this.#options.admitRestart === undefined) return { admission: undefined };
+    try {
+      const admission = this.#options.admitRestart(message.nodeId, { paneId: record.paneId, sessionId }, caller);
+      return admission === undefined ? "refused" : { admission };
+    } catch (error: unknown) {
+      this.#options.onDiagnostic?.(new Error("Source admission failed", { cause: error }));
+      return "refused";
     }
   }
 
@@ -367,9 +373,12 @@ export class AgentRestartHandler {
   }
 
   async #paidRowRefusal({ message, snapshot }: Switch): Promise<string | undefined> {
-    if (snapshot.paid_key === undefined) return undefined;
-    if (this.#options.paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
-    return await this.#options.paidKeyRefusalFor(message.nodeId, snapshot.paid_key);
+    return snapshot.paid_key === undefined ? undefined : await this.#paidKeyRefusal(message.nodeId, snapshot.paid_key);
+  }
+
+  async #paidKeyRefusal(nodeId: string, name: string): Promise<string | undefined> {
+    return this.#options.paidKeyRefusalFor === undefined ? "Paid keys could not be read. Try again."
+      : await this.#options.paidKeyRefusalFor(nodeId, name);
   }
 
   // A paid conversation needs its key, which is asked for before the stop, and no subscription.
@@ -427,7 +436,8 @@ export class AgentRestartHandler {
     if (message.permissionMode === "bypass" && this.#options.bypassFor(message.nodeId) !== "allowed") {
       return reply(this.#result(message, "bypass-not-allowed"));
     }
-    const routeRefusal = this.#routeRefusal(message.nodeId, snapshot, kind);
+    const paid = snapshot.paid_key !== undefined || snapshot.paid_record !== undefined;
+    const routeRefusal = this.#options.gatewayStartRefusal?.(message.nodeId, kind, paid) ?? this.#routeRefusal(message.nodeId, snapshot, kind);
     if (routeRefusal !== undefined) return reply(this.#unavailable(message, routeRefusal));
     return {
       kind: "ready",
@@ -445,15 +455,55 @@ export class AgentRestartHandler {
     };
   }
 
+  /** The last check of the conversation, then the saved switch carries it from here. */
+  async #switch(target: Switch, admission: RestartAdmission | undefined): Promise<ServerMessage> {
+    const { message, caller } = target;
+    const refused = await this.#conversationRefusal(target);
+    if (refused !== undefined) return refused;
+    // Asked before the save: a paid row without its live operator saves nothing.
+    if (caller.operatorCurrent?.() === false) return this.#operatorRequired(message);
+    if (admission?.canWrite() === false) return this.#unavailable(message);
+    this.#options.requireLaunchSlot?.(message.nodeId);
+    // A request ID starts over when the page reloads, and a known switch ID is answered with the old switch.
+    const switchId = randomUUID();
+    const expectedRoute = this.#options.expectedRouteFor?.(message.nodeId);
+    const outcome = await runSavedSwitch({ switchId, nodeId: message.nodeId, agentId: message.agentId,
+      occurrenceId: message.occurrenceId, permissionMode: message.permissionMode, caller,
+      ...(expectedRoute === undefined ? {} : { expectedRoute }) }, {
+      feed: this.#options.feed,
+      port: this.#options.switchPort,
+      paidKeyRefusalFor: async (nodeId, name) => await this.#paidKeyRefusal(nodeId, name),
+      startRefusal: (nodeId, paid) => this.#options.gatewayStartRefusal?.(nodeId, "claude", paid),
+      inAgentOrder: this.#inAgentOrder,
+      schedule: this.#schedule,
+      wrapUpWaitMs: this.#options.wrapUpWaitMs,
+      onDiagnostic: (text, error) => this.#options.onDiagnostic?.(error === undefined ? text : new Error(text, { cause: error })),
+      ...(admission === undefined ? {} : { canWrite: () => admission.canWrite() }),
+    });
+    return this.#switchReply(target, switchId, outcome);
+  }
+
+  #switchReply({ message, sessionId }: Switch, switchId: string, outcome: SavedSwitchOutcome): ServerMessage {
+    const answer = switchAnswer(outcome);
+    switch (answer.kind) {
+      case "saved": return { ...this.#result(message, "switching", { sessionId }), switchId };
+      case "unsent-text":
+      case "wrap-up-timeout": return this.#result(message, answer.kind);
+      case "operator-required": return this.#operatorRequired(message);
+      case "gone": return this.#gone(message);
+      case "unavailable": return this.#unavailable(message, answer.words);
+    }
+  }
+
+  async #conversationRefusal({ message, kind, workingDirectory, sessionId }: Switch): Promise<ServerMessage | undefined> {
+    const held = await this.#options.port.holdsConversation(message.nodeId, kind, workingDirectory, sessionId);
+    return held === "held" || held === "unknown" ? undefined : this.#result(message, CONVERSATION_REFUSALS[held]);
+  }
+
   async #run(target: Switch, admission: RestartAdmission | undefined, progress: Progress): Promise<ServerMessage> {
     const { message, sessionId } = target;
-    const held = await this.#options.port.holdsConversation(message.nodeId, target.kind, target.workingDirectory, sessionId);
-    if (held !== "held" && held !== "unknown") {
-      return this.#result(message, CONVERSATION_REFUSALS[held]);
-    }
-    // Read while the old session still runs: a long transcript takes seconds. It wins over a later model change.
-    const settings = target.kind === "claude" ? await this.#options.port.readSettings?.(message.nodeId,
-      { kind: "claude", sessionId, ...recordedSettings(target) }) : undefined;
+    const refused = await this.#conversationRefusal(target);
+    if (refused !== undefined) return refused;
     if (admission?.canWrite() === false) return this.#unavailable(message);
     const watch = new AgentWatch(this.#options.feed, message.nodeId, (snapshot) => snapshot.terminal_id === message.agentId);
     let releaseHold: (() => void) | undefined;
@@ -461,19 +511,17 @@ export class AgentRestartHandler {
     try {
       try {
         this.#options.requireLaunchSlot?.(message.nodeId);
-        if (target.kind === "gemini") {
-          const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, sessionId);
-          if (process === undefined || admission?.canWrite() === false || this.#stillTheAgent(target) === undefined
-            || process.permissionMode === undefined) {
-            return this.#unavailable(message);
-          }
-          const loginRefusal = geminiLoginRefusal(process.conversation);
-          if (loginRefusal !== undefined) return this.#unavailable(message, loginRefusal);
-          if (process.permissionMode === message.permissionMode) {
-            return this.#result(message, "same-mode");
-          }
-          prior = process;
+        const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, sessionId);
+        if (process === undefined || admission?.canWrite() === false || this.#stillTheAgent(target) === undefined
+          || process.permissionMode === undefined) {
+          return this.#unavailable(message);
         }
+        const loginRefusal = geminiLoginRefusal(process.conversation);
+        if (loginRefusal !== undefined) return this.#unavailable(message, loginRefusal);
+        if (process.permissionMode === message.permissionMode) {
+          return this.#result(message, "same-mode");
+        }
+        prior = process;
         const wrapped = await this.#wrapUp(target, watch, admission);
         if (wrapped.kind === "reply") {
           return wrapped.reply;
@@ -487,13 +535,16 @@ export class AgentRestartHandler {
         // Asked again after the wrap-up: a row removed meanwhile would stop an agent that cannot come back.
         const removed = await this.#paidRowRefusal(target);
         if (removed !== undefined) return this.#unavailable(message, removed);
+        // A move can open during the wrap-up, and this agent could not be started again.
+        const moving = this.#options.gatewayStartRefusal?.(message.nodeId, target.kind, target.snapshot.paid_key !== undefined);
+        if (moving !== undefined) return this.#unavailable(message, moving);
         releaseHold = this.#options.holdManagedRestart?.(message.nodeId, message.occurrenceId);
         const stopped = await this.#stop(target, watch, admission, prior, progress);
         if (stopped.kind === "reply") return stopped.reply;
       } finally {
         watch.close();
       }
-      return await this.#relaunch(target, admission, prior, progress, settings);
+      return await this.#relaunch(target, admission, prior, progress);
     } finally {
       releaseHold?.();
     }
@@ -502,37 +553,12 @@ export class AgentRestartHandler {
   /**
    * Waits for a resting agent. A working one is asked once to wrap up; a blocked one gets one
    * Escape per question, which declines it. After a wrap-up or background work the agent must rest
-   * across two rosters, since Claude Code briefly reads idle before it takes up a queued prompt.
+   * across two rosters, read from its screen.
    */
   async #wrapUp(target: Switch, watch: AgentWatch, admission: RestartAdmission | undefined): Promise<PhaseEnd> {
     watch.arm(this.#schedule, this.#options.wrapUpWaitMs);
     const progress: WrapUpProgress = { wrapUpSent: false, backgroundSeen: false, restingRosters: 0, escapedAt: undefined };
-    if (target.kind === "gemini") return await this.#wrapUpGemini(target, watch, admission, progress);
-    let event: WatchEvent = "record";
-    for (;;) {
-      if (event === "expired") {
-        return { kind: "reply", reply: this.#result(target.message, "wrap-up-timeout") };
-      }
-      if (target.caller.operatorCurrent?.() === false) return { kind: "reply", reply: this.#operatorRequired(target.message) };
-      const latest = this.#stillTheAgent(target);
-      if (latest === undefined) {
-        return { kind: "reply", reply: this.#gone(target.message) };
-      }
-      progress.backgroundSeen ||= latest.claude_session_status === "shell";
-      if (isResting(latest)) {
-        progress.restingRosters += event === "roster" ? 1 : 0;
-        if ((!progress.wrapUpSent && !progress.backgroundSeen) || progress.restingRosters >= 2) {
-          return CONTINUE;
-        }
-      } else {
-        progress.restingRosters = 0;
-      }
-      const nudged = await this.#nudge(target, latest, progress, admission, latest.agent_status === "working", watch);
-      if (nudged.kind === "reply") {
-        return nudged;
-      }
-      event = await watch.next();
-    }
+    return await this.#wrapUpGemini(target, watch, admission, progress);
   }
 
   async #wrapUpGemini(target: Switch, watch: AgentWatch, admission: RestartAdmission | undefined,
@@ -593,7 +619,7 @@ export class AgentRestartHandler {
       const prompted = await this.#inOrder(target, async (): Promise<PhaseEnd | typeof DEFER> => {
         const draft = await this.#draftCheck(target, true);
         if (draft.kind !== "continue") return draft;
-        if (target.kind === "gemini" && watch.expired) return DEFER;
+        if (watch.expired) return DEFER;
         if (this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#gone(message) };
         const sent = await this.#effect(admission, "wrap-up",
           effect => this.#options.port.submitPrompt(message.nodeId, target.caller, record.paneId, WRAP_UP_PROMPT, effect));
@@ -604,11 +630,11 @@ export class AgentRestartHandler {
       }
       if (prompted.kind === "continue") progress.wrapUpSent = true;
     }
-    const current = target.kind === "gemini" ? this.#stillTheAgent(target) : latest;
+    const current = this.#stillTheAgent(target);
     if (current === undefined) return { kind: "reply", reply: this.#gone(message) };
     const question = current.state_change_seq ?? -1;
     if (current.agent_status === "blocked" && progress.escapedAt !== question) {
-      if (target.kind === "gemini" && watch.expired) return CONTINUE;
+      if (watch.expired) return CONTINUE;
       if (this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#gone(message) };
       progress.escapedAt = question;
       const escaped = await this.#effect(admission, "escape",
@@ -626,21 +652,14 @@ export class AgentRestartHandler {
     progress: Progress): Promise<PhaseEnd> {
     const { message, record } = target;
     const exited = await this.#inOrder(target, async (): Promise<PhaseEnd> => {
-      if (target.kind === "gemini") {
-        const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind, target.sessionId);
-        if (prior === undefined || current === undefined || !sameProcess(prior, current)
-          || this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#unavailable(message) };
-        const loginRefusal = geminiLoginRefusal(current.conversation);
-        if (loginRefusal !== undefined) return { kind: "reply", reply: this.#unavailable(message, loginRefusal) };
-      }
+      const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind, target.sessionId);
+      if (prior === undefined || current === undefined || !sameProcess(prior, current)
+        || this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#unavailable(message) };
+      const loginRefusal = geminiLoginRefusal(current.conversation);
+      if (loginRefusal !== undefined) return { kind: "reply", reply: this.#unavailable(message, loginRefusal) };
       const draft = await this.#draftCheck(target);
       if (draft.kind === "reply") {
         return draft;
-      }
-      if (admission !== undefined && target.kind === "claude") {
-        const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind);
-        if (prior === undefined || current === undefined || !sameProcess(prior, current)
-          || this.#stillTheAgent(target) === undefined) return { kind: "reply", reply: this.#unavailable(message) };
       }
       // The last look, with no lookup between it and the first key of the stop.
       const changed = this.#changedSinceAccepted(target);
@@ -649,13 +668,9 @@ export class AgentRestartHandler {
       const typed = await this.#effect(admission, "exit-text",
         effect => this.#options.port.sendText(message.nodeId, target.caller, record.paneId, EXIT_COMMAND, effect));
       if (typed.kind !== "done") return this.#writeResult(message, "exit command", typed);
-      if (admission !== undefined || target.kind === "gemini") {
-        const delivered = await this.#exitTextDelivered(target, watch, admission, prior);
-        if (!delivered) {
-          return { kind: "reply", reply: this.#exitNotEntered(target) };
-        }
+      if (!await this.#exitTextDelivered(target, watch, admission, prior)) {
+        return { kind: "reply", reply: this.#exitNotEntered(target) };
       }
-      if (target.kind === "claude" && !this.#stillOnItsAccount(target)) return { kind: "reply", reply: this.#exitNotEntered(target) };
       const entered = await this.#effect(admission, "enter", effect => {
         progress.enterSent = true;
         return this.#options.port.sendKeys(message.nodeId, target.caller, record.paneId, ["Enter"], effect);
@@ -694,23 +709,7 @@ export class AgentRestartHandler {
     return { ...reply, message: `${reply.message}. /exit may still be in the input box.` };
   }
 
-  async #exitTextDelivered(target: Switch, watch: AgentWatch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<boolean> {
-    if (target.kind === "gemini") return await this.#geminiExitTextDelivered(target, watch, admission, prior);
-    const { message, record } = target;
-    while (target.caller.operatorCurrent?.() !== false && admission?.canWrite() !== false && this.#stillOnItsAccount(target)) {
-      const screen = await this.#options.port.readScreen(message.nodeId, record.paneId);
-      if (screen.kind !== "read") return false;
-      if (recognizeClaudeDraft(screen.text, EXIT_COMMAND)) {
-        const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind);
-        return !watch.expired && prior !== undefined && current !== undefined && sameProcess(prior, current)
-          && admission?.canWrite() !== false && this.#stillOnItsAccount(target);
-      }
-      if (await watch.next() === "expired") return false;
-    }
-    return false;
-  }
-
-  async #geminiExitTextDelivered(target: Switch, watch: AgentWatch, admission: RestartAdmission | undefined,
+  async #exitTextDelivered(target: Switch, watch: AgentWatch, admission: RestartAdmission | undefined,
     prior: RestartProcess | undefined): Promise<boolean> {
     const { message, record } = target;
     while (target.caller.operatorCurrent?.() !== false && admission?.canWrite() !== false && this.#stillTheAgent(target) !== undefined) {
@@ -757,23 +756,20 @@ export class AgentRestartHandler {
 
   async #boxGone(target: Switch): Promise<boolean> {
     const screen = await this.#options.port.readScreen(target.message.nodeId, target.record.paneId);
-    return screen.kind === "read" && (target.kind === "claude" ? !claudeFooterShowing(screen.text)
-      : !recognizeEmptyPrompt(screen.text, "gemini") && !recognizeGeminiDraft(screen.text, EXIT_COMMAND));
+    return screen.kind === "read" && !recognizeEmptyPrompt(screen.text, "gemini") && !recognizeGeminiDraft(screen.text, EXIT_COMMAND);
   }
 
   async #relaunch(target: Switch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined,
-    progress: Progress, settings: AgentSettingsReadResult | undefined): Promise<ServerMessage> {
+    progress: Progress): Promise<ServerMessage> {
     const { message, record, sessionId } = target;
     if (target.caller.operatorCurrent?.() === false) {
       return this.#result(message, "start-failed", { sessionId, startCode: RESTART_OPERATOR_REQUIRED });
     }
-    const bypass = message.permissionMode === "bypass";
     const back = (snapshot: RawAgentSnapshot): boolean => snapshot.pane_id === record.paneId
       && (admission === undefined || (snapshot.terminal_id === message.agentId && snapshot.name === target.name
         && snapshot.interactive_ready === true))
       && restartableKind(snapshot) === target.kind
-      && usableSessionId(snapshot) === sessionId
-      && (target.kind === "gemini" || (snapshot.permission_mode === "bypass") === bypass);
+      && usableSessionId(snapshot) === sessionId;
     const watch = new AgentWatch(this.#options.feed, message.nodeId, back);
     let finishLaunch: ReturnType<NonNullable<RestartHandlerOptions["trackLaunch"]>>;
     let confirmedIdentity: string | null | undefined;
@@ -790,7 +786,7 @@ export class AgentRestartHandler {
         if (admission !== undefined && effect === undefined) {
           return this.#result(message, "start-failed", { sessionId, startCode: previous ?? "source-held" });
         }
-        const sent = payload ??= this.#startPayload(target, settings);
+        const sent = payload ??= this.#startPayload(target);
         started = await this.#options.port.start(message.nodeId, target.caller, sent, effect, () => {
           finishLaunch = this.#options.trackLaunch?.(message.nodeId, sent, message.agentId, message.occurrenceId);
         }, () => { progress.relaunchSent = true; },
@@ -861,24 +857,22 @@ export class AgentRestartHandler {
 
   async #confirmReplacementProcess(target: Switch, latest: RawAgentSnapshot, back: (record: RawAgentSnapshot) => boolean,
     admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<RawAgentSnapshot | null | undefined> {
-    if (admission === undefined && target.kind === "claude") return latest;
     if (prior === undefined) return null;
     const { nodeId, agentId } = target.message;
     const process = await this.#options.port.readProcess?.(nodeId, target.record.paneId, target.kind);
     const current = this.#snapshotOf(nodeId, agentId);
     if (admission?.canWrite() === false || (process !== undefined && !differentProcess(prior, process))) return null;
     if (process === undefined || current === undefined || !back(current)
-      || (target.kind === "gemini" && process.permissionMode !== target.message.permissionMode)) return undefined;
+      || process.permissionMode !== target.message.permissionMode) return undefined;
     return current;
   }
 
   async #replacementPromptReady(target: Switch): Promise<boolean> {
     const screen = await this.#options.port.readScreen(target.message.nodeId, target.record.paneId);
-    return screen.kind === "read" && (target.kind === "gemini" ? recognizeEmptyPrompt(screen.text, target.kind)
-      : promptPermissionMode(screen.text, target.kind) === target.message.permissionMode);
+    return screen.kind === "read" && recognizeEmptyPrompt(screen.text, "gemini");
   }
 
-  #startPayload(target: Switch, settings: AgentSettingsReadResult | undefined): AgentStartActionPayload {
+  #startPayload(target: Switch): AgentStartActionPayload {
     const { message, record, snapshot } = target;
     const parentName = snapshot.parent_name ?? undefined;
     const parentNode = snapshot.parent_node ?? undefined;
@@ -895,9 +889,7 @@ export class AgentRestartHandler {
       ...(parentNode === undefined ? {} : { parentNode }),
       ...placementField("parentAgentId", parentPlacement({ source: "relaunch", row: snapshot, namedRows })),
       ...placementField("agentRole", rolePlacement({ newConversation: false, self, stored })),
-      ...(settings === undefined
-        ? { ...recordedSettings(target), ...(target.kind === "claude" ? { settingsAreFallback: true } : {}) }
-        : { ...settings, settingsFinal: true as const }),
+      ...recordedSettings(target),
       // Bypass needs a recorded launch, so an agent Cairn never recorded gets a new ID.
       cairnAgentId: snapshot.cairn_agent_id ?? this.#mintAgentId(),
       ...(message.permissionMode === "bypass" ? { permissionMode: "bypass" as const } : {}),
@@ -953,14 +945,8 @@ export class AgentRestartHandler {
     if (latest === undefined) return this.#gone(target.message);
     if (latest.paid_record !== undefined) return this.#unavailable(target.message, PAID_RECORD_REFUSALS[latest.paid_record]);
     if (latest.paid_key !== target.snapshot.paid_key) return this.#unavailable(target.message, "Paid key changed.");
-    // Gemini's rest is read from its screen, which the draft check has just done.
-    return target.kind === "gemini" || isResting(latest) ? undefined : this.#unavailable(target.message, "The agent is working again.");
-  }
-
-  /** Still the agent, and on the account it was accepted on. */
-  #stillOnItsAccount(target: Switch): boolean {
-    const latest = this.#stillTheAgent(target);
-    return latest !== undefined && latest.paid_record === undefined && latest.paid_key === target.snapshot.paid_key;
+    // Its rest is read from its screen, which the draft check has just done.
+    return undefined;
   }
 
   /** The agent's current record while it is still the same launch of the same conversation. */
@@ -1029,12 +1015,47 @@ export class AgentRestartHandler {
   }
 }
 
-// A recorded Claude agent sends only its record's values: the pane's read-back describes its first flags.
-function recordedSettings({ kind, launch, snapshot }: Switch): Pick<AgentStartActionPayload, "model" | "effort"> {
-  const claude = kind === "claude";
-  const model = claude && launch !== undefined ? launch.model : launch?.model ?? snapshot.observed_launch?.model;
-  const effort = claude && launch !== undefined ? launch.effort : launch?.effort ?? snapshot.observed_launch?.effort;
+function recordedSettings({ launch, snapshot }: Switch): Pick<AgentStartActionPayload, "model" | "effort"> {
+  const model = launch?.model ?? snapshot.observed_launch?.model;
+  const effort = launch?.effort ?? snapshot.observed_launch?.effort;
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+}
+
+export type SwitchAnswer =
+  | Readonly<{ kind: "saved" | "unsent-text" | "wrap-up-timeout" | "operator-required" | "gone" }>
+  | Readonly<{ kind: "unavailable"; words: string }>;
+
+/** What the run came to, as the page is told: the saved switch's row carries the rest. */
+export function switchAnswer(outcome: SavedSwitchOutcome): SwitchAnswer {
+  if (outcome.kind === "end-requested") return { kind: "saved" };
+  switch (outcome.reason) {
+    // The machine may have ended it, or the agent left first: only the saved switch can tell.
+    case "left":
+    case "end-unconfirmed": return { kind: "saved" };
+    case "unsent-text":
+    case "wrap-up-timeout":
+    case "operator-required":
+    case "gone": return { kind: outcome.reason };
+    default: return { kind: "unavailable", words: switchStopWords(outcome.reason, outcome.detail) };
+  }
+}
+
+/** Why a saved switch stopped, in one plain line. */
+function switchStopWords(reason: Extract<SavedSwitchOutcome, { kind: "stopped" }>["reason"], detail: string | undefined): string {
+  // Only a process really replaced gets these words; an unread one keeps the machine's own.
+  if (detail === AGENT_SWITCH_REFUSALS.processChanged) return "The agent restarted meanwhile. Try again.";
+  switch (reason) {
+    case "start-refused": return detail ?? "The agent could not be started again";
+    case "connection-lost": return "Machine disconnected";
+    case "not-saved": return detail ?? "Switch not saved";
+    case "screen-unread": return "Input box unreadable";
+    case "write-failed": return "Could not message the agent";
+    case "paid-key": return detail ?? "Paid key unavailable";
+    case "end-refused": return detail ?? AGENT_SWITCH_REFUSALS.endFailed;
+    case "switch-closed": return "Switch cancelled";
+    case "held": return "Source held for move";
+    default: return "Switch failed";
+  }
 }
 
 /** Only a conversation the member confirms as own-login may be relaunched without the gateway. */

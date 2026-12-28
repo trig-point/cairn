@@ -1,4 +1,4 @@
-import { REVIEW_CODEX_FLOOR, harnessVersionIn, type ReviewCredentials } from "@cairn/contract/fleet";
+import { MINIMUM_CLAUDE_VERSION, REVIEW_CODEX_FLOOR, harnessVersionIn, type ReviewCredentials } from "@cairn/contract/fleet";
 import { spawnSync } from "node:child_process";
 import { runReviewPreparation, runSeatCli, type CliSeatCapture, type SeatProcessGate } from "./seat-cli-process.ts";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -53,13 +53,11 @@ function meetsVersionFloor(version: string, floor: string): boolean {
   return version === floor;
 }
 
-export const claudeReviewFloor = "2.1.330";
-
 export function reviewCliQualification(binary: Exclude<Binary, "muse">, version: string, login = ""): Qualification {
   const cliVersion = harnessVersionIn(version);
   const qualified = cliVersion !== undefined && (binary === "codex"
     ? version === `codex-cli ${cliVersion}` && meetsVersionFloor(cliVersion, REVIEW_CODEX_FLOOR)
-    : version === `${cliVersion} (Claude Code)` && meetsVersionFloor(cliVersion, claudeReviewFloor));
+    : version === `${cliVersion} (Claude Code)` && meetsVersionFloor(cliVersion, MINIMUM_CLAUDE_VERSION));
   return {
     version: qualified ? "qualified" : "unsupported",
     ...(cliVersion === undefined ? {} : { cliVersion }),
@@ -350,6 +348,13 @@ function seatSettings(route: ClaudeGatewayRoute | undefined): string {
   return route ? JSON.stringify({ ...JSON.parse(claudeSettings) as Json, env: route.env }) : claudeSettings;
 }
 
+/** What a Windows program needs beside HOME and PATH. A test names its own source. */
+export function windowsSeatVariables(home: string, temp: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { SystemRoot, SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR } = source;
+  return { SystemRoot: SystemRoot ?? SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR,
+    USERPROFILE: home, TEMP: temp, TMP: temp, NoDefaultCurrentDirectoryInExePath: "1" };
+}
+
 export function prepareCli(binary: Binary, command: string, path: string, repo: string, home: string, scratch: string, cwd: string,
   standardTier = false, view?: string, excluded: readonly string[] = [], contributorMode = false, onPolicy?: () => void,
   discovery?: SeatToolDiscovery, gateway?: CodexGatewayRoute, claudeRoute?: ClaudeGatewayRoute): CliProfile {
@@ -357,11 +362,7 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
   checkCheckoutStartup(cwd, home);
   const { USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM } = process.env;
   const env: NodeJS.ProcessEnv = { HOME: home, USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TERM, PATH: path, TMPDIR: scratch };
-  if (process.platform === "win32") {
-    const { SystemRoot, SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR } = process.env;
-    Object.assign(env, { SystemRoot: SystemRoot ?? SYSTEMROOT, SystemDrive, APPDATA, LOCALAPPDATA, ProgramData, ProgramFiles, WINDIR,
-      USERPROFILE: home, TEMP: scratch, TMP: scratch, NoDefaultCurrentDirectoryInExePath: "1" });
-  }
+  if (process.platform === "win32") Object.assign(env, windowsSeatVariables(home, scratch));
   const offered = offeredSeatTools(discovery);
   const viewArgs = view === undefined ? [] : [viewProgram, view, ...(discovery ? [JSON.stringify({ discovery, scratch })] : [])];
   const mcpConfig = view === undefined ? {} : { [committedServerName]: { command: process.execPath, args: viewArgs } };

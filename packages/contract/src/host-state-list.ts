@@ -1,4 +1,7 @@
 import { readdirSync } from "node:fs";
+import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER_PREFIX } from "./cairn-folders.ts";
+import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
+import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 
 /** Everything on a host that an update can change. A way back after a failed update decides about each of these. */
 
@@ -25,9 +28,11 @@ export type HostStateEntry = Readonly<{
    * What a way back does with a change made after the save.
    * `refuses`: a person's or an agent's words can be in it, so nothing goes back.
    * `stays`: the live one stays; the saved one is used if it is missing, or if the update changed its form.
+   * `kept`: the live one is never written back, even if it is missing or the update changed its form. A saved row
+   * could make a program repeat what it already did.
    * `goesBack`: why nothing a person entered is lost. `hostOnly`: only Cairn's programs write it, so a change says nothing about a person.
    */
-  after: "refuses" | "stays" | Readonly<{ goesBack: string; hostOnly?: true }>;
+  after: "refuses" | "stays" | "kept" | Readonly<{ goesBack: string; hostOnly?: true }>;
   /** Written into the same file, and only when the update changed its schema: its file identity is pinned. */
   inPlace?: true;
   /** Holds keys: written back for this account only. */
@@ -54,6 +59,8 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "lane-attempts", root: "fleet", path: ".lane-attempts.sqlite", kind: "sqlite", after: "refuses" },
   { name: "ask-output", root: "fleet", path: ".operator-ask-output", kind: "sqlite", after: "stays" },
   { name: "sender-identity", root: "fleet", path: ".sender-identity.sqlite", kind: "sqlite", after: "stays" },
+  // A saved waiting message would be typed a second time.
+  { name: "agent-messages", root: "fleet", path: ".agent-messages.sqlite", kind: "sqlite", after: "kept" },
   { name: "session-tickets", root: "fleet", path: ".session-tickets.sqlite", kind: "sqlite", after: "stays" },
   { name: "turn-completions", root: "fleet", path: ".turn-completions.sqlite", kind: "sqlite", after: "stays" },
   { name: "terminals", root: "fleet", path: ".terminals.sqlite", kind: "sqlite", after: "stays" },
@@ -67,6 +74,8 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
   { name: "github-access", root: "state", path: "github-access", kind: "folder", after: "stays", keys: true },
+  { name: "github-apps", root: "state", path: GITHUB_APPS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
+  { name: "github-workflow-push", root: "state", path: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "linear-connections", root: "state", path: "linear-connections", kind: "folder", after: "stays", keys: true },
   { name: "linear-webhooks", root: "state", path: "linear-webhooks", kind: "folder", after: "stays", keys: true },
   { name: "install-admission", root: "state", path: "install-admission", kind: "folder", after: admission },
@@ -77,6 +86,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "agent-identities", root: "besideRoster", path: "agent-identities.json", kind: "file", after: "stays" },
   { name: "agent-parent-links", root: "besideRoster", path: "agent-parent-links.json", kind: "file", after: "stays" },
   { name: "start-attempts", root: "connector", path: "start-attempts-*.sqlite", kind: "sqlite", after: "stays" },
+  { name: "lane-copies", root: "connector", path: "lane-copies-*.sqlite", kind: "sqlite", after: "stays" },
   { name: "corpus-operations", root: "connector", path: "corpus-operations.db", kind: "sqlite", after: "stays" },
   // These three are known from the code only: no machine has shown them yet.
   { name: "connector-gateway-keys", root: "connector", path: "gateway-keys", kind: "folder", after: "stays", keys: true },
@@ -113,7 +123,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
   ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),
   ...leftAlone("The corpus is the person's own content, with its keys and its backup.", {
-    state: ["corpus*", "authoring", "deploy-keys.json", "keys", "backup", ".corpus-auth-*", ".cairn-corpus-*"], publisher: ["id_ed25519*", "bin"],
+    state: ["corpus*", "authoring", "deploy-keys.json", "keys", "backup", ".corpus-auth-*", `${CORPUS_STAGING_FOLDER_PREFIX}*`], publisher: ["id_ed25519*", "bin"],
   }),
   ...leftAlone("Setup's own progress.", { state: ["setup-lock.db*", "setup-parts.json", "setup-known-hosts.json"], config: ["final-check", "macos-screen-recording"] }),
   ...leftAlone("Only setup writes it: the tunnel's key, and the WSL holder with its task.", { state: ["setup-cloudflare"], launcher: ["setup"] }),
@@ -133,8 +143,8 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   }),
   ...leftAlone("Programs and releases beside the link.", { launcher: ["tools/*-*", "tools/gh", "tools/pnpm", "tools/cloudflared", "tools/bootstrap.lock", "tools/releases"], commands: ["herdr.pre-sign"], account: ["herdr-signing"] }),
   ...leftAlone("Herdr's own, except its config.", { herdr: ["*"] }),
-  ...leftAlone("A host update runs only on Windows.", { state: ["services"], home: ["Library/LaunchAgents", ".codex/hooks.json", ".codex/.cairn-profile"] }),
-  ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", ".cache/cairn", ".cairn/setup-check", ".gemini/*"] }),
+  ...leftAlone("A host update runs only on Windows.", { state: ["services"], home: ["Library/LaunchAgents", ".codex/hooks.json", `.codex/${CODEX_PROFILE_FOLDER_NAME}`] }),
+  ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", `.cache/${CONFIG_DIRECTORY_NAME}`, SETUP_PROBE_DIRECTORY, ".gemini/*"] }),
   ...leftAlone("A lock.", {
     state: ["install-lock*", "notification-lock.db*"], account: ["*-lock.db*", "review-admission/launch.lock"], launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],

@@ -1,3 +1,4 @@
+import { SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "@cairn/contract";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -204,8 +205,24 @@ async function turns(count = 5): Promise<void> {
   }
 }
 
+/** As Claude 2.1.358 asked on Windows, with its own marker on the given line. */
+function backgroundWork(marked: "1" | "2"): string {
+  const option = (number: string, words: string) => `${number === marked ? "  ❯ " : "    "}${number}. ${words}`;
+  return ["──────────────", "  Background work is running", "  The following will stop when you exit:", "",
+    "  scheduled task · every day at 3:07 AM · say lor-task-one", "", option("1", "Exit and stop tasks"),
+    option("2", "Move to background and exit"), option("3", "Stay"), "", "  enter to confirm · esc to cancel"].join("\n");
+}
+
 /** What the pane shows, going by how many keys went into it. */
 function switchScreen(keys: number, { typed, lostKeys, after }: Readonly<{ typed?: string; lostKeys?: boolean; after?: string }>) {
+  if (keys >= 2 && after === "background work") return Promise.resolve({ read: { text: backgroundWork("1") } });
+  if (keys >= 2 && after === "quoted above") {
+    return Promise.resolve({ read: { text: `  ❯ 1. Exit and stop tasks\n${backgroundWork("2")}` } });
+  }
+  if (keys >= 2 && after === "another option") return Promise.resolve({ read: { text: backgroundWork("2") } });
+  if (keys >= 2 && after === "quoted") {
+    return Promise.resolve({ read: { text: `${backgroundWork("1")}\n──────────────\n❯\u00a0a draft\n──────────────` } });
+  }
   if (keys >= 2 && after === "read fails") return Promise.reject(new Error("no reply"));
   if (keys >= 2 && after === "menu open") return Promise.resolve({ read: { text: "Select model\n❯ 1. Opus\n  2. Sonnet\nEsc to cancel" } });
   const hint = keys === 1 && lostKeys !== true ? "\n  ctrl+c again to exit" : "";
@@ -226,10 +243,14 @@ async function switchEndFixture(context: test.TestContext, options: {
   offered?: string;
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   /** What the look after the keys meets, and a Claude that dies of the first key. */
-  after?: "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
+  after?: "background work" | "another option" | "quoted" | "quoted above" | "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
   /** A stopped switch of another conversation holds the pane, already at the save or only afterwards. */
   held?: "before the save" | "after the save";
+  /** Claude's session files do not give the process, as with a folder that cannot be read. */
+  sessionsUnread?: boolean;
+  /** Herdr does not answer this read of the pane. */
+  unread?: "pane.get" | "agent.get";
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -260,9 +281,10 @@ async function switchEndFixture(context: test.TestContext, options: {
       if (options.alive !== undefined) return options.alive();
       return !(options.diesAtFirstKey === true && keys.length > 0);
     },
-    client: { request: (_node, method) => {
+    client: { request: (_node, method, params) => {
       reads.push(method);
       if (method === "agent.list") return Promise.resolve({ agents: [listed] });
+      if (method === options.unread) return Promise.reject(new Error("no answer"));
       if (method === "agent.get") {
         const other = keys.length > 0 && options.after === "other conversation";
         return Promise.resolve({ agent: other ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed });
@@ -274,7 +296,7 @@ async function switchEndFixture(context: test.TestContext, options: {
         return switchScreen(keys.length, options);
       }
       if (method === "pane.send_keys") {
-        keys.push("key");
+        keys.push(String((params as { keys: string[] }).keys));
         if (options.lostKeys === true) return Promise.reject(new Error("no pane"));
         return Promise.resolve({});
       }
@@ -286,7 +308,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       timer: new ManualTimer(), onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"),
       startMuseSessionServer: () => assert.fail("no Muse") }).port,
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
-    switchClaudeSessions: () => Promise.resolve(new Map([[11, sessionId]])),
+    switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
     seedTrust: () => Promise.resolve("already-trusted"),
     sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present" }),
@@ -440,6 +462,45 @@ void test("a Windows end kills nothing when its look after the keys fails or sho
     // Test contract corrected because: CAI-7280 a process that got a key may still leave, so the end is not refused.
     assert.equal((await end()).outcome, "unknown", after);
     assert.deepEqual([keys.length, calls], [2, []], after);
+  }
+});
+
+void test("a Windows end answers Claude's question about background work, and says so on the row where it stays", async (context) => {
+  for (const leaves of [true, false]) {
+    const made = await switchEndFixture(context, { after: "background work", stepped: true, alive: () => !leaves || !made.keys.includes("enter") });
+    assert.equal((await made.end()).outcome, leaves ? "ok" : "unknown");
+    assert.deepEqual(made.keys, ["ctrl+c", "ctrl+c", "enter"]);
+    assert.equal((await made.saved())?.detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK, !leaves);
+  }
+});
+
+void test("a Windows end presses Enter only on Claude's active question with the first option marked, read just now", async (context) => {
+  for (const [name, options, keys, named] of [
+    ["the words stand above an input box", { after: "quoted" }, 2, false],
+    ["another option is marked", { after: "another option" }, 2, true],
+    ["a marked line is quoted above the question, which has another option marked", { after: "quoted above" }, 2, true],
+    ["the screen is old", { after: "background work", lookTakesMs: 6_000 }, 2, true],
+  ] as const) {
+    const made = await switchEndFixture(context, { ...options, stepped: true, alive: () => true });
+    assert.equal((await made.end()).outcome, "unknown", name);
+    assert.equal(made.keys.length, keys, name);
+    assert.equal((await made.saved())?.detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK, named, name);
+  }
+});
+
+void test("an end that could not read Claude's session says so, and never calls it a changed conversation", async (context) => {
+  const made = await switchEndFixture(context, { sessionsUnread: true });
+  const reply = await made.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: "Process unread" });
+  assert.deepEqual([made.keys, made.calls, (await made.cancel()).outcome], [[], [], "ok"]);
+});
+
+void test("a read of the pane that failed says so, and never calls it a changed conversation", async (context) => {
+  for (const unread of ["pane.get", "agent.get"] as const) {
+    const made = await switchEndFixture(context, { unread, stepped: true });
+    const reply = await made.end();
+    assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: "Pane unread" }, unread);
+    assert.deepEqual(made.keys, [], unread);
   }
 });
 

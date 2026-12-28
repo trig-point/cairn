@@ -7,17 +7,22 @@ import { AGENT_EFFORT_LEVELS, SUPPORTED_AGENT_KINDS } from "@cairn/contract";
 import {
   buildLaunchFlags,
   bypassLaunchFlags,
+  claudeSkillOverrideSettings,
   codexCorpusMcpFlags,
+  codexHiddenSkillFlags,
   codexOwnPaneFlags,
   geminiSettingsFlags,
   parseCodexMcpGet,
   parseCodexMcpList,
   resolveCorpusMcpFlags,
+  resolveLaneHiddenSkills,
   type CodexMcpRegistrationRead,
 } from "../src/actions/launch-flags.ts";
+import { shellCommandLine } from "@cairn/host-service";
+import { nativeArgumentProblem } from "@cairn/host-service/windows-powershell";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS } from "../src/durable-write.ts";
 import { parseLaunchArgv } from "../src/launch-readback.ts";
-import { geminiTrustFlags } from "../src/actions/launch-flags.ts";
+import { geminiTrustFlags, setupCheckToolFlags } from "../src/actions/launch-flags.ts";
 
 const accepted = (flags: readonly string[]) => ({ accepted: true, flags });
 
@@ -296,3 +301,54 @@ void test("geminiTrustFlags leaves a copy that already holds its content unwritt
     rename: () => { throw new Error("file in use"); },
   }), first);
 });
+
+void test("resolveLaneHiddenSkills hides skills only for Claude and Codex lanes outside kept repositories", () => {
+  const configured = { skills: ["alpha-skill", "beta:skill", "alpha-skill"], keepInRepositories: ["example/kept-repo"] };
+  for (const kind of ["claude", "codex"]) {
+    assert.deepEqual(resolveLaneHiddenSkills(configured, "lane", kind, undefined), ["alpha-skill", "beta:skill"], `${kind} no repo`);
+    assert.deepEqual(resolveLaneHiddenSkills(configured, "lane", kind, ""), ["alpha-skill", "beta:skill"], `${kind} unreadable repo`);
+    assert.deepEqual(resolveLaneHiddenSkills(configured, "lane", kind, "example/other-repo"), ["alpha-skill", "beta:skill"], `${kind} other repo`);
+    assert.deepEqual(resolveLaneHiddenSkills(configured, "lane", kind, "Example/Kept-Repo"), [], `${kind} kept repo`);
+  }
+  for (const role of ["orchestrator", "director", null, undefined] as const) {
+    assert.deepEqual(resolveLaneHiddenSkills(configured, role, "claude", undefined), [], String(role));
+  }
+  for (const kind of ["gemini", "muse"]) {
+    assert.deepEqual(resolveLaneHiddenSkills(configured, "lane", kind, undefined), [], kind);
+  }
+  assert.deepEqual(resolveLaneHiddenSkills(undefined, "lane", "codex", undefined), []);
+  assert.deepEqual(resolveLaneHiddenSkills({ skills: [], keepInRepositories: [] }, "lane", "claude", undefined), []);
+});
+
+void test("codexHiddenSkillFlags uses TOML literal strings that pass Windows PowerShell quoting unchanged", () => {
+  assert.deepEqual(codexHiddenSkillFlags([]), []);
+  assert.equal(claudeSkillOverrideSettings([]), undefined);
+  const flags = codexHiddenSkillFlags(["alpha-skill", "beta:skill"]);
+  assert.deepEqual(flags, ["-c", "skills.config=[{name='alpha-skill',enabled=false},{name='beta:skill',enabled=false}]"]);
+  assert.equal(flags.some((flag) => nativeArgumentProblem(flag) !== undefined), false);
+  assert.equal(
+    shellCommandLine("win32", ["codex", ...flags]),
+    "codex -c 'skills.config=[{name=''alpha-skill'',enabled=false},{name=''beta:skill'',enabled=false}]'",
+  );
+  assert.deepEqual(claudeSkillOverrideSettings(["alpha-skill", "beta:skill"]), {
+    skillOverrides: { "alpha-skill": "off", "beta:skill": "off" },
+  });
+  assert.deepEqual(codexHiddenSkillFlags([
+    "alpha-skill", "bad'skill", 'bad"skill', "bad\u2018skill", "bad\u201bskill",
+    "bad&skill", "bad|skill", "bad<skill", "bad>skill", "bad^skill", "bad%skill", "bad\u0007skill", "",
+  ]), [
+    "-c",
+    "skills.config=[{name='alpha-skill',enabled=false}]",
+  ]);
+});
+
+for (const [kind, flags] of [
+  ["claude", ["--allowedTools=mcp__cairn-corpus__index_status"]],
+  ["codex", ["-c", "mcp_servers.cairn-corpus.tools.index_status.approval_mode='approve'"]],
+  ["gemini", []],
+] as const) {
+  void test(`a check's ${kind} agent is allowed the one tool the check asks for, and no other agent is`, () => {
+    assert.deepEqual(setupCheckToolFlags(kind, `setup-check-${"0".repeat(20)}`), flags);
+    assert.deepEqual(setupCheckToolFlags(kind, "setup-check-mine"), []);
+  });
+}
