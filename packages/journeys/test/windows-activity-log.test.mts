@@ -64,7 +64,7 @@ void test("a reader that doesn't end when asked is stopped after its ceiling", {
   await until(() => ["not ended after 30 s", "ended with SIGTERM"].every(text => readFileSync(path, "utf8").includes(text)));
 });
 
-void test("a reader that can't be ended doesn't hold the stage", { timeout: HANG_CEILING_MS }, async context => {
+void test("a reader that can't be ended doesn't hold the stage", { timeout: HANG_CEILING_MS, skip: process.platform === "win32" && "Windows ends a process whatever its SIGTERM handler says" }, async context => {
   const path = join(await temporary(context), "deaf.txt");
   let deaf: ChildProcess | undefined;
   context.after(() => { deaf?.kill("SIGKILL"); });
