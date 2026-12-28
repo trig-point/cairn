@@ -109,6 +109,8 @@ export const liftedStopsSchema = z.strictObject({
   starts: z.enum(["read", "not-read"]),
   waiting: z.array(z.strictObject({
     ticket: z.string(), outcome: z.enum(["started", "not-sent", "failed", "unconfirmed"]).nullable(), reasons: z.array(z.string()),
+    /** A lift in force is newer than this start, so it counts from the next one. */
+    liftedSince: z.boolean(),
   })),
   lifts: z.array(z.strictObject({ ...liftSchema.shape, agentStarted: z.boolean() })),
 });

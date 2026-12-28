@@ -269,7 +269,7 @@ void test("a ticket waits by its newest judged start, without what was lifted, a
   judged("one", "CAI-1", "waits", [{ kind: "blocker", ticket: "CAI-9" }, { kind: "blocker", ticket: "CAI-8", liftId: "lift-0", liftedBy: "op" }]);
   judged("two", "CAI-2", "waits", [{ kind: "blocker", ticket: "CAI-9" }]);
   judged("three", "CAI-2", "clear", [{ kind: "blocker", ticket: "CAI-9", liftId: "lift-1", liftedBy: "op" }]);
-  assert.deepEqual(store.waitingTickets(0).rows, [{ ticket: "CAI-1", outcome: "started", reasons: ["Blocked by CAI-9"] }]);
+  assert.deepEqual(store.waitingTickets(0).rows.map(({ startedMs: _startedMs, ...line }) => line), [{ ticket: "CAI-1", outcome: "started", reasons: ["Blocked by CAI-9"] }]);
   assert.deepEqual(store.waitingTickets(1_000_000).rows, [], "an older start is not listed");
   assert.deepEqual([...store.liftsStarted()].sort(), ["lift-0", "lift-1"]);
   store.close();

@@ -28,7 +28,7 @@ before(async () => {
   };
 });
 
-type World = { reasons: Record<string, StartReason[]>; unread?: string; whileReading?: () => Promise<void> | void };
+type World = { reasons: Record<string, StartReason[]>; unread?: string; startedMs?: number; whileReading?: () => Promise<void> | void };
 
 async function host(context: TestContext, world: World) {
   const root = await mkdtemp(join(tmpdir(), "cairn-lifted-stops-"));
@@ -42,7 +42,7 @@ async function host(context: TestContext, world: World) {
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, liftedStops: createLiftedStopsRoute({ origin: ALLOWED_ORIGIN, store, reasons: () => read,
-      starts: { waitingTickets: () => ({ state: "read", rows: [] }), liftsStarted: () => new Set() }, onDiagnostic: () => undefined }) },
+      starts: { waitingTickets: () => ({ state: "read", rows: world.startedMs === undefined ? [] : [{ ticket: "CAI-1", startedMs: world.startedMs, outcome: "started", reasons: [] }] }), liftsStarted: () => new Set() }, onDiagnostic: () => undefined }) },
   );
   context.after(async () => { await closeTestSidecar(sidecar); store.close(); await rm(root, { recursive: true, force: true }); });
   const base = `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
@@ -58,7 +58,8 @@ async function host(context: TestContext, world: World) {
     return send(LIFT_STOP_API_PATH, { ticket, subject, digest, why }, headers);
   };
   const list = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).lifts;
-  return { store, send, look, lift, list };
+  const waiting = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).waiting.map(({ liftedSince }) => liftedSince);
+  return { store, send, look, lift, list, waiting };
 }
 
 void test("a lane's credential, the host's token, an ended session and another page are refused for both writes", async (context) => {
@@ -152,4 +153,17 @@ void test("only the director and an orchestrator, from their own pane, read the 
   const caller = { laneNodeId: "node", laneAskOwner: "a", revoked: new AbortController().signal, laneCredentialCurrent: () => true } as unknown as Parameters<typeof mayReadLiftedStops>[0];
   assert.deepEqual(["o", "d", "l"].map((pane) => mayReadLiftedStops(caller, pane, ports)), [true, true, false]);
   assert.equal(mayReadLiftedStops({ ...caller, laneNodeId: undefined }, "d", ports), false, "a browser or the host's token is no agent");
+});
+
+void test("a waiting line says when a lift in force is newer than its start", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] }, startedMs: 0 };
+  const machine = await host(context, world);
+  assert.deepEqual(await machine.waiting(), [false]);
+  await machine.lift("CAI-1");
+  assert.deepEqual(await machine.waiting(), [true]);
+  world.startedMs = Date.parse("2099-01-01T00:00:00Z");
+  assert.deepEqual(await machine.waiting(), [false], "a start after the lift speaks for itself");
+  world.startedMs = 0;
+  await machine.send(TAKE_BACK_LIFT_API_PATH, { id: (await machine.list())[0]!.id });
+  assert.deepEqual(await machine.waiting(), [false]);
 });

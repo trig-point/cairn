@@ -35,7 +35,7 @@ export type ResumeTicketLookup = (sessionId: string, beforeMs: number) => Resume
 export type RecordedStart = Readonly<{ ended(outcome: StartOutcomeName): void }>;
 
 type UnreadCause = "not-judged-yet" | "session-history" | "attempts" | "conversation-unseen" | "queue-full" | "host-stopped";
-type WaitingTicket = Readonly<{ ticket: string; outcome: StartOutcomeName | null; reasons: string[] }>;
+type WaitingTicket = Readonly<{ ticket: string; startedMs: number; outcome: StartOutcomeName | null; reasons: string[] }>;
 const recordedText = (reason: Readonly<Record<string, string>>): string => stopText({ ...reason, holds: true } as unknown as StartReason);
 type Judged = Readonly<{ ticket: string | null; from: "named" | "session" | "attempt" | null; answer: "no-ticket" | "not-read"; cause: UnreadCause | null }>;
 /** The row a queued start is written to, which is known only once it has been written. */
@@ -223,7 +223,7 @@ export class ReadinessStartStore {
     const rows = database.prepare(`SELECT ticket, answer, outcome, reasons, max(started_ms) AS started FROM readiness_starts
       WHERE ticket IS NOT NULL AND answer IN ('clear', 'waits') AND started_ms >= ? GROUP BY ticket ORDER BY started DESC`).all(sinceMs);
     return { state: "read", rows: rows.filter(({ answer }) => answer === "waits").map((row) => ({
-      ticket: String(row.ticket), outcome: row.outcome as WaitingTicket["outcome"],
+      ticket: String(row.ticket), startedMs: Number(row.started), outcome: row.outcome as WaitingTicket["outcome"],
       reasons: (JSON.parse(String(row.reasons)) as Readonly<Record<string, string>>[])
         .filter(({ liftId, kind }) => liftId === undefined && kind !== "finished").map(recordedText),
     })) };

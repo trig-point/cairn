@@ -41,9 +41,14 @@ const unreadText = (kind: string) => UNREAD[kind] ?? "Something could not be rea
 export function listLiftedStops(store: LiftedStopStore, starts: Options["starts"], now: number): LiftedStops {
   const waiting = starts.waitingTickets(now - WAITING_MS);
   const started = starts.liftsStarted();
+  const lifts = store.list().reverse();
+  // A line shows its newest start, so a later lift has to be said or the click looks like it did nothing.
+  const liftedSince = (ticket: string, sinceMs: number) =>
+    lifts.some((lift) => lift.ticket === ticket && lift.takenBack === undefined && Date.parse(lift.at) >= sinceMs);
   return {
-    starts: waiting.state, waiting: [...waiting.rows],
-    lifts: store.list().reverse().map((lift) => ({ ...lift, agentStarted: started.has(lift.id) })),
+    starts: waiting.state,
+    waiting: waiting.rows.map(({ startedMs, ...line }) => ({ ...line, liftedSince: liftedSince(line.ticket, startedMs) })),
+    lifts: lifts.map((lift) => ({ ...lift, agentStarted: started.has(lift.id) })),
   };
 }
 
@@ -129,31 +134,31 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     replySettings(response, 200, { lift });
   }
 
-  async function handle(request: IncomingMessage, response: ServerResponse, url: URL, verifier: AccessAssertionVerifier | undefined): Promise<void> {
+  async function handle(request: IncomingMessage, response: ServerResponse, url: Readonly<{ path: string; query: URLSearchParams }>, verifier: AccessAssertionVerifier | undefined): Promise<void> {
     const identity = await verifier?.verify(request.headers);
     const access = identity?.kind === "identity" ? identity.operatorAccess : undefined;
     // The host's own token and a lane's credential arrive as Authorization, which every program on a machine can hold.
     if (access === undefined || !isLiveOperator({ operatorAccess: access }) || request.headers.authorization !== undefined) {
       return replySettings(response, 403, { error: "Operator sign-in required" });
     }
-    if (request.method === "GET" && url.pathname === LIFTED_STOPS_API_PATH) return replySettings(response, 200, listLiftedStops(store, options.starts, now()));
-    if (request.method === "GET" && url.pathname === LIFT_TICKET_API_PATH) {
-      const ticket = normalizeTicketKey(url.searchParams.get("key") ?? "");
+    if (request.method === "GET" && url.path === LIFTED_STOPS_API_PATH) return replySettings(response, 200, listLiftedStops(store, options.starts, now()));
+    if (request.method === "GET" && url.path === LIFT_TICKET_API_PATH) {
+      const ticket = normalizeTicketKey(url.query.get("key") ?? "");
       if (ticket === undefined) return replySettings(response, 400, { error: "Give a ticket key" });
       return replySettings(response, 200, judge(ticket, await readTicket(ticket)).view);
     }
     if (request.method === "POST" && origin !== undefined && request.headers.origin === origin) {
-      if (url.pathname === LIFT_STOP_API_PATH) return lift(request, response, access);
-      if (url.pathname === TAKE_BACK_LIFT_API_PATH) return takeBack(request, response, access);
+      if (url.path === LIFT_STOP_API_PATH) return lift(request, response, access);
+      if (url.path === TAKE_BACK_LIFT_API_PATH) return takeBack(request, response, access);
     }
     replySettings(response, 403, { error: "Request refused" });
   }
 
   const paths = new Set([LIFTED_STOPS_API_PATH, LIFT_TICKET_API_PATH, LIFT_STOP_API_PATH, TAKE_BACK_LIFT_API_PATH]);
   return (request, response, verifier) => {
-    const url = new URL(request.url ?? "/", "http://host.invalid");
-    if (!paths.has(url.pathname)) return false;
-    void handle(request, response, url, verifier).catch((error: unknown) => {
+    const [path = "", query] = (request.url ?? "").split("?", 2);
+    if (!paths.has(path)) return false;
+    void handle(request, response, { path, query: new URLSearchParams(query) }, verifier).catch((error: unknown) => {
       options.onDiagnostic(`lifted stops request failed: ${error instanceof Error ? error.message : String(error)}`);
       if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Stops can't be read" });
     });

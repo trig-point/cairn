@@ -4,7 +4,7 @@ import { reasonsLeft, stopReasonOf, stopReasonKey, type CoveringLift, type Start
 
 const blocker = (issueId: string, ticket = "CAI-1"): StartReason => ({ kind: "blocker", connectionId: "c", issueId, ticket, holds: true });
 const lift = (id: string, reasons: readonly StartReason[], takenBack?: object): CoveringLift =>
-  ({ id, by: "operator@example.com", reasons: reasons.map((reason) => ({ reason: stopReasonOf(reason)! })), ...takenBack && { takenBack } });
+  ({ id, by: "operator", reasons: reasons.map((reason) => ({ reason: stopReasonOf(reason)! })), ...takenBack && { takenBack } });
 
 test("a lift covers exactly the shown reason, whatever key or text shows it now", () => {
   const a = blocker("A");

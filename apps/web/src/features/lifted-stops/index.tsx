@@ -87,7 +87,7 @@ export function Stops(): React.JSX.Element {
       <ul className="m-0 grid list-none gap-3 p-0">
         {list.data.waiting.map((line) => <li className="grid min-w-0 gap-1 rounded border border-border p-4" key={line.ticket}>
           <strong>{line.ticket}</strong>
-          <span>{outcomeText(line.outcome)}</span>
+          <span>{line.liftedSince ? "Lifted, counts from the next start" : outcomeText(line.outcome)}</span>
           <Lines lines={line.reasons} />
           <Button variant="outline" onClick={() => setOpen(line.ticket)}>Lift</Button>
         </li>)}
