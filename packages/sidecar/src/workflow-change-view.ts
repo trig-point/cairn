@@ -215,8 +215,12 @@ function buildView(change: StoredWorkflowChange, facts: Facts | string): Workflo
 export type LookUpWorkflowChange = (change: StoredWorkflowChange) =>
   Promise<() => Readonly<{ outcome: "view"; view: WorkflowChangeView }> | Readonly<{ outcome: "refused"; reason: string }>>;
 
-export function createWorkflowChangeLookUp(options: LookUpOptions): LookUpWorkflowChange {
-  const lookUp = createRepositoryLookUp<Readonly<{ repository: string; branch: string }>, Facts, Readonly<{ outcome: "read"; facts: Facts }>>(options, {
+export function createWorkflowChangeLookUp(options: Omit<LookUpOptions, "allows">): LookUpWorkflowChange {
+  const lookUp = createRepositoryLookUp<Readonly<{ repository: string; branch: string }>, Facts, Readonly<{ outcome: "read"; facts: Facts }>>({
+    ...options,
+    // A change outlives its agent, so no live agent has to be in the repository. Only the operator asks.
+    allows: () => true,
+  }, {
     noun: "workflow folders",
     query: QUERY,
     // A kept answer would give a changed branch the old digest.

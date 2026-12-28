@@ -72,7 +72,7 @@ async function host(context: TestContext) {
       listOpen: () => [state.change],
       read: (id, version) => id === state.change.id && version === state.change.version ? state.change : undefined,
     },
-    lookUp: createWorkflowChangeLookUp({ reader, allows: () => true, stopping: new AbortController().signal, diagnostics: () => {} }),
+    lookUp: createWorkflowChangeLookUp({ reader, stopping: new AbortController().signal, diagnostics: () => {} }),
     diagnostics: () => {},
   });
   const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
