@@ -78,7 +78,7 @@ void describe("a lane's own copy", () => {
     const kept = async (change: (root: string) => Promise<unknown>, attemptId: string, written = false) => {
       const copy = await made(copies(), main, attemptId);
       await change(copy.root);
-      const result = await copies().remove(attemptId, () => Promise.resolve(written ? "An agent may have started there." : undefined));
+      const result = await copies().remove(attemptId, () => Promise.resolve(written ? "An agent may have started there." : undefined), running());
       assert.equal(existsSync(copy.root), !result.removed);
       return result.removed ? git(main, "branch", "--list", copy.branch) : "kept";
     };
@@ -132,7 +132,7 @@ void describe("a lane's own copy", () => {
     git(main, "worktree", "add", "-q", "-b", "mine", join(base, "mine"));
     await made(copies(), main);
     await rename(join(base, "mine"), join(base, "moved"));
-    assert.deepEqual(await copies().remove("attempt-1", free), { removed: true });
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
     await writeFile(join(main, ".git", "info", "attributes"), "*.txt filter=broken\n");
     git(main, "config", "filter.broken.smudge", "exit 1");
     git(main, "config", "filter.broken.required", "true");
@@ -155,8 +155,8 @@ void describe("a lane's own copy", () => {
     await fetching.promise;
     const third = made(one, main);
     release.resolve();
-    const [a, b, c] = await Promise.all([first, second, third]);
-    assert.deepEqual([b, c], [a, a]);
+    const [earliest, ...others] = await Promise.all([first, second, third]);
+    assert.deepEqual(others, [earliest, earliest]);
     const held = Promise.withResolvers<void>();
     const asked = Promise.withResolvers<void>();
     const slow = copies(async () => {
@@ -166,7 +166,7 @@ void describe("a lane's own copy", () => {
     });
     const making = made(slow, main, "attempt-2");
     await asked.promise;
-    const removing = slow.remove("attempt-2", free);
+    const removing = slow.remove("attempt-2", free, running());
     held.resolve();
     const copy = await making;
     assert.deepEqual(await removing, { removed: true });
@@ -196,14 +196,62 @@ void describe("a lane's own copy", () => {
       const copy = await made(copies(), main, attemptId);
       await change(copy.root);
       assert.equal(git(copy.root, "status", "--porcelain"), "", attemptId);
-      assert.deepEqual(await copies().remove(attemptId, free), { removed: false, kept: "It holds changes or files." }, attemptId);
+      assert.deepEqual(await copies().remove(attemptId, free, running()), { removed: false, kept: attemptId === "unreadable" ? "Its history cannot be read." : "It holds changes or files." }, attemptId);
     }
+  });
+
+  void test("whose folder is away stays with its history, and goes when that shows nothing", async context => {
+    const { base, main, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const branch = git(copy.root, "rev-parse", "--abbrev-ref", "HEAD");
+    git(copy.root, "checkout", "-q", "--detach");
+    git(copy.root, "commit", "-qm", "two", "--allow-empty");
+    git(copy.root, "checkout", "-q", branch);
+    await rename(copy.root, join(base, "unmounted"));
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is away." });
+    assert.match(git(main, "worktree", "list", "--porcelain"), new RegExp(`branch refs/heads/${branch}`, "u"));
+    assert.equal(git(main, "branch", "--list", branch) === "", false);
+    await rename(join(base, "unmounted"), copy.root);
+    assert.match(git(copy.root, "reflog", "--format=%gs"), /commit: two/u);
+    const clean = await made(copies(), main, "attempt-2");
+    await rename(clean.root, join(base, "gone"));
+    assert.deepEqual(await copies().remove("attempt-2", free, running()), { removed: true });
+    assert.equal(git(main, "branch", "--list", clean.branch), "");
+  });
+
+  void test("half made without a HEAD log is taken away and made new", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    store.write({ ...copy, phase: "adding" });
+    await rm(join(git(copy.root, "rev-parse", "--absolute-git-dir"), "logs", "HEAD"));
+    assert.equal((await made(copies(), main)).root, copy.root);
+    assert.equal(store.read("attempt-1")!.phase, "ready");
+  });
+
+  void test("ends a removal's Git calls with its action, and lets the repository go on", async context => {
+    const { main, store, commit } = await fixture(context);
+    const limit = new AbortController();
+    const real = copyGit("git", environment);
+    let stuck = false;
+    const one = new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: false,
+      fetchBase: () => Promise.resolve({ base: "trunk", commit }),
+      git: (cwd, args, options) => {
+        if (!stuck || !args.includes("read-tree")) return real(cwd, args, options);
+        stuck = false;
+        limit.abort();
+        return real(cwd, args, options);
+      } });
+    const copy = await made(one, main);
+    stuck = true;
+    await assert.rejects(one.remove("attempt-1", free, limit.signal), /Could not take the copy away/u);
+    assert.ok(existsSync(copy.root));
+    assert.deepEqual(await one.remove("attempt-1", free, running()), { removed: true });
   });
 
   void test("leaves a branch and a folder that were already there", async context => {
     const { main, store, copies } = await fixture(context);
     const copy = await made(copies(), main);
-    await copies().remove("attempt-1", free);
+    await copies().remove("attempt-1", free, running());
     git(main, "branch", copy.branch, copy.commit);
     await assert.rejects(copies().make(request1(main), running(), free), /branch name is already taken/u);
     assert.notEqual(git(main, "branch", "--list", copy.branch), "");

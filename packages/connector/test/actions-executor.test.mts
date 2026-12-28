@@ -7777,3 +7777,45 @@ void test("a failed lane copy removal says so, and nothing goes once the host wa
   await flushActionWork();
   assert.deepEqual(asked, ["The host no longer waits for this."]);
 });
+
+void test("a lane copy stays where an agent may have started", async () => {
+  const laneCopies = {
+    remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => ({ removed: false, kept: await inUse("/copies/a") }),
+  } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.list", { result: { panes: [] } });
+  const world = actionWorld(client, { workspaceTrust: { laneCopies }, isAdmittedLink: () => true,
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    startAttempts: { launchMayBeWritten: () => true } as unknown as NonNullable<ActionExecutorOptions["startAttempts"]> });
+  world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-1"), world.link);
+  await flushActionWork();
+  assert.deepEqual(successfulResult(world.link), { kind: "kept", line: "An agent may have started there." });
+});
+
+void test("after the last look a lane copy call is never answered as refused", async () => {
+  for (const late of ["deadline", "fence", "failure"] as const) {
+    const looked = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const laneCopies = {
+      remove: async (_attemptId: string, inUse: (root: string) => Promise<string | undefined>) => {
+        await inUse("/copies/a");
+        looked.resolve();
+        await gate.promise;
+        if (late === "failure") throw new Error("removal cut off");
+        return { removed: true };
+      },
+    } as unknown as NonNullable<ActionExecutorOptions["laneCopies"]>;
+    const client = new FakeDaemonClient();
+    client.enqueue("pane.list", { result: { panes: [] } });
+    let current = true;
+    const world = actionWorld(client, { workspaceTrust: { laneCopies }, isAdmittedLink: () => true,
+      fence: { admit: () => ({ kind: current ? "ok" : "stale-fence" }), outstandingChanged: () => undefined } });
+    world.executor.receive(actionRequest("lane.copy", { op: "remove", attemptId: "start-1" }, "copy-1"), world.link);
+    await looked.promise;
+    if (late === "deadline") world.clock.advance(MAX_BUDGET_MILLISECONDS + 1);
+    if (late === "fence") current = false;
+    gate.resolve();
+    await flushActionWork();
+    assert.equal(replies(world.link)[0]?.outcome, late === "fence" ? "ok" : "unknown", late);
+  }
+});

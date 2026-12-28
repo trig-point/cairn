@@ -4154,7 +4154,9 @@ export class ActionExecutor {
           return [pane.cwd, pane.foreground_cwd].some(folder => typeof folder === "string" && isInsideRoot(root, folder));
         });
         if (standing) return "A terminal is still open there.";
-        return givenUp() ? line : undefined;
+        if (givenUp()) return line;
+        entry.sent = true;
+        return undefined;
       },
       trustCodex: async folder => {
         const outcome = await this.seedTrust?.({ kind: "codex", workingDirectory: folder });
