@@ -12,3 +12,9 @@ export const SETUP_AGENTS = {
 } as const satisfies Record<SetupAgentKind, Readonly<{ name: string; command: string }>>;
 export const isSetupAgent = (kind: unknown): kind is SetupAgent => typeof kind === "string" && Object.hasOwn(SETUP_AGENTS, kind);
 export const setupAgents: readonly SetupAgent[] = Object.keys(SETUP_AGENTS).filter(isSetupAgent);
+
+/** Gemini beside Claude Code or Codex is optional: only a machine without them needs it. */
+export function requiredAgentKinds(kinds: readonly SetupAgent[]): readonly SetupAgent[] {
+  const others = kinds.filter((kind) => kind !== "gemini");
+  return others.length > 0 ? others : kinds;
+}

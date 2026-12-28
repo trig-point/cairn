@@ -1,4 +1,4 @@
-import { requiredAgentKinds } from "./installed-agent-commands.ts";
+import { requiredAgentKinds } from "./setup-agent-types.ts";
 import type { RunLock, ServiceManager } from "@cairn/host-service";
 import { MemberHandoffPending, requireNoMemberHandoff, takeSetupAdmissionWait, waitForAdmissionLock } from "./member-handoff-guard.ts";
 import { chmod, lstat, mkdir, realpath } from "node:fs/promises";

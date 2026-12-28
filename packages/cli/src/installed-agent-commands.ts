@@ -1,6 +1,6 @@
 import { agentCliExecutableFor, SETUP_AGENT_KINDS } from "@cairn/contract";
 import { resolveAgentCliInLoginShell, type AgentCliLookup, type AgentCliResolver, type ServiceSpec } from "@cairn/host-service";
-import type { SetupAgent } from "./setup-agent-types.ts";
+import { requiredAgentKinds, type SetupAgent } from "./setup-agent-types.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 
 export const AGENT_COMMANDS: readonly string[] = SETUP_AGENT_KINDS.map(agentCliExecutableFor);
@@ -8,12 +8,6 @@ export const NO_AGENT_CLI = "Claude Code, Codex or Gemini is required for the se
 
 export function canonicalAgentKinds(kinds: readonly SetupAgent[]): SetupAgent[] {
   return SETUP_AGENT_KINDS.filter((kind) => kinds.includes(kind));
-}
-
-/** Gemini beside Claude Code or Codex is optional: only a machine without them needs it. */
-export function requiredAgentKinds(kinds: readonly SetupAgent[]): readonly SetupAgent[] {
-  const others = kinds.filter((kind) => kind !== "gemini");
-  return others.length > 0 ? others : kinds;
 }
 
 /** One discovery result keeps both service specs aligned with the saved kinds. */

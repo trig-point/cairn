@@ -11,8 +11,7 @@ import {
 import { HOST_INSTALL_READINESS_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import type { CairnConfig } from "@cairn/contract/config";
 import { serviceName, windowsTaskAssetHealthy, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
-import { requiredAgentKinds } from "./installed-agent-commands.ts";
-import type { SetupAgent } from "./setup-agent-types.ts";
+import { requiredAgentKinds, type SetupAgent } from "./setup-agent-types.ts";
 import { isNotificationService } from "./notification-service.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { unresolvedRelayHostname, type RelayLookup } from "./relay-hostname-readiness.ts";
