@@ -554,7 +554,10 @@ cases.push(suite.test("a restore ends by saying which tasks are off and how Cair
 
 cases.push(suite.test("a restore names the agents that started after the save, and what it could not read, also when it runs again", async (context) => {
   const each = smallHost(context, ["lane-attempts", "terminals"]), { root, live, lines, folder } = each;
-  const claude = join(root, ".claude.json"), saved = { ...each.host, system: { ...each.host.system, registeredAgents: () => registeredAgents({ CLAUDE_CONFIG_DIR: root, CODEX_HOME: root }) } };
+  const claude = join(root, ".claude.json"), saved = { ...each.host, system: { ...each.host.system, registeredAgents: () => registeredAgents({ CLAUDE_CONFIG_DIR: root, CODEX_HOME: root, USERPROFILE: root }) } };
+  const gemini = join(root, ".gemini", "config", "mcp_config.json");
+  mkdirSync(dirname(gemini), { recursive: true });
+  writeFileSync(gemini, JSON.stringify({ mcpServers: { "cairn-corpus": {} } }));
   writeFileSync(claude, JSON.stringify({ mcpServers: { "cairn-corpus": {} } }));
   writeFileSync(join(root, "config.toml"), "[mcp_servers.cairn-corpus]");
   const launched = (name: string, phase: string): string => `INSERT INTO launches (id, node_id, generation, name, kind, launch, management, held, phase) VALUES ('${name}', 'host-a', 1, '${name}', 'claude', '{}', 0, 0, '${phase}');`;
@@ -564,6 +567,7 @@ cases.push(suite.test("a restore names the agents that started after the save, a
   writeFileSync(live("terminals"), "damaged");
   writeFileSync(live("install-record"), "damaged");
   writeFileSync(claude, "damaged");
+  rmSync(gemini);
   lines.length = 0;
   assert.equal(await restoreHostState(stopping({ ...each, host: saved }, 5, false).host, folder), 1);
   assert.equal(lines.length, 3, lines.join("\n"));
@@ -571,7 +575,7 @@ cases.push(suite.test("a restore names the agents that started after the save, a
   assert.equal(await restoreHostState(saved, folder), 0);
   assert.ok(["Started after the save: new-agent. Their model and effort are no longer known.", "claude's MCP servers cannot be read (SyntaxError).", "The update's install record cannot be read (Error). Tasks it added stay."]
     .every((line) => lines.includes(line)) && lines.some((line) => /^terminals: .+not a database/u.test(line)), lines.join("\n"));
-  assert.ok(!lines.some((line) => line.includes("is gone from")), lines.join("\n"));
+  assert.deepEqual(lines.filter((line) => line.includes("is gone from")), ["Cairn's MCP server is gone from gemini. Run cairn setup to add it."]);
 }));
 
 cases.push(suite.test("a restore names every program that still runs and changes nothing, and goes on once they are stopped", async (context) => {

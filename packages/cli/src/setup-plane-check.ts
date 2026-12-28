@@ -79,8 +79,11 @@ async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnect
   return statuses;
 }
 
+/** The agents whose call of Cairn's tool the check can recognize; agy's row names no server (CAI-7641). */
+const TOOL_CALL_AGENTS: readonly SetupFinalAgent[] = ["claude", "codex"];
+
 function toolMissing({ status, agentCliPresence, corpusTools }: AgentFeedStatusMessage): boolean {
-  return status === "feed-available" && SETUP_FINAL_AGENTS.some(kind => agentCliPresence?.[kind] === "present" && corpusTools?.[kind] === "missing");
+  return status === "feed-available" && TOOL_CALL_AGENTS.some(kind => agentCliPresence?.[kind] === "present" && corpusTools?.[kind] === "missing");
 }
 
 /** Setup registers the tools just before this check, so a machine that still says "missing" gets time for its next heartbeat. */
@@ -200,9 +203,10 @@ function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInv
 }
 
 /** A kind must answer with Cairn's tool only where the machine says a start gets the server. */
-function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAgent): "required" | "not-registered" | "not-reported" {
+function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAgent): "required" | "not-registered" | "not-reported" | "calls-not-recognized" {
   const reported = status?.corpusTools?.[kind];
-  return reported === undefined ? "not-reported" : reported === "registered" ? "required" : "not-registered";
+  if (reported === "registered") return TOOL_CALL_AGENTS.includes(kind) ? "required" : "calls-not-recognized";
+  return reported === undefined ? "not-reported" : "not-registered";
 }
 
 function toolNotices(results: SetupPlaneReport["results"]): string[] {
@@ -210,6 +214,7 @@ function toolNotices(results: SetupPlaneReport["results"]): string[] {
   return ([
     ["answered", "Cairn's tools answer", ""], ["answered-locally", "Cairn's tools answer on the host", ""],
     ["not-registered", "Cairn's tools not tried", " (not registered)"], ["not-reported", "Cairn's tools not tried", " (not reported)"],
+    ["calls-not-recognized", "Cairn's tools not tried", ""],
   ] as const).flatMap(([proof, line, why]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}${why}.`]);
 }
 

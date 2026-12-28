@@ -536,15 +536,16 @@ for (const [name, node, corpusTools, asked, proof, notice] of [
   ["the host with the tool", "host", { claude: "registered" }, true, "answered-locally", "Cairn's tools answer on the host: claude."],
   ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools not tried: claude (not registered)."],
   ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools not tried: claude (not reported)."],
+  ["Gemini with the tool", "member", { gemini: "registered" }, undefined, "calls-not-recognized", "Cairn's tools not tried: gemini."],
 ] as const) {
   void test(`the check says what it proved for ${name}`, SOCKET, async () => {
     const clock = new SteppedClock();
-    const plane = await startFakePlane({ statuses: [status(node, { agentCliPresence: { claude: "present" }, ...(corpusTools === undefined ? {} : { corpusTools }) })] });
+    const plane = await startFakePlane({ statuses: [status(node, { agentCliPresence: { [name.startsWith("Gemini") ? "gemini" : "claude"]: "present" }, ...GEMINI_GATEWAY, ...(corpusTools === undefined ? {} : { corpusTools }) })] });
     const tools: (boolean | undefined)[] = [];
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { only: node, loadEndpoint: () => Promise.resolve(plane.endpoint), clock, pause: () => { clock.advance(SETUP_TOOL_REPORT_WAIT_MS); return Promise.resolve(); },
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: node, readGeminiUsage, loadEndpoint: () => Promise.resolve(plane.endpoint), clock, pause: () => { clock.advance(SETUP_TOOL_REPORT_WAIT_MS); return Promise.resolve(); },
         checkAgent: (input, environment, ports) => { tools.push(input.tool); return success(input, environment, ports); } });
-      assert.deepEqual([tools, result.results[0]?.tools, result.notices], [[asked], proof, [notice]]);
+      assert.deepEqual([result.ok, tools, result.results[0]?.tools, result.notices], [true, [asked], proof, [notice]]);
     } finally { await plane.close(); }
   });
 }

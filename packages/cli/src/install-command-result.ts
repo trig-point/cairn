@@ -2,6 +2,7 @@ import { HERDR_MANUAL_RESUME_EXIT_CODE } from "@cairn/contract/config-values";
 import { describeInstallOutcome, type InstallOutcome } from "./install.ts";
 import { codedReason } from "./herdr-consent-text.ts";
 import type { CheckedHostInstall } from "./install-shared-types.ts";
+import { SETUP_AGENTS } from "./setup-agent-types.ts";
 import { herdrManualResume, herdrResumeLines } from "./install-herdr-lanes.ts";
 
 export function installCommandResult(outcome: InstallOutcome | CheckedHostInstall): Readonly<{ exitCode: number; stdout: string; stderr: string }> {
@@ -15,7 +16,7 @@ export function installCommandResult(outcome: InstallOutcome | CheckedHostInstal
     const line = outcome.reasonCode === undefined ? `cairn: ${outcome.reason}` : codedReason(outcome.reasonCode, `cairn: ${outcome.reason}`);
     return { exitCode: outcome.usage === true ? 2 : 1, stdout: "", stderr: `${line}\n${notice}${resumes}` };
   }
-  const agents = outcome.failedAgents?.map(agent => agent === "codex" ? "Codex" : "Claude").join(" and ") ?? "corpus";
+  const agents = outcome.failedAgents?.map(agent => agent === "claude" ? "Claude" : SETUP_AGENTS[agent].name).join(" and ") ?? "corpus";
   if (outcome.claudeRegistrationFailed === true) return { exitCode: retry === undefined ? 4 : 3, stdout: "",
     stderr: `Install written; ${agents} registration failed.\n${notice}${resumes}` };
   if (retry !== undefined) return { exitCode: 3, stdout: "", stderr: `Plane applied and ready. ${notice}${resumes}` };
