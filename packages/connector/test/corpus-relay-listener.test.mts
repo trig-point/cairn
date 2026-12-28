@@ -273,7 +273,8 @@ void test("32 connections are served at once and the next one, read or write, is
   try {
     const taken = Array.from({ length: 32 }, () => ask(world.socketPath, line(WRITE)));
     await waitUntil(() => world.relayed.length === 32, "32 relays at once");
-    const read = { relay: 1, type: "connector.corpus.read", requestId: "read-33", canonicalNodeId: "host-a", tool: "aidb_get", arguments: {} };
+    const read = { relay: 1,
+      type: "connector.corpus.read", requestId: "read-33", canonicalNodeId: "canonical-node", tool: "aidb_get", arguments: {} };
     for (const next of [line(WRITE), `${JSON.stringify(read)}\n`]) {
       const refused = parseCorpusRelayLocalReply(await ask(world.socketPath, next));
       assert.deepEqual(refused, { relay: 1, sent: false, result: { outcome: "error", code: "input-overloaded",
