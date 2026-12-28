@@ -238,7 +238,7 @@ export class AgentMessageDelivery {
       // A row whose ID could not be settled may be this agent.
       const unsure = roster.some(({ message: agent }) => agent.cairnAgentIdStatus !== "bound" && (agent.sessionId === target.sessionId
         || agent.cairnAgentId === target.cairnAgentId
-        || (agent.cairnAgentId === undefined && (agent.cairnAgentIdStatus === "unproven" || agent.cairnAgentIdStatus === "store-unreadable"))));
+        || ((agent.cairnAgentId ?? undefined) === undefined && (agent.cairnAgentIdStatus === "unproven" || agent.cairnAgentIdStatus === "store-unreadable"))));
       return !unsure && this.#options.machines().every(node => feed.absenceProvenFor(node)) ? "absent" : "wait";
     }
     const { nodeId, message: agent } = match;

@@ -15,7 +15,7 @@ import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT } from "../src/
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { drainMicrotasks } from "./spawn-stages-harness.mts";
 
-type Agent = { node: string; occurrenceId: string; sessionId: string; cairnAgentId: string; name: string; kind: string; state: string; identity?: string };
+type Agent = { node: string; occurrenceId: string; sessionId: string; cairnAgentId: string | null; name: string; kind: string; state: string; identity?: string };
 type Answer = "typed" | "untyped" | "unknown" | "not-proven" | "setting" | "hangs" | "throws" | Promise<"unknown">;
 type Typed = { node: string; sessionId: string; prompt: string; delivery: string | undefined; terminal: string | undefined; answerNeeded: boolean | undefined; checked: boolean };
 
@@ -360,14 +360,15 @@ void test("what changes while the screen is read stops the try", async (context)
 void test("an agent is absent only when every machine was read and no row may be it", async (context) => {
   for (const [name, change] of [
     ["moved to a machine that is not connected", (world) => { world.agents[0]!.node = "um870"; world.connected.delete("um870"); }],
-    ["listed with an unproven ID", (world) => { world.agents[0]!.identity = "unproven"; }],
+    // As the feed lists it after a /clear whose ID it could not settle.
+    ["listed after a clear with an unproven ID", (world) => { Object.assign(world.agents[0]!, { identity: "unproven", cairnAgentId: null, sessionId: "s9" }); }],
   ] as [string, (world: ReturnType<typeof host>["world"]) => void][]) {
     await context.test(name, async (inner) => {
       const { world, agent, start, tick } = host(inner);
       agent();
       const { delivery, store } = start();
       world.screen = "draft";
-      await delivery.submit(message("a"));
+      await delivery.submit(message("a", {}, { byParent: true }));
       change(world);
       await tick();
       await tick(MESSAGE_ABSENT_MS);
