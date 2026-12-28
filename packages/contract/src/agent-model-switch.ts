@@ -19,7 +19,7 @@ export function modelSwitchTarget(text: string): string | undefined {
 /** A row of an agent's own model menu: its name, and the version its description must start with. */
 export type ModelMenuName = Readonly<{ name: string; version?: string }>;
 
-const CLAUDE_MENU_NAMES: Readonly<Record<string, string>> = { opus: "Opus", fable: "Fable", sonnet: "Sonnet", haiku: "Haiku" };
+const CLAUDE_MENU_NAMES: ReadonlyMap<string, string> = new Map([["opus", "Opus"], ["fable", "Fable"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]]);
 
 /** Longer than a key or a prompt takes, and shorter than the page waits for the answer. */
 export const MODEL_SWITCH_DEADLINE_MILLISECONDS = 20_000;
@@ -38,7 +38,7 @@ export function modelMenuName(kind: SupportedAgentKind, model: string): ModelMen
   if (kind === "codex") return { name: model };
   if (kind !== "claude") return undefined;
   const parts = /^(?:claude-)?([a-z]+)(?:-(\d+)(?:-(\d+))?)?$/u.exec(model);
-  const name = parts === null ? undefined : CLAUDE_MENU_NAMES[parts[1]!];
+  const name = parts === null ? undefined : CLAUDE_MENU_NAMES.get(parts[1]!);
   if (name === undefined) return undefined;
   const version = [parts![2], parts![3]].filter((part) => part !== undefined).join(".");
   return version === "" ? { name } : { name, version };

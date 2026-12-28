@@ -839,7 +839,7 @@ export class FleetConnector {
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           onEffortKey: (paneId) => options.launchReadback?.effortKeySent(paneId),
-          ...(options.defaultModel === undefined ? {} : { defaultModel: options.defaultModel }),
+          defaultModel: options.defaultModel,
           onModelSwitch: (paneId, sessionId, at) => options.launchReadback?.modelSwitched(paneId, sessionId, at),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,

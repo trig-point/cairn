@@ -162,61 +162,84 @@ export async function switchThroughMenu(kind: MenuKind, target: ModelMenuName, p
   }
 }
 
-async function pickInMenu(kind: MenuKind, target: ModelMenuName, pane: MenuPane, sawMenu: () => void): Promise<MenuOutcome> {
-  await pane.open();
-  let screen = await readUntil(pane, (next) => readModelMenu(kind, next) !== undefined);
-  let menu = readModelMenu(kind, screen);
-  if (menu !== undefined) sawMenu();
-  if (menu?.screen !== "models") return "unknown";
-  // Counted with the menu up, since an earlier line can scroll off behind it.
-  const proofsBefore = proofs(kind, screen, target);
-  // A list that scrolls hides rows: it is walked down to its end or back round, then up.
-  let seeking: "down" | "up" = "down";
-  const visited = new Set<string>();
+/** How far a search of a list that scrolls has come: down to its end or back round, then up. */
+type Search = { seeking: "down" | "up"; readonly visited: Set<string> };
+
+/** The key that takes the cursor toward the row; undefined once the whole list was seen without it. */
+function toward(search: Search, at: number, wanted: number, here: string, stuck: boolean): "up" | "down" | undefined {
+  if (wanted === -1 && (stuck || search.visited.has(here))) {
+    if (search.seeking === "up") return undefined;
+    search.seeking = "up";
+    search.visited.clear();
+  }
+  search.visited.add(here);
+  if (wanted === -1) return search.seeking;
+  return wanted < at ? "up" : "down";
+}
+
+/** Walks the cursor onto the picked model's row; `there` once it stands on it. */
+async function moveToRow(kind: MenuKind, target: ModelMenuName, pane: MenuPane, first: readonly Row[],
+  shown: string): Promise<"there" | "refused" | "unknown"> {
+  const search: Search = { seeking: "down", visited: new Set() };
   // A row that could not be read may have been the picked one, so nothing is then called missing.
   let unread = false;
-  const missing = (): MenuOutcome => unread ? "unknown" : "refused";
+  const missing = () => unread ? "unknown" : "refused";
+  let rows = first;
+  let screen = shown;
   for (let moves = 0, stuck = false; ; moves += 1) {
-    unread ||= menu.rows.some((row) => !row.whole);
-    const at = menu.rows.findIndex((row) => row.cursor);
+    unread ||= rows.some((row) => !row.whole);
+    const at = rows.findIndex((row) => row.cursor);
     if (at === -1) return "unknown";
-    const wanted = menu.rows.findIndex((row) => matches(kind, row, target));
+    const wanted = rows.findIndex((row) => matches(kind, row, target));
     // Two versions under one name, and the pick names neither.
-    if (wanted !== menu.rows.findLastIndex((row) => matches(kind, row, target))) return "unknown";
-    if (wanted === at) break;
-    const here = menu.rows[at]!.name;
-    if (wanted === -1 && (stuck || visited.has(here))) {
-      if (seeking === "up") return missing();
-      seeking = "up";
-      visited.clear();
-    }
-    if (moves >= MAX_MOVES) return missing();
-    visited.add(here);
+    if (wanted !== rows.findLastIndex((row) => matches(kind, row, target))) return "unknown";
+    if (wanted === at) return "there";
+    const key = toward(search, at, wanted, rows[at]!.name, stuck);
+    if (key === undefined || moves >= MAX_MOVES) return missing();
     const before = screen;
-    await pane.press(wanted === -1 ? seeking : wanted < at ? "up" : "down");
+    await pane.press(key);
     screen = await readUntil(pane, (next) => next !== before);
-    menu = readModelMenu(kind, screen);
+    const menu = readModelMenu(kind, screen);
     if (menu?.screen !== "models") return "unknown";
+    rows = menu.rows;
     stuck = screen === before;
     // A key that moved nothing toward a row in sight will not move on a repeat.
     if (stuck && wanted !== -1) return "unknown";
   }
+}
+
+/** Chooses the row the cursor stands on for this session only; false where a screen was not the expected one. */
+async function chooseRow(kind: MenuKind, target: ModelMenuName, pane: MenuPane, proofsBefore: number): Promise<boolean> {
   if (kind === "codex") {
     await pane.press("enter");
-    screen = await readUntil(pane, (next) => readModelMenu(kind, next)?.screen === "levels");
+    const screen = await readUntil(pane, (next) => readModelMenu(kind, next)?.screen === "levels");
     const levels = readModelMenu(kind, screen);
-    if (levels?.screen !== "levels") return "unknown";
+    if (levels?.screen !== "levels") return false;
     await pane.press(levels.choose);
-  } else {
-    await pane.press("s");
-    screen = await readUntil(pane, (next) => readModelMenu(kind, next)?.screen === "confirm" || proofs(kind, next, target) > proofsBefore);
-    const asked = readModelMenu(kind, screen);
-    if (asked?.screen === "confirm") {
-      // The row's number answers it, so Enter, which saves a default in the menu, is never pressed.
-      if (!confirms(asked.rows, target)) return "unknown";
-      await pane.press("1");
-    }
+    return true;
   }
+  await pane.press("s");
+  const screen = await readUntil(pane,
+    (next) => readModelMenu(kind, next)?.screen === "confirm" || proofs(kind, next, target) > proofsBefore);
+  const asked = readModelMenu(kind, screen);
+  if (asked?.screen !== "confirm") return true;
+  // The row's number answers it, so Enter, which saves a default in the menu, is never pressed.
+  if (!confirms(asked.rows, target)) return false;
+  await pane.press("1");
+  return true;
+}
+
+async function pickInMenu(kind: MenuKind, target: ModelMenuName, pane: MenuPane, sawMenu: () => void): Promise<MenuOutcome> {
+  await pane.open();
+  let screen = await readUntil(pane, (next) => readModelMenu(kind, next) !== undefined);
+  const menu = readModelMenu(kind, screen);
+  if (menu !== undefined) sawMenu();
+  if (menu?.screen !== "models") return "unknown";
+  // Counted with the menu up, since an earlier line can scroll off behind it.
+  const proofsBefore = proofs(kind, screen, target);
+  const found = await moveToRow(kind, target, pane, menu.rows, screen);
+  if (found !== "there") return found;
+  if (!await chooseRow(kind, target, pane, proofsBefore)) return "unknown";
   const switched = (next: string): boolean => proofs(kind, next, target) > proofsBefore && readModelMenu(kind, next) === undefined;
   screen = await readUntil(pane, switched);
   // An older line behind a menu that still stands must not count.

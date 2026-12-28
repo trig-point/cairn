@@ -581,19 +581,9 @@ export class LaunchReadback {
         sessionId: sessionIdOf(snapshot),
         cwd: snapshot.cwd ?? undefined,
       };
-      const switched = this.#modelSwitches.get(snapshot.terminal_id);
-      // A new conversation, another agent or another kind starts without the mark.
-      if (switched !== undefined && (MODEL_SWITCH_WAYS[agentKind] === undefined
-        || (target.sessionId !== undefined && target.sessionId !== switched.sessionId))) {
-        this.#modelSwitches.delete(snapshot.terminal_id);
-      }
-      // A Codex session's records are followed by the live mode reader, which says when its newest answer was asked.
-      if (switched !== undefined && agentKind === "codex" && (this.#options.readCodexAsked?.(target.sessionId) ?? 0) > switched.at) {
-        this.#modelSwitches.delete(snapshot.terminal_id);
-      }
       const marks = {
         unconfirmed: agentKind === "claude" && this.#effortKeys.has(snapshot.terminal_id),
-        switching: this.#modelSwitches.has(snapshot.terminal_id),
+        switching: this.#stillSwitching(snapshot.terminal_id, agentKind, target.sessionId),
       };
       if (entry === undefined) {
         this.#read(key, target, undefined);
@@ -752,6 +742,18 @@ export class LaunchReadback {
     // When a version token is available, keep rechecking cheaply so /model and /effort updates appear live.
     const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
     return { kind: "read", launch, settled, ...liveOf(recorded), ...(recheck === undefined ? {} : { recheck }) };
+  }
+
+  /** Whether a switch still waits for its first answer; drops the mark once it cannot. */
+  #stillSwitching(terminalId: string, agentKind: SupportedAgentKind, sessionId: string | undefined): boolean {
+    const switched = this.#modelSwitches.get(terminalId);
+    if (switched === undefined) return false;
+    // A new conversation, another agent or another kind starts without the mark.
+    const replaced = MODEL_SWITCH_WAYS[agentKind] === undefined || (sessionId !== undefined && sessionId !== switched.sessionId);
+    // A Codex session's records are followed by the live mode reader, which says when its newest answer was asked.
+    const answered = agentKind === "codex" && (this.#options.readCodexAsked?.(sessionId) ?? 0) > switched.at;
+    if (replaced || answered) this.#modelSwitches.delete(terminalId);
+    return !replaced && !answered;
   }
 
   /** Model and effort: the session log's records first, so a change inside Muse outranks its launch flags. */

@@ -537,7 +537,7 @@ export type ActionExecutorOptions = Readonly<{
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
   cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void, keepClosed: boolean) => Promise<MissingCancel>;
   /** The agent's default model, compared before and after a model switch; absent, a switch says it was not checked. */
-  defaultModel?: ReturnType<typeof defaultModelReader>;
+  defaultModel?: ReturnType<typeof defaultModelReader> | undefined;
   /** Told when a pane's agent took another model. */
   onModelSwitch?: (paneId: string, sessionId: string, at: number) => void;
   /** Told when an effort key reached a pane. */
