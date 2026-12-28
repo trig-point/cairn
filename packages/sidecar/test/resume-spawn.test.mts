@@ -245,8 +245,8 @@ void test("only the operator's own page starts an orchestrator, and its role is 
   const spawnHandler = { handleClientMessage: (message: AgentSpawnMessage, requester: SpawnRequester) => {
     orchestrators.push(requester.orchestrator);
     requester.onCairnAgentId?.(message.nodeId, "new-agent");
-    return Promise.resolve<ServerMessage>({ type: "agent.spawn.pending", requestId: message.requestId, nodeId: message.nodeId,
-      name: message.name, paneId: "pane-new", waitedMs: 1 });
+    const { requestId, nodeId, name } = message;
+    return Promise.resolve<ServerMessage>({ type: "agent.spawn.pending", requestId, nodeId, name, paneId: "pane-new", waitedMs: 1 });
   } } as unknown as SpawnHandler;
   const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
   const startRole = () => operatorStartRole({ feed: consumer, published: () => undefined, onError: () => undefined,
