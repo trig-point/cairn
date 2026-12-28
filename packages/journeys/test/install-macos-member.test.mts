@@ -15,8 +15,12 @@ void test("the member guest takes only the member prefix", () => {
 void test("the Mac member is green only when both checks for a GitHub login said no", context => {
   context.mock.method(console, "log", () => undefined);
   const start = "GitHub login at the start: no", end = "GitHub login at the end: no", stages = ["inventory", "verify"];
-  const passed = (gitHubLogins?: string[], verify = 0) => memberLegPassed({ run: "1", attempt: "1", sha: "a".repeat(40), desktop: true, finished: true, stages: { inventory: 0, verify }, ...(gitHubLogins ? { gitHubLogins } : {}) }, stages, false);
-  assert.deepEqual([passed([start, end]), passed([start, end], 1), passed(["GitHub login at the start: yes", end]), passed([start]), passed()], [true, false, false, false, false]);
+  const passed = (answers: { gitHubLogins?: string[] }, verify = 0) => memberLegPassed({
+    run: "1", attempt: "1", sha: "a".repeat(40), image: config.image, desktop: true, finished: true, stages: { inventory: 0, verify }, ...answers,
+  }, stages, false);
+  assert.equal(passed({ gitHubLogins: [start, end] }), true);
+  assert.equal(passed({ gitHubLogins: [start, end] }, 1), false);
+  for (const answers of [{ gitHubLogins: ["GitHub login at the start: yes", end] }, { gitHubLogins: [start] }, {}]) assert.equal(passed(answers), false);
 });
 
 void test("the member installs the published build and refuses previous-release mode", () => {
