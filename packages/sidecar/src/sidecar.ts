@@ -59,12 +59,13 @@ import {
   type VerifiedOperatorAccess,
 } from "./access/index.ts";
 import { SESSION_COMMAND_CAPABILITY } from "@cairn/contract/fleet";
-import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_PATH, type SignInReading } from "@cairn/contract";
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
 import type { HostMoveRoute } from "./host-move.ts";
 import type { WorkflowChangeRoute } from "./workflow-change-route.ts";
 import { directLoopbackRequest, FLEET_OCCUPANCY_PATH, LANE_COUNT_PATH, serveLoopbackReading } from "./lane-count-http.ts";
+import { replySettings } from "./settings-http.ts";
 import { createStaticWebHandler } from "./static-web.ts";
 import { openLocalSignIns, type LocalSignIn, type LocalSignInOptions, type LocalSignIns } from "./local-sign-in.ts";
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
@@ -200,7 +201,7 @@ export async function startSidecar(
   // Set once the first listener has its port.
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
-    { authToken: configuredToken, origin: () => local.host?.origin(), claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
+    { authToken: configuredToken, origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
@@ -309,7 +310,7 @@ export async function startSidecar(
       ready: options.readReady ?? (() => true),
     });
   };
-  const serve = signInRoutesFirst(localSignIns, handleRequest);
+  const serve = signInRoutesFirst(localSignIns, cloudflareVerifier, options.localSignIns?.onDiagnostic, handleRequest);
   let closing = false;
   const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
     void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, cloudflareVerifier, localSignIns, local.host?.origin(), options.authenticateSetupHost, () => closing);
@@ -500,22 +501,24 @@ function signedInSocket(webSocket: WebSocket, localSignIn: LocalSignIn | undefin
   return { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked };
 }
 
-/** Counts a change made under a sign-in as use of it, and answers the sign-in routes. */
-function answeredForLocalSignIn(localSignIns: LocalSignIns | undefined, request: IncomingMessage, response: ServerResponse): boolean {
-  if (localSignIns === undefined) return false;
-  const signIn = request.headers[LOCAL_SIGN_IN_HEADER];
-  // Reading is what a poll does, so only a change counts as use.
-  if (typeof signIn === "string" && request.method !== "GET" && request.method !== "HEAD") {
-    response.once("finish", () => { if (response.statusCode < 400) localSignIns.use(signIn); });
-  }
-  return localSignIns.handleHttp(request, response);
+/** Answers how a host without local sign-in signs people in, so the page asks every host the same question. */
+function answeredSignInReading(request: IncomingMessage, response: ServerResponse, cloudflareVerifier: AccessAssertionVerifier | undefined, report: ((message: string) => void) | undefined): boolean {
+  if (requestPath(request.url) !== LOCAL_SIGN_IN_PATH || request.method !== "GET") return false;
+  void Promise.resolve(cloudflareVerifier?.verify(request.headers)).then(identity => {
+    const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
+    replySettings(response, 200, { mode: cloudflareVerifier === undefined ? "passphrase" : "access", person: operatorAccess !== undefined && isLiveOperator({ operatorAccess }) } satisfies SignInReading);
+  }).catch((error: unknown) => {
+    report?.(`Sign-in reading failed: ${String(error)}`);
+    if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Sign-in unavailable" });
+  });
+  return true;
 }
 
 /** Local sign-in exists only on a host that Cloudflare Access does not guard. */
 function localSignInsWithoutAccess(
   accessConfigured: boolean,
   options: LocalSignInOptions | undefined,
-  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "claim">,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim">,
 ): Promise<LocalSignIns | undefined> {
   if (accessConfigured || options === undefined) return Promise.resolve(undefined);
   return openLocalSignIns({ ...options, ...host });
@@ -528,10 +531,12 @@ function accessVerification(accessConfigured: boolean, localSignIns: LocalSignIn
 
 function signInRoutesFirst(
   localSignIns: LocalSignIns | undefined,
+  cloudflareVerifier: AccessAssertionVerifier | undefined,
+  report: ((message: string) => void) | undefined,
   handleRequest: (request: IncomingMessage, response: ServerResponse) => void,
 ): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
-    if (!answeredForLocalSignIn(localSignIns, request, response)) handleRequest(request, response);
+    if (!(localSignIns?.handleHttp(request, response) ?? answeredSignInReading(request, response, cloudflareVerifier, report))) handleRequest(request, response);
   };
 }
 
@@ -550,9 +555,11 @@ function localhostListeners(host: Readonly<{
 }>): Readonly<{
   claim: () => Promise<string | undefined>;
   origin: () => string | undefined;
+  address: string;
   pending: () => Promise<unknown> | undefined;
   second: () => Server | undefined;
 }> {
+  const address = `http://localhost:${host.port}`;
   let origin: string | undefined;
   let second: Server | undefined;
   const other = host.bindHost === "127.0.0.1" ? "::1" : host.bindHost === "::1" ? "127.0.0.1" : undefined;
@@ -573,7 +580,7 @@ function localhostListeners(host: Readonly<{
       if (code === "EADDRINUSE") return "Another program answers on this port at localhost";
       if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT") return `Sign-in could not listen at localhost (${code ?? "unknown"})`;
     }
-    origin = `http://localhost:${host.port}`;
+    origin = address;
     return undefined;
   };
   let taking: Promise<string | undefined> | undefined;
@@ -581,6 +588,7 @@ function localhostListeners(host: Readonly<{
     claim: () => host.closing() ? Promise.resolve("The host is stopping")
       : taking ??= takeOther().finally(() => { taking = undefined; }),
     origin: () => origin,
+    address,
     pending: () => taking,
     second: () => second,
   };

@@ -224,8 +224,10 @@ function roleField(
   const sessionIdentity = { nodeId: mappingContext.nodeId, agentKind: agentKindForSnapshot(snapshot), sessionId };
   const ref = stableAgentRef({ ...sessionIdentity, ...cairnAgentIdFields(snapshot) });
   const sessionRef = ref?.kind === "cairn" ? stableAgentRef(sessionIdentity) : undefined;
+  // Once the Cairn ID is bound the start's role no longer speaks, or "Use name" would bring it back.
+  const startedRole = ref?.kind === "cairn" ? undefined : snapshot.started_role;
   const role = (ref === undefined ? undefined : lookup(ref, snapshot.terminal_id))
-    ?? (sessionRef === undefined ? undefined : lookup(sessionRef, snapshot.terminal_id)) ?? snapshot.role;
+    ?? (sessionRef === undefined ? undefined : lookup(sessionRef, snapshot.terminal_id)) ?? startedRole ?? snapshot.role;
   return role === undefined ? {} : { role };
 }
 

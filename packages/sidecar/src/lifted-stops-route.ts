@@ -5,7 +5,7 @@ import {
   stopReasonOf, takeBackRequestSchema, type LiftedStops, type StartReason, type StopSubject, type TicketStops,
 } from "@cairn/contract/lifted-stops";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
-import { roleOf } from "./agent-command.ts";
+import { listedAgents, roleOf } from "./agent-chain.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
@@ -62,7 +62,7 @@ export function mayReadLiftedStops(context: RouterHandlerContext, paneId: string
   if (context.laneNodeId === undefined || !isCurrentLane(context)) return false;
   if (!("refused" in checkNamedDirector(context, paneId, ports))) return true;
   return ports.feed.getRoster({ completedOnly: true })
-    .some((entry) => entry.nodeId === context.laneNodeId && entry.message.paneId === paneId && roleOf(entry) === "orchestrator");
+    .some((entry) => entry.nodeId === context.laneNodeId && entry.message.paneId === paneId && roleOf(listedAgents([entry])[0]!) === "orchestrator");
 }
 
 /** `tracked-work.lifted-stops.get`: the director and the orchestrators read the list. No message lifts or takes back. */

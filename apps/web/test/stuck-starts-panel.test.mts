@@ -50,7 +50,7 @@ async function mountPanel(releaseKeepsSlot: boolean): Promise<{ page: Page; pane
     };
     const container = document.createElement("div");
     document.body.append(container);
-    harness.act(() => harness.createRoot(container).render(harness.createPageStory("/", "allLive", {
+    harness.act(() => harness.createRoot(container).render(harness.createPageStory("/settings", "allLive", {
       stuckStarts: (command) => new Promise((resolve) => { resolve(answer(command)); }),
     })));
   }, { harnessOrigin: sharedWebTestServerUrl(), releaseKeepsSlot, message: HELD });
@@ -100,7 +100,7 @@ void test("a release that frees the slot removes the row", async () => {
   await page.close();
 });
 
-void test("Home loads the list, reloads it, and keeps an open Release question through a reload and a disconnect", async () => {
+void test("the section loads the list, reloads it, and keeps an open Release question through a reload and a disconnect", async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.clock.install();
@@ -142,35 +142,18 @@ void test("Home loads the list, reloads it, and keeps an open Release question t
   await page.clock.runFor(30_000);
   await panel.getByText("director 2").waitFor();
   assert.equal(await panel.getByText("Release this start?").count(), 1);
+  await panel.getByRole("button", { name: "Refresh" }).click();
+  await panel.getByText("director 3").waitFor();
+  assert.equal(await panel.getByText("Release this start?").count(), 1);
   await connect(false);
   assert.equal(await panel.getByRole("button", { name: "Release", exact: true }).isDisabled(), true);
   await connect(true);
-  await panel.getByText("director 3").waitFor();
+  await panel.getByText("director 4").waitFor();
   assert.equal(await panel.getByRole("button", { name: "Release", exact: true }).isEnabled(), true);
   await panel.getByRole("button", { name: "Release", exact: true }).click();
   await panel.getByRole("alert").waitFor();
   await page.clock.runFor(30_000);
-  await panel.getByText("director 4").waitFor();
+  await panel.getByText("director 5").waitFor();
   assert.equal(await panel.getByRole("alert").textContent(), "Clear unconfirmed");
-  await page.close();
-});
-
-void test("a list of ended starts only stays closed on Home", async () => {
-  const page = await browser.newPage();
-  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-  await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async (origin) => {
-    const harness = await import(`${origin}/session-replacement-browser-harness.js`) as unknown as PanelHarnessModule;
-    const fleet = await import(`${origin}/src/features/fleet/index.ts`) as unknown as { StuckStarts: unknown; StuckStartsProvider: unknown };
-    const client: StuckStartsClient = (command) => Promise.resolve({ requestId: "request", nodeId: command.nodeId,
-      type: "agent.spawn.stuck.listed", starts: [{ startAttemptId: "settled", name: "gone", settled: true }] });
-    const container = document.createElement("div");
-    document.body.append(container);
-    harness.act(() => harness.createRoot(container).render(harness.createElement(fleet.StuckStartsProvider,
-      { value: client }, harness.createElement(fleet.StuckStarts, { machines: [{ machine: "member" }] }))));
-  }, sharedWebTestServerUrl());
-  await page.locator("li").filter({ hasText: "gone" }).waitFor({ state: "attached" });
-  assert.equal(await page.locator("details").getAttribute("open"), null);
   await page.close();
 });

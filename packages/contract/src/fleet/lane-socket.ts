@@ -14,6 +14,8 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "agent.feed.subscribe",
   "agent.kill",
   "agent.command.request",
+  // Who may write to whom is decided from the pane and the fleet (CAI-7657).
+  "agent.message.request",
   // Gated like the web's picker: a current machine credential and the child's lease (CAI-5905).
   "agent.parent.set",
   // The not-back list and a dismiss, for whoever may release a stuck start.
