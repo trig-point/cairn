@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { dirname, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { SESSION_CLAIM_LOCK_FOLDER_NAME } from "@cairn/contract/config";
 
 const queueTails = new Map<string, Promise<void>>();
 
@@ -19,7 +20,7 @@ export function claimMutexDatabasePath(
   // Relative paths make aliases of the same Claude home share its persistent SQLite lock.
   const pathDigest = createHash("sha256").update(relative(claudeHome, claimedPath)).digest("hex");
   const databaseName = `claim-mutex-${pathDigest}.sqlite`;
-  return resolve(claudeHome, ".cairn-claim-locks", databaseName);
+  return resolve(claudeHome, SESSION_CLAIM_LOCK_FOLDER_NAME, databaseName);
 }
 
 function isSqliteBusy(error: unknown): boolean {
