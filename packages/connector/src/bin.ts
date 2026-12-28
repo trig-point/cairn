@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind } from "@cairn/contract";
@@ -453,13 +454,16 @@ export async function buildConnector(
   const corpusInbox = connectorConfig.corpusPublisher === undefined
     ? undefined
     : await canonicalCorpusInbox(config.corpus.canonicalNodeId, credential.nodeId, undefined, {config, environment});
-  const daemonClient = new HerdrDaemonClient({
+  // A Mac only, until somebody has seen Muse hold its registry file elsewhere: an unread row raises a false ask.
+  const museSessions = process.platform === "darwin" ? new MuseSessions() : undefined;
+  const daemonOptions: ConstructorParameters<typeof HerdrDaemonClient>[0] = {
     nodeId: credential.nodeId,
     stateFeedUrl: config.daemon.stateFeedUrl,
     callDeadlineMs: connectorConfig.uplink.maxBudgetMilliseconds,
     maxReplyFrameBytes: connectorConfig.daemon.maxFrameBytes,
     onDescriptorMissing: () => writeDiagnostic("Plain terminal typing may stutter: Node gave no socket descriptor"),
-  });
+  };
+  const daemonClient = museSessions === undefined ? new HerdrDaemonClient(daemonOptions) : new MuseDaemonClient(daemonOptions, museSessions);
   const herdrSession = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
   const connectorHolder: { connector: FleetConnector | undefined } = { connector: undefined };
   let reportLockFailure: (() => void) | undefined;
@@ -780,7 +784,8 @@ export async function buildConnector(
       dialTimeoutMs: dialTimeoutWithin(config.attach.rebaselineTimeoutMilliseconds),
     },
     appliedPaneGeometry,
-    feedSource: claudeSettingsFiles.tapFeed(tapGatewayFeed(modelGateway, new HerdrSocketFeedSource({
+    ...(museSessions === undefined ? {} : { museSessions }),
+    feedSource: tapMuseFeed(museSessions, claudeSettingsFiles.tapFeed(tapGatewayFeed(modelGateway, new HerdrSocketFeedSource({
       appliedPaneGeometry,
       nodeId: credential.nodeId,
       stateFeedUrl: config.daemon.stateFeedUrl,
@@ -797,7 +802,7 @@ export async function buildConnector(
         modelGateway?.daemonGenerationChanged(generation);
         connectorHolder.connector?.daemonGenerationChanged(generation);
       },
-    }))),
+    })))),
     reconnectInitialDelayMs: connectorConfig.uplink.reconnectInitialDelayMilliseconds,
     reconnectMaxDelayMs: connectorConfig.uplink.reconnectMaxDelayMilliseconds,
     ...uplinkRuntime,
@@ -998,6 +1003,10 @@ export function closeOperationStore(connector: FleetConnector): void {
 
 function withGatewayCa(report: (() => string | undefined) | undefined): Readonly<{ gatewayCa?: () => string | undefined }> {
   return report === undefined ? {} : { gatewayCa: report };
+}
+
+function tapMuseFeed(muse: MuseSessions | undefined, source: DaemonFeedSource): DaemonFeedSource {
+  return muse === undefined ? source : muse.tapFeed(source);
 }
 
 function tapGatewayFeed(modelGateway: ModelGateway | undefined, source: HerdrSocketFeedSource): DaemonFeedSource {

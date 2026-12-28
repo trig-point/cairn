@@ -129,9 +129,9 @@ function withoutUnprovenSessions(agents: readonly RawAgentSnapshot[], records: r
 /** True where the terminal's agy was seen holding that conversation's lock. */
 export type SessionProof = (terminalId: string, session: string) => boolean;
 
-/** A record whose launch terminal can be read for its process: this herdr session, not muse, has a terminal. */
-export function hasReadableLaunch(record: AgentIdentityRecord, herdrSession: string): boolean {
-  return record.herdrSession === herdrSession && record.agentKind !== "muse" && record.launchTerminalId !== undefined;
+/** A record whose launch terminal can be read for its process: this herdr session, a read kind, has a terminal. */
+export function hasReadableLaunch(record: AgentIdentityRecord, herdrSession: string, museRead = false): boolean {
+  return record.herdrSession === herdrSession && (museRead || record.agentKind !== "muse") && record.launchTerminalId !== undefined;
 }
 
 function bypassLaunches(records: readonly AgentIdentityRecord[]): readonly AgentIdentityRecord[] {
@@ -193,10 +193,11 @@ function launchProcessUpdates(
   records: readonly AgentIdentityRecord[],
   readings: ProcessReadings,
   herdrSession: string,
+  museRead: boolean,
 ): readonly LaunchProcessUpdate[] {
   return records.flatMap((record) => {
     const { launchTerminalId } = record;
-    if (record.launchProcess !== undefined || launchTerminalId === undefined || !hasReadableLaunch(record, herdrSession)) {
+    if (record.launchProcess !== undefined || launchTerminalId === undefined || !hasReadableLaunch(record, herdrSession, museRead)) {
       return [];
     }
     const agent = agents.find((candidate) => candidate.terminal_id === launchTerminalId
@@ -342,6 +343,8 @@ function attachmentUpdates(
   const goneSince = new Map<string, number>();
   for (const record of records) {
     const { cairnAgentId, attached } = record;
+    // The restart leaves Muse out, so a Muse gets no mark of where it was.
+    if (record.agentKind === "muse") continue;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
       if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, view));
@@ -439,9 +442,9 @@ function hasLeft(record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[
     && supportedAgentKindFor(agent.agent) === record.agentKind);
 }
 
-/** Muse records cannot bind rows or show Bypass until session binding lands. */
-function bindable(records: readonly AgentIdentityRecord[], herdrSession: string): readonly AgentIdentityRecord[] {
-  return records.filter((record) => record.herdrSession === herdrSession && record.agentKind !== "muse");
+/** Where no Muse conversation is read, its records bind no row. */
+function bindable(records: readonly AgentIdentityRecord[], herdrSession: string, museRead: boolean): readonly AgentIdentityRecord[] {
+  return records.filter((record) => record.herdrSession === herdrSession && (museRead || record.agentKind !== "muse"));
 }
 
 /** The hints and attached marks a list changes in these records. */
@@ -489,6 +492,7 @@ export function stampFeedEvent(
   readings: ProcessReadings = () => undefined,
   view?: AttachmentView,
   sessionProven?: SessionProof,
+  museRead = false,
 ): Readonly<{
   event: RawFeedEvent;
   hints: readonly IdentityHintUpdate[];
@@ -518,7 +522,7 @@ export function stampFeedEvent(
       changes: [],
     };
   }
-  const records = bindable(store.records, herdrSession);
+  const records = bindable(store.records, herdrSession, museRead);
   const agents = withoutUnprovenSessions(event.agents, records, sessionProven);
   const stamps = stamp(agents, records);
   const labels = label(agents, records, stamps);
@@ -557,11 +561,11 @@ export function stampFeedEvent(
     hints,
     changes: judge(records).updates,
     decide: (current) => {
-      const { judged, updates } = judge(bindable(current, herdrSession));
+      const { judged, updates } = judge(bindable(current, herdrSession, museRead));
       if (view !== undefined && judged.attachment !== undefined) view.counts.since = judged.attachment.goneSince;
       return updates;
     },
-    launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession),
+    launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession, museRead),
     // Moving a record closes its switch, which only a fresh list may do.
     sessionRotations: sessionRotations(agents, records, readings).filter((rotation) => view !== undefined
       || (recordsById.get(rotation.cairnAgentId)?.switch?.state ?? "closed") === "closed"),

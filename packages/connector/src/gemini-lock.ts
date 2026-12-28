@@ -18,6 +18,12 @@ export interface GeminiLockOptions {
   readonly procRoot?: string;
   readonly timeoutMs?: number;
   readonly onDiagnostic?: (message: string, error: unknown) => void;
+  /** Another agent that holds one file per conversation: its folder and the file's ending. Unset is agy. */
+  readonly conversations?: Readonly<{ folder: string; ending: string; program: RegExp }>;
+}
+
+function conversationsOf(options: GeminiLockOptions): NonNullable<GeminiLockOptions["conversations"]> {
+  return options.conversations ?? { folder: geminiPresenceFolder(options.geminiHome), ending: ".lock", program: /^agy$/u };
 }
 
 export function geminiPresenceFolder(geminiHome = join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH)): string {
@@ -35,7 +41,7 @@ export async function readHeldConversations(
   const platform = options.platform ?? process.platform;
   if (pids.length === 0) return new Map();
   if (platform !== "darwin" && platform !== "linux") return new Map(pids.map((pid) => [pid, "unknown"]));
-  const folder = geminiPresenceFolder(options.geminiHome);
+  const { folder, ending } = conversationsOf(options);
   // The system names an open file by its real path.
   const real = await realpath(folder).catch((error: NodeJS.ErrnoException) => {
     // No agy has made the folder yet.
@@ -45,7 +51,7 @@ export async function readHeldConversations(
   const open = platform === "linux" ? await openFilesFromProc(pids, options) : await openFilesFromLsof(pids, options);
   return new Map(pids.map((pid) => {
     const files = open.get(pid);
-    return [pid, files === undefined ? "unknown" : heldIn(files, real)];
+    return [pid, files === undefined ? "unknown" : heldIn(files, real, ending)];
   }));
 }
 
@@ -59,7 +65,8 @@ export async function readLockHeld(conversation: string, options: GeminiLockOpti
   try {
     let file: string;
     try {
-      file = await realpath(join(geminiPresenceFolder(options.geminiHome), `${conversation}.lock`));
+      const { folder, ending } = conversationsOf(options);
+      file = await realpath(join(folder, `${conversation}${ending}`));
     } catch (error: unknown) {
       // No lock file, so nobody is in that conversation. A missing lsof is no such answer.
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
@@ -67,12 +74,12 @@ export async function readLockHeld(conversation: string, options: GeminiLockOpti
     }
     return platform === "linux" ? await heldInProc(file, options) : await heldByLsof(file, options);
   } catch (error: unknown) {
-    options.onDiagnostic?.("Gemini conversation lock not read.", error);
+    options.onDiagnostic?.("Conversation holders not read.", error);
     return undefined;
   }
 }
 
-export async function heldByLsof(file: string, options: GeminiLockOptions): Promise<boolean> {
+async function heldByLsof(file: string, options: GeminiLockOptions): Promise<boolean> {
   let output: string;
   try {
     ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-FpR", "--", file], {
@@ -103,7 +110,7 @@ async function heldInProc(file: string, options: GeminiLockOptions): Promise<boo
         if (gone(failure)) return "";
         throw failure;
       });
-      if (name.trim() === "agy") throw error;
+      if (conversationsOf(options).program.test(name.trim())) throw error;
     }
   }
   return false;
@@ -124,11 +131,11 @@ async function processHolds(folder: string, file: string): Promise<boolean> {
   return false;
 }
 
-function heldIn(files: readonly string[], folder: string): HeldConversation {
+function heldIn(files: readonly string[], folder: string, ending: string): HeldConversation {
   const held = new Set<string>();
   for (const file of files) {
-    if (dirname(file) !== folder || !file.endsWith(".lock")) continue;
-    held.add(basename(file, ".lock"));
+    if (dirname(file) !== folder || !file.endsWith(ending)) continue;
+    held.add(basename(file, ending));
   }
   const [conversation, second] = held;
   if (conversation === undefined) return "none";
@@ -158,7 +165,7 @@ async function openFilesFromProc(pids: readonly number[], options: GeminiLockOpt
   return open;
 }
 
-export async function openFilesFromLsof(pids: readonly number[], options: GeminiLockOptions): Promise<Map<number, string[]>> {
+async function openFilesFromLsof(pids: readonly number[], options: GeminiLockOptions): Promise<Map<number, string[]>> {
   let output: string;
   try {
     ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-p", pids.join(","), "-Fpn"], {

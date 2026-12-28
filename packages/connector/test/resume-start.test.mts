@@ -254,9 +254,9 @@ function switchRouteOption(switchRoute: ConstructorParameters<typeof ActionExecu
   return switchRoute === undefined ? {} : { switchRoute };
 }
 
-function givenMachine({ platform, museProof }: Readonly<{ platform?: NodeJS.Platform | undefined;
-  museProof?: ConstructorParameters<typeof ActionExecutor>[0]["museProof"] }>) {
-  return { ...(platform === undefined ? {} : { platform }), ...(museProof === undefined ? {} : { museProof }) };
+function givenMachine({ platform, museHeld }: Readonly<{ platform?: NodeJS.Platform | undefined;
+  museHeld?: ConstructorParameters<typeof ActionExecutor>[0]["museHeld"] }>) {
+  return { ...(platform === undefined ? {} : { platform }), ...(museHeld === undefined ? {} : { museHeld }) };
 }
 
 async function world(t: test.TestContext, options: Readonly<{
@@ -284,7 +284,7 @@ async function world(t: test.TestContext, options: Readonly<{
   forget?: typeof deleteAgentIdentity;
   allowBypass?: boolean;
   platform?: NodeJS.Platform;
-  museProof?: ConstructorParameters<typeof ActionExecutor>[0]["museProof"];
+  museHeld?: ConstructorParameters<typeof ActionExecutor>[0]["museHeld"];
   staleLeg?: true;
   newCodexThread?: string;
   trustWorkspace?: true | TrustSeedOutcome;
@@ -1964,7 +1964,7 @@ void test("muse resumes with resume <id> first and records the minted ID under t
 void test("a muse resume is refused on macOS while its conversation is held or cannot be checked", async (t) => {
   for (const [held, platform, refused] of [[true, "darwin", true], [undefined, "darwin", true], [false, "darwin", false],
     [true, "linux", false], [true, "win32", false]] as const) {
-    const harness = await world(t, { platform, museProof: { held: () => Promise.resolve(held), paneRuns: () => Promise.resolve(false) } });
+    const harness = await world(t, { platform, museHeld: () => Promise.resolve(held) });
     await recordAgentIdentity(harness.path, keptIdentity("muse", { launchPaneId: "w1:p1", launchTerminalId: "term-old",
       launchId: KEPT_ID, launchedAtMs: 1 }), []);
     const saved = await harness.records();
