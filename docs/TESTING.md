@@ -45,7 +45,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 ### What the result jobs wait for
 
-`ci-result` is the job to require before merging. It needs `route`, `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests` and `checks`. A skipped job passes only when `route` gave it a reason (`docs-only` or `not-affected`); `checks` may also skip when Fast CI is on. A red quick check in `route` is named in the result, with the note that no test job started. A quick check that did not run also fails the result, unless the PR is docs-only. It does not wait for `storybook`, `coverage`, `windows` or `macos`, with one exception: when a PR touches a test listed in `ci/nightly-only.json`, `ci-result` also waits for the first Windows shard (up to 155 minutes) and fails unless that shard's Install, build and touched-test steps all pass. The other five shards do not affect it.
+`ci-result` is the job to require before merging. It needs `route`, `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests` and `checks`. A skipped job passes only when `route` gave it a reason (`docs-only` or `not-affected`); `checks` may also skip when Fast CI is on. It does not wait for `storybook`, `coverage`, `windows` or `macos`, with one exception: when a PR touches a test listed in `ci/nightly-only.json`, `ci-result` also waits for the first Windows shard (up to 155 minutes) and fails unless that shard's Install, build and touched-test steps all pass. The other five shards do not affect it.
 
 `platform-result` needs `route`, `windows` and `macos`. It fails when `route` failed, and when a platform listed in `requiredPlatforms` in `ci/targets.json` did not pass or skip for `platform-not-touched`. That list is empty today, so `platform-result` currently checks only `route`. A failed `windows` or `macos` job still shows as its own red check.
 
@@ -94,6 +94,8 @@ After the selection, `route` installs the packages and runs four checks. Togethe
 | Cross-package source-import fence | `pnpm depcruise:cross-package` | Skipped |
 
 Nothing is built in `route`. `tsconfig.depcruise.json` maps every package name to its source file, so a package that exports a new name adds it there; `scripts/depcruise-report.test.mts` fails when one is missing.
+
+A red quick check is named in `ci-result`, with the note that no test job started. A quick check that did not run also fails `ci-result`, unless the PR is docs-only.
 
 ### Which paths start which jobs
 
