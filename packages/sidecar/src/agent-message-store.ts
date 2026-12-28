@@ -47,7 +47,7 @@ export type AgentMessageAccepted = Readonly<{ kind: "held" }> | Readonly<{ kind:
 
 const digest = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-/** Throws one line, and leaves the file as it is, for one that this program cannot read. */
+/** Throws one line for a file that this program cannot read. No row changes, though closing may fold its -wal into it. */
 function refuseUnknownForm(path: string): void {
   if (!existsSync(path) || statSync(path).size === 0) return;
   let form: unknown;

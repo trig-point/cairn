@@ -197,6 +197,15 @@ cases.push(suite.test("a way back never writes the saved messages back, also ove
     assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
     assert.deepEqual(existsSync(messages) ? contents(messages) : "missing", left, lines.join("\n"));
   }
+  // Messages sent after a restore stopped are nobody's change to it.
+  const { live, lines, folder, host: saved } = smallHost(context, ["agent-messages"]), templates = live("lane-templates");
+  assert.equal(await saveHostState(saved, folder), 0);
+  rmSync(templates);
+  writeFileSync(live("config"), "{}");
+  assert.equal(await restoreHostState(stoppingAfter(saved, templates), folder), 1);
+  run(live("agent-messages"), "UPDATE kept SET words = 'sent since'");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(live("agent-messages"), "SELECT words FROM kept"), [{ words: "sent since" }]);
 }));
 
 cases.push(suite.test("a file that stays goes back, and is named, when the update changed its form or it is missing", async (context) => {

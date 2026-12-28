@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -111,4 +111,16 @@ void test("a file in a form this program does not know is refused in one line an
     assert.throws(open, (error: Error) => /^The host's saved messages [^\n]+\.$/u.test(error.message));
     assert.deepEqual(readFileSync(path), before);
   }
+  // A newer program that stopped without closing leaves its rows only in the -wal.
+  const newer = `${path}.newer`;
+  rmSync(path);
+  open().close();
+  const writer = new DatabaseSync(path);
+  writer.exec("PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 2; CREATE TABLE later (words TEXT); INSERT INTO later VALUES ('only in the WAL')");
+  for (const side of ["", "-wal"]) copyFileSync(path + side, newer + side);
+  writer.close();
+  assert.throws(() => new AgentMessageStore(newer, () => 1_000), /does not know/u);
+  const read = new DatabaseSync(newer);
+  assert.deepEqual(read.prepare("SELECT words FROM later").all().map((found) => found.words), ["only in the WAL"]);
+  read.close();
 });
