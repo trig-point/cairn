@@ -1,3 +1,4 @@
+import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
 import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, itemPatchSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
@@ -71,6 +72,9 @@ export type TrackedWorkAccess = Readonly<{
   readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence,
     outside?: (connectionId: string) => OutsideEntries) => ReadyWaitsAnswer }> | undefined;
   mayStart?: MayStart;
+  /** For the judgment of recorded starts: every reason a ticket has now, and its pull requests opened before. */
+  startReasons?: ReadStartReasons;
+  startPulls?: EarlierWork["pulls"];
 }>;
 
 /**

@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { globSync, readFileSync } from "node:fs";
 import { appendFile, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { macosTestPackages } from "./macos-test-packages.mts";
 import { touchedNightlyPackageLaunches } from "./ci-nightly-selection.mts";
-import { reportsEmptyShard } from "./ci-test-shard.mts";
+import { readPackages } from "./ci-package-selection.mts";
+import { formatTestShard, macosNightlyShards, reportsEmptyShard, shardProblems, type TestShard } from "./ci-test-shard.mts";
 import { TOUCHED_NIGHTLY_PROGRESS_SCOPE } from "./test-file-progress.mts";
 import { isMainModule } from "./main-module.mts";
 
@@ -16,21 +19,31 @@ import { isMainModule } from "./main-module.mts";
  *   node scripts/package-task-report.mts --task test --selection <turbo --dry=json> --ceiling-minutes 15 [--budget-minutes 20] [--exclude <package> | --only <package>]... [--allow-empty]
  *   node scripts/package-task-report.mts --touched-nightly-only --budget-minutes 44
  *
- * Exits 1 when a package fails, times out, misses the shared deadline, or counts no tests in test mode.
+ * Exits 1 when a package fails, times out, misses the shared deadline, counts no tests in test mode,
+ * or has parts that did not finish every test file exactly once.
  * An empty selection also exits 1 unless --allow-empty applies. Usage and selection errors exit 2.
  */
 
 /** A count the output never printed stays undefined rather than reading as zero. */
 export type TestCounts = Readonly<{ tests: number; pass: number | undefined; fail: number | undefined; cancelled: number | undefined; skipped: number | undefined }>;
-export type PackageOutcome = "passed" | "empty shard" | "failed" | "timed out" | "no tests" | "not started";
+export type PackageOutcome = "passed" | "empty shard" | "failed" | "timed out" | "no tests" | "not started" | "incomplete parts";
 export type PackageResult = Readonly<{
   packageName: string;
   outcome: PackageOutcome;
   exitCode: number | null;
   seconds: number;
   counts: TestCounts | undefined;
+  parts?: readonly PackageResult[];
 }>;
-export type RunOutput = Readonly<{ exitCode: number | null; timedOut: boolean; output: string; counts?: TestCounts | undefined }>;
+export type RunOutput = Readonly<{
+  exitCode: number | null;
+  timedOut: boolean;
+  output: string;
+  counts?: TestCounts | undefined;
+  finishedFiles?: readonly string[];
+  parts?: readonly PackageResult[];
+  partProblems?: readonly string[];
+}>;
 export type RunPackage = (packageName: string, started: number) => Promise<RunOutput | undefined>;
 
 const NONEXISTENT_COMMAND = "<NONEXISTENT>";
@@ -54,6 +67,7 @@ export function packagesFromSelection(selectionJson: string, task: string, exclu
 
 const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[\\d;]*m`, "gu");
 const VITEST_TESTS = /^\s*Tests\s+(.+?)\s+\((\d+)\)\r?$/u;
+const FINISHED_FILE = /TEST_FILE_FINISHED (\S.*) (?:passed|failed) ms=\d+\r?$/u;
 const NODE_COUNT_LINE = /^\S* ?(?:tests|pass|fail|cancelled|skipped) \d+\r?$/u;
 
 function testSummaries(output: string): TestCounts[] {
@@ -98,6 +112,8 @@ export function parseTestCounts(output: string): TestCounts | undefined {
 
 function outcomeOf(run: RunOutput, counts: TestCounts | undefined, requireTests: boolean): PackageOutcome {
   if (run.timedOut) return "timed out";
+  // Before "failed": the Nightly reads a failed row as fully explained by its failed files.
+  if (run.partProblems !== undefined && run.partProblems.length > 0) return "incomplete parts";
   if (run.exitCode !== 0) return "failed";
   // A package whose other runner counted tests (vitest beside an empty node share) keeps its normal outcome.
   if (reportsEmptyShard(run.output) && (counts === undefined || counts.tests === 0)) return "empty shard";
@@ -123,6 +139,7 @@ export async function runPackages(packages: readonly string[], runPackage: RunPa
       exitCode: run.exitCode,
       seconds: Math.round((clock() - started) / 1000),
       counts,
+      ...(run.parts === undefined ? {} : { parts: run.parts }),
     };
     results.push(result);
     await options.onResult?.(result);
@@ -146,11 +163,12 @@ export function renderHeader(task: string): string {
   return [`### ${task} by package`, "", "| Package | Result | Tests | Pass | Fail | Cancelled | Skipped | Seconds |", "| --- | --- | --- | --- | --- | --- | --- | --- |", ""].join("\n");
 }
 
+/** A split package keeps one row of its own with the sums, because the Nightly's second try reads one row per package. */
 export function renderRow(result: PackageResult): string {
   const cell = (value: number | undefined): string => (value === undefined ? "" : String(value));
   const counts = result.counts;
   const outcome = result.outcome === "failed" ? `failed (exit ${String(result.exitCode)})` : result.outcome;
-  return `| ${result.packageName} | ${outcome} | ${cell(counts?.tests)} | ${cell(counts?.pass)} | ${cell(counts?.fail)} | ${cell(counts?.cancelled)} | ${cell(counts?.skipped)} | ${String(result.seconds)} |\n`;
+  return `| ${result.packageName} | ${outcome} | ${cell(counts?.tests)} | ${cell(counts?.pass)} | ${cell(counts?.fail)} | ${cell(counts?.cancelled)} | ${cell(counts?.skipped)} | ${String(result.seconds)} |\n${(result.parts ?? []).map(renderRow).join("")}`;
 }
 
 function succeeded(result: PackageResult): boolean {
@@ -162,7 +180,9 @@ export function renderClosing(results: readonly PackageResult[]): string {
   return `\n${String(passed)} of ${String(results.length)} passed.\n`;
 }
 
-export type Launch = Readonly<{ command: string; args: readonly string[]; shell: boolean; cwd?: string; env?: NodeJS.ProcessEnv }>;
+/** Runs a package's test files in sequential shards, each with its own ceiling. `files` is every file they must finish. */
+type Split = Readonly<{ shards: readonly TestShard[]; files: readonly string[] }>;
+export type Launch = Readonly<{ command: string; args: readonly string[]; shell: boolean; cwd?: string; env?: NodeJS.ProcessEnv; split?: Split }>;
 export type Ceiling = (expire: () => void) => () => void;
 
 function readLines(accept: (line: string) => void): (chunk: string) => void {
@@ -182,11 +202,14 @@ function readLines(accept: (line: string) => void): (chunk: string) => void {
 
 function captureSummaries() {
   const summaries: string[] = [];
+  const finishedFiles: string[] = [];
   const read = readLines(line => {
     const plain = line.replaceAll(ANSI_COLOR, "");
     if (NODE_COUNT_LINE.test(plain) || VITEST_TESTS.test(plain)) summaries.push(plain);
+    const file = FINISHED_FILE.exec(plain)?.[1];
+    if (file !== undefined) finishedFiles.push(file.replaceAll("\\", "/"));
   });
-  return { read, finish: () => { read("\n"); return testSummaries(summaries.join("\n")); } };
+  return { read, finishedFiles, finish: () => { read("\n"); return testSummaries(summaries.join("\n")); } };
 }
 
 /** Runs one launch, streaming its output, and kills its whole process tree when the ceiling expires. */
@@ -231,7 +254,7 @@ export function runLaunch(launch: Launch, ceiling: Ceiling, onOutput: (chunk: st
       cancel();
       if (launchError !== undefined) output = `${output}\n${launchError.message}\n`.slice(-OUTPUT_TAIL_CHARACTERS);
       const counts = sumTestCounts([...stdout.finish(), ...stderr.finish()]);
-      resolve({ exitCode: launchError === undefined ? code : null, timedOut, output, counts });
+      resolve({ exitCode: launchError === undefined ? code : null, timedOut, output, counts, finishedFiles: stdout.finishedFiles });
     });
   });
 }
@@ -253,6 +276,36 @@ type ReportOptions = RunOptions & Readonly<{
   finish?: (text: string) => Promise<void>;
 }>;
 
+/** Undefined when tests ran but named no finished file: the reporter's lines are missing, not the files. */
+function finishedFilesOf(run: RunOutput, counts: TestCounts | undefined): readonly string[] | undefined {
+  const files = run.finishedFiles ?? [];
+  return files.length === 0 && counts !== undefined && counts.tests > 0 ? undefined : files;
+}
+
+type RunLaunch = (packageName: string, launch: Launch, started: number) => Promise<RunOutput | undefined>;
+
+async function runInParts(packageName: string, launch: Launch, split: Split, run: RunLaunch, options: RunOptions): Promise<RunOutput> {
+  const shards = new Map(split.shards.map(shard => [`${packageName} part ${String(shard.index)} of ${String(shard.total)}`, shard]));
+  const runs: RunOutput[] = [];
+  const parts = await runPackages([...shards.keys()], async (part, started) => {
+    const env = { ...(launch.env ?? process.env), CAIRN_TEST_SHARD: formatTestShard(shards.get(part)!) };
+    const finished = await run(packageName, { ...launch, env }, started);
+    runs.push(finished ?? { exitCode: null, timedOut: false, output: "" });
+    return finished;
+  }, options);
+  const failed = runs.find(part => part.exitCode !== 0);
+  const counts = parts.flatMap(part => part.counts !== undefined && part.counts.tests > 0 ? [part.counts] : []);
+  return {
+    exitCode: failed === undefined ? 0 : failed.exitCode,
+    timedOut: runs.some(part => part.timedOut),
+    output: "",
+    // A sum without one part would pass for the whole package, including in the Nightly's second try.
+    counts: counts.length === parts.length ? sumTestCounts(counts) : undefined,
+    parts,
+    partProblems: shardProblems(split.files, runs.map((part, position) => finishedFilesOf(part, parts[position]?.counts))),
+  };
+}
+
 export async function reportPackages(launches: ReadonlyMap<string, Launch>, task: string, timing: Timing, options: ReportOptions): Promise<number> {
   const clock = options.clock ?? (() => performance.now());
   const ceilingFactory = options.ceilingFactory ?? timerCeiling;
@@ -262,7 +315,7 @@ export async function reportPackages(launches: ReadonlyMap<string, Launch>, task
   const budgetMinutes = timing.budgetMinutes;
   const deadline = budgetMinutes === undefined ? undefined : clock() + budgetMinutes * 60_000;
   const budgetLabel = `shared ${String(budgetMinutes)}-minute budget`;
-  const runPackage: RunPackage = async (packageName, started) => {
+  const runOnce: RunLaunch = async (packageName, packageLaunch, started) => {
     const left = deadline === undefined ? undefined : deadline - started;
     if (left !== undefined && left <= 0) {
       write(`${packageName} ${task}: not started (${budgetLabel} expired)\n`);
@@ -270,10 +323,17 @@ export async function reportPackages(launches: ReadonlyMap<string, Launch>, task
     }
     const budgetBinds = left !== undefined && (ceiling === undefined || left < ceiling);
     write(`::group::${packageName} ${task}\n`);
-    const run = await launch(launches.get(packageName)!, ceilingFactory(budgetBinds ? left : ceiling!), write);
+    const run = await launch(packageLaunch, ceilingFactory(budgetBinds ? left : ceiling!), write);
     const timeout = budgetBinds ? `timed out at the ${budgetLabel}` : `timed out after ${String(ceiling! / 60_000)} minutes`;
     const status = run.timedOut ? timeout : `exit ${String(run.exitCode)}`;
     write(`::endgroup::\n${packageName} ${task}: ${status}\n`);
+    return run;
+  };
+  const runPackage: RunPackage = async (packageName, started) => {
+    const { split, ...packageLaunch } = launches.get(packageName)!;
+    if (split === undefined) return runOnce(packageName, packageLaunch, started);
+    const run = await runInParts(packageName, packageLaunch, split, runOnce, { requireTests: options.requireTests, clock });
+    write((run.partProblems ?? []).map(problem => `${packageName} parts: ${problem}\n`).join(""));
     return run;
   };
   const results = await runPackages([...launches.keys()], runPackage, { ...options, clock });
@@ -337,6 +397,22 @@ export function parseArguments(argv: readonly string[]): Arguments {
   return { touchedNightlyOnly, task, selection, ceilingMinutes, budgetMinutes, excluded, only, allowEmpty };
 }
 
+/** Every file the package's own test script names, read from disk rather than from the shards checked against it. */
+export function packageTestFiles(packageName: string, root = process.cwd()): string[] {
+  const directory = readPackages(root).find(entry => entry.name === packageName)?.directory;
+  if (directory === undefined) throw new Error(`${packageName} is not a workspace package`);
+  const manifest = JSON.parse(readFileSync(join(root, directory, "package.json"), "utf8")) as { scripts?: Record<string, string> };
+  const patterns = (manifest.scripts?.["test:direct"] ?? "").split(" ").filter(word => word.endsWith(".test.mts"));
+  const files = globSync(patterns, { cwd: join(root, directory) }).map(file => file.replaceAll("\\", "/"));
+  if (files.length === 0) throw new Error(`the test:direct script of ${packageName} names no test file, so its parts cannot be checked`);
+  return files;
+}
+
+function splitFor(packageName: string, task: string): { split?: Split } {
+  const shards = macosNightlyShards(packageName, task, process.env);
+  return shards.length === 0 ? {} : { split: { shards, files: packageTestFiles(packageName) } };
+}
+
 async function packageLaunches(parsed: Arguments): Promise<{ launches: Map<string, Launch>; unchanged: boolean }> {
   if (parsed.touchedNightlyOnly) {
     const launches = touchedNightlyPackageLaunches(process.env.CAIRN_TOUCHED_NIGHTLY_TESTS);
@@ -349,7 +425,7 @@ async function packageLaunches(parsed: Arguments): Promise<{ launches: Map<strin
   const packages = macosTestPackages(selected, parsed.task, process.env);
   return { unchanged: selected.length > 0 && packages.length === 0, launches: new Map(packages.map(name => [name, {
     // pnpm is a .cmd shim on Windows, which Node starts only through a shell.
-    command: "pnpm", args: ["--filter", name, "run", parsed.task], shell: process.platform === "win32",
+    command: "pnpm", args: ["--filter", name, "run", parsed.task], shell: process.platform === "win32", ...splitFor(name, parsed.task),
   }])) };
 }
 
