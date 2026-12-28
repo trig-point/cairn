@@ -26,7 +26,7 @@ const VERSION = 1;
 export const KEEP_OPTION = "--keep-gateways";
 const COMMAND = "cairn uninstall";
 
-type KeptContainer = Readonly<{ name: string; id: string; image: string; imageId: string; volume: string; ports: readonly number[]; created: boolean; restart: string }>;
+type KeptContainer = Readonly<{ name: string; id: string; image: string; imageId: string; volume: string; ports: readonly number[]; created: boolean; running: boolean; restart: string }>;
 type KeptManifest = Readonly<{
   version: number; nodeId?: string; dockerHost?: string; kinds: readonly ModelBalancerId[];
   codexOnboarding?: ModelGatewayInstallRecord["codexOnboarding"]; codexGatewayImage?: string;
@@ -133,12 +133,12 @@ const kindsOf = (containers: readonly KeptContainer[]): ModelBalancerId[] => (Ob
   .flatMap(([kind, name]) => containers.some((container) => container.name === name) ? [kind] : []);
 
 async function inspectKept(docker: ModelGatewayDockerAdapter, resource: ModelGatewayContainerRecord): Promise<KeptContainer | "missing" | "other"> {
-  const inspected = await docker.run(["container", "inspect", "--format", "{{.Id}} {{.Image}} {{.Config.Image}} {{.HostConfig.RestartPolicy.Name}}", resource.name]);
+  const inspected = await docker.run(["container", "inspect", "--format", "{{.Id}} {{.Image}} {{.Config.Image}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", resource.name]);
   if (inspected.exitCode !== 0) return "missing";
-  const [id = "", imageId = "", image = "", restart = ""] = inspected.stdout.trim().split(" ");
+  const [id = "", imageId = "", image = "", running = "", restart = ""] = inspected.stdout.trim().split(" ");
   // An owner may replace a container Cairn only uses.
   if (resource.created && resource.containerId !== undefined && resource.containerId !== id) return "other";
-  return { name: resource.name, id, image, imageId, restart, volume: resource.volume, ports: resource.ports, created: resource.created };
+  return { name: resource.name, id, image, imageId, running: running === "true", restart, volume: resource.volume, ports: resource.ports, created: resource.created };
 }
 
 async function keptSources(inputs: KeepInputs, gateway: ModelGatewayInstallRecord, config: CairnConfigInput): Promise<Readonly<{ refusal: string }> | Readonly<{ sources: readonly Source[] }>> {
@@ -164,14 +164,21 @@ function keepingOf(manifest: KeptManifest | Omit<KeptManifest, "files">, folder:
   ]);
   const removal = removalLines(manifest, folder, inputs.platform, inputs.docker);
   const names = (list: readonly string[]) => [...new Set(list)].join(", ");
+  // TeamClaude's sign-in helper is normally stopped and is no gateway.
+  const gateways = manifest.containers.filter((container) => !container.name.endsWith("-login"));
+  const listed = (state: string, running: boolean) => {
+    const found = gateways.filter((container) => container.running === running).map((container) => container.name);
+    return found.length === 0 ? [] : [`  Model gateways, ${state}: ${names(found)}`];
+  };
   const stays = earlier ? [`  Model gateways kept by an earlier uninstall. To delete them, see ${join(folder, REMOVE_NOTES)}.`] : [
-    `  Model gateways, still running: ${names(manifest.containers.map((container) => container.name))}`,
+    ...listed("still running", true),
+    ...listed("stopped", false),
     `  Gateway volumes: ${names(manifest.volumes.map((volume) => volume.name))}`,
     `  Gateway images: ${names(manifest.containers.map((container) => container.image))}`,
     "  Gateway sign-ins, accounts and keys",
     `  Gateway files: ${folder}`,
     "  Other machines can't reach the gateways until Cairn is installed here again.",
-    ...manifest.containers.filter((container) => container.restart !== "always" && !container.name.endsWith("-login"))
+    ...gateways.filter((container) => container.restart !== "always")
       .map((container) => `  ${container.name} will not start again by itself after a restart.`),
   ];
   let saved = false;

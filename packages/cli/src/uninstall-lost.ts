@@ -202,10 +202,10 @@ async function listImages(images: Place, removing: readonly string[], lists: Lis
   else listKept(what, images.path, [images], lists);
 }
 
-/** `replayed`: a volume that only the install receipt still names. */
 /** What stays of the gateways, and whether the person can still choose to keep them. */
 export type KeepChoice = Readonly<{ stays: readonly string[]; option: boolean }>;
 
+/** `replayed`: a volume that only the install receipt still names. */
 async function listGateways(gateways: Gateways, replayed: ReplayPlan["docker"], { unchecked, lost }: Lists, option: boolean): Promise<void> {
   const answers = new Set<boolean>(replayed.some(({ object }) => object === "volume") ? [true] : []);
   for (const { gateway, docker } of gateways) if ((await previewGateway(gateway, docker)).includes(BALANCER_SIGN_OUT)) answers.add(await dockerAvailable(docker));

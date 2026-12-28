@@ -600,13 +600,13 @@ void test("CAI-6752: a Gemini volume that stays is not said to take its endpoint
 await finishTests();
 
 /** The fake Docker, answering the inspect that keeping asks for. */
-function keepingDocker(gateway: Awaited<ReturnType<typeof gatewayHost>>, restart = "always"): ModelGatewayDockerAdapter {
+function keepingDocker(gateway: Awaited<ReturnType<typeof gatewayHost>>, restart = "always", stopped: readonly string[] = []): ModelGatewayDockerAdapter {
   const inner = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
   return { ...inner, run: (argumentsList) => {
     const name = argumentsList.at(-1)!;
     if (argumentsList[1] !== "inspect" || !argumentsList[3]!.includes("RestartPolicy")) return inner.run(argumentsList);
     const image = gateway.containers.get(name);
-    return Promise.resolve(image === undefined ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: `${fakeContainerId(name)} sha256:${name} ${image} ${restart}\n` });
+    return Promise.resolve(image === undefined ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: `${fakeContainerId(name)} sha256:${name} ${image} ${String(!stopped.includes(name))} ${restart}\n` });
   } };
 }
 
@@ -630,7 +630,7 @@ void test("uninstall --keep-gateways leaves every gateway object and copies thei
   const keys = await readFile(gateway.keys, "utf8");
   const run = (argumentsList: string[]) => runUninstallCommand(argumentsList, { ...uninstallContext(fixture), docker: gateway.docker });
   assert.equal(await run(["--keep-gateways"]), 1);
-  assert.ok(fixture.output.includes("  Model gateways, still running: teamclaude, teamclaude-login, codex-lb"), fixture.output.join("\n"));
+  assert.ok(fixture.output.includes("  Model gateways, still running: teamclaude, codex-lb"), fixture.output.join("\n"));
   assert.equal(fixture.output.some((line) => line.includes("gateway sign-ins") || line.startsWith("Would remove Docker")), false, fixture.output.join("\n"));
   assert.equal(await entryAt(folder), undefined);
   fixture.output.length = 0;
@@ -679,6 +679,14 @@ void test("a container Cairn only uses is left out of the removal commands, and 
   assert.equal(quoted("D:\\a b\\o'k", "win32"), `'D:\\a b\\o''k'`);
   }, spaced); } finally { await rm(spaced, { recursive: true, force: true }); }
 });
+
+void test("a stopped gateway is named as stopped, and the sign-in helper in neither line", async () => sandbox(async (fixture) => {
+  const gateway = await keptHost(fixture);
+  const docker = keepingDocker(gateway, "always", ["codex-lb", "teamclaude-login"]);
+  assert.equal(await runUninstallCommand(["--keep-gateways"], { ...uninstallContext(fixture), docker }), 1);
+  assert.deepEqual(fixture.output.filter((line) => line.startsWith("  Model gateways, ")),
+    ["  Model gateways, still running: teamclaude", "  Model gateways, stopped: codex-lb"]);
+}));
 
 for (const [name, arrange, line] of [
   ["a member", (record: InstallRecord) => { record.member = { nodeId: "member", reviewResearchHostNodeId: "research-node", uplinkUrl: `wss://uplink.${domain}`, credentialPath: "/unused", adopted: false }; }, "--keep-gateways works only on the host."],
