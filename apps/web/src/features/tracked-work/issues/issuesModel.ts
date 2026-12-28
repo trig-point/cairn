@@ -233,7 +233,7 @@ export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetA
 
 export type NextStepView =
   /** `text` says why a plan names no step. */
-  | { readonly kind: "none"; readonly text?: string }
+  | { readonly kind: "none"; readonly text?: string; readonly why?: string }
   | {
     readonly kind: "step";
     readonly why?: string;
@@ -249,7 +249,8 @@ export type NextStepView =
 
 /** The next step, joined to its member, task and lane. */
 export function nextStepView(detail: ProjectDetail, fleetAgents: readonly FleetAgent[] | null): NextStepView {
-  if (detail.nextStep === null) return { kind: "none", ...(detail.noNextStep === undefined ? {} : { text: noNextStepText(detail.noNextStep) }) };
+  if (detail.nextStep === null) return { kind: "none", ...(detail.noNextStep === undefined ? {} : { text: noNextStepText(detail.noNextStep) }),
+    ...(detail.noNextStep?.state === "not-read" && detail.noNextStep.why !== undefined ? { why: detail.noNextStep.why } : {}) };
   const { issueRef, identifier, why } = detail.nextStep;
   const joined = joins(detail, fleetAgents);
   const member = joined.members?.get(refKey(issueRef));
