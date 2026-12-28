@@ -37,35 +37,50 @@ export async function removeAllMachineKeys(options: RemoveAllMachineKeysOptions)
 function gatewayState(balancer: ModelBalancerId, sweep: MachineKeySweep, options: RemoveAllMachineKeysOptions): GatewayKeyRemovalState | undefined {
   const wanted = balancer === "gemini" ? options.findGemini !== undefined : options.ports[balancer] !== undefined;
   if (!wanted) return undefined;
-  const removals = new Map<string, GatewayKeyRemoval>();
-  for (const pass of sweep.passes) {
-    if (pass.kind === "ok") for (const removal of pass.value[balancer]?.cleanup ?? []) removals.set(removal.fingerprint, removal);
-  }
-  const named = (chosen: readonly GatewayKeyRemoval[]) => chosen.map((entry) => gatewayKeyName(entry.nodeId, entry.fingerprint));
-  const failed = (state: "unreadable" | "unconfirmed", reason: string, keys = named([...removals.values()])) => ({ state, reason, keys });
+  const removals = latestRemovals(balancer, sweep);
+  const failed = (state: "unreadable" | "unconfirmed", reason: string, keys = named(removals)) => ({ state, reason, keys });
   const last = sweep.passes.at(-1);
   if (last?.kind !== "ok") return failed("unreadable", last?.code ?? "no time was left");
+  if (balancer === "gemini") {
+    // A pass that names no set of expected gateways had an unreadable install record.
+    if (last.value.expected === undefined) return failed("unreadable", "install-unreadable");
+    if (!last.value.expected.includes("gemini")) return undefined;
+    if (sweep.geminiUnread) return failed("unreadable", "store-unreadable");
+  }
   const listing = last.value[balancer];
-  // A gateway the pass reported on without naming the set it expected had an unreadable install record.
-  if (balancer === "gemini" && last.value.expected === undefined) return failed("unreadable", "install-unreadable");
-  if (balancer === "gemini" && !last.value.expected?.includes("gemini")) return undefined;
-  if (balancer === "gemini" && sweep.geminiUnread) return failed("unreadable", "store-unreadable");
   if (listing?.available !== true) {
     return failed(listing?.failure === "delete-unconfirmed" ? "unconfirmed" : "unreadable", listing?.failure ?? "no answer");
   }
   const handMade = balancer === "gemini" ? undefined : sweep.left[balancer];
   if (balancer !== "gemini" && handMade === undefined) return failed("unreadable", "store-unreadable");
   if (handMade?.keyless) return failed("unconfirmed", KEYLESS_GATEWAY_REASON);
-  // A key with a raw copy must be refused by a request. Without one, the list read back is the only proof.
-  const proofOf = (entry: GatewayKeyRemoval) => entry.liveRejected === true ? "refused"
-    : entry.storeAbsent && (entry.reason === "raw-key-unavailable" || entry.reason === "fingerprint-reappeared") ? "absent" : undefined;
-  const unproven = [...removals.values()].filter((entry) => proofOf(entry) === undefined);
+  const unproven = removals.filter((entry) => proofOf(entry) === undefined);
   if (unproven.length > 0) return failed("unconfirmed", unproven[0]!.reason ?? "key-accepted", named(unproven));
   if (handMade !== undefined && handMade.cairn.length > 0) return failed("unconfirmed", "key-present", [...handMade.cairn]);
   return {
     state: "cleared",
-    removed: [...removals.values()].map((entry) => ({ name: gatewayKeyName(entry.nodeId, entry.fingerprint), proof: proofOf(entry)! })),
+    removed: removals.map((entry) => ({ name: gatewayKeyName(entry.nodeId, entry.fingerprint), proof: proofOf(entry)! })),
     left: handMade?.names ?? [],
     unnamedLeft: handMade?.unnamed ?? listing.foreign?.length ?? 0,
   };
+}
+
+/** Each key's state as the last pass that looked at it saw it. */
+function latestRemovals(balancer: ModelBalancerId, sweep: MachineKeySweep): readonly GatewayKeyRemoval[] {
+  const removals = new Map<string, GatewayKeyRemoval>();
+  for (const pass of sweep.passes) {
+    if (pass.kind === "ok") for (const removal of pass.value[balancer]?.cleanup ?? []) removals.set(removal.fingerprint, removal);
+  }
+  return [...removals.values()];
+}
+
+function named(removals: readonly GatewayKeyRemoval[]): string[] {
+  return removals.map((entry) => gatewayKeyName(entry.nodeId, entry.fingerprint));
+}
+
+// A key with a raw copy must be refused by a request. Without one, the list read back is the only proof.
+function proofOf(entry: GatewayKeyRemoval): RemovedMachineKey["proof"] | undefined {
+  if (entry.liveRejected === true) return "refused";
+  const readBack = entry.reason === "raw-key-unavailable" || entry.reason === "fingerprint-reappeared";
+  return entry.storeAbsent && readBack ? "absent" : undefined;
 }

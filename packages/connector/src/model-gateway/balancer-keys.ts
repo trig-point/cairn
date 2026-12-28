@@ -100,7 +100,7 @@ type RemovalContext = CleanupEvidence & Readonly<{
 }>;
 
 /** What one take-over keeps between its passes: a key refused once is not asked again. */
-type Sweep = { readonly refused: Set<string>; geminiUnread: boolean };
+type Sweep = { readonly refused: Set<string>; readonly geminiCapMilliseconds: number; geminiUnread: boolean };
 /** A balancer's entries that are not Cairn's. `keyless` means it lets requests in without a key. */
 export type HandMadeKeys = Readonly<{ names: readonly string[]; unnamed: number; keyless: boolean; cairn: readonly string[] }>;
 export type MachineKeySweep = Readonly<{
@@ -190,7 +190,7 @@ export class BalancerKeyAdmin {
   public async removeAllMachineKeys(limitMilliseconds: number): Promise<MachineKeySweep> {
     const limit = new Budget(this.#options.clock, limitMilliseconds);
     const deadline = { remainingMs: () => limit.allow(Infinity), replyExpired: () => false };
-    const sweep: Sweep = { refused: new Set(), geminiUnread: false };
+    const sweep: Sweep = { refused: new Set(), geminiCapMilliseconds: ACCEPTANCE_CAP_MILLISECONDS, geminiUnread: false };
     const passes: BalancerKeyOutcome<GatewayKeysReconcileActionResult>[] = [];
     const gone = new Set<string>();
     for (let progressed = true; progressed && limit.allow(Infinity) > 0;) {
@@ -199,11 +199,7 @@ export class BalancerKeyAdmin {
       const pass = await this.#serially(budget => this.#retainedReconcile([], 1, budget, sweep), deadline);
       passes.push(pass);
       if (pass.kind !== "ok") break;
-      let open = sweep.geminiUnread;
-      for (const balancer of pass.value.expected ?? []) for (const removal of pass.value[balancer]?.cleanup ?? []) {
-        if (removal.storeAbsent) gone.add(`${balancer}:${removal.fingerprint}`);
-        open ||= removal.liveRejected !== true && removal.reason !== "raw-key-unavailable";
-      }
+      const open = noteRemovals(pass.value, gone) || sweep.geminiUnread;
       progressed = open && gone.size + sweep.refused.size > before;
     }
     const left: Partial<Record<Balancer, HandMadeKeys | undefined>> = {};
@@ -446,9 +442,7 @@ export class BalancerKeyAdmin {
     if (JSON.stringify(capturedRecords) !== JSON.stringify(records)) {
       try { await this.#recordOperation(budget, signal => storage.replace(capturedRecords, signal)); records = capturedRecords; } catch (error) { return recordWriteRefusal(error); }
     }
-    const found = sweep === undefined ? undefined : await install;
-    if (sweep !== undefined && found) try { records = await this.#recordGeminiKeys(records, found, storage, budget); }
-    catch (error) { sweep.geminiUnread = true; this.#options.onDiagnostic?.(`CLIProxyAPI's keys could not be recorded (${error instanceof Error ? error.message : String(error)}).`); }
+    records = await this.#recordForSweep(records, sweep, install, storage, budget);
     const former = records.filter((entry) => !admitted.includes(entry.nodeId));
     const targets = cleanupTargets(former, listings, admitted);
     const confirmations = new Map(former.map((entry) => [entry, "key" in entry ? [] : [...entry.confirmed]]));
@@ -457,7 +451,7 @@ export class BalancerKeyAdmin {
     await this.#proveRemovals(removals, result, sweep);
     const target = await install;
     if (target === null) return { kind: "ok", value: cleanupResult(served, result, targets, false) };
-    const window = new Budget(this.#options.clock, budget.allow(sweep === undefined ? GEMINI_RECONCILE_CAP_MILLISECONDS : ACCEPTANCE_CAP_MILLISECONDS));
+    const window = new Budget(this.#options.clock, budget.allow(sweep?.geminiCapMilliseconds ?? GEMINI_RECONCILE_CAP_MILLISECONDS));
     const gemini = target === undefined ? undefined : await this.#reconcileGemini(() => this.#observeGemini(
       { budget: window, former, targets, confirmations, listings }, admitted, records, target,
       (value, signal) => this.#persistGeminiRecords(storage, value, signal), sweep));
@@ -466,6 +460,19 @@ export class BalancerKeyAdmin {
     if (gemini !== undefined) result.gemini = gemini;
     return await this.#finishReconcile({ records, admitted, listings, expected, confirmations, generation },
       cleanupResult(expected, result, targets), storage, gemini, budget);
+  }
+
+  async #recordForSweep(records: readonly GatewayKeyRecord[], sweep: Sweep | undefined, install: Promise<GeminiInstall | null | undefined>,
+    storage: GatewayKeyRecords, budget: Budget): Promise<readonly GatewayKeyRecord[]> {
+    if (sweep === undefined) return records;
+    const found = await install;
+    if (!found) return records;
+    try { return await this.#recordGeminiKeys(records, found, storage, budget); }
+    catch (error) {
+      sweep.geminiUnread = true;
+      this.#options.onDiagnostic?.(`CLIProxyAPI's keys could not be recorded (${error instanceof Error ? error.message : String(error)}).`);
+      return records;
+    }
   }
 
   async #recordGeminiKeys(records: readonly GatewayKeyRecord[], gemini: GeminiInstall, storage: GatewayKeyRecords, budget: Budget): Promise<readonly GatewayKeyRecord[]> {
@@ -862,6 +869,16 @@ export class BalancerKeyAdmin {
       await new Promise<void>((wake) => clock.setTimeout(wake, pause));
     }
   }
+}
+
+/** Adds the keys a pass removed to `gone`, and says whether any is still unproven. */
+function noteRemovals(result: GatewayKeysReconcileActionResult, gone: Set<string>): boolean {
+  let open = false;
+  for (const balancer of result.expected ?? []) for (const removal of result[balancer]?.cleanup ?? []) {
+    if (removal.storeAbsent) gone.add(`${balancer}:${removal.fingerprint}`);
+    open ||= removal.liveRejected !== true && removal.reason !== "raw-key-unavailable";
+  }
+  return open;
 }
 
 function withoutGeminiConfirmation(entry: GatewayKeyRecord): GatewayKeyRecord {
