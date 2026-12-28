@@ -2562,9 +2562,8 @@ export class ActionExecutor {
     reader.tookBack?.(target.sessionId, target.sendIds);
     if (compactText(reading.rows) !== target.expected) return cancelAnswer("partly", inputLineRows(reading.rows));
     // Only the text that was compared is cleared.
-    return await this.clearTakenBack(entry, target, "canceled", async (rows) => {
-      if (compactText(rows) !== target.expected) throw new MoreCameBack(rows);
-    });
+    return await this.clearTakenBack(entry, target, "canceled", (rows) =>
+      compactText(rows) === target.expected ? Promise.resolve() : Promise.reject(new MoreCameBack(rows)));
   }
 
   /** Waits for the record to say what the key took, then clears the line only if it took what was asked. */

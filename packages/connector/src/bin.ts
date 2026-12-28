@@ -483,9 +483,9 @@ export async function buildConnector(
   const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask, process.env,
     async (sessionId) => await claudeSessionStatus?.processStartedAt(sessionId));
   // The connector that sees agy's processes is built below.
-  let geminiStarts: ((sessionId: string) => number | undefined) | undefined;
+  const geminiStarts: { at?: (sessionId: string) => number | undefined } = {};
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask,
-    (sessionId) => geminiStarts?.(sessionId));
+    (sessionId) => geminiStarts.at?.(sessionId));
   const sessionSettings = createSessionSettingsReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
@@ -989,7 +989,7 @@ export async function buildConnector(
       }, entry),
     },
   } satisfies FleetConnectorOptions & { newGeminiStart: FleetConnectorOptions["newGeminiStart"] });
-  geminiStarts = (sessionId) => connector.geminiStartedAt(sessionId);
+  geminiStarts.at = (sessionId) => connector.geminiStartedAt(sessionId);
   connectorHolder.connector = connector;
   if (publication.store !== undefined) operationStores.set(connector, publication.store);
   reportLockFailure?.();

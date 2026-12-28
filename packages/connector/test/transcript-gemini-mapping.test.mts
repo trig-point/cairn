@@ -299,7 +299,7 @@ const capturedDelivered = {
 const CONVERSATION = "00000000-0000-4000-8000-000000000000";
 const TAKEN_BACK = "2".repeat(32);
 
-test("what waits in a captured agy history is what was typed after the last delivered line", () => {
+void test("what waits in a captured agy history is what was typed after the last delivered line", () => {
   const waitingAfter = (lines: number, tookBack: readonly string[] = [], since = 0) =>
     geminiWaiting(`${captured.slice(0, lines).join("\n")}\n`, CONVERSATION, since, capturedDelivered, new Set(tookBack))?.map(({ sendId }) => sendId?.slice(0, 1));
   assert.deepEqual(waitingAfter(3), ["6", "6"]);
@@ -310,7 +310,7 @@ test("what waits in a captured agy history is what was typed after the last deli
   assert.equal(geminiWaiting(captured[0]!, CONVERSATION, 0, capturedDelivered, new Set()), undefined, "an unfinished last line");
 });
 
-test("a Gemini reader says nothing waits only with a known process start and a readable history", async () => {
+void test("a Gemini reader says nothing waits only with a known process start and a readable history", async () => {
   await withGeminiHome(async (geminiHome) => {
     await writeTranscript(geminiHome, []);
     let started: number | undefined = 0;
@@ -331,7 +331,7 @@ test("a Gemini reader says nothing waits only with a known process start and a r
   });
 });
 
-test("a delivered text ends only what was typed before it, so the same text again hides nothing", () => {
+void test("a delivered text ends only what was typed before it, so the same text again hides nothing", () => {
   const line = (display: string, timestamp: number) => `${JSON.stringify({ display, timestamp, conversationId: CONVERSATION })}\n`;
   const history = line("yes", 1_000) + line(`[cairn-sender: operator id=${"7".repeat(32)}]\nfirst`, 5_000) + line("second", 6_000) + line("yes", 7_000);
   const waiting = geminiWaiting(history, CONVERSATION, 0, { sendIds: new Set(), prompts: [{ text: "yes", at: 1_000 }] }, new Set());
@@ -340,7 +340,7 @@ test("a delivered text ends only what was typed before it, so the same text agai
   assert.equal(after?.length, 4, "a repeated text after them");
 });
 
-test("a line older than the reader makes a Gemini queue unknown, and another conversation's broken line does not", () => {
+void test("a line older than the reader makes a Gemini queue unknown, and another conversation's broken line does not", () => {
   const mine = `${JSON.stringify({ display: "wait", timestamp: 5_000, conversationId: CONVERSATION })}\n`;
   const none = { sendIds: new Set<string>(), prompts: [] };
   assert.equal(geminiWaiting(mine, CONVERSATION, 0, none, new Set(), 6_000), undefined);
@@ -349,7 +349,7 @@ test("a line older than the reader makes a Gemini queue unknown, and another con
   assert.equal(geminiWaiting(`{"conversationId":"${CONVERSATION}", broken\n`, CONVERSATION, 0, none, new Set())?.[0]?.sendId, undefined);
 });
 
-test("a half-written transcript record makes a Gemini queue unknown", async () => {
+void test("a half-written transcript record makes a Gemini queue unknown", async () => {
   await withGeminiHome(async (geminiHome) => {
     await writeTranscript(geminiHome, []);
     await writeFile(join(geminiHome, "history.jsonl"), "");
