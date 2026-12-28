@@ -1,5 +1,5 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
+import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, MachineAhead, programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 
@@ -88,7 +88,7 @@ const followHost = (copy: RecordCopy, decided: Entries, reference: MoveReference
 
 /**
  * Writes the key of a new transfer attempt into the open entry of this move, on the host first and then on the old
- * machine, which seals only to that key. It replaces the key of an earlier attempt, which ends a pipe with that one.
+ * machine, which seals only to that key. It replaces the key of an earlier attempt, which ends a pipe with that one within 5 seconds.
  */
 export async function recordReceiverKey({ copies: { host, old }, reference, entry }: Pick<RoleMoveParts, "copies" | "reference" | "entry">, receiverKey: string): Promise<void> {
   const entries = await ask(host, host.read);
@@ -110,7 +110,7 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     const own = findMove(entries, reference);
     if (own !== undefined) {
       if (!isSameMove(own, await entry())) throw new Error(`The host's record has another move as ${nameOf(reference)}.`);
-      return entries.map((one) => one === own ? { ...one, outcome } : one);
+      return entries.map((one) => one === own ? withOutcome(one, outcome) : one);
     }
     // The host is written first, so without its entry no copy may have one either.
     if (outcome === "went-back") return entries;

@@ -420,10 +420,15 @@ void test("no key goes into an entry that isn't open, nor into another move's en
   }
 });
 
-void test("the key stays in the entry through the later steps of the move", async (context) => {
-  const home = await machines(context);
-  const one = await move(home, THREE);
-  one.state.during.copy = () => recordReceiverKey(one.parts, "c".repeat(64));
-  assert.equal(await one.start(), "completed");
-  for (const machine of ["host", "old", "new"]) assert.deepEqual((await localRecordCopy(machine, home(machine)).read()).map(({ outcome, receiverKey }) => ({ outcome, receiverKey })), [{ outcome: "done", receiverKey: "c".repeat(64) }], machine);
+void test("the key leaves every copy with the word open, forward and back, so a release that doesn't know it can read the record", async (context) => {
+  for (const [end, failing] of [["completed", undefined], ["went-back", "stop"]] as const) {
+    const home = await machines(context);
+    const one = await move(home, THREE, { failing });
+    const key = "c".repeat(64);
+    const keyOf = async (machine: string) => (await localRecordCopy(machine, home(machine)).read())[0]?.receiverKey;
+    one.state.during.stop = async () => { await recordReceiverKey(one.parts, key); assert.deepEqual([await keyOf("host"), await keyOf("old")], [key, key]); };
+    one.state.during["start-new"] = async () => { assert.equal(await keyOf("host"), undefined); };
+    assert.equal(await one.start(), end);
+    for (const machine of ["host", "old", "new"]) assert.deepEqual(await localRecordCopy(machine, home(machine)).read(), [said(end === "completed" ? "done" : end)], `${machine}, ${end}`);
+  }
 });

@@ -60,11 +60,12 @@ export function movePlanDigest(plan: MovePlan): string {
 /** Where a machine of a move asks the host for the program's question, with its machine credential alone. */
 export const MOVE_RECORD_PATH = "/connector/move/v1/record";
 export const MOVE_ANSWER_WITHIN_MILLISECONDS = 90_000;
-/** Where the two machines of an open move meet on the host, each with its machine credential and the receiver's key as `key`. */
+/** Where the two machines of an open move meet on the host, each with its machine credential and the receiver's key. */
 export const MOVE_PIPE_PATH = "/connector/move/v1/pipe";
 /** The largest message the pipe takes; a larger one ends it. */
 export const MOVE_PIPE_MESSAGE_BYTES = 64 * 1024;
-export const movePipeTarget = (receiverKey: string): string => `${MOVE_PIPE_PATH}?${new URLSearchParams({ key: receiverKey }).toString()}`;
+/** Carries the receiver's key. The tunnel writes addresses into its log, so the key stays out of the address. */
+export const MOVE_PIPE_KEY_HEADER = "x-cairn-move-key";
 
 const questionNumberSchema = z.int().positive();
 const saveSchema = z.strictObject({ role: machineRoleSchema, number: recordNumberSchema }).nullable();

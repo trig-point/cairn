@@ -9,14 +9,14 @@ import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { movePipeTarget } from "@cairn/contract/host-move";
+import { MOVE_PIPE_KEY_HEADER, MOVE_PIPE_PATH } from "@cairn/contract/host-move";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
 import { loadMovePipeEndpoint, MovePipeRefused, openMovePipe, type MovePipeEnd } from "@cairn/host-service/move-pipe-client";
 import WebSocket from "ws";
 import type { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
-import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
+import { type MachineCredentialVerifier, StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { createMovePipe, MOVE_PIPE_CHECK_MILLISECONDS, MOVE_PIPE_WAIT_MILLISECONDS } from "../src/move-pipe.ts";
 import { startUplink } from "./connector-uplink-harness.mts";
 import { awaitUplinkOperation, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
@@ -57,6 +57,11 @@ async function configured(root: string, machine: string, port: number): Promise<
 
 type Fixture = Readonly<{
   server: ConnectorUplinkServer; lines: string[]; environment: { HOME: string };
+  /** The next look at the move finds no readable file, as happens while the program touches its journal. */
+  failNextRead(): void;
+  /** Admits no machine any more and tells no connection, as after a revocation that couldn't be confirmed. */
+  seal(): void;
+  diagnostics: string[];
   record(entries: readonly HostRecordEntry[] | "damaged"): Promise<void>;
   pass(milliseconds: number): Promise<void>;
   dial(machine: string, key?: string): Promise<MovePipeEnd>;
@@ -76,10 +81,15 @@ async function withPipe(context: TestContext, work: (fixture: Fixture) => Promis
   await record([ENTRY]);
   const lines: string[] = [];
   const { clock, pass } = steppedClock();
+  let failing = false;
+  const seenByHost = { get HOME() { const home = failing ? recordPath : root; failing = false; return home; } };
   const registry = new StaticMachineRegistry(["old", "new", "third"].map((nodeId) => ({ nodeId, secret: secretOf(nodeId) })));
+  let sealed = false;
+  const verifier: MachineCredentialVerifier = { availability: () => sealed ? "unavailable" : registry.availability(), resolve: (secret) => registry.resolve(secret), resolveHash: (hash) => registry.resolveHash(hash) };
+  const diagnostics: string[] = [];
   await withBoundedUplinkFixture(
-    async (register) => await startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, verifier: registry,
-      movePipe: createMovePipe(environment, (line) => lines.push(line), clock) }),
+    async (register) => await startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, verifier, onDiagnostic: (message) => { diagnostics.push(message); },
+      movePipe: createMovePipe(seenByHost, (line) => lines.push(line), clock) }),
     async (server) => {
       const hungUp = new AbortController();
       const dial = async (machine: string, key = KEY) => openMovePipe(await loadMovePipeEndpoint(await configured(root, machine, server.address().port), key, hungUp.signal), hungUp.signal);
@@ -89,7 +99,7 @@ async function withPipe(context: TestContext, work: (fixture: Fixture) => Promis
         await logged(/are connected/u);
         return { sender, receiver };
       };
-      try { await work({ server, lines, environment, record, pass, dial, both, logged }); } finally { hungUp.abort(); }
+      try { await work({ server, lines, environment, failNextRead: () => { failing = true; }, seal: () => { sealed = true; }, diagnostics, record, pass, dial, both, logged }); } finally { hungUp.abort(); }
     },
   );
 }
@@ -156,8 +166,9 @@ void test("the pipe refuses everyone but the two machines of the open move with 
 });
 
 void test("a machine without a credential is refused, and a record that can't be read is a fault and not a closed move", async (context) => {
-  await withPipe(context, async ({ dial, record, environment }) => {
+  await withPipe(context, async ({ dial, record, environment, diagnostics }) => {
     await assert.rejects(dial("unknown"), MovePipeRefused);
+    assert.deepEqual(diagnostics, ["move pipe: refused a machine: its credential is unknown"]);
     await record("damaged");
     await assert.rejects(dial("new"), /HTTP 503/u);
     await record([ENTRY]);
@@ -237,7 +248,7 @@ void test("a revoked machine loses the pipe at once, and with it the other one",
 
 /** A machine that the test holds by its socket: one that stops reading, or gives no sign of life. */
 async function rawDial(context: TestContext, server: ConnectorUplinkServer, machine: string, options: WebSocket.ClientOptions = {}): Promise<WebSocket> {
-  const socket = new WebSocket(`ws://127.0.0.1:${String(server.address().port)}${movePipeTarget(KEY)}`, [...machineSubprotocols(secretOf(machine))], options);
+  const socket = new WebSocket(`ws://127.0.0.1:${String(server.address().port)}${MOVE_PIPE_PATH}`, [...machineSubprotocols(secretOf(machine))], { headers: { [MOVE_PIPE_KEY_HEADER]: KEY }, ...options });
   context.after(() => { socket.terminate(); });
   await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
   return socket;
@@ -291,4 +302,88 @@ void test("a side that answers no ping ends the pipe for both", async (context) 
     assert.equal((await drain(sender)).error, "The pipe was cut.");
     await logged(/new gives no sign of life/u);
   });
+});
+
+void test("a side that waits is dropped at the next check once the move no longer allows it", async (context) => {
+  await withPipe(context, async ({ dial, record, pass, logged }) => {
+    const alone = await dial("old");
+    await record([{ ...ENTRY, outcome: "went-back" }]);
+    await pass(MOVE_PIPE_CHECK_MILLISECONDS);
+    await logged(/old stopped waiting: closed for old: /u);
+    assert.equal((await drain(alone)).error, "The pipe was cut.");
+  });
+});
+
+void test("one failed look at the move neither refuses a machine nor ends a running pipe", async (context) => {
+  await withPipe(context, async ({ dial, failNextRead, pass, logged, lines }) => {
+    failNextRead();
+    const sender = await dial("old"), receiver = await dial("new");
+    await logged(/are connected/u);
+    failNextRead();
+    await pass(MOVE_PIPE_CHECK_MILLISECONDS);
+    await pass(MOVE_PIPE_CHECK_MILLISECONDS);
+    const arrived = take(receiver, 5);
+    await sender.send(Buffer.from("still"));
+    assert.equal((await arrived).toString(), "still");
+    assert.equal(lines.length, 1);
+  });
+});
+
+void test("a receiver that stops reading has five minutes while bytes wait for it, and then the pipe ends", async (context) => {
+  await withPipe(context, async ({ server, dial, logged, pass }) => {
+    const receiver = await rawDial(context, server, "new");
+    const pinged = new Promise<void>((resolve) => { receiver.once("ping", () => { resolve(); }); });
+    const sender = await dial("old");
+    await awaitUplinkOperation(pinged, "the first ping");
+    // It arrives behind the answer to the first ping, so the host has seen that answer.
+    const word = take(sender, 1);
+    receiver.send(Buffer.from("x"));
+    await word;
+    receiver.pause();
+    await sender.send(randomBytes(400_000));
+    for (let check = 0; check < 66; check += 1) await pass(MOVE_PIPE_CHECK_MILLISECONDS);
+    await logged(/new gives no sign of life/u);
+    assert.equal((await drain(sender)).error, "The pipe was cut.");
+  });
+});
+
+void test("a receiver that leaves the loop once it has everything can still answer", async (context) => {
+  await withPipe(context, async ({ both }) => {
+    const { sender, receiver } = await both();
+    await sender.send(Buffer.from("all"));
+    for await (const bytes of receiver.received) { assert.equal(bytes.toString(), "all"); break; }
+    const answer = take(sender, 7);
+    await receiver.send(Buffer.from("written"));
+    assert.equal((await answer).toString(), "written");
+  });
+});
+
+void test("no machine dials while Node prints its network traffic", async (context) => {
+  const before = process.env.NODE_DEBUG;
+  context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
+  await withPipe(context, async ({ dial, lines }) => {
+    process.env.NODE_DEBUG = "http";
+    await assert.rejects(dial("third"), /^Error: Disable NODE_DEBUG for the pipe\.$/u);
+    assert.deepEqual(lines, []);
+  });
+});
+
+void test("a machine that the host no longer admits loses the pipe at the next check, though no revocation closed it", async (context) => {
+  for (const alone of [false, true]) {
+    await withPipe(context, async ({ both, dial, seal, pass, logged }) => {
+      const ends = alone ? [await dial("old")] : Object.values(await both());
+      seal();
+      await pass(MOVE_PIPE_CHECK_MILLISECONDS);
+      for (const end of ends) assert.equal((await drain(end)).error, "The pipe was cut.");
+      await logged(/closed for old: its credential is no longer accepted/u);
+    });
+  }
+});
+
+void test("the address of the pipe names no key, because the tunnel writes addresses into its log", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-pipe-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const { url, headers } = await loadMovePipeEndpoint(await configured(root, "new", 1), KEY, new AbortController().signal);
+  assert.equal(url, `ws://127.0.0.1:1${MOVE_PIPE_PATH}`);
+  assert.deepEqual(headers, { "x-cairn-move-key": KEY });
 });

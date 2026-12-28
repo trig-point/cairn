@@ -147,7 +147,7 @@ import {
 } from "./action-dispatcher.ts";
 import { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import type { Deadline } from "@cairn/herdr-client";
-import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH, MOVE_RECORD_PATH } from "@cairn/contract/host-move";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH, MOVE_RECORD_PATH } from "@cairn/contract/host-move";
 import type { JoinMovePipe, MovePipe } from "../move-pipe.ts";
 import type { MoveRecordRoute, MoveRecordTurn } from "../move-record-route.ts";
 import { MachineAuthorityRegistry, type AuthorityCaller } from "./machine-authority.ts";
@@ -498,7 +498,7 @@ type UplinkTransportOptions = Readonly<{
   moveRecord?: MoveRecordRoute | undefined;
   movePipe?: MovePipe | undefined;
   /** Called with a socket that the pipe takes. */
-  admitMovePipe: (nodeId: string, credentialGeneration: number, socket: WebSocket, join: JoinMovePipe) => void;
+  admitMovePipe: (nodeId: string, credentialGeneration: number, socket: WebSocket, join: (socket: WebSocket, revoked: AbortSignal) => void) => void;
   onDiagnostic: UplinkDiagnostic;
   revokeReceipt: (secret: string, request: string | string[]) => RevokeReceiptLookup;
   qualifyMember?: (nodeId: string, credentialGeneration: number, launch: MemberLaunchExpectation | null) => MemberQualification | undefined;
@@ -1069,7 +1069,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   /** A pipe socket ends as a lane does: on revocation, on a new credential and when the server closes. */
-  private admitMovePipe(nodeId: string, credentialGeneration: number, socket: WebSocket, join: JoinMovePipe): void {
+  private admitMovePipe(nodeId: string, credentialGeneration: number, socket: WebSocket, join: (socket: WebSocket, revoked: AbortSignal) => void): void {
     this.serveSocket(nodeId, credentialGeneration, socket, ({ revoked }) => { join(socket, revoked); });
   }
 
@@ -3169,24 +3169,32 @@ async function upgradeMovePipe(
 ): Promise<void> {
   const reset = () => socket.destroy();
   socket.on("error", reset);
+  const refuse = (admission: Exclude<MachineAdmission, { kind: "admitted" }>) => {
+    onDiagnostic(`move pipe: refused a machine: its credential is ${admission.kind}`);
+    refuseUpgrade(socket, admissionRefusal(admission, REVOKED_UPGRADE_RESPONSE));
+  };
   const first = authorize();
-  if (first.kind !== "admitted") { refuseUpgrade(socket, admissionRefusal(first, REVOKED_UPGRADE_RESPONSE)); return; }
+  if (first.kind !== "admitted") { refuse(first); return; }
   let join: JoinMovePipe | undefined;
-  try { join = await movePipe?.(first.nodeId, new URL(request.url ?? "", "ws://uplink").searchParams.get("key")); }
+  try { join = await movePipe?.(first.nodeId, request.headers[MOVE_PIPE_KEY_HEADER]); }
   catch (error: unknown) {
     onDiagnostic("Move pipe unavailable", error);
     refuseUpgrade(socket, UNAVAILABLE_UPGRADE_RESPONSE);
     return;
   }
   const admitted = authorize();
-  if (admitted.kind !== "admitted") { refuseUpgrade(socket, admissionRefusal(admitted, REVOKED_UPGRADE_RESPONSE)); return; }
+  if (admitted.kind !== "admitted") { refuse(admitted); return; }
+  const isStillAdmitted = () => {
+    const now = authorize();
+    return now.kind === "admitted" && now.credentialGeneration === admitted.credentialGeneration;
+  };
   // One answer for a third machine, a closed move and a wrong key; the pipe's log line says which it was.
   if (join === undefined) { refuseUpgrade(socket, FORBIDDEN_UPGRADE_RESPONSE); return; }
   const taken = join;
   server.handleUpgrade(request, socket, head, (webSocket) => {
     socket.off("error", reset);
     webSocket.on("error", () => undefined);
-    admitMovePipe(admitted.nodeId, admitted.credentialGeneration, webSocket, taken);
+    admitMovePipe(admitted.nodeId, admitted.credentialGeneration, webSocket, (joined, revoked) => { taken(joined, revoked, isStillAdmitted); });
   });
 }
 
