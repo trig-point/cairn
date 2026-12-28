@@ -4,7 +4,8 @@ import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import { formatEastern } from "../../shared/easternTime.ts";
 import { ArchitectureMap } from "./ArchitectureMap.tsx";
 import { cairnArchitecture } from "./cairnArchitecture.ts";
-import { fileAtCommit, fileOnMain, type ArchitectureSearch } from "./levels.ts";
+import { fileAtCommit, type ArchitectureSearch } from "./levels.ts";
+import { fileOnMain } from "../../shared/repositoryFiles.ts";
 import { useLayoutSetting, useRepositoryMap, type HostAccess } from "./repositoryQueries.ts";
 
 type MapProps = {

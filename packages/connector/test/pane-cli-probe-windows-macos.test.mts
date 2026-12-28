@@ -44,33 +44,41 @@ for (const name of ["sh", "bash", "zsh"]) {
     await chmod(cli, 0o755);
     const posixPath = (path: string) => process.platform === "win32" ? path.replaceAll("\\", "/").replace(/^([A-Z]):/iu, (_, drive: string) => "/" + drive.toLowerCase()) : path;
     const env = { ...process.env, PATH: posixPath(bin) + ":/usr/bin:/bin", CODEX_HOME: posixPath(join(cwd, "cli home")) };
-    const shell = systemGitRunner(env, exe);
-    const run = async (prefix: string, executable?: string) => {
+    // Git's shells share one /tmp, the TEMP of the first one alive, so another test's shell can change how this folder is spelled.
+    const ask = async (script: string, temp = scratchBase) => {
+      const mount = process.platform === "win32" ? "cygpath -m /tmp\n" : "";
+      const result = await systemGitRunner({ ...env, TEMP: temp, TMP: temp }, exe)(cwd, ["-c", mount + script], context.signal);
+      assert.ok(result.ok, result.ok ? undefined : result.detail);
+      const lines = result.stdout.toString().trim().split("\n");
+      return { last: lines.at(-1)!, full: (path: string) => mount === "" ? path : path.replace(/^\/tmp(?=\/)/u, () => posixPath(realpathSync.native(lines[0]!))) };
+    };
+    const run = async (prefix: string, executable?: string, temp?: string) => {
       const options = { version: true, ...(executable === undefined ? {} : { executable: posixPath(executable) }) };
       const probe = buildPaneCliProbe("posix", "codex", posixPath(output), options)!.text;
-      const result = await shell(cwd, ["-c", prefix + "\n" + probe], context.signal);
-      assert.ok(result.ok, result.ok ? undefined : result.detail);
-      return observed(readPaneCliProbe("posix", "codex", await readFile(output, "utf8")));
+      const { full } = await ask(prefix + "\n" + probe, temp);
+      const reading = observed(readPaneCliProbe("posix", "codex", await readFile(output, "utf8")));
+      return reading !== undefined && "path" in reading ? { ...reading, path: full(reading.path), cwd: full(reading.cwd) } : reading;
     };
-    const where = await shell(cwd, ["-c", "pwd -P"], context.signal);
-    assert.ok(where.ok);
+    const answer = await ask("pwd -P");
+    const where = answer.full(answer.last);
     const reading = await run("");
     const shadow = await run("if [ -n \"$BASH_VERSION\" ]; then shopt -s expand_aliases; fi\nalias codex='echo codex-cli 9.9.9'");
     const functionShadow = await run("codex() { printf '%s\\n' 'codex-cli 9.9.9'; }");
     assert.deepEqual([reading, shadow, functionShadow], [
-      { path: posixPath(cli), cwd: where.stdout.toString().trim(), cliHome: env.CODEX_HOME, found: "0.175.0" },
+      { path: posixPath(cli), cwd: where, cliHome: env.CODEX_HOME, found: "0.175.0" },
       { kind: "non-file" }, { kind: "non-file" },
     ]);
     const target = join(root, "launcher target");
     await writeFile(target, "#!/bin/sh\nprintf '%s\\n' 'codex-cli 0.176.0'\n");
     await chmod(target, 0o755);
-    assert.deepEqual(await run("", target), { path: posixPath(cli), cwd: where.stdout.toString().trim(),
+    // With another TEMP this shell spells the folder in full, where the first one says /tmp.
+    assert.deepEqual(await run("", target, bin), { path: posixPath(cli), cwd: where,
       cliHome: env.CODEX_HOME, found: "0.176.0" });
     const relative = await run("PATH=../" + shellArguments(["bin (user's)"]) + ':"$PATH"');
-    assert.deepEqual(relative, { path: where.stdout.toString().trim().replace(/\/[^/]+$/u, "/bin (user's)/codex"),
-      cwd: where.stdout.toString().trim(), cliHome: env.CODEX_HOME, found: "0.175.0" });
+    assert.deepEqual(relative, { path: where.replace(/\/[^/]+$/u, "/bin (user's)/codex"),
+      cwd: where, cliHome: env.CODEX_HOME, found: "0.175.0" });
     const refreshed = await run('PATH=".:$PATH"; hash codex; cp ' + shellArguments([posixPath(cli)]) + ' ./codex');
-    assert.equal(refreshed !== undefined && "path" in refreshed ? refreshed.path : undefined, where.stdout.toString().trim() + "/codex");
+    assert.equal(refreshed !== undefined && "path" in refreshed ? refreshed.path : undefined, where + "/codex");
   });
 }
 

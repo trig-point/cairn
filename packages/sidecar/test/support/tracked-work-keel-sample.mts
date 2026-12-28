@@ -28,8 +28,8 @@ export const KEEL_SNAPSHOT: StoredSnapshot<"keel"> = {
 };
 
 /** GitHub's GraphQL reply for the keel query: the blob, or what `object` answers when it is not one. */
-export function keelReply(object: unknown, repository = KEEL_SOURCE.repository): unknown {
-  return { data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-08T01:00:00Z" }, repository: { nameWithOwner: repository, object } } };
+export function keelReply(object: unknown, repository = KEEL_SOURCE.repository, revision: unknown = { oid: "a".repeat(40) }): unknown {
+  return { data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-08T01:00:00Z" }, repository: { nameWithOwner: repository, revision, object } } };
 }
 
 /** A blob as GitHub's `object` answers it. */
