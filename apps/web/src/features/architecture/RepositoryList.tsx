@@ -3,7 +3,7 @@ import { BookMarked, ChevronRight, Circle, CircleCheck, CircleDashed, Contrast, 
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { releaseRepositoryOnboarding, type RepositoryRow } from "@cairn/contract";
-import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
+import { isCairnSourceRepository } from "@cairn/contract/config-values";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "../../shared/ui/dialog.tsx";
@@ -96,7 +96,7 @@ function Status({ row, onOnboard, ...actions }: RowActions & { readonly row: Rep
       )}
       {row.closedPullRequest === undefined ? null : <div className="text-ink-2">Closed without merging <PullRequestLink url={row.closedPullRequest} /></div>}
       {row.startFailure === undefined ? null : <div className="text-[var(--color-caution)]">{row.startFailure.message}</div>}
-      {onboarding.state === "not-onboarded" && row.repository !== CAIRN_SOURCE_REPOSITORY ? (
+      {onboarding.state === "not-onboarded" && !isCairnSourceRepository(row.repository) ? (
         <button type="button" aria-label={`Onboard ${row.repository}`} onClick={(event) => { onOnboard(row.repository, event.currentTarget); }}>Onboard</button>
       ) : null}
       {onboarding.state === "onboarding" && onboarding.pullRequest === undefined ? <AllowNewStart repository={row.repository} {...actions} /> : null}

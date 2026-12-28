@@ -1,14 +1,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { REPOSITORY_LIST_PATH, type RepositoryList, type RepositoryRow } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
-import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
+import { isCairnSourceRepository } from "@cairn/contract/config-values";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { RepositoryMaps } from "./architecture-maps.ts";
 import { verifySettingsOperator } from "./settings-http.ts";
 
 export type RepositoryRecordRead = () => Promise<Awaited<ReturnType<RepositoryMaps["list"]>> | Readonly<{ kind: "unavailable" }>>;
 
-const rank = ({ repository }: RepositoryRow): number => repository === CAIRN_SOURCE_REPOSITORY ? 0 : 1;
+const rank = ({ repository }: RepositoryRow): number => isCairnSourceRepository(repository) ? 0 : 1;
 
 function cairnFirst(repositories: readonly RepositoryRow[]): RepositoryRow[] {
   return [...repositories].sort((left, right) => rank(left) - rank(right) || (left.repository < right.repository ? -1 : 1));

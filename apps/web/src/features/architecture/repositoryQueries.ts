@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { requestRepositoryList, requestRepositoryMap, saveRepositoryLayout, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse } from "@cairn/contract";
-import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
+import { isCairnSourceRepository } from "@cairn/contract/config-values";
 
 /** How often the page asks again: for a map while the host still reads it, and for the list while something in it is under way. */
 export const REFRESH_RECHECK_MS = 5_000;
@@ -67,7 +67,7 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
     enabled,
     retry: false,
     // Cairn's map ships with the page: offline its request must run and fail, not pause, for the map to be drawn.
-    networkMode: repository === CAIRN_SOURCE_REPOSITORY ? "always" : "online",
+    networkMode: isCairnSourceRepository(repository) ? "always" : "online",
     gcTime: 0,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -78,7 +78,7 @@ export function useRepositoryMap(repository: string, { enabled, accessToken }: H
       const kept = client.getQueryData<KeptLayout>(keptLayoutKey(repository));
       // Aborting, so that a late reply cannot move a map already drawn.
       const unanswered = new AbortController();
-      const timer = repository === CAIRN_SOURCE_REPOSITORY ? window.setTimeout(() => { unanswered.abort(); }, BUNDLED_MAP_WAIT_MS) : undefined;
+      const timer = isCairnSourceRepository(repository) ? window.setTimeout(() => { unanswered.abort(); }, BUNDLED_MAP_WAIT_MS) : undefined;
       try {
         const reply = await requestRepositoryMap({ repository, accessToken, signal: AbortSignal.any([signal, unanswered.signal]) });
         // Asked for after the save, this reply is newer than the kept layout.

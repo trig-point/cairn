@@ -1,7 +1,7 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo } from "react";
 import { normalizeRepositoryKey } from "@cairn/contract";
-import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
+import { CAIRN_SOURCE_REPOSITORY, isCairnSourceRepository } from "@cairn/contract/config-values";
 
 import { validateArchitectureSearch, type ArchitectureSearch } from "../../features/architecture/levels.ts";
 import { RepositoryList } from "../../features/architecture/RepositoryList.tsx";
@@ -12,6 +12,12 @@ import { isAuthenticatedContext, useOptionalAuth } from "../auth.ts";
 import { Shell } from "../layout/Shell.tsx";
 
 const ignoreReply = () => {};
+
+/** The host's answer about a name its list lacks. Cairn's next address has the bundled map whatever it says. */
+function useUnheldName(key: string | undefined, access: Parameters<typeof useRenamedRepository>[1]) {
+  const renamed = useRenamedRepository(key === CAIRN_SOURCE_REPOSITORY ? undefined : key, access);
+  return key !== undefined && isCairnSourceRepository(key) ? { ...renamed, unknown: false, failed: false } : renamed;
+}
 
 export function ArchitecturePage(): React.JSX.Element {
   const phone = useLayoutRange() === "phone";
@@ -34,17 +40,17 @@ export function ArchitecturePage(): React.JSX.Element {
   const readList = useCallback(() => { void refetch(); }, [refetch]);
 
   const key = search.repo === undefined ? undefined : normalizeRepositoryKey(search.repo);
-  const cairn = key === CAIRN_SOURCE_REPOSITORY;
+  const cairn = key !== undefined && isCairnSourceRepository(key);
   const row = list.data?.find((entry) => entry.repository === key);
   const missing = search.repo !== undefined && row === undefined && (list.data !== undefined || key === undefined);
   // The list holds present names only, so the host is asked before an unlisted name is called unknown.
-  const renamed = useRenamedRepository(missing && !cairn ? key : undefined, access);
+  const renamed = useUnheldName(missing ? key : undefined, access);
   useEffect(() => {
     if (renamed.name === undefined) return;
     void navigate({ search: { ...search, repo: renamed.name }, replace: true });
   }, [renamed.name, search, navigate]);
-  // The host answers for Cairn's name even when the record lacks it, so it is not asked.
-  const unlisted = missing && (key === undefined || cairn || renamed.unknown);
+  // Cairn's present name is never asked about. Its next one is, so that a recorded rename leads back.
+  const unlisted = missing && (key === undefined || key === CAIRN_SOURCE_REPOSITORY || renamed.unknown);
   const awaited = missing && (renamed.asking || renamed.name !== undefined);
   const map = (): React.JSX.Element => {
     if (unlisted) return <p role="status">Repository not listed.</p>;

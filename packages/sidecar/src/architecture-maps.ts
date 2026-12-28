@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { architectureModelSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { architecturePointerPaths, checkArchitectureModel, judgeArchitectureModel, MAP_FILE_LIMITS, REPOSITORY_MAP_FILE, type OutdatedLink } from "@cairn/contract/architecture";
-import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
+import { CAIRN_SOURCE_REPOSITORY, isCairnSourceRepository } from "@cairn/contract/config-values";
 import { redactSecrets } from "@cairn/corpus-core/redact";
 import type { ArchitectureStore, StoredMap } from "./architecture-store.ts";
 import type { RepositoryNames } from "./repository-names.ts";
@@ -345,11 +345,17 @@ export class RepositoryMaps {
     const listing = await this.#options.store.list();
     if (listing.kind !== "read") return { repository: asked, known: undefined };
     const repository = listing.moved.get(target) ?? target;
-    return { repository, known: repository === this.#bundled() || listing.repositories.some(row => row.repository === repository) };
+    return { repository, known: this.#isBundled(repository) || listing.repositories.some(row => row.repository === repository) };
   }
 
   #bundled(): string | undefined {
     return "bundled" in this.#options ? this.#options.bundled : CAIRN_SOURCE_REPOSITORY;
+  }
+
+  /** Cairn's next address counts before its rename is recorded, or its page would show an empty map. */
+  #isBundled(repository: string): boolean {
+    const bundled = this.#bundled();
+    return bundled !== undefined && (repository === bundled || (isCairnSourceRepository(bundled) && isCairnSourceRepository(repository)));
   }
 
   /**
@@ -386,7 +392,7 @@ export class RepositoryMaps {
 
   /** The one place that decides which repository is served from the bundle instead of read from GitHub. */
   #load(repository: string, stored: StoredMap | undefined): View {
-    return repository === this.#bundled() ? BUNDLED_VIEW : storedView(stored);
+    return this.#isBundled(repository) ? BUNDLED_VIEW : storedView(stored);
   }
 
   /** A repository with an accepted map is never looked up. */

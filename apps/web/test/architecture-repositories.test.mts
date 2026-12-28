@@ -382,6 +382,23 @@ void test("a link with a level and no repository shows Cairn's map and asks the 
   });
 });
 
+void test("Cairn's next address draws the bundled map before its rename is recorded", async () => {
+  const next = "tidewaiter/harborwall";
+  await onHost({ rows: ROWS.slice(4, 5), maps: { [next]: NO_COPY } }, `/architecture?repo=${encodeURIComponent(next)}`, async (page) => {
+    await node(page, "cairn").waitFor();
+    assert.equal(await page.getByText("Repository not listed.").count(), 0);
+  });
+});
+
+void test("Cairn's next address leads to the present one once the host has recorded the rename", async () => {
+  const next = "tidewaiter/harborwall";
+  const maps = { [next]: { ...NO_COPY, repository: CAIRN_SOURCE_REPOSITORY }, [CAIRN_SOURCE_REPOSITORY]: NO_COPY };
+  await onHost({ rows: ROWS, maps }, `/architecture?repo=${encodeURIComponent(next)}`, async (page) => {
+    await atSearch(page, { repo: CAIRN_SOURCE_REPOSITORY });
+    assert.deepEqual(search(page), { repo: CAIRN_SOURCE_REPOSITORY });
+  });
+});
+
 void test("each repository keeps its own layout, and Cairn's map is not drawn before the host has said which", async () => {
   const host: Host = { rows: ROWS, maps: { [CAIRN_SOURCE_REPOSITORY]: NO_COPY, [OLD]: DRAWABLE }, layouts: { [CAIRN_SOURCE_REPOSITORY]: "force" } };
   await onHost(host, "/architecture", async (page) => {

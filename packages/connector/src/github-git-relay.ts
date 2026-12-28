@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type ClientRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request, type RequestOptions } from "node:https";
 import { GITHUB_HOST } from "@cairn/contract/config";
-import { AGENT_CONFIG_REPOSITORY } from "@cairn/contract/config-values";
+import { AGENT_CONFIG_REPOSITORIES, AGENT_CONFIG_REPOSITORY } from "@cairn/contract/config-values";
 import { GITHUB_ACCESS_SECTION_ID, githubOwnerSchema, type GitHubTokenResult } from "@cairn/contract/fleet";
 import { forwardFiltered } from "./github-lane-output.ts";
 import { closeServer } from "./local-socket.ts";
@@ -35,7 +35,7 @@ export function scheduledGitTarget(target: string, reviewRuntimeRepository: stri
 
 function schedulerRepositoryAllowed(repository: string, reviewRuntimeRepository: string | undefined): boolean {
   const name = repository.replace(/\.git$/iu, "").toLowerCase();
-  return name === AGENT_CONFIG_REPOSITORY || name === reviewRuntimeRepository;
+  return AGENT_CONFIG_REPOSITORIES.includes(name) || name === reviewRuntimeRepository;
 }
 
 export function schedulerRelayProof(access: string, port: number, challenge: string): string {

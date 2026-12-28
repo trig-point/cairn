@@ -12,6 +12,10 @@ export const PRODUCT_NAME: string = PRODUCT_NAMES.at(-1)!;
 export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
 /** The agent rules and tools every machine installs. Its default branch is master. */
 export const AGENT_CONFIG_REPOSITORY = "trig-point/agent-config";
+// Both repositories are moving: a comparison takes the present address and the next one, in lower case.
+export const CAIRN_SOURCE_REPOSITORIES: readonly string[] = [CAIRN_SOURCE_REPOSITORY, "tidewaiter/harborwall"];
+export const AGENT_CONFIG_REPOSITORIES: readonly string[] = [AGENT_CONFIG_REPOSITORY, "tidewaiter/agent-config"];
+export const isCairnSourceRepository = (name: string): boolean => CAIRN_SOURCE_REPOSITORIES.includes(name.toLowerCase());
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
 /** Beside SOURCE_SHA.txt in a release: the address its installer bundle is downloaded from. */
 export const BOOTSTRAP_URL_FILE_NAME = "BOOTSTRAP_URL.txt";

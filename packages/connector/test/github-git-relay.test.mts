@@ -96,6 +96,7 @@ void test("scheduler relay admits only upload-pack for the two approved reposito
   }
   for (const [proof, repo, operation, owner] of [
     [fetchProof, "trig-point/agent-config.git", "git-upload-pack", "trig-point"],
+    [fetchProof, "tidewaiter/agent-config.git", "git-upload-pack", "tidewaiter"],
     [fetchProof, "fixture-review/aidb-standalone", "git-upload-pack", "fixture-review"],
     [lane, "trig-point/cairn.git", "git-receive-pack", "trig-point"],
   ] as const) {
