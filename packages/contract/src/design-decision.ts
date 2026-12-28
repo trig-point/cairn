@@ -15,14 +15,14 @@ export const DESIGN_DECISION_TICKET_LIMIT_MS = 5_000;
 export const DESIGN_DECISION_CHECKS = ["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"] as const;
 export type DesignDecisionCheck = (typeof DESIGN_DECISION_CHECKS)[number];
 export const RECEIPT_WORDS_FOUND = ["said", "chosen", "not-known"] as const;
-export const RECEIPT_UNREAD_REASONS = ["before-version", "key", "sender-not-confirmed", "no-text", "no-message-id"] as const;
+export const RECEIPT_UNREAD_REASONS = ["before-version", "key", "sender-not-confirmed", "no-message-id"] as const;
 export type ReceiptCheck = Readonly<{
   result: DesignDecisionCheck;
   how?: (typeof RECEIPT_WORDS_FOUND)[number] | undefined;
   reason?: (typeof RECEIPT_UNREAD_REASONS)[number] | undefined;
 }>;
 /** The whole text the words were compared with; `question` is what an answer answers. */
-export type ReceiptSource = Readonly<{ text?: string | undefined; question?: string | undefined }>;
+export type ReceiptSource = Readonly<{ text?: string | undefined; textLength?: number | undefined; question?: string | undefined }>;
 export const DESIGN_DECISION_TICKET_STATES = ["open", "canceled", "done", "not-found", "unread"] as const;
 export type DesignDecisionTicketState = (typeof DESIGN_DECISION_TICKET_STATES)[number];
 
@@ -112,10 +112,12 @@ const TICKET_WORDS: Readonly<Record<DesignDecisionTicketState, string>> = {
   "not-found": "not in Linear", unread: "could not be read",
 };
 
-const HOW_WORDS = { said: "said", chosen: "chosen, not said", "not-known": "not known whether said or chosen" } as const;
+const HOW_WORDS: Readonly<Record<(typeof RECEIPT_WORDS_FOUND)[number], string>> = {
+  said: "said", chosen: "chosen, not said", "not-known": "not known whether said or chosen",
+};
 const REASON_WORDS: Readonly<Record<(typeof RECEIPT_UNREAD_REASONS)[number], string>> = {
   "before-version": "no text from that time", key: "withheld because of a key", "sender-not-confirmed": "the sender was not confirmed",
-  "no-text": "no text is kept for it", "no-message-id": "no message ID",
+  "no-message-id": "no message ID",
 };
 
 export function receiptCheckWords({ result, how, reason }: ReceiptCheck): string {
@@ -126,8 +128,10 @@ export function receiptCheckWords({ result, how, reason }: ReceiptCheck): string
 // Quoted on one line, so no line of a text can pass for one of the host's.
 const quoted = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
-export function receiptSourceLines({ question, text }: ReceiptSource): string[] {
-  return [...(question === undefined ? [] : [`  Question: ${quoted(question)}`]), ...(text === undefined ? [] : [`  Whole message: ${quoted(text)}`])];
+export function receiptSourceLines({ question, text, textLength }: ReceiptSource): string[] {
+  const kind = question === undefined ? "message" : "answer";
+  const cut = textLength === undefined ? "" : `, first ${text?.length} of ${textLength} characters`;
+  return [...(question === undefined ? [] : [`  Question: ${quoted(question)}`]), ...(text === undefined ? [] : [`  Whole ${kind}${cut}: ${quoted(text)}`])];
 }
 
 function receiptWords(receipt: DesignDecisionReceipt): string {

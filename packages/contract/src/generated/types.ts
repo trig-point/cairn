@@ -517,8 +517,9 @@ export type ReceiptCheckResultMessage = {
     check: {
       result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
       how?: "said" | "chosen" | "not-known" | undefined;
-      reason?: "before-version" | "key" | "sender-not-confirmed" | "no-text" | "no-message-id" | undefined;
+      reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
       text?: string | undefined;
+      textLength?: number | undefined;
       question?: string | undefined;
     };
   } | {
@@ -558,8 +559,9 @@ export type DesignDecisionResultMessage = {
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
         how?: "said" | "chosen" | "not-known" | undefined;
-        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-text" | "no-message-id" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
         text?: string | undefined;
+        textLength?: number | undefined;
         question?: string | undefined;
         at?: string | undefined;
       };
@@ -595,8 +597,9 @@ export type DesignDecisionResultMessage = {
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
         how?: "said" | "chosen" | "not-known" | undefined;
-        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-text" | "no-message-id" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
         text?: string | undefined;
+        textLength?: number | undefined;
         question?: string | undefined;
         at?: string | undefined;
       };
@@ -632,8 +635,9 @@ export type DesignDecisionResultMessage = {
       check: {
         result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
         how?: "said" | "chosen" | "not-known" | undefined;
-        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-text" | "no-message-id" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
         text?: string | undefined;
+        textLength?: number | undefined;
         question?: string | undefined;
         at?: string | undefined;
       };

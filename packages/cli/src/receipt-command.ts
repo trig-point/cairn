@@ -5,6 +5,7 @@ import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { receiptCheckRequestSchema, receiptCheckWords, receiptSourceLines, RECEIPT_EXIT_CODES } from "@cairn/contract";
 import { loadLanePlaneEndpoint, openPlaneConnection, sendAndWait } from "@cairn/host-service/plane-client";
+import { step } from "./command-step.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 
 export const RECEIPT_USAGE = [
@@ -92,7 +93,8 @@ export async function runReceiptCommand(args: readonly string[], io: Io): Promis
   const started = process.hrtime.bigint();
   let exitCode: number;
   try {
-    exitCode = await answerTo(await questionOf(args, io), io);
+    const question = await questionOf(args, io);
+    exitCode = await step("Contacting the host", line => { io.warn(`cairn receipt: ${line}`); }, () => answerTo(question, io));
   } catch (error) {
     exitCode = error instanceof Ended ? error.code : RECEIPT_EXIT_CODES.unreachable;
     io.warn(`cairn receipt: ${error instanceof Ended ? error.message : `Host not reachable: ${error instanceof Error ? error.message : String(error)}`}`);

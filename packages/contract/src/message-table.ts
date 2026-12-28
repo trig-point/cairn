@@ -1,5 +1,6 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
 import { ASK_ID_PATTERN } from "./ask-id.ts";
+import { ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
 import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";
@@ -220,12 +221,13 @@ const rulingOriginField = { kind: "object", fields: {
 const postedRepositoryField = { ...nonEmptyStringField, optional: true } as const;
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: ASK_ID_PATTERN } as const;
-const askTextField = { kind: "string", pattern: "^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$" } as const;
+const askTextField = { kind: "string", pattern: `^(?=[\\s\\S]{1,${ASK_TEXT_MAX_CHARS}}$)[\\s\\S]*\\S[\\s\\S]*$` } as const;
 const receiptCheckFields: FieldTable = {
   result: { kind: "enum", values: DESIGN_DECISION_CHECKS },
   how: { kind: "enum", values: RECEIPT_WORDS_FOUND, optional: true },
   reason: { kind: "enum", values: RECEIPT_UNREAD_REASONS, optional: true },
   text: { ...nonEmptyStringField, optional: true },
+  textLength: { kind: "integer", min: 1, optional: true },
   question: { ...nonEmptyStringField, optional: true },
 };
 const designDecisionViewFields: FieldTable = {

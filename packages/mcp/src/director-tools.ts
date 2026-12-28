@@ -774,7 +774,10 @@ const listDesignDecisions = (options: DirectorToolOptions, fields: Omit<DesignDe
 	{type: "design-decision.request", requestId: randomUUID(), ...fields}, reply => designDecisionAnswer(reply, "no-answer"));
 
 function receiptAnswer(reply: ServerMessage) {
-	if (reply.type === "error") return failure(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "host-too-old" : "refused");
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "no-answer" : "refused");
+	}
 	if (reply.type !== "receipt-check.result") return failure("invalid-reply");
 	const {result} = reply;
 	if (result.kind === "error") return {...line(`[${result.code}] ${result.detail}`), isError: true as const};

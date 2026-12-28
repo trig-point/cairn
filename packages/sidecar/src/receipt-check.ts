@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  comparedQuote, PROMPT_SENDER_ID_PATTERN, quoteHasGap, quoteStandsIn, withoutRecommended,
+  ASK_TEXT_MAX_CHARS, comparedQuote, PROMPT_SENDER_ID_PATTERN, quoteHasGap, quoteStandsIn,
   type DesignDecisionReceipt, type ReceiptCheck, type ReceiptCheckRequestMessage, type ReceiptCheckResultMessage, type ReceiptSource,
 } from "@cairn/contract";
 import { readDesignDecisionsInForce, saveReceiptCheck, type CheckedDesignDecision } from "./design-decision-store.ts";
@@ -32,7 +32,13 @@ function unread(kept: KeptWords & { missing: string }): ReceiptAnswer | ReceiptR
   if (missing === "answer") return { refused: "This is an answer. Name the question's ID." };
   if (sender.kind !== "operator") return { result: "not-from-operator" };
   if (missing === "key" || missing === "before-version") return { result: "unreadable", reason: missing };
-  return { result: "unreadable", reason: missing === "unconfirmed-sender" ? "sender-not-confirmed" : "no-text" };
+  return { result: "unreadable", reason: "sender-not-confirmed" };
+}
+
+/** What is shown beside a result: nothing for an empty text, and the start of a very long one. */
+function shown(text: string): ReceiptSource {
+  if (text === "") return {};
+  return text.length <= ASK_TEXT_MAX_CHARS ? { text } : { text: text.slice(0, ASK_TEXT_MAX_CHARS), textLength: text.length };
 }
 
 function messageCheck(identities: ReceiptCheckOptions["identities"], id: string, words: string): ReceiptAnswer | ReceiptRefusal {
@@ -40,7 +46,7 @@ function messageCheck(identities: ReceiptCheckOptions["identities"], id: string,
   if (kept === undefined) return { refused: "The host knows no message with that ID. For an older message, say why there is no message ID" };
   if ("missing" in kept) return unread(kept);
   const { text } = kept;
-  return quoteStandsIn(words, text) ? { result: "found", how: "said", text } : { result: "not-in-words", text };
+  return quoteStandsIn(words, text) ? { result: "found", how: "said", ...shown(text) } : { result: "not-in-words", ...shown(text) };
 }
 
 /** The page sends the clicked option and the typed part as "option: typed". */
@@ -52,7 +58,8 @@ function typedPart(answer: string, option: string): string {
 function answerResult(words: string, answer: string, option: string | null | undefined): ReceiptCheck {
   if (option === undefined) return quoteStandsIn(words, answer) ? { result: "found", how: "not-known" } : { result: "not-in-words" };
   if (quoteStandsIn(words, option === null ? answer : typedPart(answer, option))) return { result: "found", how: "said" };
-  const chosen = option !== null && quoteStandsIn(withoutRecommended(words), withoutRecommended(option));
+  // A quote of the whole answer holds words that were only clicked.
+  const chosen = option !== null && (quoteStandsIn(words, option) || quoteStandsIn(words, answer));
   return chosen ? { result: "found", how: "chosen" } : { result: "not-in-words" };
 }
 
@@ -61,7 +68,9 @@ function askCheck(db: DatabaseSync, id: string, words: string): ReceiptAnswer | 
   if (row === undefined) return { refused: "The host knows no question with that ID" };
   const { title, body, status, answer, answeredOption } = JSON.parse(String(row.record)) as StoredAnswer;
   if (status !== "answered" || answer === undefined) return { refused: "That question has no answer" };
-  return { ...answerResult(words, answer, answeredOption), text: answer, question: `${title}\n\n${body}` };
+  const question = `${title}\n\n${body}`;
+  if (holdsKey(answer) || holdsKey(question)) return { result: "unreadable", reason: "key" };
+  return { ...answerResult(words, answer, answeredOption), ...shown(answer), question };
 }
 
 /** Answers at once, from the host's own stores. A store that cannot be read gives "not checked". */
@@ -81,30 +90,33 @@ export function checkReceipt(options: ReceiptCheckOptions, receipt: DesignDecisi
 
 const canChange = ({ result, reason }: ReceiptCheck) => result === "not-checked" || reason === "before-version";
 
-/** Reads again each result that can still change. A source that is gone leaves the result as it was. */
-export function recheckReceipts(options: ReceiptCheckOptions): void {
+/** Reads again each result that can still change, and gives back the entries. A source that is gone leaves the result. */
+export function recheckReceipts(options: ReceiptCheckOptions): ReturnType<typeof readDesignDecisionsInForce> {
+  const read = () => readDesignDecisionsInForce(options.database, options.onError);
+  const inForce = read();
+  if (inForce.kind === "unreadable") return inForce;
   // A result that cannot be saved must not stop the entries from being read.
   try {
-    const inForce = readDesignDecisionsInForce(options.database, options.onError);
-    if (inForce.kind === "unreadable") return;
     const db = options.database();
-    if (db === undefined) return;
     for (const { entry, check } of inForce.decisions.filter((decision) => canChange(decision.check))) {
       const next = checkReceipt(options, entry.receipt, entry.words);
-      if ("refused" in next || (next.result === check.result && next.reason === check.reason)) continue;
+      if (db === undefined || "refused" in next || (next.result === check.result && next.reason === check.reason)) continue;
       saveReceiptCheck(db, entry.id, next, (options.now ?? (() => new Date()))());
     }
   } catch (error) {
     options.onError(error);
+    return inForce;
   }
+  return read();
 }
 
 /** The entry with the whole message beside it, read from its row; no second copy is kept. */
 export function withSource(options: ReceiptCheckOptions, decision: CheckedDesignDecision): CheckedDesignDecision & { check: ReceiptSource } {
   const now = checkReceipt(options, decision.entry.receipt, decision.entry.words);
   if ("refused" in now) return decision;
-  const { text, question } = now;
-  return { ...decision, check: { ...decision.check, ...(text === undefined ? {} : { text }), ...(question === undefined ? {} : { question }) } };
+  const source = Object.fromEntries(Object.entries({ text: now.text, textLength: now.textLength, question: now.question })
+    .filter(([, value]) => value !== undefined)) as ReceiptSource;
+  return { ...decision, check: { ...decision.check, ...source } };
 }
 
 type Handler = Extract<RouterDispositionTable["receipt-check.request"], { kind: "handler" }>;

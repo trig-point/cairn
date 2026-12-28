@@ -148,6 +148,8 @@ void test("the same decision added again with a readable source gives the old en
   const first = await add();
   const message = "b".repeat(32);
   identities.recordDelivery({ deliveryId: message, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: MUSE.words });
+  const other = (await ask({ ...MUSE, message, covers: "Something else" }, "same")).decision;
+  assert.deepEqual(other.receipt, first.receipt);
   const again = (await ask({ ...MUSE, message, words: MUSE.words!.toUpperCase() }, "same")).decision;
   assert.deepEqual([again.id, again.words, again.check.result, again.receipt], [first.id, first.words, "found", { kind: "message", id: message, machine: "jetragon" }]);
   assert.equal((await listed()).length, 1);
@@ -179,6 +181,15 @@ void test("the host reads a result that can still change again when it starts", 
   start();
   const inForce = readDesignDecisionsInForce(database, () => undefined);
   assert.deepEqual(inForce.kind === "read" && inForce.decisions.map(({ check }) => check.result), ["unreadable"]);
+});
+
+void test("add refuses a key in every text of an entry", { timeout }, async (context) => {
+  const { refusal, listed } = await fixture(context);
+  const key = ["ghp", "a".repeat(36)].join("_");
+  const typed = { ...NO_RECEIPT, noMessageReason: "typed", conversation: "m1" };
+  for (const request of [{ ...MUSE, covers: key }, { ...MUSE, proof: key }, { ...MUSE, machine: key },
+    { ...typed, noMessageReason: key }, { ...typed, conversation: key }]) assert.match(await refusal(request), /text holds a key/u);
+  assert.deepEqual(await listed(), []);
 });
 
 void test("an agent that sends a check's result along is refused", () => {

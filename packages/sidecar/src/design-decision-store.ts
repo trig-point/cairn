@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { DESIGN_DECISION_MAX_TICKETS, type DesignDecisionDraft, type ReceiptCheck, type StoredDesignDecision } from "@cairn/contract";
 import { askTransaction } from "./ask-transaction.ts";
 
-/** The result of a receipt's check stands beside the entry, which never changes. */
+/** The result of a receipt's check stands beside the entry. */
 export const DESIGN_DECISIONS_SCHEMA = "CREATE TABLE IF NOT EXISTS design_decisions (id TEXT PRIMARY KEY, record TEXT NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS design_decision_checks (id TEXT PRIMARY KEY, result TEXT NOT NULL, checked_at TEXT NOT NULL);";
 
@@ -34,7 +34,7 @@ export function readDesignDecisionsInForce(database: () => DatabaseSync | undefi
   }
 }
 
-const sameWords = (words: string) => words.trim().replace(/\s+/gu, " ").toLowerCase();
+export const sameWords = (words: string) => words.trim().replace(/\s+/gu, " ").toLowerCase();
 
 /** The entry that already records these words, if any. */
 export function findDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft): CheckedDesignDecision | undefined {
@@ -59,7 +59,7 @@ export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, 
   });
 }
 
-/** An entry that could not be read takes a new source; its words stay. */
+/** An entry without a found receipt takes a new source; its words stay. */
 export function replaceReceipt(db: DatabaseSync, { entry }: CheckedDesignDecision, receipt: DesignDecisionDraft["receipt"],
   check: ReceiptCheck, now: Date): CheckedDesignDecision {
   return askTransaction(db, () => {

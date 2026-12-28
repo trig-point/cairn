@@ -96,8 +96,8 @@ void test("an answer's clicked option is chosen, its typed part said, and an old
   const typed = answered("Hold it", null);
   const old = answered("Yes: but only on m1");
   assert.deepEqual([how("Ship it today", clicked), how("Ship it today (Recommended)", clicked), how("Yes", both), how("only on m1", both),
-    how("Yes but only on m1", both), how("Hold it", typed), how("only on m1", old), how("on m5", old)],
-  ["found chosen", "found chosen", "found chosen", "found said", "not-in-words", "found said", "found not-known", "not-in-words"]);
+    how("Yes but only on m1", both), how("Hold it", typed), how("Yes: but only on m1", both), how("only on m1", old), how("on m5", old)],
+  ["found chosen", "found chosen", "found chosen", "found said", "not-in-words", "found said", "found chosen", "found not-known", "not-in-words"]);
   assert.partialDeepStrictEqual(ask("Yes", both), { question: "Ship it?\n\nThe gateway change", text: "Yes: but only on m1" });
 });
 
@@ -130,4 +130,16 @@ void test("an entry that can still change is read again, also one with no check 
   change("UPDATE prompt_deliveries SET operator_text = 'Muse goes through the gateway', text_source = 'filled', text_missing = NULL");
   recheckReceipts(options);
   assert.deepEqual(results(), [["found", "said"], ["unreadable", "key"], ["found", "chosen"]]);
+});
+
+void test("a key in an answer or its question withholds both, an empty text is left out and a long one is cut", { timeout }, async (context) => {
+  const { send, message, ask, answered, db } = await fixture(context);
+  const keyed = answered(`use ${KEY}`, null);
+  const asked = answered("Yes", "Yes");
+  db.prepare("UPDATE asks SET record = json_set(record, '$.body', ?) WHERE id = ?").run(`the key ${KEY}`, asked);
+  for (const askId of [keyed, asked]) assert.deepEqual(ask("Yes", askId), { result: "unreadable", reason: "key" });
+  send(MESSAGE, "");
+  assert.deepEqual(message("Muse"), { result: "not-in-words" });
+  send(id("a"), `${"word ".repeat(5000)}end`);
+  assert.partialDeepStrictEqual(message("end", id("a")), { result: "found", text: "word ".repeat(4000), textLength: 25_003 });
 });

@@ -4,7 +4,7 @@ import {
   type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type DesignDecisionTicketState, type DesignDecisionView,
 } from "@cairn/contract";
 import {
-  addDesignDecision, addDesignDecisionTickets, findDesignDecision, readDesignDecisionsInForce, replaceReceipt, type CheckedDesignDecision,
+  addDesignDecision, addDesignDecisionTickets, findDesignDecision, replaceReceipt, sameWords, type CheckedDesignDecision,
 } from "./design-decision-store.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
@@ -12,7 +12,7 @@ import type { LookUpTicket } from "./linear-ticket-lookup.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import { checkReceipt, recheckReceipts, withSource, type ReceiptCheckOptions } from "./receipt-check.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { displayNameOf, type SenderIdentityStore } from "./sender-identity.ts";
+import { displayNameOf, holdsKey, type SenderIdentityStore } from "./sender-identity.ts";
 
 type Result = DesignDecisionResultMessage["result"];
 type Refusal = Extract<Result, { kind: "error" }>;
@@ -101,10 +101,7 @@ export function designDecisionDisposition(options: Options): Handler {
   }
 
   async function list(offset: number, readTickets: ReadTickets): Promise<Result> {
-    let inForce = readDesignDecisionsInForce(options.database, options.onError);
-    if (inForce.kind === "unreadable") return UNREADABLE;
-    recheckReceipts(receipts);
-    inForce = readDesignDecisionsInForce(options.database, options.onError);
+    const inForce = recheckReceipts(receipts);
     if (inForce.kind === "unreadable") return UNREADABLE;
     const page = inForce.decisions.slice(offset, offset + DESIGN_DECISION_PAGE_SIZE);
     const read = await readTickets(page.flatMap(({ entry }) => entry.tickets));
@@ -157,6 +154,10 @@ export function designDecisionDisposition(options: Options): Handler {
     const given = readDesignDecisionDraft(request);
     if ("problem" in given) return refuse("invalid", given.problem);
     const { draft } = given;
+    // Every text of an entry is stored and shown. The words are looked at with their receipt.
+    const texts = { covers: draft.covers, proof: draft.proof, machine: request.machine, noMessageReason: request.noMessageReason, conversation: request.conversation };
+    const keyed = Object.entries(texts).find(([, text]) => text !== undefined && holdsKey(text));
+    if (keyed !== undefined) return refuse("invalid", `The ${keyed[0]} text holds a key, so it is not taken`);
     const check = checkReceipt(receipts, draft.receipt, draft.words);
     if ("refused" in check) return refuse("invalid", check.refused);
     if (check.result === "not-in-words") return refuse("invalid", "The words are not in that message");
@@ -167,7 +168,8 @@ export function designDecisionDisposition(options: Options): Handler {
     if (db === undefined) return UNREADABLE;
     const repeat = request.different === true ? undefined : findDesignDecision(db, draft);
     if (repeat === undefined) return { kind: "saved", decision: view(addDesignDecision(db, draft, writer, check, now()), read) };
-    const readable = repeat.check.result !== "found" && check.result === "found" ? checkReceipt(receipts, draft.receipt, repeat.entry.words) : undefined;
+    // The same words about another thing are no receipt for this entry.
+    const readable = repeat.check.result !== "found" && check.result === "found" && sameWords(repeat.entry.covers) === sameWords(draft.covers) ? checkReceipt(receipts, draft.receipt, repeat.entry.words) : undefined;
     const kept = readable === undefined || "refused" in readable || readable.result !== "found"
       ? repeat : replaceReceipt(db, repeat, draft.receipt, readable, now());
     return { kind: "same", decision: view(kept, await readTickets(kept.entry.tickets)) };

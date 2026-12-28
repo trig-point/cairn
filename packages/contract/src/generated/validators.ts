@@ -679,8 +679,9 @@ export const receiptCheckResultSchema = zod.object({
     "check": zod.object({
       "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
       "how": zod.enum(["said", "chosen", "not-known"]).optional(),
-      "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-text", "no-message-id"]).optional(),
+      "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
       "text": zod.string().min(1).optional(),
+      "textLength": zod.number().int().min(1).optional(),
       "question": zod.string().min(1).optional(),
     }).strip(),
   }).strict(), zod.object({
@@ -719,8 +720,9 @@ export const designDecisionResultSchema = zod.object({
       "check": zod.object({
         "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
         "how": zod.enum(["said", "chosen", "not-known"]).optional(),
-        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-text", "no-message-id"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
         "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
         "question": zod.string().min(1).optional(),
         "at": zod.string().min(1).optional(),
       }).strip(),
@@ -756,8 +758,9 @@ export const designDecisionResultSchema = zod.object({
       "check": zod.object({
         "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
         "how": zod.enum(["said", "chosen", "not-known"]).optional(),
-        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-text", "no-message-id"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
         "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
         "question": zod.string().min(1).optional(),
         "at": zod.string().min(1).optional(),
       }).strip(),
@@ -793,8 +796,9 @@ export const designDecisionResultSchema = zod.object({
       "check": zod.object({
         "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
         "how": zod.enum(["said", "chosen", "not-known"]).optional(),
-        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-text", "no-message-id"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
         "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
         "question": zod.string().min(1).optional(),
         "at": zod.string().min(1).optional(),
       }).strip(),
