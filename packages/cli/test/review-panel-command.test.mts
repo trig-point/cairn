@@ -2925,7 +2925,7 @@ void test("record sends a waiting run before the decisions, repeats a lost answe
   answers = [said({ status: "already_recorded" })];
   await record("decided-run", "--file", file, "--machine", "other");
   assert.notEqual((asked[0] as { operationId: string }).operationId, operationId, "a new call has its own");
-  assert.equal(asked[0]!.arguments.machine, "other");
+  assert.partialDeepStrictEqual(asked[0]!.arguments, { machine: "other" });
 
   answers = [said({ code: "RUN_NOT_STORED", message: "run decided-run of one is not stored" }, true)];
   const missing = await record("decided-run", "--file", file);
