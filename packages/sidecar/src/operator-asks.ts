@@ -30,6 +30,10 @@ const directorSchema = askSchema.shape.directorDelivery.unwrap().extend({
 });
 const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postHash: askSchema.shape.title.regex(/^[0-9a-f]{64}$/u),
   reviewOwner: askSchema.shape.machine.optional(),
+  /** The option clicked in the answer, or null for none. An answer without the field is from before it was kept. */
+  answeredOption: askSchema.shape.title.nullable().optional(),
+  /** When the operator answered; `updatedAt` moves again when the answer is sent once more. */
+  answeredAt: askSchema.shape.updatedAt.optional(),
   /** The credential a stopped machine reported its fault with; only such an ask has one. */
   roleFaultOwner: askSchema.shape.machine.optional(),
   /** The role that ask is about; absent means host. */
@@ -304,7 +308,7 @@ function changeAsk(ask: StoredAsk, operation: Extract<AskOperation, { action: "u
   switch (operation.action) {
     case "update": ask.body = operation.body; break;
     case "withdraw": ask.status = "withdrawn"; break;
-    case "answer": ask.status = "answered"; ask.answer = operation.answer; break;
+    case "answer": ask.status = "answered"; ask.answer = operation.answer; ask.answeredOption = operation.option ?? null; ask.answeredAt = updatedAt; break;
   }
   return undefined;
 }

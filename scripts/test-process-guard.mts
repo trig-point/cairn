@@ -122,7 +122,7 @@ export function isolatedLocalAppData(platform: NodeJS.Platform, guardDirectory: 
 }
 
 /**
- * On Windows, points HOME and USERPROFILE at one folder inside the guard folder and unsets the XDG folders, so they default
+ * On Windows, points HOME and USERPROFILE at one folder inside the guard folder and unsets the XDG and agent folders, so they default
  * under it and a test that sets only HOME gets its own. Cairn resolves its state folder from them, so a test never writes
  * into the machine's, and code that needs HOME works where it is unset (CAI-6384). Returns the folder to create.
  */
@@ -132,9 +132,10 @@ export function isolateWindowsHome(platform: NodeJS.Platform, guardDirectory: st
   for (const name of HOME_VARIABLES) {
     switch (name) {
       case "HOME": case "USERPROFILE": environment[name] = home; break;
-      case "XDG_STATE_HOME": case "XDG_CONFIG_HOME": case "XDG_DATA_HOME": case "XDG_CACHE_HOME": delete environment[name]; break;
-      // LOCALAPPDATA is the guard's own (isolatedWindowsVariables); APPDATA holds tools' own settings and stays.
-      case "LOCALAPPDATA": case "APPDATA": break;
+      case "XDG_STATE_HOME": case "XDG_CONFIG_HOME": case "XDG_DATA_HOME": case "XDG_CACHE_HOME":
+      case "CLAUDE_CONFIG_DIR": case "CODEX_HOME": delete environment[name]; break;
+      // LOCALAPPDATA is the guard's own (isolatedWindowsVariables); APPDATA, gh's default too, holds tools' own settings and stays.
+      case "LOCALAPPDATA": case "APPDATA": case "GH_CONFIG_DIR": break;
       default: { const unclassified: never = name; throw new Error(`unclassified home variable ${String(unclassified)}`); }
     }
   }

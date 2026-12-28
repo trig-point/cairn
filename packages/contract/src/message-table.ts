@@ -691,6 +691,7 @@ const actionCapabilitiesField = {
       "balancer.gatewayEndpoints",
       "balancer.providerKeys",
       "terminal.run",
+      "terminal.run.read",
     ],
   },
   optional: true,

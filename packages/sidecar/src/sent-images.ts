@@ -9,7 +9,9 @@ import { existingDatabaseUri } from "./sqlite-uri.ts";
 
 /** One image of a delivery, numbered from 1 in the order it was sent. */
 export type SentImageRow = Readonly<{ number: number }> & Omit<SentImage, "id">;
-export type DeliveryRecord = Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender; expectsReply?: boolean | undefined }>;
+export type DeliveryRecord = Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender; expectsReply?: boolean | undefined;
+  /** The message as the confirmed operator wrote it on the web page, without the sender line. */
+  operatorText?: string | undefined }>;
 /** `taken`: an earlier delivery holds the ID. `failed`: the store could not answer. */
 export type DeliveryClaim = "recorded" | "taken" | "failed";
 export type KeptDelivery = Readonly<{ deliveryId: string; sizeBytes: number }>;
