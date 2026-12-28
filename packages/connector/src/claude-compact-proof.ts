@@ -6,7 +6,7 @@ import { ClaudeQueueTracker } from "./transcript/claude/waiting.ts";
 
 type Entry = Readonly<{
   type?: unknown; subtype?: unknown; isSidechain?: unknown; isApiErrorMessage?: unknown; isMeta?: unknown;
-  operation?: unknown; isCompactSummary?: unknown; origin?: { kind?: unknown };
+  operation?: unknown; origin?: { kind?: unknown };
   attachment?: { type?: unknown; isMeta?: unknown; origin?: { kind?: unknown } };
   message?: { id?: unknown; model?: unknown; content?: unknown };
 }>;
@@ -38,14 +38,17 @@ function withReply(newest: Newest, entry: Entry): Newest {
 
 /** Record types that carry no conversation, beyond the chat's own bookkeeping kinds. */
 const NO_CONVERSATION: ReadonlySet<unknown> = new Set(["system", "api-request-route", "api-request", "api-request-blob", "session-owner",
-  "data-flow-records", "data-flow-incomplete", "call-started", "derived-from", "tools-used"]);
+  "data-flow-records", "data-flow-incomplete", "call-started", "derived-from", "tools-used", "agent-name"]);
 /** Attachments Claude Code writes about its hooks and its own prompt; a continuing Stop hook is one. */
 const QUIET_ATTACHMENTS: ReadonlySet<unknown> = new Set(["hook_blocking_error", "hook_success", "hook_non_blocking_error",
-  "async_hook_response", "prompt_snapshot"]);
+  "async_hook_response", "hook_system_message", "hook_cancelled", "prompt_snapshot"]);
 const COMPACT_COMMAND = /^<command-name>\/compact<\/command-name>/u;
 const COMMAND_OUTPUT = /^<local-command-(?:stdout|stderr)>/u;
 
-/** A tool result for a call the agent made itself, not a question it asked, and one that was not refused. */
+/** Calls whose result the person writes: an answer, or a plan they may have edited. */
+const ASKS_THE_PERSON: ReadonlySet<unknown> = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
+/** A tool result for a call the agent made itself, not one that asks the person, and not refused. */
 const isOwnResult = (block: Block, calls: ReadonlySet<unknown>): boolean =>
   block.type === "tool_result" && block.is_error !== true && calls.has(block.tool_use_id);
 
@@ -78,7 +81,7 @@ const endsWithLine = (newest: Newest, line: string | undefined): boolean =>
 class Follower {
   readonly #line: string | undefined;
   readonly #queue = new ClaudeQueueTracker();
-  /** The agent's own tool calls, its questions left out. */
+  /** The agent's own tool calls, those that ask the person left out. */
   readonly #calls = new Set<unknown>();
   #compactRan = false;
   #newest: Newest = { kind: "open" };
@@ -110,7 +113,7 @@ class Follower {
     this.#queue.apply(raw);
     // Claude took a waiting message: it reached the agent, though its prompt record comes later. popAll gave it back.
     const taken = (entry.operation === "dequeue" || entry.operation === "remove") && this.#queue.snapshot().waiting.length < queued;
-    for (const block of blocksOf(entry)) if (block.type === "tool_use" && block.name !== "AskUserQuestion") this.#calls.add(block.id);
+    for (const block of blocksOf(entry)) if (block.type === "tool_use" && !ASKS_THE_PERSON.has(block.name)) this.#calls.add(block.id);
     const ends = !this.#leavesPressStanding(entry, taken);
     this.#newest = after(this.#newest, entry, ends);
     this.#confirms = endsWithLine(this.#newest, this.#line);
@@ -134,8 +137,10 @@ class Follower {
     if (blocks.some((block) => block.type === "tool_result")) return blocks.every((block) => isOwnResult(block, this.#calls));
     const content = entry.message?.content;
     if (typeof content !== "string") return false;
-    this.#compactRan ||= COMPACT_COMMAND.test(content);
-    return COMPACT_COMMAND.test(content) || (this.#compactRan && COMMAND_OUTPUT.test(content));
+    // A person's message has an origin, and it can begin with the command's own tags.
+    const compact = entry.origin === undefined && COMPACT_COMMAND.test(content);
+    this.#compactRan ||= compact;
+    return compact || (this.#compactRan && COMMAND_OUTPUT.test(content));
   }
 
   public state(): AgentCompactProof["state"] {

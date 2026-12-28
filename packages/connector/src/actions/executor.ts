@@ -4145,7 +4145,7 @@ export class ActionExecutor {
       writeWithConnect: true,
       beforeWrite: async () => {
         if (compact?.confirmed !== undefined) await this.refuseUnlessConfirmed(entry, sessionId, compact.confirmed);
-        if (marked) mark = await this.sendMark(sessionId, handoffAsk === true);
+        if (marked) mark = await this.sendMark(sessionId, handoffAsk === true || compact?.confirmed !== undefined);
         // The screen is read last, so nothing stands between the empty box and the write.
         await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId);
       },
@@ -4167,7 +4167,7 @@ export class ActionExecutor {
     }
   }
 
-  /** A /compact goes on without a mark; a handoff question would have nowhere to read its answer from. */
+  /** Only "Compact anyway" goes on without a mark; every other strict send reads from it. */
   private async sendMark(sessionId: string, needed: boolean): Promise<number | undefined> {
     try {
       return await this.commandProof?.mark(sessionId);

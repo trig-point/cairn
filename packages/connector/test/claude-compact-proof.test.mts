@@ -41,7 +41,10 @@ const taskReport = { type: "user", origin: { kind: "task-notification" }, messag
 const attached = (type: string) => ({ type: "attachment", attachment: { type } });
 const refusedResult = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t", is_error: true }] } };
 const modelCommand = { type: "user", message: { content: "<command-name>/model</command-name>\n<command-args>opus</command-args>" } };
-const bookkeeping = ["system", "last-prompt", "file-history-snapshot", "api-request-route", "session-owner"].map((type) => ({ type }));
+const planCall = { type: "assistant", message: { id: "m6", model: "claude", stop_reason: "tool_use", content: [{ type: "tool_use", id: "p", name: "ExitPlanMode" }] } };
+const planResult = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "p" }] } };
+const resultWithText = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" }, { type: "text", text: "and this" }] } };
+const bookkeeping = ["system", "last-prompt", "file-history-snapshot", "api-request-route", "session-owner", "agent-name"].map((type) => ({ type }));
 
 const ASKED = prompt(`Bring the handoff up to date, then end with: ${LINE}`);
 const CONFIRMED = [ASKED, thinking("m1"), reply("m1", `Done.\n\n${LINE}`)];
@@ -91,6 +94,10 @@ const CASES: readonly (readonly [name: string, records: readonly object[], state
   ["the line again after a record type of no known kind", [...CONFIRMED, { type: "something-new" }, AGAIN], "outdated"],
   ["the line again after a refused tool", [...CONFIRMED, toolCall, refusedResult, AGAIN], "outdated"],
   ["the line again after a /model command", [...CONFIRMED, modelCommand, AGAIN], "outdated"],
+  ["the line again after a prompt that begins with /compact's tags", [...CONFIRMED, prompt("<command-name>/compact</command-name> please"), AGAIN], "outdated"],
+  ["the line again after an approved plan", [...CONFIRMED, planCall, planResult, AGAIN], "outdated"],
+  ["the line again after a tool result that brings text", [...CONFIRMED, toolCall, resultWithText, AGAIN], "outdated"],
+  ["a hook's message and cancellation", [...CONFIRMED, attached("hook_system_message"), attached("hook_cancelled")], "confirmed"],
   ["the line again after the agent's own tool call", [...CONFIRMED, toolCall, toolResult, AGAIN], "confirmed"],
   ["a message still queued", [...CONFIRMED, enqueue], "queued"],
   ["a compaction since the mark", [...CONFIRMED, boundary, ...commandRecords], "compacted"],

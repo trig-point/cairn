@@ -1007,7 +1007,7 @@ void test("a conversation that cannot be opened refuses the compact as unreadabl
   assert.ok(diagnostics.includes("Could not read the conversation for a compaction proof"));
 });
 
-void test("a conversation with no mark still compacts on request, and refuses the handoff question", hang, async () => {
+void test("a conversation with no mark still compacts on request, and refuses every send that reads from it", hang, async () => {
   const unopened: CommandProofReader = { ...PROOF, mark: () => Promise.reject(new Error("EACCES")) };
   const send = async (required: object, text: string) => {
     const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
@@ -1018,9 +1018,11 @@ void test("a conversation with no mark still compacts on request, and refuses th
   };
   const anyway = await send({ sessionCommand: true, compact: {} }, "/compact");
   assert.deepEqual(anyway.reply.outcome === "ok" ? anyway.reply.result : anyway.reply, { accepted: true, sessionCommand: "delivered" });
-  const asked = await send({ handoffAsk: true }, REPORT_TEXT);
-  assert.equal(refusalCode(asked.reply), "handoff-unreadable");
-  assert.equal(asked.daemon.typed(), false);
+  for (const [required, text] of [[{ handoffAsk: true }, REPORT_TEXT], [{ sessionCommand: true, compact: CONFIRMED_BY }, "/compact"]] as const) {
+    const refused = await send(required, text);
+    assert.equal(refusalCode(refused.reply), "handoff-unreadable");
+    assert.equal(refused.daemon.typed(), false);
+  }
 });
 
 void test("the composer is read after the confirmation, so text typed meanwhile stops the send", hang, async () => {
