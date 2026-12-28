@@ -187,12 +187,8 @@ export class FleetGatewayFollower {
   public launchRoute(inner: LaunchRouteFunction): LaunchRouteFunction {
     return (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
       const model = kind === "claude" || kind === "codex";
-<<<<<<< HEAD
       if (kind === "muse" || kind === "gemini" && requireGateway === true) {
-=======
-      if (kind === "gemini" && requireGateway === true) {
         if (this.gatewaysMoving()) return movingRefusal();
->>>>>>> origin/main
         const reason = this.#geminiRefusalReason();
         if (reason === undefined) return inner(account, kind, paneId, waitMs, workingDirectory, managed, requireGateway);
         this.#options.onDiagnostic(`${kind === "muse" ? "Muse" : "Gemini"} gateway start refused: ${reason}`);

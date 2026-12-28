@@ -584,7 +584,6 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
 
 export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
-<<<<<<< HEAD
 /** Muse runs on Gemini's balancer and key, so it says Gemini's sentences wherever they name no other product. */
 export const MUSE_GATEWAY_REFUSALS = Object.freeze({
   ...GEMINI_GATEWAY_REFUSALS,
@@ -595,10 +594,9 @@ export const MUSE_GATEWAY_REFUSALS = Object.freeze({
   "pane-shell-unsupported": "This pane's shell can't take Muse's settings.",
   "gemini-marked-platform-unsupported": "Muse gateway needs macOS, Linux or Windows.",
 } as const);
-=======
+
 /** Why a start or a write through the gateways is refused while they move: one wording for the host and every machine. */
 export const GATEWAYS_MOVING = "Gateways are moving";
->>>>>>> origin/main
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
 /** What a Muse check says when it could not tell, instead of claiming that Muse runs. */

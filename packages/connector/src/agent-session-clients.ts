@@ -46,11 +46,14 @@ export function createMuseServeClient(
   cwd: string,
   onDiagnostic: (message: string, error?: unknown) => void,
   muse: MuseLaunch,
+  seams: Readonly<{ startChild?: (args: readonly string[], env: NodeJS.ProcessEnv) => MuseServeChild }> = {},
 ): MuseServeClient {
+  const env = childEnvironment(process.env, muse.env, []);
   return new MuseServeClient({
     cwd,
     commandArgs: muse.serveArgs,
-    env: childEnvironment(process.env, muse.env, []),
+    env,
+    ...(seams.startChild === undefined ? {} : { startChild: () => seams.startChild!(muse.serveArgs, env) }),
     clientVersion: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     onDiagnostic,
   });
