@@ -34,6 +34,16 @@ function describeRequestedReload(result: RequestedReloadResult): string | undefi
   return describeReloadOutcome(result.outcome);
 }
 
+/** Undefined when the release's files cannot be read; the server runs without it. */
+async function readRuntimeDigest(releaseRoot: string): Promise<string | undefined> {
+  try {
+    return process.platform === "win32" ? await readSidecarRuntimeDigestParallel(releaseRoot) : readSidecarRuntimeDigest(releaseRoot);
+  } catch {
+    process.stdout.write("cairn-sidecar: fleet reload reporting degraded: runtime-unavailable\n");
+    return undefined;
+  }
+}
+
 async function main(): Promise<void> {
   let announceStopped!: () => void;
   const stopped = new Promise<void>((resolve) => { announceStopped = resolve; });
@@ -101,14 +111,8 @@ async function main(): Promise<void> {
     const warnOfRelease = (message: string) => { process.stderr.write(`cairn-sidecar: warning: ${message}\n`); };
     const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), warnOfRelease);
     const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
-    // The server listens only after this, and opening one file after the other is slow on Windows.
-    const readRuntimeDigest = process.platform === "win32" ? readSidecarRuntimeDigestParallel : readSidecarRuntimeDigest;
-    let runtimeDigest: string | undefined;
-    try {
-      runtimeDigest = await readRuntimeDigest(releaseRoot);
-    } catch {
-      process.stdout.write("cairn-sidecar: fleet reload reporting degraded: runtime-unavailable\n");
-    }
+    // Only reload reports use it, so the server listens without waiting for a slow disk.
+    const readingDigest = readRuntimeDigest(releaseRoot);
     const sidecar = await composeSidecar(config, {
       hostNumber: hostStart.number,
       hostSince: hostStart.since,
@@ -132,7 +136,7 @@ async function main(): Promise<void> {
       } catch (error: unknown) {
         sidecar.invalidateLaneAdmissionConfig();
         const failure = error instanceof ExactReloadConfigError ? error : new ExactReloadConfigError("unavailable");
-        const status = await reportRegistryReload(process.env, failure.configDigest, runtimeDigest, {
+        const status = await reportRegistryReload(process.env, failure.configDigest, await readingDigest, {
           kind: "refused", reason: failure.message, cause: failure.cause,
         });
         process.stdout.write(`cairn-sidecar: fleet registry reload refused: ${failure.message}\n`);
@@ -141,7 +145,7 @@ async function main(): Promise<void> {
         }
         return;
       }
-      const reporter = await captureRegistryReloadReporter(process.env, next.configDigest, runtimeDigest);
+      const reporter = await captureRegistryReloadReporter(process.env, next.configDigest, await readingDigest);
       const outcome = await sidecar.reloadFleet(next.config, next.configDigest);
       const status = await reporter(outcome);
       process.stdout.write(`cairn-sidecar: ${describeReloadOutcome(outcome)}\n`);
@@ -150,7 +154,7 @@ async function main(): Promise<void> {
       }
     };
     // Windows: the request is the trigger, so the registry is applied only for a checked, matching request.
-    const requestedReload = createRequestedReload({ environment: process.env, releaseDigest: runtimeDigest,
+    const requestedReload = createRequestedReload({ environment: process.env, releaseDigest: await readingDigest,
       onConfigUnavailable: sidecar.invalidateLaneAdmissionConfig, apply: (next, digest) => sidecar.reloadFleet(next, digest) });
     let reloadTrigger: Awaited<ReturnType<typeof startRegistryReloadTrigger>>;
     try {
