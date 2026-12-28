@@ -47,6 +47,7 @@ import {
   GITHUB_LANE_SHELL_CEILING_MS,
   verifyCodexInvocation,
 } from "../src/actions/executor.ts";
+import { CodexProfileFileTooLargeError } from "../src/codex-profile-launch.ts";
 import { PaneResizeDebouncer } from "../src/actions/pane-resize.ts";
 import { ConnectorFence } from "../src/actions/fence.ts";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -1182,6 +1183,22 @@ for (const [system, shell, scenario] of [
     assert.equal(existsSync(dirname(ready)), true, "A late marker write would land on a missing folder");
   });
 }
+
+void test("a failed shell setup send logs the client's error code or the error's name, never its message", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+  for (const [failure, logged] of [
+    [new HerdrDaemonClientError("deadline-exceeded", "private detail"), "deadline-exceeded"],
+    [new TypeError("private detail"), "TypeError"],
+  ] as const) {
+    const diagnostics: string[] = [];
+    const world = windowsGitHubStart("C:\\private bin", "-zsh", undefined, undefined, undefined, 60_000, true, diagnostics);
+    const input = () => world.client.calls.find(call => call.method === "pane.send_input");
+    await until(() => input() !== undefined || replies(world.link).length > 0, context.signal);
+    (input() ?? assert.fail("No shell setup was sent")).fail(failure);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.deepEqual(diagnostics.filter(line => line.startsWith("GitHub lane shell setup refused")),
+      [`GitHub lane shell setup refused after ${world.clock.nowMs} ms: Could not send GitHub lane shell setup. (${logged})`]);
+  }
+});
 
 void test("Windows lane writes refuse when GitHub readiness drops before admission", async context => {
   const cause = "GitHub lane commands unavailable.";
@@ -2663,6 +2680,18 @@ void test("verified profile passes its pane environment and a stalled verifier e
       assert.deepEqual(client.calls, []);
     }
   }
+});
+
+void test("an oversized Codex config is named in the connector's own log", async () => {
+  const client = new FakeDaemonClient();
+  const diagnostics: string[] = [];
+  const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
+  const world = actionWorld(client, { platform: "darwin", isAdmittedLink: () => true, diagnostics,
+    verifySpawnProfile: () => Promise.reject(new CodexProfileFileTooLargeError("/codex/config.toml", 2_000_000, 1_048_576)) });
+  world.executor.receive(actionRequest("workspace.create", { workingDirectory: "/work", label: "lane", profile: { harness: "codex", identity } }, "workspace"), world.link);
+  await flushActionWork();
+  assert.deepEqual(refusalReason(world.link), { code: "profile-unverified" });
+  assert.ok(diagnostics.includes('Managed profile verification failed: Codex profile file "/codex/config.toml" is 2000000 bytes, over the limit of 1048576.'));
 });
 
 void test("Codex pane verification writes no paths and refuses a changed environment", async context => {

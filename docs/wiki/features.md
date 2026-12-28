@@ -355,16 +355,19 @@ cairn review-report 2026-12-23
 ## Managed lanes
 
 `cairn lane start` starts an agent on any fleet machine and hands it a brief. A managed lane ties
-that start to an approved ticket:
+that start to a ticket:
 
 ```
 cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effort <effort> --brief <file> --parent <name> --ticket <KEY> --managed
 ```
 
-- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. `--managed` takes tickets from the
-  Cairn team only; `--ticket` without `--managed` takes a ticket from any Linear team.
+- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. Both take a ticket from any Linear
+  team, such as `ABC-123`.
+- With `--managed`, a team that none of your connected Linear workspaces has is refused before anything starts:
+  `No connected Linear workspace has the team ABC`. Connect the workspace that has it, or check the key. If Cairn has
+  not been able to read your teams, or no Linear workspace is connected, the lane starts.
 - The lane's name gains the ticket key in lower case, unless it already has it.
-- Cairn checks that the ticket is approved for a lane before it starts anything.
+- If you have installed your own start checks, Cairn runs them on the ticket before it starts anything.
 - Leave out `--machine` and the host places the lane; give `--cwd` relative to the workspace.
   Cairn prints the launch route it chose.
 - A new Claude Code or Codex lane requires a verified agent profile. Muse and Gemini lanes, and
@@ -374,7 +377,7 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
 - The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
   Needs you or Unknown.
 
-`--ticket` without `--managed` runs the same approval check but starts on the `--machine` you name.
+`--ticket` without `--managed` runs only your own start checks, with no team check, and starts on the `--machine` you name.
 Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
@@ -483,7 +486,8 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
 ## Usage and Fleet Health
 
 - **Usage** (`/usage`) shows each Claude and Codex account with its 5-hour and weekly meters, how
-  much is used, and when each resets. Under an account's name it says **Needs sign-in**, **Access
+  much is used, and when each resets. With no shared account set up, the page reads
+  **No shared accounts in use**. Under an account's name it says **Needs sign-in**, **Access
   refused**, **Turned off** or **State unknown**; an account that is working has no such line. After
   the gateway's account manager restarts, gets new tokens or ends a hold, an account can look like it
   is working until its next refused request.
@@ -498,7 +502,7 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   manage keys**, **Key left:** with a removed machine's name, or **No key:** with a machine that has
   no working key; select the line to read why. **Keys not checked** means that the host has not
   checked them.
-- Under **Members**, each machine lists its seats. A **Claude Code lane** or **Codex lane** seat
+- The host machine stands under **Host**, any other under **Members**. Each lists its seats. A **Claude Code lane** or **Codex lane** seat
   shows the CLI version, launch policy, auth mode and local sign-in. A review seat
   (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for
   review runs, with a **Sign in yourself** section that gives the login steps. Old readings carry a

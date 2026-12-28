@@ -144,6 +144,16 @@ export function usageRequestId(value: unknown): string | undefined {
 
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
+// One shape both ways, so the move program sends the busy entries back untouched.
+const gatewayMoveAgentFields = {
+  machine: nonEmptyStringField,
+  agentId: nonEmptyStringField,
+  name: nonEmptyStringField,
+  kind: nonEmptyStringField,
+  sessionId: { ...nonEmptyStringField, optional: true },
+  state: { kind: "enum", values: ["working", "blocked", "unknown"], optional: true },
+  route: { kind: "enum", values: ["gateway", "not-known"], optional: true },
+} as const;
 const terminalIdField = { kind: "string", pattern: TERMINAL_ID_PATTERN.source } as const;
 /** A recorded terminal; the pane names are absent until its open is confirmed. */
 const terminalRowFields = {
@@ -788,6 +798,24 @@ const directorInboxEntry: FieldDefinition = {
     wakeProblem: { kind: "string", pattern: `^[\\s\\S]{1,${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS}}$`, optional: true },
   },
 };
+const workflowChangeFileFields: FieldTable = {
+  path: { kind: "string" },
+  change: { kind: "enum", values: ["added", "changed", "deleted"] },
+};
+/** What a list shows: never a file's text. */
+const workflowChangeSummary: FieldDefinition = {
+  kind: "object",
+  fields: {
+    id: askIdField,
+    version: countField,
+    repository: nonEmptyStringField,
+    branch: nonEmptyStringField,
+    title: nonEmptyStringField,
+    files: { kind: "array", items: { kind: "object", fields: workflowChangeFileFields } },
+    state: { kind: "enum", values: ["open", "withdrawn"] },
+    updatedAt: utcMillisecondTimestampField,
+  },
+};
 // The host's authoring folder, read in place; there is no snapshot commit or fetch time to report.
 const corpusFolderSourceField = { kind: "literal", value: "host-folder" } as const;
 // Only durations cross machines: every age is measured on the clock of the machine that took it.
@@ -1392,6 +1420,52 @@ export const wireMessageTable = {
       },
     },
   },
+  "workflow-change.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "workflow-change.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      // The limits are checked by the host's handler, so that each refusal says which one.
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          send: {
+            repository: { kind: "string" },
+            branch: { kind: "string" },
+            head: { kind: "string" },
+            title: { kind: "string" },
+            ticket: { kind: "string", optional: true },
+            reason: { kind: "string", optional: true },
+            files: { kind: "array", items: { kind: "object", fields: { ...workflowChangeFileFields, text: { kind: "string", optional: true } } } },
+          },
+          list: {},
+          withdraw: { id: askIdField },
+        },
+      },
+    },
+  },
+  "workflow-change.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "workflow-change.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          saved: { change: workflowChangeSummary },
+          list: { changes: { kind: "array", items: workflowChangeSummary } },
+          error: {
+            code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable"] },
+            detail: nonEmptyStringField,
+          },
+        },
+      },
+    },
+  },
   "operator.ruling.request": {
     direction: "client-to-server",
     fields: {
@@ -1838,6 +1912,45 @@ export const wireMessageTable = {
       // "none": no move is open. waitingOn names what has begun and not ended, and is empty when reached.
       state: { kind: "enum", values: ["none", "waiting", "reached"] },
       waitingOn: { kind: "array", items: { kind: "string" } },
+    },
+  },
+  "gateway.move.agents.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.move.agents.request" },
+      requestId: usageRequestIdField,
+      // The busy and notKnown entries of an earlier busy answer, as it gave them; absent asks who is busy now.
+      busy: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields }, optional: true },
+    },
+  },
+  "gateway.move.agents.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "gateway.move.agents.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          // notKnown holds the agents whose state isn't known; machines, those whose agents aren't listed.
+          busy: {
+            busy: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields } },
+            notKnown: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields } },
+            machines: { kind: "array", items: nonEmptyStringField },
+          },
+          stopped: {
+            agents: { kind: "array", items: { kind: "object", fields: {
+              ...gatewayMoveAgentFields,
+              reason: { kind: "enum", values: ["gone", "restarted", "turn-cut", "not-tried", "machine-not-known"] },
+            } } },
+            machines: { kind: "array", items: nonEmptyStringField },
+          },
+          // The host can't read who belongs to the fleet, so no list would be whole.
+          "fleet-not-read": {},
+        },
+      },
     },
   },
   "tracked-work.director.request": {

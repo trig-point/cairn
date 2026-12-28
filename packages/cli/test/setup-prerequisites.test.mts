@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { test } from "node:test";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
-import { missingPrerequisites, requirePrerequisites } from "../src/setup-prerequisites.ts";
+import { AGENT_SOURCES, missingPrerequisites, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
@@ -38,6 +38,21 @@ void test("macOS checks pass silently, skip unselected tools, and avoid Apple's 
     assert.deepEqual([commands, found.map(line => line.split(": ")[0])], [checked, missing]);
     if (missing.length === 0) requirePrerequisites(found);
   }
+});
+
+void test("each agent has its own install page", () => {
+  assert.deepEqual(AGENT_SOURCES, { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" });
+});
+
+void test("only a confirmed absence counts as not installed, and a cancel ends the lookup", async () => {
+  const absent = (command: string) => ({ found: false, command, absent: true, detail: "not there" }) as const;
+  const read = (codex: () => ReturnType<Parameters<typeof readAbsentAgents>[0]>, signal = new AbortController().signal) =>
+    readAbsentAgents(command => command === "claude" ? resolveAgentCli(command) : codex(), { signal });
+  assert.deepEqual(await read(() => Promise.resolve(absent("codex"))), ["codex"]);
+  assert.deepEqual(await read(() => resolveAgentCli("codex")), []);
+  assert.deepEqual(await read(() => Promise.resolve({ found: false, command: "codex", timedOut: true, detail: "took over 15 s" })), []);
+  assert.deepEqual(await read(() => Promise.reject(new Error("timed out"))), []);
+  await assert.rejects(read(() => Promise.reject(new Error("timed out")), AbortSignal.abort(new Error("Setup cancelled."))), { message: "Setup cancelled." });
 });
 
 void test("empty, malformed and failed versions stay in the list", async () => {

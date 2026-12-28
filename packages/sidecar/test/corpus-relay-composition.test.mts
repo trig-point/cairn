@@ -4,6 +4,7 @@
  * relay is wired is canonical-unreachable, where an unwired host would answer no-corpus.
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -88,7 +89,7 @@ function frameOfType<TType extends SidecarToConnectorFrame["type"]>(
   });
 }
 
-void test("the composed sidecar routes a member's relayed write and read to the corpus handlers", async () => {
+async function withMember(configure: (config: CairnConfig) => CairnConfig, run: (member: WebSocket) => Promise<void>): Promise<void> {
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "cairn-relay-compose-"));
   const daemonSocketAddress = socketFixtureAddress(process.platform);
   const credentialPath = join(temporaryDirectory, "member-credential.json");
@@ -98,11 +99,11 @@ void test("the composed sidecar routes a member's relayed write and read to the 
   let sidecar: Awaited<ReturnType<typeof composeSidecar>> | undefined;
   let member: WebSocket | undefined;
   try {
-    sidecar = await composeSidecar(hostConfig(
+    sidecar = await composeSidecar(configure(hostConfig(
       daemonSocketAddress.socketUrl,
       join(temporaryDirectory, "state", "fleet-revocation.json"),
       credentialPath,
-    ));
+    )));
     const uplink = sidecar.connectorUplink;
     assert.ok(uplink);
     member = await openUplinkSocket(() => undefined, uplink.address().port, machineSubprotocols(MEMBER_SECRET));
@@ -117,6 +118,19 @@ void test("the composed sidecar routes a member's relayed write and read to the 
     const fence = frameOfType(member, "connector.fence");
     member.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
     await awaitUplinkOperation(fence, "member control fence");
+    await run(member);
+  } finally {
+    if (member !== undefined) {
+      await closeWebSocket(member);
+    }
+    await sidecar?.close();
+    await feedServer.close();
+    await rm(temporaryDirectory, { force: true, recursive: true });
+  }
+}
+
+void test("the composed sidecar routes a member's relayed write and read to the corpus handlers", async () => {
+  await withMember(config => config, async member => {
     const replied = frameOfType(member, "connector.corpus.write.reply");
     member.send(serializeFrame({
       type: "connector.corpus.write",
@@ -132,12 +146,15 @@ void test("the composed sidecar routes a member's relayed write and read to the 
     member.send(serializeFrame({ type: "connector.corpus.read", requestId: "composed-read-1", canonicalNodeId: CANONICAL_NODE_ID, tool: "aidb_get", arguments: { relative_path: "notes.md" } }));
     assert.deepEqual((await awaitUplinkOperation(read, "member read reply")).result,
       { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: CANONICAL_NODE_ID, message: `Corpus host ${CANONICAL_NODE_ID} is unreachable` });
-  } finally {
-    if (member !== undefined) {
-      await closeWebSocket(member);
-    }
-    await sidecar?.close();
-    await feedServer.close();
-    await rm(temporaryDirectory, { force: true, recursive: true });
-  }
+  });
+});
+
+// A Linux host keeps no GitHub tokens, so it never answers that one is missing.
+void test("the composed host answers a missing GitHub owner with its public address", { skip: process.platform === "linux" }, async () => {
+  const origin = "https://cairn-host";
+  await withMember(config => ({ ...config, sidecar: { ...config.sidecar, allowedOrigins: [origin] }, tunnel: { ...config.tunnel, browserHostname: "cairn-host" } }), async member => {
+    const replied = frameOfType(member, "connector.github-token.reply");
+    member.send(serializeFrame({ type: "connector.github-token.request", requestId: randomUUID(), owner: "nobody" }));
+    assert.deepEqual((await awaitUplinkOperation(replied, "member token reply")).result, { kind: "missing", browserOrigin: origin });
+  });
 });
