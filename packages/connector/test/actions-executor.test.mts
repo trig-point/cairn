@@ -346,7 +346,7 @@ function actionWorld(
     windowsPrivacy?: ActionExecutorOptions["windowsPrivacy"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
-    accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving">;
+    accounts?: Pick<ActionExecutorOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "gatewayKeys" | "gatewaysMoving" | "gatewaysClosed">;
     platform?: NodeJS.Platform;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
@@ -7545,6 +7545,39 @@ void test("a marked session command shows the rows ahead of a busy agent", async
   assert.doesNotMatch(checks.join(), /draft/u);
 });
 
+function asking(world: ActionWorld, signal: AbortSignal) {
+  return async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
+    const before = replies(world.link).length;
+    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
+    await until(() => replies(world.link).length > before, signal);
+    return replies(world.link)[before];
+  };
+}
+
+void test("a machine that doesn't carry the gateways reads and changes no store of them, and still stores its own key", async (context) => {
+  const reached: string[] = [];
+  const port = (name: string, result: unknown) => () => { reached.push(name); return Promise.resolve(result as never); };
+  const world = actionWorld(new FakeDaemonClient(), { accounts: {
+    gatewaysClosed: () => true,
+    providerAccounts: { codex: { list: port("list", {}), write: port("write", {}), signIn: port("sign-in", {}) },
+      gemini: { list: port("google-list", {}), usage: port("usage", {}), write: port("google-write", {}), signIn: port("google-sign-in", {}) } },
+    providerEndpoints: { list: port("endpoints-list", {}), write: port("endpoints-write", {}) },
+    providerKeys: { codex: { list: port("keys-list", {}), add: port("keys-add", {}), remove: port("keys-remove", {}) } },
+    gatewayKeys: { stop: () => Promise.resolve(), serves: () => true, keyReport: () => ({ state: "missing" }), issue: port("issue", { kind: "ok", value: "made-up" }),
+      store: port("store", "a".repeat(64)), reconcile: port("reconcile", { kind: "ok", value: {} }) },
+  } });
+  const ask = asking(world, context.signal);
+  // The host reads each reply with this parser, and closes the connection on one it can't read.
+  const read = (reply: unknown) => parseConnectorFrame(JSON.stringify(reply));
+  for (const [action, payload] of [["balancer.accounts", { balancer: "codex", op: "list" }], ["balancer.accounts", { balancer: "gemini", op: "usage" }],
+    ["balancer.gatewayEndpoints", { balancer: "endpoints", op: "list" }], ["balancer.providerKeys", { balancer: "codex", op: "list" }]] as const) {
+    assert.partialDeepStrictEqual(read(await ask(action, payload)), { outcome: "ok", result: { status: "unavailable", reason: "container-stopped" } });
+  }
+  assert.partialDeepStrictEqual(read(await ask("gateway.key.issue", { nodeId: "alpha" })), { outcome: "refused" });
+  assert.partialDeepStrictEqual(await ask("gateway.key.store", { key: "made-up-key" }), { outcome: "ok" });
+  assert.deepEqual(reached, ["store"]);
+});
+
 void test("agent.prompt delivery sends bracketed paste, measured keys, and checks pre-type, pre-key, and post-key screens across all six ways", async () => {
   const RULE = "─".repeat(60);
   const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-home-"));
@@ -8366,12 +8399,7 @@ void test("the old gateway machine refuses every change by its own record, howev
       store: port("store", "a".repeat(64)), reconcile: port("reconcile", { kind: "ok", value: {} }) },
   } });
   const handle = "a".repeat(43);
-  const ask = async (action: ConnectorActionRequestFrame["action"], payload: unknown) => {
-    const before = replies(world.link).length;
-    world.executor.receive(actionRequest(action, payload, `ask-${before}`), world.link);
-    await until(() => replies(world.link).length > before, context.signal);
-    return replies(world.link)[before];
-  };
+  const ask = asking(world, context.signal);
   for (const [action, payload] of [["balancer.accounts", { balancer: "codex", op: "add" }], ["balancer.accounts", { balancer: "codex", op: "remove", handle }],
     ["balancer.gatewayEndpoints", { balancer: "endpoints", op: "off", name: "local", revision: handle }],
     ["balancer.providerKeys", { balancer: "codex", op: "remove", name: "work" }]] as const) {

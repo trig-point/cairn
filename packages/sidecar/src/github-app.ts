@@ -2,7 +2,7 @@ import { createPrivateKey, randomBytes, randomInt } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import {
-  GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema,
+  GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema, githubAppDetailSchema,
   githubWorkflowAppConversionSchema, githubWorkflowAppVaultSchema,
   CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema,
   type GitHubApp, type GitHubAppChange, type GitHubAppStatus, type GitHubAppVaultRow, type GitHubWorkflowAppVaultRow,
@@ -341,8 +341,9 @@ export class GitHubAppRoutes {
     pending.attempts++;
     const usedUp = () => { this.#pending.delete(state); };
     const retry = () => {
-      if (pending.attempts >= GITHUB_APP_EXCHANGE_ATTEMPTS) usedUp();
-      return refusal(503, "GitHub did not answer. Try again");
+      if (pending.attempts < GITHUB_APP_EXCHANGE_ATTEMPTS) return refusal(503, "GitHub did not answer. Try again");
+      usedUp();
+      return refusal(503, "GitHub did not answer. Start again");
     };
     let converted: unknown;
     try {
@@ -400,7 +401,24 @@ export class GitHubAppRoutes {
   }
 
   #statuses(rows: readonly Row[]): Promise<GitHubAppStatus[]> {
-    return Promise.all(rows.map(async row => ({ appId: row.appId, status: await this.#status(row) })));
+    return Promise.all(rows.map(async row => {
+      const [status, url] = await Promise.all([this.#status(row), row.kind === "checks" ? this.#page(row) : undefined]);
+      return { appId: row.appId, status, ...(url === undefined ? {} : { url }) };
+    }));
+  }
+
+  /** GitHub's own address for the app, since its name can be changed on GitHub's form. */
+  async #page(row: GitHubAppVaultRow): Promise<string | undefined> {
+    try {
+      const response = await this.#dependencies.fetch(new URL("/app", GITHUB_API_ORIGIN), {
+        headers: githubHeaders(await appSignature(row, this.#dependencies.now())),
+        signal: this.#dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS), redirect: "error",
+      });
+      if (response.ok) return githubAppDetailSchema.parse(await response.json()).html_url;
+    } catch (error) {
+      this.#dependencies.diagnostics(`GitHub app page lookup failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }
+    return undefined;
   }
 
   /** "not-installed" only once every page of GitHub's list was read and none is the account's. */

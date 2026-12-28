@@ -14,8 +14,10 @@ const SESSION = { sessionId: "session-1" } as const;
 const WIDE: Geometry = { width: 160, height: 48 };
 const NARROW: Geometry = { width: 100, height: 30 };
 
-function readyWorld(rows = 24, columns?: number): PaneSizeWorld {
-  const world = paneSizeWorld();
+const KEPT: Geometry = { width: 120, height: 40 };
+
+function readyWorld(rows = 24, columns?: number, kept?: Geometry): PaneSizeWorld {
+  const world = paneSizeWorld({ kept });
   world.ready();
   world.addAgent(OCCURRENCE, { rows, ...(columns === undefined ? {} : { columns }) });
   return world;
@@ -54,13 +56,16 @@ function errorCodes(replies: readonly ServerMessage[]): string[] {
 }
 
 void test("with no holder, the viewing page's size is applied", async () => {
-  const world = readyWorld();
-  const viewer = world.page("viewer-a");
-  assert.equal(viewer.resize(WIDE), undefined, "an admitted resize gets no message at ingress");
-  assert.deepEqual(geometryOf(onlyUnsettled(world)), WIDE);
-  await runToIdle(world);
-  assert.deepEqual(world.observed(OCCURRENCE), WIDE);
-  assert.deepEqual(resized(viewer.replies).map((reply) => reply.type === "pane.resized" && reply.geometry), [WIDE]);
+  for (const [kept, sent] of [[undefined, WIDE], [KEPT, KEPT]] as const) {
+    const world = readyWorld(24, undefined, kept);
+    const viewer = world.page("viewer-a");
+    assert.equal(viewer.resize(WIDE), undefined, "an admitted resize gets no message at ingress");
+    assert.deepEqual(geometryOf(onlyUnsettled(world)), sent);
+    await runToIdle(world);
+    world.republish(OCCURRENCE);
+    assert.deepEqual(world.observed(OCCURRENCE), sent);
+    assert.deepEqual(resized(viewer.replies).map((reply) => reply.type === "pane.resized" && reply.geometry), [sent], "acknowledged once");
+  }
 });
 
 void test("with a holder, a second page's resize is refused as not the holder, and the holder's size holds", async () => {
@@ -80,25 +85,30 @@ void test("with a holder, a second page's resize is refused as not the holder, a
 });
 
 void test("reverted replies with both sizes and stops that desired size, while the feed keeps changing", async () => {
-  const world = readyWorld();
-  const viewer = world.page("viewer");
-  viewer.resize(WIDE);
-  await world.settle(onlyUnsettled(world), { kind: "reverted", rows: 24 });
-  world.observe(OCCURRENCE, 24, undefined);
-  world.observe(OCCURRENCE, 26, undefined);
-  world.claim("elsewhere", { sessionId: "session-other" });
-  world.acknowledge();
-  assert.equal(world.sent.length, 1, "a revert stops the value it answered");
-  assert.deepEqual(resized(viewer.replies), [{
-    type: "pane.resized",
-    requestId: "viewer-resize-1",
-    nodeId: NODE_ID,
-    paneId: "w1:p1",
-    geometry: { width: WIDE.width, height: 24 },
-    outcome: "reverted",
-    requested: { width: WIDE.width, height: WIDE.height },
-    confirmed: "rows",
-  }]);
+  for (const [kept, sent] of [[undefined, WIDE], [KEPT, KEPT]] as const) {
+    const world = readyWorld(24, undefined, kept);
+    const viewer = world.page("viewer");
+    viewer.resize(WIDE);
+    await world.settle(onlyUnsettled(world), { kind: "reverted", rows: 24 });
+    world.observe(OCCURRENCE, 24, undefined);
+    world.observe(OCCURRENCE, 26, undefined);
+    world.claim("elsewhere", { sessionId: "session-other" });
+    world.acknowledge();
+    // A lease change forgets the attempt, so only the revert still holds the size back.
+    world.reconciler.leaseChanged(world.leaseKey(SESSION));
+    world.observe(OCCURRENCE, 28, undefined);
+    assert.equal(world.sent.length, 1, "a revert stops the value it answered");
+    assert.deepEqual(resized(viewer.replies), [{
+      type: "pane.resized",
+      requestId: "viewer-resize-1",
+      nodeId: NODE_ID,
+      paneId: "w1:p1",
+      geometry: { width: sent.width, height: 24 },
+      outcome: "reverted",
+      requested: { width: sent.width, height: sent.height },
+      confirmed: "rows",
+    }]);
+  }
 });
 
 void test("each send names the agent it was sized for, so a queued size cannot land on a replacement", async () => {
