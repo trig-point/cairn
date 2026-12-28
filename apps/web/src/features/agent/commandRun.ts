@@ -144,7 +144,7 @@ export function startCompact(options: CompactRunOptions): () => void {
 }
 
 /** How long a delivered /clear waits for the agent to report its new session. */
-export const NEW_CONVERSATION_WAIT_MS = 10_000;
+const NEW_CONVERSATION_WAIT_MS = 10_000;
 
 export interface NewConversationOptions extends CommandRunOptions {
   /** Runs the callback once after the delay; the result cancels it. */
