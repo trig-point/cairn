@@ -143,8 +143,9 @@ export async function checkCloudflareAccess(input: CloudflareResources, signal?:
     const matching = apps.filter((app) => applicationMatches(app, input));
     if (matching.length === 0) return { state: "absent", reason: "Create the Access application." };
     const names = appNames(input);
-    if (names.every((name) => matching.some((app) => record(app) && app.name === name))) {
-      return conflict(`Choose another hostname for Access: both "${names.join('" and "')}" exist.`);
+    const present = names.filter((name) => matching.some((app) => record(app) && app.name === name));
+    if (present.length > 1) {
+      return conflict(`Choose another hostname for Access: both "${present.join('" and "')}" exist.`);
     }
     if (matching.length !== 1) return conflict("Choose another hostname for Access.");
     const listed = matching[0]!;

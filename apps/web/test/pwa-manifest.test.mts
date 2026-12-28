@@ -60,7 +60,7 @@ void test("the built page and manifest and the dev server's manifest carry the p
   writeFileSync(join(root, "index.html"), indexHtml.replace(/<script type="module"[^>]*><\/script>/u, ""));
   const shared = { configFile: false, root, logLevel: "silent", plugins: [productNamePlugin] } as const;
   await build({ ...shared, plugins: [productNamePlugin] });
-  const server = await createServer({ ...shared, plugins: [productNamePlugin], server: { port: 0, host: "127.0.0.1", hmr: false, watch: null } });
+  const server = await createServer({ ...shared, plugins: [productNamePlugin], server: { port: 0, hmr: false, watch: null } });
   context.after(() => server.close());
   await server.listen();
   const served = await (await fetch(new URL("manifest.webmanifest", server.resolvedUrls!.local[0]))).text();
