@@ -128,7 +128,7 @@ export function replaceReceipt(db: DatabaseSync, decision: CheckedDesignDecision
     // Read again here: the entry may have ended, or found its receipt, since the caller read it.
     const current = entryOf(db, entry.id) ?? decision;
     if (endingOf(db, entry.id) !== undefined || current.check.result === "found") return current;
-    const changed = { ...entry, receipt };
+    const changed = { ...current.entry, receipt };
     db.prepare("UPDATE design_decisions SET record = ? WHERE id = ?").run(JSON.stringify(changed), entry.id);
     return { entry: changed, check: saveReceiptCheck(db, entry.id, check, now) };
   });
