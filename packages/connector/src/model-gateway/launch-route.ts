@@ -42,6 +42,8 @@ export type ReviewClaudeRoute =
 export type ReviewClaudeRouteOptions = Readonly<{
   platform?: NodeJS.Platform; signal?: AbortSignal; timeoutMs?: number; windowsPrivacy?: WindowsPrivacy;
   environment?: NodeJS.ProcessEnv;
+  /** The connector's live gate, which knows a stop that couldn't be written. */
+  held?: () => string | undefined;
 }>;
 
 /** One Codex review seat's way to the pool: its launch flags, or why there is none. */
@@ -130,8 +132,8 @@ export async function openReviewClaudeRoute(
 }
 
 /** A seat on a gateway machine asks the operator's record first; a member's way goes through the relay. */
-async function seatRefusal(gateway: GatewayConfig, { environment }: ReviewClaudeRouteOptions): Promise<string | undefined> {
-  return gateway.mode === "gateway" ? await readGatewayRefusal(environment) : undefined;
+async function seatRefusal(gateway: GatewayConfig, { environment, held }: ReviewClaudeRouteOptions): Promise<string | undefined> {
+  return held?.() ?? (gateway.mode === "gateway" ? await readGatewayRefusal(environment) : undefined);
 }
 
 const GEMINI_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "linux", "win32"]);

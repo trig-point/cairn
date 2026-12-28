@@ -227,6 +227,23 @@ export async function noteAnnouncedGateways(announced: GatewayWord, nodeId: stri
 }
 
 /**
+ * Deletes a saved stop the record has settled, so a later unread record can't weigh it against no entries. Only the gate
+ * calls this, in its own turn; "unread" means it couldn't be judged.
+ */
+export async function dropSettledGatewayStop(environment: ConfigEnvironment = process.env): Promise<"done" | "unread"> {
+  const entries = await readGatewayEntries(environment);
+  if (entries instanceof UnreadableHostFile) return "unread";
+  const { gatewayFaultPath } = resolveHostRecordPaths(environment);
+  const read = () => readHostFile(gatewayFaultPath, faultSchema).catch(asUnreadable);
+  const saved = await read();
+  if (saved === undefined) return "done";
+  if (saved instanceof UnreadableHostFile) return "unread";
+  // Read again right before the delete: a newer stop must not go with the settled one.
+  if (settlement(saved, entries) !== undefined && isDeepStrictEqual(await read(), saved)) await removeHostFile(gatewayFaultPath);
+  return "done";
+}
+
+/**
  * Whether a move of the gateways is open here, worked out from the record each time. It doesn't ask who the old machine
  * is, so the new one pauses too. A record that can't be read pauses writes: a move may be open behind it.
  */

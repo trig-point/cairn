@@ -165,6 +165,9 @@ void test("a closed machine refuses an agent's launch and a review seat with who
   await writeFile(join(machine.environment.HOME, ".config", "cairn", "config.json"), JSON.stringify({ daemon: { nodeId: GATEWAY_NODE } }));
   assert.deepEqual(await openReviewCodexRoute({ modelGateway: machine.config, paths: { stateRoot: join(machine.environment.HOME, "connector") } },
     { environment: machine.environment }), { refusal: "new-machine runs the gateways." });
+  // A stop the connector couldn't write is known only to its live gate.
+  assert.deepEqual(await openReviewCodexRoute({ modelGateway: machine.config, paths: { stateRoot: join(machine.environment.HOME, "connector") } },
+    { environment: {}, held: () => "other-machine runs the gateways." }), { refusal: "other-machine runs the gateways." });
   const connector = { paths: { stateRoot: join(machine.environment.HOME, "connector") }, transcript: {},
     modelGateway: { ...machine.config, claude: { port: 1, caCertPath: join(machine.environment.HOME, "ca.pem") } } };
   await assert.rejects(prepareMemberClaudeProfile(connector as unknown as Parameters<typeof prepareMemberClaudeProfile>[0],
@@ -276,4 +279,57 @@ void test("the connector gates a gateway machine and tells the stores it is clos
   context.after(() => gateway.stop());
   await gateway.startRecorded();
   assert.equal(gatewayOptions(gateway, {}, machine.environment, () => undefined).gatewaysClosed?.(), true);
+});
+
+void test("a stop the record settled is deleted, so an unread record closes nothing, and an unsettled stop stays", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  const { gate, gateway } = await machine.start();
+  await machine.pooled();
+  await gate.heard("new-machine", 3);
+  await machine.closed();
+  await machine.damage();
+  await gate.refresh();
+  assert.equal(gateway.held(), "new-machine runs the gateways.");
+  await machine.record(entry(4, GATEWAY_NODE, "new-machine", "done"));
+  await gate.refresh();
+  await assert.rejects(readFile(machine.stopFile), { code: "ENOENT" });
+  await machine.damage();
+  await gate.refresh();
+  assert.equal(gateway.held(), undefined);
+  await machine.pooled();
+  assert.equal(await passes(machine.memberPort), true);
+});
+
+void test("a failed opening is tried again also after the record could not be read", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  await machine.record(entry(1, "new-machine", GATEWAY_NODE, "done"));
+  const { gate, gateway } = await machine.start(() => { throw new Error("no watcher here"); });
+  await mkdir(machine.codexPortFile, { recursive: true });
+  const good = entry(2, GATEWAY_NODE, "new-machine", "done");
+  await machine.record(good);
+  await gate.refresh();
+  await machine.damage();
+  machine.relay.clock.advance(5_000);
+  await gate.refresh();
+  await rmdir(machine.codexPortFile);
+  await machine.record(good);
+  machine.relay.clock.advance(300_000);
+  await until(() => gateway.held() === undefined, context.signal);
+  await machine.pooled();
+  assert.equal(gateway.held(), undefined);
+});
+
+void test("a closing that fails is applied again", options, async (context) => {
+  const machine = await gatewayMachine(context);
+  const applied: string[] = [];
+  const gate = new GatewayRecordGate({ environment: machine.environment, nodeId: GATEWAY_NODE, clock: machine.relay.clock, onDiagnostic: () => undefined });
+  context.after(() => gate.stop());
+  await gate.start((access) => {
+    applied.push(access.kind);
+    return applied.length === 2 ? Promise.reject(new Error("a port stayed open")) : Promise.resolve();
+  });
+  await machine.record(entry(2, "new-machine", GATEWAY_NODE, "done"));
+  await gate.refresh();
+  await gate.refresh();
+  assert.deepEqual(applied.slice(0, 3), ["serves", "closed", "closed"]);
 });

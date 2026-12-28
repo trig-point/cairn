@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { noteAnnouncedGateways, readGatewayStanding, resolveHostRecordPaths, type GatewayStanding, type GatewayWord } from "@cairn/contract/host-record";
+import { dropSettledGatewayStop, noteAnnouncedGateways, readGatewayStanding, resolveHostRecordPaths, type GatewayStanding, type GatewayWord } from "@cairn/contract/host-record";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
 import type { ProviderUsageOptions } from "../uplink/provider-usage.ts";
 
@@ -51,6 +51,8 @@ export class GatewayRecordGate {
   /** The host's word for another machine, held until the record settles it, saved or not. */
   private word: GatewayWord | undefined;
   private unread: string | undefined;
+  /** Set while the last apply hasn't finished, so the same access is applied again. */
+  private unapplied = false;
 
   public constructor(options: GatewayRecordGateOptions) {
     this.options = options;
@@ -102,54 +104,64 @@ export class GatewayRecordGate {
     return done;
   }
 
-  /** Returns an opening's failure, which only the first start hands on. */
+  /** Returns an opening's failure, which only the first start hands on. Whatever is left undone plans the next try. */
   private async read(): Promise<Readonly<{ error: unknown }> | undefined> {
     const standing = await readGatewayStanding(this.options.environment, this.options.nodeId, this.word);
     if (standing.kind === "unreadable") {
-      if (this.access !== undefined) return undefined;
-      this.unread = `Can't read ${standing.path}.`;
-      this.logOnce(`model gateway: stays closed, can't read ${standing.path}: ${standing.cause}`);
       this.scheduleRetry();
+      if (this.access === undefined) {
+        this.unread = `Can't read ${standing.path}.`;
+        this.logOnce(`model gateway: stays closed, can't read ${standing.path}: ${standing.cause}`);
+      } else if (this.unapplied) await this.turnTo(this.access);
       return undefined;
     }
     try {
       return await this.turnTo(accessFor(standing));
     } finally {
       // Saved only after the ports are closed.
-      await this.saveWord();
+      await this.settleStop();
+      if (this.retry === undefined) this.retryDelay = FIRST_RETRY_MILLISECONDS;
     }
   }
 
   private async turnTo(access: GatewayAccess): Promise<Readonly<{ error: unknown }> | undefined> {
     const before = this.access;
-    if (before?.kind === access.kind && (before.kind === "serves" || access.kind !== "serves" && before.line === access.line)) return undefined;
+    const same = before?.kind === access.kind && (before.kind === "serves" || access.kind !== "serves" && before.line === access.line);
+    if (same && !this.unapplied) return undefined;
     // Held from here on, so nothing is launched while the ports close.
     this.access = access;
-    if (access.kind !== "serves") this.options.onDiagnostic(`model gateway: ${access.kind === "closed" ? "closed" : "relay check only"}. ${access.line}`);
+    if (!same && access.kind !== "serves") this.options.onDiagnostic(`model gateway: ${access.kind === "closed" ? "closed" : "relay check only"}. ${access.line}`);
     try {
-      await this.apply(access);
+      await this.run(access);
     } catch (error: unknown) {
       // A closing is never undone; an opening that failed closes what it opened and is tried again.
+      this.scheduleRetry();
       if (access.kind === "closed") throw error;
       this.access = { kind: "closed", line: PORTS_FAILED };
-      await this.apply(this.access);
       this.options.onDiagnostic(`model gateway: closed. ${PORTS_FAILED} (${reasonOf(error)})`);
-      this.scheduleRetry();
+      await this.run(this.access);
       return { error };
     }
-    if (access.kind === "serves" && before !== undefined) this.options.onDiagnostic("model gateway: serving again");
-    this.retryDelay = FIRST_RETRY_MILLISECONDS;
+    if (!same && access.kind === "serves" && before !== undefined) this.options.onDiagnostic("model gateway: serving again");
     return undefined;
   }
 
-  private async saveWord(): Promise<void> {
+  private async run(access: GatewayAccess): Promise<void> {
+    this.unapplied = true;
+    await this.apply(access);
+    this.unapplied = false;
+  }
+
+  /** Saves the word still standing, then drops a saved stop the record has settled. */
+  private async settleStop(): Promise<void> {
     const word = this.word;
-    if (word === undefined) return;
     try {
-      const said = await noteAnnouncedGateways(word, this.options.nodeId, this.options.environment);
-      if (said === "stops") return;
-      if (said === "lower") this.logOnce(`model gateway: the host still announces ${word.machine} (number ${String(word.number)})`);
-      if (this.word === word) this.word = undefined;
+      if (word !== undefined) {
+        const said = await noteAnnouncedGateways(word, this.options.nodeId, this.options.environment);
+        if (said === "lower") this.logOnce(`model gateway: the host still announces ${word.machine} (number ${String(word.number)})`);
+        if (said !== "stops" && this.word === word) this.word = undefined;
+      }
+      if (await dropSettledGatewayStop(this.options.environment) === "unread") this.scheduleRetry();
     } catch (error: unknown) {
       this.logOnce(`model gateway: the host's gateway machine was not saved (${reasonOf(error)})`);
       this.scheduleRetry();
