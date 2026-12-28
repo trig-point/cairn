@@ -26,15 +26,15 @@ void test("CI layout accepts the configured workflow and rejects missing result 
   workflow.jobs["ci-result"]!.needs.push("windows");
   assert.throws(() => checkCiLayout(stringify(workflow)), /must need exactly its result jobs/u);
 });
-void test("CI layout accepts always() and !cancelled() for the result jobs and refuses a second condition on ci-result", () => {
+void test("CI layout accepts only !cancelled() for the result jobs and refuses a second condition on ci-result", () => {
   const source = readFileSync(".github/workflows/ci.yml", "utf8");
   const withCondition = (job: string, condition: string) => { const workflow = parse(source) as { jobs: Record<string, { if?: string }> }; workflow.jobs[job]!.if = condition; return stringify(workflow); };
   const ready = "(github.event_name != 'pull_request' || github.event.pull_request.draft == false)";
-  for (const [job, condition] of [["ci-result", "${{ always() }}"], ["ci-result", "${{ !cancelled() }}"], ["platform-result", `\${{ always() && ${ready} }}`], ["platform-result", `\${{ !cancelled() && ${ready} }}`]] as const) {
+  for (const [job, condition] of [["ci-result", "${{ !cancelled() }}"], ["platform-result", `\${{ !cancelled() && ${ready} }}`]] as const) {
     assert.doesNotThrow(() => checkCiLayout(withCondition(job, condition)), `${job}: ${condition}`);
   }
-  for (const [job, condition] of [["ci-result", `\${{ !cancelled() && ${ready} }}`], ["ci-result", `\${{ always() && ${ready} }}`], ["ci-result", "${{ success() }}"], ["platform-result", "${{ always() }}"], ["platform-result", "${{ !cancelled() }}"]] as const) {
-    assert.throws(() => checkCiLayout(withCondition(job, condition)), /must run after failures, with exactly one of these conditions/u, `${job}: ${condition}`);
+  for (const [job, condition] of [["ci-result", `\${{ !cancelled() && ${ready} }}`], ["ci-result", "${{ always() }}"], ["ci-result", "${{ success() }}"], ["platform-result", `\${{ always() && ${ready} }}`], ["platform-result", "${{ !cancelled() }}"]] as const) {
+    assert.throws(() => checkCiLayout(withCondition(job, condition)), /must run after failures and end with a cancelled run/u, `${job}: ${condition}`);
   }
 });
 void test("CI layout accepts a shard in the Windows group only when the Windows job has a shard matrix", () => {

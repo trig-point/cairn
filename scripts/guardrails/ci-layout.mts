@@ -172,12 +172,11 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
   if (Object.values(workflow.jobs).some(({ needs }) => needs === "coverage" || (Array.isArray(needs) && needs.includes("coverage")))) throw new Error("CI jobs must not depend on coverage");
   const form = mainCiForm(workflow.on);
   checkMainCiForm(form, workflow.jobs);
-  const draftSkipping = (status: string) => `\${{ ${status} && (${draftCondition(form)}) }}`;
   // GitHub lets a skipped required check pass, so ci-result may carry no second condition that could skip it (CAI-4120).
-  // Both forms are accepted until ci.yml has the new one: always() keeps a cancelled run open until its result jobs ran (CAI-7812).
-  for (const [job, needs, conditions] of [["ci-result", ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"], ["${{ always() }}", "${{ !cancelled() }}"]], ["platform-result", ["route", "windows", "macos"], [draftSkipping("always()"), draftSkipping("!cancelled()")]]] as const) {
+  // always() would keep a cancelled run open until its result jobs got a machine, and the next push waits for that (CAI-7812).
+  for (const [job, needs, condition] of [["ci-result", ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"], "${{ !cancelled() }}"], ["platform-result", ["route", "windows", "macos"], `\${{ !cancelled() && (${draftCondition(form)}) }}`]] as const) {
     if (JSON.stringify(workflow.jobs[job]?.needs) !== JSON.stringify(needs)) throw new Error(`${job} must need exactly its result jobs`);
-    if (!(conditions as readonly string[]).includes(workflow.jobs[job]?.if ?? "")) throw new Error(`${job} must run after failures, with exactly one of these conditions: ${conditions.join(" or ")}`);
+    if (workflow.jobs[job]?.if !== condition) throw new Error(`${job} must run after failures and end with a cancelled run: ${condition}`);
   }
   if (workflow.concurrency["cancel-in-progress"] !== "${{ github.event_name == 'pull_request' }}") throw new Error("Main runs must not cancel each other");
   if (workflow.concurrency.group !== "ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}") throw new Error("Main concurrency groups must include github.sha");
