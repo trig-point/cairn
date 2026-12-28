@@ -62,7 +62,7 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?])[] = [
   ["a rerun of all jobs, with the old result still green", { contexts: [[OLD_PASS]], runs: [[workflowRun(1, "queued", 2)]] }, "running"],
   ["a rerun of one failed job, where the passed job is a copy", { contexts: [[check("ci-result", "SUCCESS", [1, 2], ACTIONS, 10), check("ci-result", "SUCCESS", [1, 2], ACTIONS, 20)]], runs: [[workflowRun(1, "completed", 2)]], jobs: [[20, 21]] }, "passed"],
   ["draft to ready, with the old result still green", { contexts: [[OLD_PASS]], runs: [[workflowRun(1), workflowRun(2, "queued")]] }, "running"],
-  ["two workflows with a job of one name, one red", { contexts: [[OLD_PASS, check("ci-result", "FAILURE", [2, 1, 2])]], runs: [[workflowRun(1), workflowRun(2, "completed", 1, 2)]] }, "failed"],
+  ["two workflows with a job of one name, one red", { contexts: [[OLD_PASS, check("ci-result", "FAILURE", [2, 1, 2], ACTIONS, 5)]], runs: [[workflowRun(1), workflowRun(2, "completed", 1, 2)]] }, "failed"],
   ["a check and a status that disagree", { contexts: [[OLD_PASS, status("ci-result", "FAILURE")]], runs: [[workflowRun(1)]] }, "failed", required(["ci-result", null])],
   ["a newest run that ended without the job", { contexts: [[OLD_PASS]], runs: [[workflowRun(1), workflowRun(2)]] }, "missing"],
   ["a required name nothing reports", { contexts: [[check("lint", "SUCCESS", [1])]], runs: [[workflowRun(1)]] }, "missing"],
