@@ -8,7 +8,7 @@ The steps below use three reviewers: one from Codex and two from Claude. One of 
 reviewers checks your project's own rules. Install Claude Code and Codex on the computer and sign
 in to both.
 
-Sign in to Codex with a ChatGPT account and to Claude Code with a claude.ai account. An API key
+Sign in to Codex with a ChatGPT account and to Claude Code with a Claude account. An API key
 doesn't count. Claude Code must be 2.1.330 or newer, and Codex 0.169.1 or newer. On Windows, your
 user also needs permission to make file links, for example by turning on Developer Mode. A computer
 whose reviews go through the shared gateway uses the accounts there instead.
