@@ -1,0 +1,1477 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tidewaiter</title>
+<meta name="description" content="Tidewaiter checks what your coding agents built before you rely on it.">
+<style>
+/* Day: turquoise water on pearl-white sand. Colors and type come from version C. */
+:root {
+  color-scheme: light dark;
+  --water-shallow: #a9ece6;
+  --water-mid: #27b0c2;
+  --water-deep: #0a5fa3;
+  --foam: #fbffff;
+  --sand: #f6f8ff;
+  --sand-shade: #d5dff0;
+  --sky-low: #9ccdf3;
+  --sky-high: #eef6ff;
+  --sky-blush: #ffe3ea;
+  --ink: #071e46;
+  --soft: #294463;
+  --line: #34598740;
+  --blue: #114bd3;
+  --glow: #2a5df1;
+  --paper: #fdfefe;
+  --surface: #f3f6fa;
+  --text: #162338;
+  --muted: #526079;
+  --edge-line: #dae0e8;
+  --green: #00795c;
+  --red: #bc3044;
+  --violet: #6b4daa;
+  --amber: #ab294c;
+  --callout: #fff3f8;
+  --app-blue: #205bca;
+  --press: #114bd3;
+  --press-more: #092861;
+  --glass: #ffffffc2;
+  --wet-red: #7d1029;
+  --wet-violet: #4a2c8c;
+  --wet-muted: #22314c;
+  --shadow: 0 1px 3px #082e681e, 0 8px 17px -7px #06355f3b, 0 28px 48px -20px #143e7540;
+
+  --display: Georgia, "Times New Roman", serif;
+  --body: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --edge: 20px;
+  --w: calc(100cqw - 2 * var(--edge));
+  --u: 4.1px;
+  --gap: 72px;
+}
+/* A clear night: the same beach under a bright moon. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --water-shallow: #8fd3e0;
+    --water-mid: #2583a8;
+    --water-deep: #0a3672;
+    --foam: #dff3fb;
+    --sand: #bccdea;
+    --sand-shade: #93aad2;
+    --sky-low: #6f9bd2;
+    --sky-high: #cadcf6;
+    --sky-blush: #cdbfe6;
+    --ink: #061936;
+    --soft: #10284b;
+    --line: #17326255;
+    --blue: #092f84;
+    --glow: #123c9e;
+    --paper: #15171e;
+    --surface: #1e2029;
+    --text: #f3f5fa;
+    --muted: #b1b8c6;
+    --edge-line: #353945;
+    --green: #63d7b2;
+    --red: #ff8e91;
+    --violet: #c6abff;
+    --amber: #ff9bb0;
+    --callout: #30202f;
+    --app-blue: #92bbff;
+    --press: #2a5fe0;
+    --press-more: #1b4cc4;
+    --glass: #d3e2ffad;
+    --wet-red: #ffc2c4;
+    --wet-violet: #dfd0ff;
+    --wet-muted: #e2e8f3;
+    --shadow: 0 1px 4px #0b1d3b47, 0 14px 23px -13px #04203f70, 0 30px 57px -22px #0b235467;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; background: var(--sand); }
+body { margin: 0; color: var(--ink); font: 400 17px/1.5 var(--body); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p, ul, ol, blockquote { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+h1, h2 { font-family: var(--display); font-weight: 500; letter-spacing: -.045em; line-height: 1.04; text-wrap: balance; }
+h2 { font-size: 40px; }
+h3 { font-size: 1.12em; letter-spacing: -.02em; line-height: 1.25; }
+p { letter-spacing: -.01em; text-wrap: pretty; }
+a { color: inherit; }
+svg { display: block; flex: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
+button:disabled { cursor: auto; }
+:focus-visible { outline: 3px solid #ff434a; outline-offset: 4px; border-radius: 6px; }
+.icon { width: 1.19em; height: 1.19em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.page { container-type: inline-size; position: relative; overflow: clip; isolation: isolate; }
+.sands { position: absolute; inset: 0 0 auto; z-index: -1; pointer-events: none; }
+.sands canvas, .waves canvas { position: absolute; left: 0; display: block; }
+.water { position: absolute; top: 0; left: 0; z-index: 2; pointer-events: none; }
+.water[hidden] { display: none; }
+.waves { position: absolute; inset: 0 0 auto; z-index: 2; pointer-events: none; }
+
+/* The plain beach: shown until the drawn one is ready, and for good when it can't start. */
+.page::before { content: ""; position: absolute; inset: 0; z-index: -3; background: var(--sand); }
+.sea { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -2; pointer-events: none; }
+.sea-deep { stop-color: var(--water-deep); }
+.sea-mid { stop-color: var(--water-mid); }
+.sea-low { stop-color: var(--water-shallow); }
+.sea path { fill: url(#g-sea); stroke: var(--foam); stroke-width: 6px; vector-effect: non-scaling-stroke; }
+.wide { display: none; }
+.live .sea, .live .page::before { display: none; }
+
+/* What must stay dry or easy to read lies above the sheet of water (2); what is only claimed lies under it. */
+section { position: relative; padding: 0 var(--edge); }
+.words, .pitch, .card:not(.list), .stage, .steps, .again, .nav, .isit, .vow p, .sand-side > div, footer, .list th, .list td, .list .bar { position: relative; z-index: 3; }
+
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 50px; padding: 0 1.4em; border-radius: 99px; background: #114bd3; color: #fff; font-weight: 650; letter-spacing: -.02em; text-decoration: none; box-shadow: 0 4px 10px #003eb030; }
+.button:hover { background: #092861; }
+@media (prefers-color-scheme: dark) { .button { background: #092f84; } .page .wish { background: var(--paper); color: var(--text); } }
+.link { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 48px; color: var(--blue); font-weight: 650; letter-spacing: -.02em; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: .28em; }
+.link:hover { text-decoration-thickness: 3px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
+
+.card { border: 1px solid var(--edge-line); border-radius: 14px; background: var(--paper); color: var(--text); box-shadow: var(--shadow); font-size: 15px; overflow: hidden; }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 1em; padding: 1.1em 1.25em; border-bottom: 1px solid var(--edge-line); }
+.bar h3 { display: flex; align-items: center; gap: .5em; font-size: 1.35em; }
+.bar h3 .icon { color: var(--app-blue); }
+.model { width: 1.5em; height: 1.5em; }
+.claude { color: #f36b53; }
+small { font-size: .88em; color: var(--muted); }
+
+/* One family: whatever an agent asks you, wherever you see it. One main answer, one quiet one. */
+.needs-you { padding: .5em .8em .55em; border-left: 3px solid #fa6a78; border-radius: 6px; background: var(--callout); font: 500 19px/1.32 var(--display); letter-spacing: -.02em; text-wrap: balance; }
+/* The buttons and the line that follows them share one place, so the card keeps its height. */
+.settle { display: grid; margin-top: 10px; }
+.settle > * { grid-area: 1 / 1; }
+.choose { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
+.back { display: flex; align-items: center; gap: .5em; visibility: hidden; font-weight: 600; font-size: 1.04em; }
+.back::before { content: ""; width: .55em; height: .55em; border-radius: 50%; background: var(--green); }
+.answered .back { visibility: visible; }
+.answered .choose { visibility: hidden; }
+.choose button, .quiet { min-height: 46px; padding: .3em 1.15em; border: 1.5px solid color-mix(in srgb, var(--text) 34%, transparent); border-radius: 99px; background: transparent; color: var(--text); font: 640 15.5px/1.2 var(--body); letter-spacing: -.015em; }
+.choose button:enabled:hover, .quiet:hover { border-color: currentColor; }
+.choose button:first-child { border-color: transparent; background: var(--press); color: #fff; }
+.choose button:first-child:enabled:hover { background: var(--press-more); }
+.answered .needs-you { border-color: var(--green); background: color-mix(in srgb, var(--green) 9%, var(--paper)); }
+
+/* Top */
+.nav { position: absolute; inset: 0 0 auto; display: flex; align-items: center; justify-content: space-between; height: 64px; padding: 0 var(--edge); color: #fff; }
+.brand { display: inline-flex; align-items: center; gap: .32em; font: 700 21px/1 var(--display); letter-spacing: -.05em; }
+.brand svg { width: 1.34em; height: 1.23em; }
+nav { display: flex; align-items: center; gap: 4px; font-weight: 600; font-size: 15px; }
+nav a { display: inline-flex; align-items: center; justify-content: center; gap: .4em; min-width: 44px; min-height: 44px; padding: 0 5px; text-decoration: none; }
+nav a:hover { text-decoration: underline; text-underline-offset: 5px; }
+nav a .icon { display: none; }
+
+.hero { height: 676px; }
+.claim { position: absolute; left: var(--edge); top: 80px; color: #fff; font-size: 53px; line-height: 1; letter-spacing: -.055em; white-space: nowrap; text-shadow: 0 2px 14px #00396759; }
+.says { position: absolute; left: var(--edge); top: 206px; padding: .7em .95em; border-radius: 1em 1em 1em .2em; background: #04366cd9; color: #fff; font: 500 15px/1.2 var(--mono); letter-spacing: -.03em; box-shadow: inset 0 0 0 1px #d6f4ff66; }
+.isit { position: absolute; left: 28px; top: 378px; font: italic 500 86px/1 "Times New Roman", serif; letter-spacing: -.06em; white-space: nowrap; }
+.swoosh { position: absolute; bottom: -.09em; left: -.02em; width: 105%; height: .17em; fill: var(--glow); }
+.pitch { position: absolute; left: 28px; right: 20px; top: 490px; }
+.pitch p { font-size: 19px; line-height: 1.4; letter-spacing: -.02em; }
+.pitch .actions { margin-top: 16px; }
+
+/* The ledger: everything that is only claimed lies under water. */
+.ledger { padding-top: 34px; padding-bottom: 50px; }
+.words > p { margin-top: 14px; font-size: 1.04em; }
+.ledger .words { padding-left: 8px; }
+.list { position: relative; margin-top: 30px; font-size: 15.5px; }
+.machine { display: flex; align-items: center; gap: .5em; font: 500 .86em/1.4 var(--mono); color: var(--muted); }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+.list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.list table, .list tbody { display: block; }
+.list tbody tr { display: grid; grid-template-columns: 1fr auto; gap: .3em .8em; padding: 1.1em 1.25em; border-bottom: 1px solid var(--edge-line); }
+.list tbody tr:last-child { border: 0; }
+.list td:nth-child(n+3) { grid-column: 1 / -1; }
+.list tbody th { font-weight: 640; font-size: 1.08em; }
+.list td, .list th { padding: 0; }
+.list td:last-child { color: var(--muted); font: 400 .88em/1.4 var(--mono); }
+.state { display: inline-flex; align-items: center; gap: .45em; font-weight: 640; white-space: nowrap; }
+.state .icon, .state i { width: 1.15em; height: 1.15em; stroke-width: 2; }
+.state.proven { color: var(--green); }
+.state.proven .icon { color: var(--paper); background: var(--green); border-radius: 50%; stroke-width: 3.1; }
+.state i { border: 2px dashed currentColor; border-radius: 50%; }
+.unproven { color: var(--wet-red); }
+.stale { color: var(--wet-violet); }
+.unknown, .list .wet td:last-child { color: var(--wet-muted); }
+.wet { --wet: 1.12; border-color: transparent !important; }
+html:not(.live) .wet { background: linear-gradient(90deg, color-mix(in srgb, var(--water-mid) 62%, var(--paper)), color-mix(in srgb, var(--water-shallow) 70%, var(--paper)) 72%, transparent 78%); }
+
+/* The path: out of the water, onto the sand. */
+.loop { padding-top: 26px; padding-bottom: 60px; scroll-margin-top: 0; }
+.loop .words { color: #fff; text-shadow: 0 1px 10px #00396766; }
+.stage { --col: calc(var(--w) / 3); position: relative; height: 566px; margin-top: 22px; }
+.where { display: flex; justify-content: space-between; height: 34px; border-radius: 99px; background: #04366c52; text-shadow: 0 0 8px #004a7c; font-size: 14.5px; font-weight: 600; color: #fff; }
+.where li { padding: 0 10px; line-height: 32px; border-radius: 99px; }
+.where .on { text-shadow: none; background: #fff; color: #0b3a8c; }
+.line { position: absolute; left: 0; width: 1px; height: 1px; }
+.lanes { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: #fff; stroke-width: 2px; stroke-dasharray: 2 8; stroke-linecap: round; opacity: .85; }
+.lanes path { vector-effect: non-scaling-stroke; }
+.wish { position: relative; margin-top: 12px; padding: 13px 16px 15px; border-radius: 18px 18px 18px 4px; background: linear-gradient(153deg, #fff, #e6f4ff); color: #081d3d; font: italic 500 21px/1.22 var(--display); letter-spacing: -.03em; text-wrap: balance; }
+/* A shadow under four equal corners is drawn at once. Under the one sharp corner it cost a visible stall on first sight. */
+.wish::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 18px; box-shadow: var(--shadow); }
+.ticket { position: absolute; left: 0; top: 0; width: calc(var(--col) - 8px); min-height: 86px; padding: 10px 11px; border-radius: 11px; background: color-mix(in srgb, var(--paper) 80%, var(--water-shallow)); color: var(--text); font-size: 15px; line-height: 1.2; box-shadow: 0 6px 12px -6px #00356780; transform: translate(calc(var(--lane) * var(--col) + 4px), var(--y)); }
+.ticket b { display: block; font-weight: 650; letter-spacing: -.02em; }
+.now { display: flex; align-items: center; gap: .4em; margin-top: 6px; font-size: .9em; font-weight: 560; color: var(--wet-muted); }
+.now i { flex: none; width: .62em; height: .62em; border-radius: 50%; background: currentColor; }
+[data-at=decide] .ticket { opacity: 0; --y: 150px; }
+[data-at=plan] { --y: 162px; }
+[data-at=plan] .now { opacity: 0; }
+:is([data-at=build], [data-at=ask], [data-at=resume]) { --y: 288px; }
+:is([data-at=review], [data-at=proven]) { --y: 342px; }
+[data-at=merge] { --y: 472px; }
+[data-at=ask] .ticket { z-index: 1; }
+[data-at=ask] .refund .now { color: var(--wet-red); font-weight: 700; }
+.good .now { color: var(--green); font-weight: 680; }
+.good .now i { width: 1.15em; height: 1.15em; margin: -.1em 0; background: var(--green) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 12.500 4 4L18 8'/%3E%3C/svg%3E") center / 100%; }
+[data-at=merge] .ticket { background: var(--paper); box-shadow: var(--shadow); }
+[data-at=proven] .good { background: var(--paper); box-shadow: 0 0 0 3px #17c08f, 0 0 34px 6px #ffffff8c; }
+.card.ask { position: absolute; left: 0; right: 0; top: 150px; padding: 9px 10px 11px; overflow: visible; }
+.ask::before { content: ""; position: absolute; bottom: -8px; left: calc(var(--col) * 2.5 - 10px); width: 16px; height: 16px; border: solid var(--edge-line); border-width: 0 1px 1px 0; background: inherit; transform: rotate(45deg); }
+.ask .given { margin: 9px .8em 1px; color: var(--green); font-weight: 640; }
+.ask .given::before { content: "✓" / ""; margin-right: .4em; }
+.answers { display: none; }
+.js .answers { display: grid; }
+.js .ask .given { display: none; }
+html:not(.js) .ask .settle { display: none; }
+[data-at=resume] .refund .now { color: var(--text); }
+[data-at=resume] .refund .now i { background: var(--green); }
+/* Waiting: the thin edge has the color of "Has a question", and a slow ring goes out from it. */
+[data-at=ask] .ask, [data-at=ask] .ask::before { border-color: #fa6a78; }
+/* The box is there from the question until the ticket leaves for review. Its room stays free. */
+:is([data-at=decide], [data-at=plan], [data-at=build]) .ask, .js :is([data-at=review], [data-at=proven], [data-at=merge]) .ask { visibility: hidden; opacity: 0; transform: scale(.96); }
+/* Before the first play the start is simply there, nothing fades. The hidden answers can still be reached by keyboard. */
+.page .fresh .ask { visibility: visible; pointer-events: none; }
+.page .fresh, .page .fresh * { transition: none; }
+
+.steps { position: relative; margin-top: 26px; padding: 8px 0; border-radius: 14px; background: color-mix(in srgb, var(--paper) 86%, transparent); color: var(--text); box-shadow: var(--shadow); font-size: 15.5px; line-height: 1.4; }
+.steps li { position: relative; padding: 9px 16px 10px 46px; }
+.steps li::before { content: ""; position: absolute; left: 25px; top: 0; bottom: 0; width: 2px; background: var(--edge-line); }
+.steps li:first-child::before { top: 20px; }
+.steps li:last-child::before { bottom: auto; height: 20px; }
+.steps li::after { content: ""; position: absolute; left: 20.5px; top: 14px; width: 11px; height: 11px; border-radius: 50%; background: var(--muted); }
+.steps .past::after, .steps .on:last-child::after { background: var(--green); }
+.steps .on { background: color-mix(in srgb, var(--app-blue) 13%, transparent); }
+.steps .on::after { background: var(--app-blue); box-shadow: 0 0 0 5px color-mix(in srgb, var(--app-blue) 28%, transparent); }
+.steps h3 { font-size: 1.06em; }
+.steps p { color: var(--wet-muted); }
+.again { display: inline-flex; align-items: center; gap: .5em; min-height: 46px; margin-top: 18px; padding: 0 1.2em; border-radius: 99px; background: var(--paper); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
+.again[hidden] { display: none; }
+.again:hover { text-decoration: underline; text-underline-offset: .25em; }
+
+.vow { padding-block: 34px 60px; }
+.vow p { padding-left: 8px; font: 500 47px/1.03 var(--display); letter-spacing: -.05em; text-wrap: balance; }
+
+/* Two columns: words and a thing from the app */
+.pair { display: grid; gap: 28px; padding-block: 30px 44px; }
+.pair .words { padding-left: 8px; }
+.pair h3 { margin-top: 20px; }
+.card h3 { margin: 0; }
+.extras .words h3 + p { margin-top: 3px; color: var(--soft); }
+.byline { display: flex; align-items: center; gap: .5em; margin-bottom: .45em; font-weight: 600; color: var(--app-blue); }
+.review .bar { background: var(--surface); }
+.votes li { display: grid; grid-template-columns: 1.5em 4.7em 1fr auto; align-items: center; gap: .4em .7em; padding: 1em 1.25em; border-bottom: 1px solid var(--edge-line); }
+.votes strong { font-weight: 620; }
+.votes span { color: var(--muted); }
+.votes b { padding: .2em .6em; border-radius: .45em; font-size: .92em; color: var(--green); background: color-mix(in srgb, currentColor 10%, var(--paper)); }
+.votes .hold b { color: var(--red); }
+.hold p { grid-column: 2 / -1; color: var(--red); font-weight: 540; }
+.after { display: flex; align-items: center; justify-content: space-between; gap: .5em; padding: 1.2em 1.1em; font-weight: 580; font-size: .93em; }
+.after span { display: flex; align-items: center; gap: .3em; white-space: nowrap; }
+.after .icon { color: var(--green); stroke-width: 2.6; }
+.after span:last-child, .after span:last-child .icon { color: var(--violet); }
+.after i { flex: 1; height: 1px; background: var(--edge-line); }
+
+.devices { position: relative; padding-bottom: 272px; }
+.agents { width: 94%; }
+.agents ul { padding: 0 1.25em .6em; }
+.agents li { display: flex; flex-wrap: wrap; align-items: center; gap: .05em .7em; padding: .95em 0; border-bottom: 1px solid var(--edge-line); }
+.agents li:last-child { border: 0; }
+.agents strong { font-weight: 640; font-size: 1.07em; }
+.agents li span { display: flex; align-items: center; gap: .45em; font-size: .93em; color: var(--muted); }
+.agents li span::before { content: ""; width: .55em; height: .55em; border-radius: 50%; background: var(--green); }
+.agents .idle span::before { background: var(--muted); }
+.agents .waiting span { color: var(--amber); font-weight: 640; }
+.agents .waiting span::before { background: currentColor; }
+.agents small { flex-basis: 100%; }
+.card.handset { position: absolute; right: 0; bottom: 0; width: 290px; padding: 34px 16px 14px; border: 0; border-radius: 32px; box-shadow: 0 0 0 5px #111722, 0 0 0 7px #aebcc9, var(--shadow); }
+.handset::before { content: ""; position: absolute; left: 37%; top: 9px; width: 26%; height: 14px; border-radius: 20px; background: #0b121e; }
+.who { display: flex; align-items: center; gap: .7em; }
+.who h3 { font-size: 1.1em; }
+.handset .needs-you { margin-top: 13px; }
+.handset .settle { margin-bottom: 8px; }
+
+
+/* On the sand */
+.sand-side { padding-block: 30px 46px; }
+.sand-side > div { padding-left: 8px; }
+.setups { margin-top: 14px; }
+.setups li { display: grid; grid-template-columns: 112px 1fr; align-items: center; gap: 18px; padding: 18px 0; border-top: 1px solid var(--line); }
+.setups svg { width: 100%; height: auto; aspect-ratio: 344 / 206; color: #77dcfb; }
+.setups h3, .setups p { text-wrap: balance; }
+.setups p { margin-top: 5px; color: var(--soft); font-size: .97em; }
+.lead { margin-top: 12px; font-size: 1.06em; }
+.compare table { display: block; width: auto; margin: 20px 0 12px -8px; border-radius: 12px; overflow: hidden; background: var(--glass); font-size: 14.5px; line-height: 1.4; }
+.compare thead, .compare tbody { display: block; }
+.compare tr { display: grid; grid-template-columns: 47% 53%; }
+.compare thead td { display: none; }
+.compare th, .compare tbody td { padding: .8em .7em; }
+.compare thead th { font-weight: 640; align-self: center; }
+.compare tr > :last-child { background: color-mix(in srgb, var(--blue) 9%, transparent); font-weight: 560; }
+.compare thead tr > :last-child { display: flex; align-items: center; justify-content: center; align-self: stretch; gap: .35em; background: var(--blue); color: #fff; font: 700 1.22em/1.2 var(--display); letter-spacing: -.05em; }
+.compare thead svg { width: 1.3em; height: 1.2em; }
+.compare td { text-wrap: balance; }
+.compare tbody th { grid-column: 1 / -1; border-block: 1px solid var(--line); background: var(--glass); font-weight: 640; }
+.basis { font-size: 14.5px; color: var(--soft); }
+.install > div + div { margin-top: 26px; }
+.needs { margin-top: 12px; }
+.needs li { padding: .65em 0; border-top: 1px solid var(--line); }
+.aside { display: inline-flex; align-items: center; min-height: 44px; margin-top: 4px; color: var(--soft); font-size: .95em; text-underline-offset: .25em; }
+.aside:hover { color: var(--blue); }
+.install ol { counter-reset: step; }
+.install ol li { position: relative; padding: .3em 0 .3em 1.7em; counter-increment: step; }
+.install ol li::before { content: counter(step) "."; position: absolute; left: 0; font-weight: 700; color: var(--blue); }
+.install .actions { margin: 16px 0 22px; }
+.prompt { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 10px; padding: 11px 11px 11px 17px; }
+.prompt p { font: 500 19px/1.32 var(--display); letter-spacing: -.02em; text-wrap: balance; }
+.prompt button { display: inline-flex; align-items: center; justify-content: center; gap: .45em; flex: none; padding-inline: .95em; }
+.prompt button[hidden] { display: none; }
+.prompt .icon { width: 1.15em; height: 1.15em; }
+
+/* The ending: water lies over the sand, then the tide goes all the way out and uncovers what a tidewaiter was. */
+.shine { position: absolute; inset: 60px 0 -40px; }
+.meaning { position: relative; z-index: 1; font: italic 500 30px/1.3 var(--display); letter-spacing: -.03em; text-wrap: pretty; }
+.meaning dfn { color: var(--blue); font-style: normal; font-weight: 700; letter-spacing: -.045em; }
+.story { padding: 112px 24px 30px 28px; }
+footer .brand { flex-basis: 100%; color: var(--blue); }
+footer { display: flex; flex-wrap: wrap; align-items: center; gap: 0 20px; margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 15px; font-weight: 600; }
+footer a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; text-underline-offset: .25em; }
+footer span { font-weight: 400; }
+
+@media (min-width: 900px) {
+  :root { --edge: max(6.5cqw, 50cqw - 696px); --u: min(1cqw, 16px); --gap: calc(8 * var(--u)); --read: clamp(16px, 1.38cqw, 21px); }
+  .wide { display: block; }
+  .slim { display: none; }
+  .page { font-size: var(--read); }
+  h2 { font-size: calc(4.1 * var(--u)); }
+  .card { font-size: clamp(14px, 1.15cqw, 18px); border-radius: 15px; }
+  .nav { height: calc(7.6 * var(--u)); }
+  .brand { font-size: calc(2.3 * var(--u)); color: #fff; }
+  nav { gap: calc(2 * var(--u)); color: var(--ink); font-size: clamp(15px, 1.2cqw, 19px); }
+  nav a .icon { display: block; stroke: none; }
+  nav .pill { padding: 0 1.3em; border: 1.5px solid currentColor; border-radius: 36px; }
+  nav .pill:hover { background: var(--ink); color: #fff; text-decoration: none; }
+
+  .hero { --x: min(1cqw, 16px); --u: min(var(--x), max(1.55svh, .8 * var(--x))); height: calc(43 * var(--u)); }
+  .claim { top: calc(13.6 * var(--u)); font-size: calc(6.6 * var(--u)); }
+  .says { top: calc(31.6 * var(--u)); font-size: calc(1.6 * var(--u)); }
+  .isit { left: calc(var(--edge) + 51.5 * var(--x)); top: calc(8.4 * var(--u)); font-size: calc(12 * var(--u)); }
+  .pitch { left: calc(var(--edge) + 51.5 * var(--x)); right: auto; width: calc(35.5 * var(--x)); top: calc(23.6 * var(--u)); }
+  .pitch p { font-size: calc(1.9 * var(--u)); }
+  .pitch .actions { margin-top: calc(2.2 * var(--u)); gap: calc(2 * var(--u)); font-size: calc(1.35 * var(--u)); }
+  .button { min-height: clamp(48px, 3.1em, 62px); }
+  .hero .button { min-height: clamp(48px, 3.7em, 80px); }
+
+  .ledger { padding-top: calc(3 * var(--u)); padding-bottom: calc(6 * var(--u)); }
+  .ledger .words { margin-left: calc(51.5 * var(--u)); padding: 0; }
+  .list { margin-top: calc(4 * var(--u)); font-size: clamp(14.5px, 1.24cqw, 19px); }
+  .list .bar { padding: 1.3em 1.8em; }
+  .list table { display: table; }
+  .list thead { position: static; display: table-header-group; width: auto; height: auto; clip-path: none; }
+  .list tbody { display: table-row-group; }
+  .list tbody tr { display: table-row; }
+  .list th, .list td { padding: 1.5em .9em; border-bottom: 1px solid var(--edge-line); }
+  .list .wet > * { border-color: transparent; }
+  .list tr > :first-child { width: 23%; padding-left: 1.8em; }
+  .list tr > :nth-child(2) { width: 18%; }
+  .list tr > :last-child { width: 1%; padding-right: 1.8em; white-space: nowrap; }
+  .list tbody th { font-size: 1em; }
+  .list thead th { padding-block: .8em; background: var(--surface); font-weight: 550; color: var(--muted); }
+  .none { --wet: .78; }
+  .old { --wet: .75; }
+  .cant { --wet: .73; }
+
+  .loop { --u: min(1cqw, 16px, 1.4svh); padding-top: calc(2.4 * var(--u)); padding-bottom: calc(5 * var(--u)); }
+  .loop .words { width: fit-content; max-width: calc(62 * var(--u)); }
+  .loop .words p { max-width: calc(56 * var(--u)); margin-top: calc(.8 * var(--u)); font-size: calc(1.45 * var(--u)); }
+  .loop h2 { font-size: calc(4.4 * var(--u)); }
+  .where, .line { display: none; }
+  .stage { --col: calc(var(--w) / 5); --step: calc(9 * var(--u)); height: calc(39.4 * var(--u)); margin-top: calc(1.6 * var(--u)); }
+  .lanes { height: calc(27 * var(--u)); }
+  .wish { position: absolute; left: 0; top: calc(7.6 * var(--u)); width: calc(var(--col) - .6 * var(--u)); margin: 0; padding: calc(1.2 * var(--u)) calc(1.4 * var(--u)) calc(1.4 * var(--u)); font-size: calc(2.05 * var(--u)); }
+  .ticket { display: grid; align-content: center; width: calc(var(--col) - 1.2 * var(--u)); height: calc(8.2 * var(--u)); min-height: 0; padding: 0 calc(1.3 * var(--u)); font-size: calc(1.62 * var(--u)); transform: translate(calc(var(--at) * var(--col) + .6 * var(--u)), calc(var(--lane) * var(--step))); }
+  .now { margin-top: calc(.5 * var(--u)); font-size: .92em; }
+  [data-at=decide] .ticket { --at: .8; --step: calc(8.25 * var(--u)); }
+  [data-at=plan] { --at: 1; }
+  [data-at=plan] .ticket { --step: calc(8.25 * var(--u)); border-radius: 4px; }
+  :is([data-at=build], [data-at=ask], [data-at=resume]) { --at: 2; }
+  :is([data-at=review], [data-at=proven]) { --at: 3; }
+  [data-at=merge] { --at: 4.03; }
+  .card.ask { left: calc(var(--col) * 2 - 8 * var(--u)); right: auto; top: calc(27.8 * var(--u)); width: calc(var(--col) + 16 * var(--u)); padding: calc(.9 * var(--u)) calc(1 * var(--u)) calc(1 * var(--u)); }
+  .ask::before { bottom: auto; top: -9px; left: calc(50% - 8px); border-width: 1px 0 0 1px; }
+  .ask .needs-you { font-size: calc(2.15 * var(--u)); }
+  .ask .given { font-size: calc(1.6 * var(--u)); }
+  .ask .settle { margin-top: calc(.9 * var(--u)); }
+  .answers { gap: calc(.8 * var(--u)); }
+  .ask .back { font-size: calc(1.6 * var(--u)); }
+  .answers button { min-height: max(44px, 3.9 * var(--u)); padding: 0 1.4em; font-size: calc(1.55 * var(--u)); }
+  .steps { display: grid; grid-template-columns: repeat(5, 1fr); margin-top: calc(1.6 * var(--u)); padding: 0; overflow: hidden; font-size: clamp(14px, 1.32 * var(--u), 18px); line-height: 1.36; }
+  .steps li { padding: calc(3 * var(--u)) calc(1.4 * var(--u)) calc(1.4 * var(--u)); }
+  .steps li::before { left: 0; right: 0; top: calc(1.75 * var(--u)); bottom: auto; width: auto; height: 2px; }
+  .steps li:first-child::before { top: calc(1.75 * var(--u)); left: calc(1.4 * var(--u)); }
+  .steps li:last-child::before { height: 2px; right: auto; width: calc(1.4 * var(--u)); }
+  .steps li::after { left: calc(1.4 * var(--u)); top: calc(1.75 * var(--u) - 5px); width: 12px; height: 12px; }
+  .again { margin-top: calc(2 * var(--u)); }
+
+  .vow { padding-block: calc(9 * var(--u)) calc(7 * var(--u)); }
+  .vow p { margin-left: calc(34 * var(--u)); padding: 0; font-size: calc(7 * var(--u)); }
+
+  .pair { grid-template-columns: 54% 40%; justify-content: space-between; align-items: center; padding-block: calc(4 * var(--u)) calc(6 * var(--u)); }
+  .pair .words { order: 2; padding: 0; }
+  .bar { padding: 1.3em 1.7em; }
+  .votes li { padding: 1.15em 1.7em; grid-template-columns: 1.5em 5.1em 1fr auto; }
+  .after { padding: 1.3em 1.7em; }
+  .devices { padding-bottom: 7em; }
+  .agents { width: 92%; }
+  .agents ul { padding: 0 1.4em 1em; }
+  .card.handset { right: -2%; width: 47%; padding: 2.4em 1.2em 1em; font-size: clamp(14px, 1.12cqw, 17px); }
+  .handset .needs-you { font-size: 1.16em; }
+  .taps button { min-height: 44px; padding-inline: .95em; font-size: .95em; }
+
+  .sand-side { margin-left: calc(var(--edge) + 16 * var(--u)); padding-left: 0; padding-block: calc(4 * var(--u)) calc(5 * var(--u)); }
+  .sand-side > .sea { left: calc(-1 * (var(--edge) + 16 * var(--u))); width: 100cqw; }
+  .sand-side > div { padding: 0; }
+  .setups { display: grid; grid-template-columns: repeat(2, 1fr); gap: calc(3 * var(--u)) calc(2.2 * var(--u)); margin-top: calc(3 * var(--u)); }
+  .setups li { display: block; padding: 0; border: 0; }
+  .setups svg { width: min(94%, 250px); margin-bottom: 1.1em; }
+  .compare table { display: table; width: 100%; border-collapse: separate; border-spacing: 0; margin: 1.5em 0 .8em; font-size: .97em; }
+  .compare thead { display: table-header-group; }
+  .compare tbody { display: table-row-group; }
+  .compare tr { display: table-row; }
+  .compare thead td { display: table-cell; }
+  .compare th, .compare tbody td { padding: 1.1em 1.25em; border-bottom: 1px solid var(--line); }
+  .compare tbody th { border-top: 0; background: none; }
+  .compare tr > :first-child { width: 24%; }
+  .compare tr > :last-child { width: 40%; }
+  .compare thead tr > :last-child { display: table-cell; }
+  .compare thead svg { display: inline-block; vertical-align: -.25em; margin-right: .35em; }
+  .compare tbody tr:last-child > * { border-bottom: 0; }
+  .install { display: grid; grid-template-columns: 36% 54%; justify-content: space-between; scroll-margin-top: 0; }
+  .install > div + div { margin-top: .5em; }
+
+  .story { padding: calc(13 * var(--u)) var(--edge) calc(3 * var(--u)); }
+  .shine { top: calc(6 * var(--u)); }
+  .meaning { max-width: calc(80 * var(--u)); font-size: calc(4.9 * var(--u)); line-height: 1.22; letter-spacing: -.035em; }
+  footer { margin-top: calc(8 * var(--u)); }
+  footer .brand { flex-basis: auto; margin-right: auto; color: var(--blue); }
+}
+
+@media (min-width: 1180px) { .setups { grid-template-columns: repeat(4, 1fr); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .js .ticket, .js .ask { transition: transform 1.1s cubic-bezier(.5, .05, .2, 1), opacity .5s, background-color .6s, box-shadow .5s, border-radius .5s, visibility .3s; }
+  .js .ticket:nth-of-type(2) { transition-delay: .09s; }
+  .js .ticket:nth-of-type(3) { transition-delay: .18s; }
+  .js .ask { transition-duration: .55s; transition-delay: 0s; }
+  [data-at=ask] .ask { animation: wait 2.4s ease-out infinite; }
+  .needs-you, .choose button { transition: background-color .25s, border-color .25s; }
+  .steps li, .steps li::after { transition: background-color .35s, box-shadow .35s; }
+  .live .claim { animation: sway 11s ease-in-out infinite; }
+}
+@keyframes wait { from { box-shadow: 0 0 0 0 #fa6a78b3, 0 18px 34px -12px #00305a80; } 75%, to { box-shadow: 0 0 0 16px #fa6a7800, 0 18px 34px -12px #00305a80; } }
+@keyframes sway { 50% { transform: translateY(4px); } }
+@media (prefers-contrast: more) { :root { --muted: var(--text); --soft: var(--ink); } }
+</style>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true">
+<defs>
+<linearGradient id="g-sea" x1="0" x2="1"><stop class="sea-deep" offset="0"/><stop class="sea-mid" offset=".55"/><stop class="sea-low" offset="1"/></linearGradient>
+<symbol id="mark" viewBox="0 0 46 42">
+    <path fill="currentColor" d="M6 19a16.8 16.8 0 0 1 33-3c-5.6 4.6-11.2 4-17.3.4C15.8 13 10.6 15 6 19Z"/>
+    <path d="M3 25q9.5-8 20-1.3T43 22M3 34q9.5-8 20-1.3T43 31" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+  </symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="M12 3v17m-7-7 7 7 7-7"/></symbol>
+<symbol id="tick" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M5 3h15v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 19a2 2 0 0 1 2-2h15M8 3v14m4-9h4m-4 4h4"/></symbol>
+<symbol id="laptop" viewBox="0 0 24 24"><path d="M3 17V5h18v12m-20 2h22"/></symbol>
+<symbol id="replay" viewBox="0 0 24 24"><path d="M3 4v6h6M4 9a8.4 8.4 0 1 1 .8 8"/></symbol>
+<symbol id="pull-icon" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8m6-11h3q4 0 4 4v7M15 2l-3 3 3 3"/><circle cx="19" cy="19" r="2.5"/></symbol>
+<symbol id="merge-icon" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="17" r="2.5"/><path d="M6 8v8m0-8q2 8 9 9"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></symbol>
+<symbol id="claude" viewBox="0 0 32 32">
+    <path d="M16 1v30M1 16h30M3 8l26 16M8 29 24 3M8 3l16 26M3 24 29 8" stroke="currentColor" stroke-width="3.5"/>
+  </symbol>
+<symbol id="codex" viewBox="0 0 32 32">
+    <rect x="1" y="2" width="30" height="28" rx="9" fill="currentColor"/>
+    <path d="m8 10 6 6-6 6m8 0h8" fill="none" stroke="var(--paper)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+<symbol id="gemini" viewBox="0 0 32 32">
+    <linearGradient id="gemini-blue" x2="1" y2="1"><stop stop-color="#fd8176"/><stop offset=".38" stop-color="#9080fd"/><stop offset="1" stop-color="#039dff"/></linearGradient>
+    <path d="M16 0Q17 15 32 16Q17 17 16 32Q15 17 0 16Q15 15 16 0" fill="url(#gemini-blue)"/>
+  </symbol>
+<symbol id="git-mark" viewBox="0 0 24 24">
+    <path fill="currentColor" stroke="none" d="M12 .7a11.5 11.5 0 0 0-3.64 22.4c.58.1.79-.25.79-.56l-.02-2.15c-3.2.7-3.86-1.36-3.86-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.02 1.76 2.69 1.25 3.35 .96.1-.74.41-1.25.74-1.54-2.55-.29-5.23-1.27-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.16 1.18a10.96 10.96 0 0 1 5.76 0c2.19-1.49 3.15-1.18 3.15-1.18.63 1.59.23 2.76.12 3.05.74.8 1.18 1.83 1.18 3.08 0 4.42-2.69 5.38-5.25 5.66 .42.36.78 1.05.78 2.13l-.02 3.17c0 .31.21 .66.8.55A11.5 11.5 0 0 0 12 .7Z"/>
+  </symbol>
+<symbol id="machine" viewBox="0 0 278 192">
+  <rect x="29" y="12" width="219" height="148" rx="12" fill="#1a3155" stroke="#476189" stroke-width="4"/>
+  <rect x="29" y="9" width="219" height="148" rx="12" fill="#091429" stroke="url(#aluminum)" stroke-width="4"/>
+  <rect x="36.5" y="17" width="204" height="132" rx="5" fill="url(#screen)"/>
+  <path fill="#39547a" opacity=".7" d="M37 39h203V22q0-5-5-5H42q-5 0-5 5Z"/>
+  <g><circle cx="49" cy="28" r="3.4" fill="#ff837b"/><circle cx="60" cy="28" r="3.4" fill="#ffdb85"/><circle cx="71" cy="28" r="3.4" fill="#66e0c7"/></g>
+  <g stroke-linecap="round" stroke-width="5" stroke="#98b9f2" fill="none">
+    <path d="M53 55h15m9 0h21m-32 13h33M66 81h19m27 13h22m-81 14h10m33 0h29"/>
+    <path d="M106 55h33m-31 13h14m-28 13h32M66 94h36" stroke="currentColor"/>
+    <path d="M53 121h35m-15-13h13M53 135h20" stroke="#7190c8"/>
+    <path d="M133 81h21m-23-13h25m-59 53h14" stroke="#fff" opacity=".87"/>
+  </g>
+  <path d="M10 175Q6 185 24 186H252Q269 185 267 175L245 154H32Z" fill="url(#aluminum)" stroke="#365077" stroke-width="1.8"/>
+  <path d="M11 176l20-21h215l20 21Z" fill="url(#deck)"/>
+  <path d="M36 157h205l9 10H27Z" fill="#294069"/>
+  <path d="M34 160h209m-214 4h218" stroke="#d1e0f2" stroke-width="1.3"/>
+  <path d="M46 157h188" stroke="#cbdbf1" stroke-dasharray="2 11" stroke-width="19" transform="translate(0 70) scale(1 .585)"/>
+  <path d="M104 170h68l4 5h-76Z" fill="#e7f2fd"/>
+  <path d="M117 177h42l-4 4h-34Z" fill="#6482a6"/>
+  <path d="M201 20h32q5 0 5 4v120H113Z" fill="#fff" opacity=".05"/>
+</symbol>
+<symbol id="mobile-demo" viewBox="0 0 79 144">
+  <rect x="3" y="2" width="73" height="140" rx="15" fill="#001a36" stroke="url(#aluminum)" stroke-width="3.5"/>
+  <rect x="9" y="8" width="61" height="126" rx="10" fill="#fff"/>
+  <rect x="25" y="8" width="28" height="7" rx="4" fill="#061736"/>
+  <circle cx="23.500" cy="35.500" r="6" fill="#fa6a78"/>
+  <path d="M38 36h23M18 58h42M18 68h35M18 78h20" stroke="#82a2cb" stroke-width="5" stroke-linecap="round"/>
+  <rect x="16" y="93" width="46" height="24" rx="6" fill="#1953c7"/>
+  <path d="m33 105 4 4 9-10" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round"/>
+</symbol>
+<symbol id="editor" viewBox="0 0 344 206">
+  <use href="#machine" x="33" y="4" width="278" height="192"/>
+</symbol>
+<symbol id="peer" viewBox="0 0 344 206">
+  <use href="#editor"/>
+  <circle cx="92" cy="143" r="37" fill="#06264d" opacity=".35"/><circle cx="92" cy="139" r="36" fill="url(#deck)" stroke="#aac1de" stroke-width="1.500"/><circle cx="92" cy="139" r="31" fill="#fff"/><use href="#claude" x="72" y="119" width="40" height="40" color="#f36b53"/>
+  <circle cx="172" cy="143" r="37" fill="#06264d" opacity=".35"/><circle cx="172" cy="139" r="36" fill="url(#deck)" stroke="#aac1de" stroke-width="1.500"/><circle cx="172" cy="139" r="31" fill="#fff"/><use href="#codex" x="152" y="119" width="40" height="40" color="#162338" style="--paper:#fff"/>
+  <circle cx="252" cy="143" r="37" fill="#06264d" opacity=".35"/><circle cx="252" cy="139" r="36" fill="url(#deck)" stroke="#aac1de" stroke-width="1.500"/><circle cx="252" cy="139" r="31" fill="#fff"/><use href="#gemini" x="232" y="119" width="40" height="40" />
+</symbol>
+<symbol id="carry" viewBox="0 0 344 206">
+  <use href="#machine" x="16" y="26" width="236" height="163" color="#a3a0ff"/>
+  <use href="#mobile-demo" x="205" y="5" width="109" height="199"/>
+</symbol>
+<symbol id="fleet" viewBox="0 0 344 206">
+  <use href="#machine" x="170" y="-4" width="172" height="119" color="#a3a0ff"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <rect x="5" y="46" width="60" height="138" rx="5" fill="url(#aluminum)" stroke="#476189" stroke-width="1.500"/>
+    <g fill="#5d739a" stroke="#dbe8fa"><rect x="12" y="55" width="46" height="13" rx="2"/><rect x="12" y="72" width="46" height="13" rx="2"/></g>
+    <path d="M17 63h26M17 80h26M18 95h34" stroke="#1d3358" stroke-width="3"/><circle cx="35" cy="118" r="8" fill="url(#deck)" stroke="#476189" stroke-width="1.500"/><circle cx="35" cy="134" r="3" fill="#2fd8a8"/>
+    <path d="M15 150h40M15 157h40M15 164h40M15 171h40" stroke="#3a5078" stroke-width="2.500"/>
+    <path d="M88 44 104 24h76l16 20z" fill="#8499bb" stroke="#476189" stroke-width="1.500"/>
+    <path d="M126 152h34l7 20h-48z" fill="#7d93b6"/><rect x="98" y="170" width="90" height="13" rx="5" fill="url(#deck)" stroke="#476189" stroke-width="1.500"/>
+    <rect x="73" y="42" width="138" height="114" rx="11" fill="url(#deck)" stroke="#476189" stroke-width="1.500"/>
+    <rect x="85" y="53" width="114" height="83" rx="14" fill="#8a9fc0"/><rect x="89" y="57" width="106" height="75" rx="12" fill="url(#screen)"/>
+    <path d="M100 72h34M100 84h20M128 84h30M100 96h48" stroke="#7fe3f2" stroke-width="4.500" fill="none"/><path d="M100 108h26M134 108h18M100 120h16" stroke="#98b9f2" stroke-width="4.500" fill="none"/>
+    <path d="M158 57h25q12 0 12 12v63h-9z" fill="#fff" opacity=".07"/><circle cx="194" cy="146" r="3" fill="#2fd8a8"/><path d="M88 146h20" stroke="#6b81a5" stroke-width="3"/>
+    <rect x="203" y="92" width="122" height="84" rx="7" fill="#16294a" stroke="url(#aluminum)" stroke-width="3.500"/><rect x="221" y="105" width="86" height="56" rx="2" fill="url(#screen)" stroke="#33496f" stroke-width="1.500"/>
+    <path d="M230 117h26M264 117h14M230 128h16M230 139h40" stroke="#c3aeff" stroke-width="4" fill="none"/><path d="M252 128h30M230 150h20" stroke="#98b9f2" stroke-width="4" fill="none"/><path d="M256 168h16" stroke="#7288ab" stroke-width="3"/>
+    <path d="M200 175h128l9 9H191z" fill="#2a4068"/><rect x="189" y="182" width="150" height="19" rx="4" fill="url(#aluminum)" stroke="#365077" stroke-width="1.500"/>
+    <path d="M255 187h18" stroke="#2c4166" stroke-width="4"/><path d="M294 192h32" stroke="#22365a" stroke-width="4"/><circle cx="201" cy="192" r="2.600" fill="#2fd8a8"/>
+  </g>
+</symbol>
+<linearGradient id="aluminum" x2=".1" y2="1">
+  <stop stop-color="#fff"/><stop offset=".12" stop-color="#cddcf6"/><stop offset=".94" stop-color="#7188ab"/><stop offset="1" stop-color="#354776"/>
+</linearGradient>
+<linearGradient id="screen" x2=".74" y2="1">
+  <stop stop-color="#273c6d"/><stop offset=".39" stop-color="#0e2347"/><stop offset="1" stop-color="#07162c"/>
+</linearGradient>
+<linearGradient id="deck" x2="0" y2="1">
+  <stop stop-color="#7387ac"/><stop offset=".12" stop-color="#f9faff"/><stop offset=".74" stop-color="#b1c6e1"/><stop offset="1" stop-color="#f4feff"/>
+</linearGradient>
+</defs>
+</svg>
+<div class="page" id="top">
+<div class="sands" aria-hidden="true"></div>
+<canvas class="water" aria-hidden="true" hidden></canvas>
+<div class="waves" aria-hidden="true"></div>
+
+<header class="nav">
+  <div class="brand" data-pool>
+    <svg aria-hidden="true"><use href="#mark"/></svg>Tidewaiter</div>
+  <nav aria-label="Main" data-pool data-calm>
+    <a href="https://github.com/trig-point/cairn/blob/main/docs/wiki/README.md">Docs</a>
+    <a href="https://github.com/trig-point/cairn"><svg class="icon" aria-hidden="true"><use href="#git-mark"/></svg>GitHub</a>
+    <a class="pill" href="#install">Install</a>
+  </nav>
+</header>
+<main>
+<section class="hero" data-shore="-14:54 10:52.5 34:54 62:50 84:52 100:51" data-shore-phone="-10:112 40:112 47:100 51:66 54:26 58:5 72:2 100:4">
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L54 -1L54 0L54 -14L52.5 10L54 34L50 62L52 84L51 100L51 100L51 101L-5 101z"/><path class="slim" d="M-5 -1L112 -1L112 0L112 -10L112 40L100 47L66 51L26 54L5 58L2 72L4 100L4 100L4 101L-5 101z"/></svg>
+  <h1><span class="claim" data-pool>Your agent says <br>it’s done.</span> <em class="isit" data-flat>Is it?<svg class="swoosh" viewBox="0 0 290 28" preserveAspectRatio="none" aria-hidden="true"><path d="M5 24C86-2 220-5 284 6Q290 7 288 11C181 5 77 15 10 27Z"/></svg></em></h1>
+  <p class="says" data-calm>Done. All tests pass.</p>
+  <div class="pitch" data-flat>
+    <p>Tidewaiter checks what your coding agents built before you rely on it.</p>
+    <div class="actions"><a class="button" href="#install">Install Tidewaiter</a><a class="link" href="#loop">See how it works</a></div>
+  </div>
+</section>
+
+<section class="ledger" id="ledger" data-shore="8:49 26:43" data-shore-phone="4:3 24:3">
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L51 -1L51 0L49 8L43 26L43 100L43 101L-5 101z"/><path class="slim" d="M-5 -1L4 -1L4 0L3 4L3 24L3 100L3 101L-5 101z"/></svg>
+  <div class="words" data-flat>
+    <h2>What you can rely on today</h2>
+    <p>For each thing your app should do, the list says what was checked, how and when. If nothing was checked, it says that too, and the work behind it waits.</p>
+  </div>
+  <article class="card list" aria-label="Readiness Ledger">
+    <div class="bar" data-keep><h3><svg class="icon" aria-hidden="true"><use href="#book"/></svg>Readiness Ledger</h3><span class="machine"><svg class="icon" aria-hidden="true"><use href="#laptop"/></svg>MacBook</span></div>
+    <table>
+      <thead data-keep><tr><th scope="col">In your app</th><th scope="col">Status</th><th scope="col">What was checked</th><th scope="col">When</th></tr></thead>
+      <tbody>
+        <tr class="dry-row" data-keep><th scope="row">Sign in with email</th><td><span class="state proven"><svg class="icon" aria-hidden="true"><use href="#tick"/></svg>Proven</span></td><td>Signed in for real in a browser</td><td>Today, 9:12 AM</td></tr>
+        <tr class="wet none" data-wet><th scope="row">Reset a password</th><td><span class="state unproven"><i></i>Not proven</span></td><td>Tests pass, but nobody has tried it yet</td><td>Today, 9:15 AM</td></tr>
+        <tr class="wet old" data-wet><th scope="row">Send a receipt</th><td><span class="state stale"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.500"/><path d="M10 5v5l3 2"/></svg>Out of date</span></td><td>Checked before the last change</td><td>Yesterday, 4:40 PM</td></tr>
+        <tr class="wet cant" data-wet><th scope="row">Cancel an order</th><td><span class="state unknown"><svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.500"/><path d="M7 7l6 6m0-6-6 6"/></svg>Couldn’t check</span></td><td>The test shop didn’t answer</td><td>Today, 9:16 AM</td></tr>
+      </tbody>
+    </table>
+  </article>
+</section>
+
+<section class="loop" id="loop" data-shore="0:72 12:75.5 40:76.5 70:75.5 100:74" data-shore-phone="0:112 30:112 64:3 100:3">
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L43 -1L43 0L72 0L75.5 12L76.5 40L75.5 70L74 100L74 100L74 101L-5 101z"/><path class="slim" d="M-5 -1L3 -1L3 0L112 0L112 30L3 64L3 100L3 100L3 101L-5 101z"/></svg>
+  <div class="words" data-pool data-calm>
+    <h2>From an idea to finished work</h2>
+    <p>You say what you want. Your agents plan it, build it and review each other’s work, and ask you when something is unclear.</p>
+  </div>
+  <div class="stage" data-at="merge">
+    <svg class="lanes wide" viewBox="0 0 1000 270" preserveAspectRatio="none" aria-hidden="true"><path d="M170 131C215 131 200 41 250 41H900M170 131H900M170 131C215 131 200 221 250 221H900"/></svg>
+    <svg class="lanes slim" viewBox="0 0 300 560" preserveAspectRatio="none" aria-hidden="true"><path d="M150 120C150 150 50 130 50 165V480M150 120V480M150 120C150 150 250 130 250 165V480"/></svg>
+    <ol class="where" aria-hidden="true" data-pool data-calm><li>Decide</li><li>Plan</li><li>Build</li><li>Review</li><li class="on">Merge</li></ol>
+    <i class="line" style="top:436px" data-line="104"></i><i class="line" style="top:456px" data-line="58"></i><i class="line" style="top:478px" data-line="10"></i>
+    <blockquote class="wish">Customers should be able to cancel an order.</blockquote>
+    <div class="ticket good" style="--lane:0"><b>Cancel button</b><span class="now"><i></i><span>Merged</span></span></div>
+    <div class="ticket good" style="--lane:1"><b>Email to the customer</b><span class="now"><i></i><span>Merged</span></span></div>
+    <div class="ticket refund good" style="--lane:2" tabindex="-1"><b>Refund</b><span class="now"><i></i><span>Merged</span></span></div>
+    <div class="card ask" role="group" aria-label="Refund the shipping too?">
+      <p class="needs-you">Refund the shipping too?</p>
+      <div class="settle"><div class="choose answers"><button type="button">Yes</button><button type="button">No, only the goods</button></div><p class="back" tabindex="-1">Back to work</p></div>
+      <p class="given">No, only the goods</p>
+    </div>
+  </div>
+  <ol class="steps">
+    <li><h3>Decide</h3><p>You say what you want. If something is unclear, it asks.</p></li>
+    <li><h3>Plan</h3><p>You see the plan first. Then it becomes small tickets.</p></li>
+    <li><h3>Build</h3><p>Several agents work at the same time, each in its own copy of the code.</p></li>
+    <li><h3>Review</h3><p>Other models read every change, and your tests have to pass.</p></li>
+    <li class="on"><h3>Merge</h3><p>It goes in once it’s proven.</p></li>
+  </ol>
+  <button class="again" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#replay"/></svg>Play again</button>
+  <p class="unseen heard" role="status"></p>
+</section>
+
+<section class="vow" data-shore="30:38 70:33" data-shore-phone="30:3 100:3">
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L74 -1L74 0L38 30L33 70L33 100L33 101L-5 101z"/><path class="slim" d="M-5 -1L3 -1L3 0L3 30L3 100L3 100L3 101L-5 101z"/></svg>
+  <p data-flat>Done only counts once it’s proven.</p>
+</section>
+
+<section class="review pair" data-shore="20:28 80:25" data-shore-phone="10:3 90:3">
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L33 -1L33 0L28 20L25 80L25 100L25 101L-5 101z"/><path class="slim" d="M-5 -1L3 -1L3 0L3 10L3 90L3 100L3 101L-5 101z"/></svg>
+  <div class="words" data-flat>
+    <h2>Several models read every change</h2>
+    <p>Models from the companies you have a plan with read each pull request, on your own computer. Then they vote. The agent that wrote the change never reviews it.</p>
+    <p>Open source, and it works with your own GitHub repositories.</p>
+  </div>
+  <article class="card">
+    <div class="bar"><div><p class="byline"><svg class="icon" aria-hidden="true"><use href="#pull-icon"/></svg>Pull request</p><h3>Refund a cancelled order</h3></div></div>
+    <ul class="votes">
+      <li><svg class="model claude" aria-hidden="true"><use href="#claude"/></svg><strong>Claude</strong><span>Anthropic</span><b>Ship</b></li>
+      <li class="hold"><svg class="model" aria-hidden="true"><use href="#codex"/></svg><strong>Codex</strong><span>OpenAI</span><b>Hold</b><p>Clicking twice refunds the money twice.</p></li>
+      <li><svg class="model" aria-hidden="true"><use href="#gemini"/></svg><strong>Gemini</strong><span>Google</span><b>Ship</b></li>
+    </ul>
+    <div class="after"><span><svg class="icon" aria-hidden="true"><use href="#tick"/></svg>Repaired</span><i></i><span><svg class="icon" aria-hidden="true"><use href="#tick"/></svg>Checked again</span><i></i><span><svg class="icon" aria-hidden="true"><use href="#merge-icon"/></svg>Merged</span></div>
+  </article>
+</section>
+
+<section class="extras pair" data-shore="20:23 80:21" data-shore-phone="10:3 90:3">
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L25 -1L25 0L23 20L21 80L21 100L21 101L-5 101z"/><path class="slim" d="M-5 -1L3 -1L3 0L3 10L3 90L3 100L3 101L-5 101z"/></svg>
+  <div class="words" data-flat>
+    <h2>What else you get</h2>
+    <h3>Answer from your phone</h3><p>An agent asks, you tap an answer, and it’s back to work.</p>
+    <h3>Put your old computers to work</h3><p>The Mac or Windows laptop in your drawer can run agents too. Together your computers are a fleet, and you see them all on one page.</p>
+    <h3>Shared documents</h3><p>Your agents write down what they learn. The next one can search it, so it doesn’t start from zero.</p>
+  </div>
+  <div class="devices">
+    <article class="card agents">
+      <div class="bar"><h3><svg class="icon" aria-hidden="true"><use href="#laptop"/></svg>MacBook</h3></div>
+      <ul>
+        <li class="waiting"><strong>Checkout</strong><span class="agent-state">Has a question</span><small>Codex</small></li>
+        <li><strong>Receipts</strong><span>Working</span><small>Claude Code</small></li>
+        <li class="idle"><strong>Search page</strong><span>Finished 12 minutes ago</span><small>Gemini</small></li>
+      </ul>
+    </article>
+    <article class="card handset">
+      <div class="who"><svg class="model" aria-hidden="true"><use href="#codex"/></svg><div><h3>Checkout</h3><small>Codex</small></div></div>
+      <p class="needs-you">The card form needs a test key. Use the one from the old shop?</p>
+      <div class="settle"><div class="choose taps" role="group" aria-label="Use the one from the old shop?"><button type="button" disabled>Use it</button><button type="button" disabled>Make a new one</button></div><p class="back" tabindex="-1">Back to work</p></div>
+    </article>
+  </div>
+</section>
+
+<section class="grows sand-side" data-shore="20:18 80:16" data-shore-phone="10:3 90:3">
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L21 -1L21 0L18 20L16 80L16 100L16 101L-5 101z"/><path class="slim" d="M-5 -1L3 -1L3 0L3 10L3 90L3 100L3 101L-5 101z"/></svg>
+  <div data-flat>
+  <h2>It grows with you</h2>
+  <ol class="setups">
+    <li><svg aria-hidden="true"><use href="#editor"/></svg><div><h3>One computer, one account</h3><p>See what each agent is doing and which one needs you. One model checks what another one built.</p></div></li>
+    <li><svg aria-hidden="true"><use href="#peer"/></svg><div><h3>Add a second opinion</h3><p>Add an account from another company, and its model reviews the work too.</p></div></li>
+    <li><svg aria-hidden="true"><use href="#carry"/></svg><div><h3>Add your phone</h3><p>Answer a question or start an agent from wherever you are.</p></div></li>
+    <li><svg aria-hidden="true"><use href="#fleet"/></svg><div><h3>Add your old computers</h3><p>Each one takes on work of its own, and you still look at one page.</p></div></li>
+  </ol>
+  </div>
+</section>
+
+<section class="compare sand-side" data-shore="20:14.5 80:13" data-shore-phone="10:3 90:3">
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L16 -1L16 0L14.5 20L13 80L13 100L13 101L-5 101z"/><path class="slim" d="M-5 -1L3 -1L3 0L3 10L3 90L3 100L3 101L-5 101z"/></svg>
+  <div data-flat>
+  <h2>How it compares</h2>
+  <p class="lead">Most coding agents decide for themselves when they’re done.</p>
+  <table>
+    <thead><tr><td></td><th scope="col">Most tools for coding agents</th><th scope="col"><svg aria-hidden="true"><use href="#mark"/></svg>Tidewaiter</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">When is it done?</th><td>When the agent says so, unless you set up a check yourself</td><td>When there’s proof for what the app should do</td></tr>
+      <tr><th scope="row">Who reviews it?</th><td>One model, if any</td><td>Several models, one from each company you have a plan with, and they vote</td></tr>
+      <tr><th scope="row">Where does it run?</th><td>On your computer or in the maker’s cloud</td><td>On your own computers. There is no Tidewaiter cloud</td></tr>
+    </tbody>
+  </table>
+  <p class="basis">From the docs and code of 20 other tools, December 2026.</p>
+  </div>
+</section>
+
+<section class="install sand-side" id="install" data-shore="20:12 80:10.5" data-shore-phone="10:3 90:3">
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L13 -1L13 0L12 20L10.5 80L10.5 100L10.5 101L-5 101z"/><path class="slim" d="M-5 -1L3 -1L3 0L3 10L3 90L3 100L3 101L-5 101z"/></svg>
+  <div data-flat>
+    <h2>Install</h2>
+    <ul class="needs"><li>A Mac or a Windows PC</li><li>A Claude, Codex or Gemini account</li></ul>
+    <a class="aside" href="https://github.com/trig-point/cairn/blob/main/docs/wiki/README.md">What the extras need</a>
+  </div>
+  <div data-flat>
+    <ol><li>Download it from GitHub.</li><li>Start the installer. It asks a few questions.</li><li>It opens your page. Start your first agent there.</li></ol>
+    <div class="actions"><a class="button" href="https://github.com/trig-point/cairn">GitHub</a><a class="link" href="https://github.com/trig-point/cairn/blob/main/docs/wiki/README.md">Docs</a></div>
+    <h3>Or ask your agent</h3>
+    <div class="card prompt"><p>Install Tidewaiter on this computer with me.</p><button class="quiet" type="button" aria-label="Copy" hidden><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite">Copy</span></button></div>
+  </div>
+</section>
+
+<section class="story" data-shore="0:10.5 14:4 34:-5 100:-12" data-shore-phone="0:3 14:0 34:-8 100:-14" data-tide>
+  <svg class="sea" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="wide" d="M-5 -1L10.5 -1L10.5 0L10.5 0L4 14L-5 34L-12 100L-12 100L-12 101L-5 101z"/><path class="slim" d="M-5 -1L3 -1L3 0L3 0L0 14L-8 34L-14 100L-14 100L-14 101L-5 101z"/></svg>
+  <i class="shine" data-mirror></i>
+  <p class="meaning" data-flat>A <dfn>tidewaiter</dfn> was a customs officer who waited for the ships to come in on the tide, went aboard, and checked the goods as they came ashore.</p>
+  <footer data-flat><span class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Tidewaiter</span><a href="#top">Back to top</a><a href="https://github.com/trig-point/cairn">GitHub</a><a href="https://github.com/trig-point/cairn/blob/main/docs/wiki/README.md">Docs</a><span>AGPL-3.0</span></footer>
+</section>
+</main>
+</div>
+<script>
+// The beach: tiles of sand under the page (drawn once each), one see-through sheet of water over it (drawn all the time).
+(() => {
+  const root = document.documentElement;
+  const page = document.querySelector(".page");
+  let waterCanvas = document.querySelector(".water");
+  const sandHolder = document.querySelector(".sands");
+  const waveHolder = document.querySelector(".waves");
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  const night = matchMedia("(prefers-color-scheme: dark)");
+  const wide = matchMedia("(min-width: 900px)");
+
+  const TILE = 640;
+  // Foam reaches this far past a box, so a tile also needs the boxes just outside it.
+  const BOX_REACH = 220;
+  const SDF_CELL = 8;
+  const SDF_REACH = 620;
+  const BOX_MAX = 12;
+  const STILL_TIME = 7.4;
+
+  const VERT = `#version 300 es
+in vec2 a; out vec2 vP; uniform vec4 uRect;
+void main(){ vP = uRect.xy + (a*.5+.5)*uRect.zw; gl_Position = vec4(a.x, -a.y, 0., 1.); }`;
+
+  const NOISE_FRAG = `#version 300 es
+precision highp float; out vec4 o; in vec2 vP;
+float h(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+vec2 g(vec2 p){ float a=h(p)*6.2831; return vec2(cos(a),sin(a)); }
+float per(vec2 p,float n,float s){ vec2 i=floor(p),f=fract(p); vec2 u=f*f*f*(f*(f*6.-15.)+10.);
+ #define G(o) dot(g(mod(i+o,n)+s),f-o)
+ return mix(mix(G(vec2(0,0)),G(vec2(1,0)),u.x),mix(G(vec2(0,1)),G(vec2(1,1)),u.x),u.y); }
+float fbm(vec2 p,float n,float s){ float v=0.,a=.5; for(int i=0;i<5;i++){ v+=a*per(p*n,n,s); n*=2.; a*=.5; s+=17.; } return v*1.15+.5; }
+void main(){ vec2 p=vP; vec2 q=p*10.; vec2 i=floor(q),f=fract(q); float d1=9.,d2=9.;
+ for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ vec2 c=vec2(x,y); vec2 k=mod(i+c,10.); vec2 r=c+.15+.7*vec2(h(k+3.),h(k+91.))-f; float d=length(r); if(d<d1){d2=d1;d1=d;}else if(d<d2)d2=d; }
+ o=vec4(fbm(p,4.,1.),fbm(p,6.,60.),d2-d1,h(floor(p*512.)+.5)); }`;
+
+  const COMMON = `#version 300 es
+precision highp float; in vec2 vP; out vec4 o;
+uniform sampler2D uN, uSdf; uniform vec2 uPage; uniform float uK, uNight, uFoam;
+uniform vec3 cShallow, cMid, cDeep, cFoam; uniform vec4 uPool[8]; uniform int uPoolN;
+vec4 N(vec2 p){ return texture(uN,p); }
+vec4 soft(vec2 p,float lod){ return textureLod(uN,p,lod); }
+float shoreAt(vec2 p){ return texture(uSdf,p/uPage).r + (N(p/(760.*uK)).r-.5)*44.*uK*uFoam + (N(p/(210.*uK)).g-.5)*12.*uK*uFoam; }
+float box(vec2 p, vec4 b){ vec2 q=abs(p-(b.xy+b.zw)*.5)-(b.zw-b.xy)*.5; return length(max(q,0.))+min(max(q.x,q.y),0.); }
+// 0 at the line, 1 far out. A pool is a deeper place, so that white words have something to stand on.
+float depthAt(vec2 p,float out_){ float t=1.-exp(-max(out_,0.)/(315.*uK*uFoam)); float pool=0.;
+ for(int i=0;i<uPoolN;i++) pool=max(pool,1.-smoothstep(10.*uK,270.*uK,box(p,uPool[i])+(soft(p/(700.*uK),2.).g-.5)*90.*uK));
+ return max(t,pool*.98*smoothstep(0.,60.*uK,out_)); }
+vec3 seaAt(float t){ return t<.5?mix(cShallow,cMid,smoothstep(0.,.5,t)):mix(cMid,cDeep,smoothstep(.5,.96,t)); }
+`;
+
+  const SAND_FRAG = COMMON + `
+uniform vec4 uFlat[${BOX_MAX}]; uniform int uFlatN; uniform vec4 uMirror;
+uniform vec3 cSand, cShade, cSkyLow, cSkyHigh, cBlush;
+const vec2 SUN = vec2(-.62,-.78);
+// Height of the sand: long wind ridges, calmer behind words.
+float ridges(vec2 p,float calm){
+  vec4 a=soft(p/(1900.*uK),2.4), b=soft(p/(560.*uK),1.8);
+  float u=(p.x-p.y*.12+(a.r-.5)*150.*uK+(b.g-.5)*13.*uK)/(29.*uK);
+  float w=abs(fract(u)-.5)*2.; float amp=smoothstep(.40,.68,soft(p/(1700.*uK)+.37,2.2).g)*.9+.1;
+  float h=w*w*amp*.21;
+  h*=mix(1.,.12,calm);
+  return h;
+}
+void main(){
+  vec2 p=vP; float s0=shoreAt(p); float under=smoothstep(3.,-22.,s0); float t=depthAt(p,-s0);
+  float calm=0.; for(int i=0;i<uFlatN;i++) calm=max(calm,1.-smoothstep(-8.*uK,70.*uK,box(p,uFlat[i])));
+  vec2 rp=p+under*(soft(p/(200.*uK),1.5).rg-.5)*18.*uK;
+  float h=ridges(rp,calm); vec2 g=vec2(ridges(rp+vec2(1.6,0.),calm)-h,ridges(rp+vec2(0.,1.6),calm)-h)/1.6*uK*15.;
+  float lit=dot(g,SUN);
+  vec4 a=soft(p/(2600.*uK)+.2,2.4), b=N(p/(420.*uK));
+  vec3 col=mix(cSand,cShade,clamp((a.r-.45)*1.1,0.,.5));
+  col=mix(col,cShade*.90,clamp(-lit*.85,0.,.62)); col=mix(col,vec3(1.),clamp(lit*.55,0.,.6)*(1.-uNight*.55));
+  float g1=N(p/512.).a, g2=N(p/333.+.37).a; col*=1.+(g1-.5)*.035+(g2-.5)*.02;
+  // wet sand near the water mirrors the morning sky
+  float edge=s0+(soft(p/(900.*uK)+.6,2.).r-.5)*230.*uK; float desk=step(.75,uFoam); float wet=1.-smoothstep(mix(30.,255.,desk)*uK,mix(215.,375.,desk)*uK,edge);
+  if(uMirror.z>uMirror.x) wet=max(wet,(1.-smoothstep(-60.*uK,120.*uK,box(p,uMirror)+(b.r-.5)*60.*uK))*(.62+.38*smoothstep(.36,.6,a.g)));
+  vec2 sk=vec2(p.x*.9+p.y*.42,p.y*.9-p.x*.42); float cloud=smoothstep(.36,.66,soft(sk/vec2(1500.*uK,620.*uK)+.13,1.8).r+(b.g-.5)*.05);
+  float band=desk*(1.-smoothstep(255.*uK,375.*uK,edge)); cloud*=1.-.78*band; vec3 sky=mix(cSkyLow,cSkyHigh,cloud); sky=mix(sky,cBlush,smoothstep(.50,.74,soft(sk/vec2(1900.*uK,900.*uK)+.71,2.).g)*mix(.72,.42,band));
+  sky+=(.5+.5*lit)*.05-.025; col=mix(col,sky,wet*.82*(1.-calm*.20));
+  // where earlier waves stopped
+  for(int i=0;i<3;i++){ float f=float(i); float line=s0-(46.+f*52.)*uK*uFoam+(soft(p/((420.+f*160.)*uK)+f*.31,1.6).g-.5)*110.*uK*uFoam; float w=1.-smoothstep(.6,2.3,abs(line)); col=mix(col,mix(cFoam,vec3(1.),.4),w*(.62-f*.17)*smoothstep(.34,.6,N(p/(300.*uK)+f).r)); }
+  vec3 sea=seaAt(t); vec3 floor_=col*mix(vec3(1.),sea*1.12,.86); vec3 deep=sea*(1.+(soft(p/(1500.*uK)+.5,2.).r-.5)*.34);
+  col=mix(col,mix(floor_,deep,smoothstep(.06,.62,t)),under);
+  o=vec4(col,1.);
+}`;
+
+  const WATER_FRAG = COMMON + `
+uniform float uT, uSwash, uScroll, uView, uLean; uniform vec4 uCalm[8], uKeep[8], uRow[4]; uniform int uCalmN, uKeepN, uRowN; uniform vec4 uTide; uniform float uTideX;
+float caustic(vec2 p,float t){ vec2 q=mod(p/(340.*uK)*6.2831,6.2831)-250.; vec2 i=q; float c=1.;
+ for(int n=0;n<4;n++){ float tt=t*(1.-(3.5/float(n+1))); i=q+vec2(cos(tt-i.x)+sin(tt+i.y),sin(tt-i.y)+cos(tt+i.x)); c+=1./length(vec2(q.x/(sin(i.x+tt)/.005),q.y/(cos(i.y+tt)/.005))); }
+ c=1.17-pow(c/4.,1.4); return pow(abs(c),8.); }
+float lace(vec2 p,float th){ vec2 q=p+(N(p/(300.*uK)).rg-.5)*70.*uK; float e1=N(q/(360.*uK)).b, e2=N(q/(150.*uK)+.37).b;
+ return max(1.-smoothstep(th*.35,th,e1),.75*(1.-smoothstep(th*.3,th*.9,e2))); }
+float swashAt(vec2 p){ float n=N(vec2(p.y/(1500.*uK),.3)).r-.5; return uSwash*(.62*sin(uT*.60+p.y*.0044/uK+n*7.)+.38*sin(uT*.36-p.y*.0021/uK+n*3.)); }
+float foamAt(vec2 p,float d,float sw){
+ float dd=-d; if(dd<0.) return 0.; vec2 q=p-vec2(sw*.8,0.);
+ float edge=smoothstep(0.,1.6,dd)*(1.-smoothstep(3.5*uK*uFoam,11.*uK*uFoam,dd+(soft(p/(150.*uK),2.).g-.5)*12.*uK*uFoam));
+ float near=exp(-dd/(50.*uK*uFoam)); float f=max(edge*.95,lace(q,.52*near+.02)*smoothstep(.05,.5,near)*.9);
+ float ph=fract(uT/15.+p.y/(1900.*uK)+(N(vec2(p.y/(900.*uK),.7)).g-.5)*.9); float x=dd-mix(330.,-8.,ph)*uK+(N(p/(420.*uK)+.3).r-.5)*70.*uK;
+ float band=smoothstep(-16.*uK,10.*uK,x)*exp(-max(x,0.)/(30.*uK))*smoothstep(.15,.6,ph)*(1.-smoothstep(.86,1.,ph));
+ band*=smoothstep(.46,.70,N(vec2(p.x/(1500.*uK),p.y/(700.*uK))+uT*.004).r);
+ return clamp(max(f,lace(q,.30)*band*.62),0.,1.); }
+void main(){
+ vec2 p=vP; float s0=shoreAt(p); float sw=swashAt(p);
+ float calm=0.; for(int i=0;i<uCalmN;i++){ vec4 b=uCalm[i]; vec2 q=smoothstep(b.xy-10.,b.xy+16.,p)*(1.-smoothstep(b.zw-16.,b.zw+10.,p)); calm=max(calm,q.x*q.y); }
+ float row=0., hold=0.; for(int i=0;i<uRowN;i++){ float off=box(p,uRow[i]); row=max(row,1.-smoothstep(-1.,1.,off)); hold=max(hold,1.-smoothstep(0.,90.*uK,off)); } sw*=1.-max(calm*.7,hold*.55); float lean=uLean*uK*smoothstep(.45,1.05,(p.y-uScroll)/uView)*(1.-max(calm,hold*.85));
+ float wob=(soft(p/(300.*uK)+vec2(0.,uT*.004),2.2).g-.5)*34.*uK*uFoam; float d=s0-sw-lean-wob; float thin=0.;
+ if(uTide.w>uTide.y){ // the one wave that goes all the way out: clear enough to read through
+  float across=(p.y-mix(uTide.y,uTide.w,.5))/(.5*(uTide.w-uTide.y))+(soft(vec2(p.x,p.y)/(1100.*uK)+.8,2.).g-.5)*.5; float win=1.-clamp(across*across*across*across,0.,1.);
+  float e=p.x-uTideX+(soft(p/(900.*uK)+.4,2.).r-.5)*200.*uK-sw-wob+(1.-win)*1250.*uK; e*=.7; float mixd=clamp(.5+.5*(d-e)/(60.*uK),0.,1.); thin=mixd; d=mix(d,e,mixd)-mixd*(1.-mixd)*60.*uK; }
+ float dRow=d;
+ for(int i=0;i<uKeepN;i++){ float away=box(p,uKeep[i]); if(away<0.){ o=vec4(0.); return; } float land=mix(3.,.5,row)*uK-away; float k=max(34.*uK-abs(d-land),0.)/(34.*uK); d=max(d,land)+k*k*8.5*uK; }
+ if(d>70.*uK){ o=vec4(0.); return; }
+ vec3 rgb=vec3(0.); float al=0.;
+ if(d>0.&&row>0.){ float shade=.20*(1.-smoothstep(0.,16.*uK,d)); o=vec4(cDeep*.4*shade,shade); return; }
+ if(d>0.){ // the film a wave leaves behind
+  float film=1.-smoothstep(0.,50.*uK*uFoam,d); float g=pow(clamp(N(p/(240.*uK)+vec2(uT*.006,0.)).r*1.7-.42,0.,1.),2.);
+  al=film*.22*(1.-calm); rgb=mix(cShallow,cMid,.35)*al+vec3(1.)*g*film*mix(.22,.10,uNight)*(1.-calm); o=vec4(rgb,al); return; }
+ float dd=-d; float t=depthAt(p,dd);
+ al=mix(mix(.16,.34,smoothstep(0.,60.*uK,dd)),.20,smoothstep(.45,1.,t)); al=mix(al,.29,thin*smoothstep(0.,120.*uK,dd)); vec3 tint=seaAt(min(t,.62)); if(row>0.){ float far=smoothstep(0.,150.*uK,-dRow); al=mix(al,mix(.58,.70,far),row); tint=mix(tint,seaAt(mix(.24,.50,far))*mix(1.,.70,uNight),row); } rgb=tint*al; calm=max(calm,row*.62);
+ float fs=foamAt(p+vec2(-8.,-12.)*uK*min(1.,dd/(40.*uK)+.3),d,sw)*(1.-calm); float dark=fs*.17*smoothstep(4.,30.,dd); rgb=rgb*(1.-dark)+cDeep*.35*dark; al=al+dark*(1.-al);
+ vec2 cp=mat2(.86,.5,-.5,.86)*p+(N(p/(700.*uK)).rg-.5)*120.*uK; float ca=caustic(cp,uT*.42);
+ float cw=smoothstep(6.,70.*uK,dd)*mix(1.,.42,smoothstep(.55,1.,t))*(1.-max(calm*.90,thin*.42));
+ rgb+=mix(vec3(.86,1.,.98),vec3(.52,.80,.92),uNight)*ca*cw*mix(.44,.26,uNight);
+ float sweep=soft(vec2(p.x/(1500.*uK)-uT*.004,p.y/(720.*uK)+uT*.002),1.6).r*.6+soft(vec2(p.x/(520.*uK)+uT*.007,p.y/(300.*uK)),1.4).g*.4;
+ rgb+=mix(vec3(.80,.97,1.),vec3(.40,.62,.82),uNight)*smoothstep(.50,.72,sweep)*.11*smoothstep(.2,.9,t)*(1.-calm*.85);
+ float sp=N(p/(256.)+vec2(uT*.0021,-uT*.0013)).a*N(p/(256.)+vec2(-uT*.0017,uT*.0011)+.5).a; rgb+=vec3(.94,1.,1.)*smoothstep(.86,.98,sp)*smoothstep(.46,.70,sweep)*mix(.6,.9,uNight)*(1.-calm);
+ float rim=row*smoothstep(1.,8.*uK,-dRow)*(1.-smoothstep(8.*uK,34.*uK,-dRow)); rgb=mix(rgb,mix(cMid,cDeep,.35),rim*.45); al=max(al,rim*.6);
+ float f=foamAt(p,d,sw)*mix(1.,.30,calm); if(row>0.) f=min(1.,foamAt(p,d,sw)*1.1)*mix(.05,1.,1.-smoothstep(5.*uK,20.*uK,-dRow)); float fa=f*mix(.97,.86,uNight); rgb=mix(rgb,cFoam,fa); al=mix(al,1.,fa);
+ o=vec4(rgb,al);
+}`;
+
+  function compile(gl, vertexSource, fragmentSource) {
+    const program = gl.createProgram();
+    for (const [kind, source] of [[gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]]) {
+      const shader = gl.createShader(kind);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.bindAttribLocation(program, 0, "a");
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getAttachedShaders(program).map((shader) => gl.getShaderInfoLog(shader)).join("\n") + gl.getProgramInfoLog(program));
+    }
+    // Asked for up front: a question to the graphics chip after drawing has begun would hold the page until it is done.
+    const places = new Map();
+    for (let index = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) - 1; index >= 0; index--) {
+      const { name } = gl.getActiveUniform(program, index);
+      places.set(name.replace("[0]", ""), gl.getUniformLocation(program, name));
+    }
+    return { program, at: (name) => places.get(name) ?? null };
+  }
+
+  function makeStage(canvas, fragmentSource, options) {
+    const gl = canvas.getContext("webgl2", options);
+    if (!gl) return null;
+    const quad = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    const texture = (unit) => { const made = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, made); return made; };
+
+    const noise = texture(0);
+    const half = gl.getExtension("EXT_color_buffer_float");
+    gl.texImage2D(gl.TEXTURE_2D, 0, half ? gl.RGBA16F : gl.RGBA8, 512, 512, 0, gl.RGBA, half ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+    const frame = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, noise, 0);
+    const maker = compile(gl, VERT, NOISE_FRAG);
+    gl.useProgram(maker.program);
+    gl.viewport(0, 0, 512, 512);
+    gl.uniform4f(maker.at("uRect"), 0, 0, 1, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+
+    const main = compile(gl, VERT, fragmentSource);
+    gl.useProgram(main.program);
+    const field = (unit) => {
+      texture(unit);
+      for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, name, value);
+    };
+    field(1);
+    gl.uniform1i(main.at("uN"), 0);
+    gl.uniform1i(main.at("uSdf"), 1);
+    const upload = (unit, width, height, data) => {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, width, height, 0, gl.RED, gl.FLOAT, data);
+    };
+    return { gl, at: main.at, upload, canvas };
+  }
+
+  const pageBox = () => page.getBoundingClientRect();
+  function boxOf(element) {
+    const own = element.getBoundingClientRect();
+    const base = pageBox();
+    return { x: own.left - base.left, y: own.top - base.top, w: own.width, h: own.height };
+  }
+
+  // Where the tide stands: percent points per section, plus rows that say how much of them is under water.
+  function shorePoints(width) {
+    const points = [];
+    for (const section of page.querySelectorAll("[data-shore]")) {
+      const box = boxOf(section);
+      const list = (!wide.matches && section.dataset.shorePhone) || section.dataset.shore;
+      for (const pair of list.trim().split(/\s+/)) {
+        const [down, across] = pair.split(":").map(Number);
+        points.push([box.y + (box.h * down) / 100, (width * across) / 100]);
+      }
+    }
+    for (const row of page.querySelectorAll("[data-wet]")) {
+      const box = boxOf(row);
+      const share = Number(getComputedStyle(row).getPropertyValue("--wet"));
+      const x = box.x + box.w * share;
+      const inset = Math.min(15, box.h * 0.16);
+      points.push([box.y + inset, x], [box.y + box.h / 2, x], [box.y + box.h - inset, x]);
+    }
+    for (const mark of page.querySelectorAll("[data-line]")) if (mark.offsetParent) points.push([boxOf(mark).y, (width * Number(mark.dataset.line)) / 100]);
+    return points.sort((one, other) => one[0] - other[0]);
+  }
+
+  // Monotone cubic through the points, so the waterline never overshoots a row.
+  function sampleShore(points, height, step) {
+    const count = points.length;
+    const slopes = [];
+    for (let index = 0; index < count - 1; index++) slopes.push((points[index + 1][1] - points[index][1]) / Math.max(1, points[index + 1][0] - points[index][0]));
+    const tangents = points.map((_, index) => {
+      if (index === 0) return slopes[0];
+      if (index === count - 1) return slopes[count - 2];
+      const before = slopes[index - 1];
+      const after = slopes[index];
+      return before * after <= 0 ? 0 : (2 * before * after) / (before + after);
+    });
+    const samples = new Float32Array(Math.ceil(height / step) + 2);
+    let segment = 0;
+    for (let index = 0; index < samples.length; index++) {
+      const y = index * step;
+      while (segment < count - 2 && y > points[segment + 1][0]) segment++;
+      const [y0, x0] = points[segment];
+      const [y1, x1] = points[segment + 1];
+      const span = Math.max(1, y1 - y0);
+      const t = Math.min(1, Math.max(0, (y - y0) / span));
+      const t2 = t * t;
+      const t3 = t2 * t;
+      samples[index] = (2 * t3 - 3 * t2 + 1) * x0 + (t3 - 2 * t2 + t) * span * tangents[segment] + (-2 * t3 + 3 * t2) * x1 + (t3 - t2) * span * tangents[segment + 1];
+    }
+    return samples;
+  }
+
+  function distanceMap(width, height) {
+    const step = 6;
+    const shore = sampleShore(shorePoints(width), height, step);
+    const columns = Math.ceil(width / SDF_CELL);
+    const rows = Math.ceil(height / SDF_CELL);
+    const field = new Float32Array(columns * rows);
+    const last = shore.length - 2;
+    for (let row = 0; row < rows; row++) {
+      const y = ((row + 0.5) * height) / rows;
+      const home = Math.min(last, Math.max(0, Math.floor(y / step)));
+      const lineX = shore[home] + (shore[home + 1] - shore[home]) * (y / step - home);
+      for (let column = 0; column < columns; column++) {
+        const x = ((column + 0.5) * width) / columns;
+        let best = Math.min(SDF_REACH, Math.abs(x - lineX));
+        best *= best;
+        // Every piece of the line nearby, every fourth one farther away: nobody sees the difference out there.
+        for (let reach = 0; reach <= last; reach += reach < 14 ? 1 : 4) {
+          const gap = Math.max(0, (reach - 1) * step);
+          if (gap * gap > best) break;
+          for (const index of reach === 0 ? [home] : [home - reach, home + reach]) {
+            if (index < 0 || index > last) continue;
+            const x0 = shore[index];
+            const y0 = index * step;
+            const alongX = shore[index + 1] - x0;
+            const t = Math.min(1, Math.max(0, ((x - x0) * alongX + (y - y0) * step) / (alongX * alongX + step * step)));
+            const offX = x - x0 - alongX * t;
+            const offY = y - y0 - step * t;
+            const squared = offX * offX + offY * offY;
+            if (squared < best) best = squared;
+          }
+        }
+        field[row * columns + column] = (x > lineX ? 1 : -1) * Math.sqrt(best);
+      }
+    }
+    return { field, columns, rows, shore, step };
+  }
+
+  let sand;
+  let water;
+  let width = 0;
+  let height = 0;
+  let scale = 1;
+  let shoreMap;
+  let flats = [];
+  let pools = [];
+  let mirror = [0, 0, 0, 0];
+  let calms = [];
+  let keeps = [];
+  let rows = [];
+  let software = false;
+  let ending = null;
+  let tideFrom = null;
+  const tiles = new Map();
+  let waterTop = -1;
+  let waterHeight = 0;
+  let waterScale = 1;
+  let started = performance.now();
+  let lastDraw = 0;
+  let slowFrames = 0;
+
+  const colorOf = (style, name) => {
+    const hex = style.getPropertyValue(name).trim().slice(1);
+    return [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+  };
+  // One drawn picture and no more: for readers who switched motion off, and for computers without a graphics chip.
+  const quiet = () => still.matches || software;
+  const textureScale = () => Math.min(1.12, Math.max(0.6, width / 1280));
+
+  function setShared(stage) {
+    const { gl, at } = stage;
+    const style = getComputedStyle(root);
+    gl.uniform2f(at("uPage"), width, height);
+    gl.uniform1f(at("uK"), textureScale());
+    // The phone shows a narrow strip of sea, so its foam is narrow too and the blue stays blue.
+    gl.uniform1f(at("uFoam"), wide.matches ? 1 : 0.5);
+    gl.uniform1f(at("uNight"), night.matches ? 1 : 0);
+    for (const [name, token] of [["cShallow", "--water-shallow"], ["cMid", "--water-mid"], ["cDeep", "--water-deep"], ["cFoam", "--foam"], ["cSand", "--sand"], ["cShade", "--sand-shade"], ["cSkyLow", "--sky-low"], ["cSkyHigh", "--sky-high"], ["cBlush", "--sky-blush"]]) {
+      if (at(name)) gl.uniform3fv(at(name), colorOf(style, token));
+    }
+    if (at("uMirror")) gl.uniform4fv(at("uMirror"), mirror);
+    stage.upload(1, shoreMap.columns, shoreMap.rows, shoreMap.field);
+  }
+
+  function measure() {
+    const base = pageBox();
+    width = Math.round(base.width);
+    height = Math.round(base.height);
+    scale = software ? 1 : Math.min(devicePixelRatio || 1, 2);
+    shoreMap = distanceMap(width, height);
+    const cornersOf = (element, grow = 0) => { const box = boxOf(element); return [box.x - grow, box.y - grow, box.x + box.w + grow, box.y + box.h + grow]; };
+    const all = (name, grow) => [...page.querySelectorAll(name)].map((element) => cornersOf(element, grow));
+    flats = all("[data-flat]", 18);
+    pools = all("[data-pool]", 10);
+    calms = all("[data-calm]");
+    keeps = all("[data-keep]");
+    rows = all("[data-wet]");
+    mirror = all("[data-mirror]")[0] ?? [0, 0, 0, 0];
+    ending = all("[data-tide]", 70 * textureScale())[0] ?? null;
+    // No shore below: the water reaches past the end of the page, and far enough up to cover the first line.
+    if (ending) { const tall = ending[3] - ending[1]; ending[1] -= tall * 0.14; ending[3] += tall * 0.6; }
+    for (const tile of tiles.values()) { tile.canvas.remove(); tile.wave?.remove(); }
+    tiles.clear();
+    waterCanvas.hidden = quiet();
+    waterTop = -1;
+    setShared(sand);
+    setShared(water);
+    sandHolder.style.height = `${height}px`;
+  }
+
+  // Hands a shader only the boxes near the piece it is about to draw.
+  function giveBoxes({ gl, at }, name, list, top, tall, most, reach) {
+    const near = list.filter((box) => box[1] < top + tall + reach && box[3] > top - reach).slice(0, most);
+    gl.uniform1i(at(`${name}N`), near.length);
+    if (near.length) gl.uniform4fv(at(name), near.flat());
+  }
+
+  function drawSand(area) {
+    const { gl, at } = sand;
+    giveBoxes(sand, "uFlat", flats, area.y, area.h, BOX_MAX, 120);
+    giveBoxes(sand, "uPool", pools, area.y, area.h, 8, 220);
+    const across = Math.round(area.w * scale);
+    const down = Math.round(area.h * scale);
+    if (sand.canvas.width < across || sand.canvas.height < down) { sand.canvas.width = Math.max(across, sand.canvas.width); sand.canvas.height = Math.max(down, sand.canvas.height); }
+    gl.viewport(0, sand.canvas.height - down, across, down);
+    gl.uniform4f(at("uRect"), area.x, area.y, area.w, area.h);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return [across, down];
+  }
+
+  function makeTile(index) {
+    const tall = Math.min(TILE, height - index * TILE);
+    if (tall <= 0) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(tall * scale);
+    canvas.style.cssText = `top:${index * TILE}px;width:${width}px;height:${tall}px`;
+    const pen = canvas.getContext("2d", { alpha: false });
+    const [across, down] = drawSand({ x: 0, y: index * TILE, w: width, h: tall });
+    pen.drawImage(sand.canvas, 0, 0, across, down, 0, 0, across, down);
+    const tile = { canvas, pen, h: tall };
+    tiles.set(index, tile);
+    if (quiet()) {
+      const wave = (tile.wave = document.createElement("canvas"));
+      wave.width = Math.round(width * waterScale);
+      wave.height = Math.round(tall * waterScale);
+      wave.style.cssText = canvas.style.cssText;
+      drawWater(STILL_TIME, index * TILE, tall);
+      wave.getContext("2d").drawImage(waterCanvas, 0, 0);
+      waveHolder.append(wave);
+    }
+    sandHolder.append(canvas);
+  }
+
+  // Draws at most `most` missing tiles, nearest to the reader first, and drops the farthest ones when memory runs high.
+  function keepTiles(most) {
+    const count = Math.ceil(height / TILE);
+    const middle = (scrollY + innerHeight / 2) / TILE - 0.5;
+    const budget = Math.max(4, Math.floor(26e6 / (width * scale * TILE * scale)));
+    const order = [...Array(count).keys()].sort((one, other) => Math.abs(one - middle) - Math.abs(other - middle));
+    const wanted = order.slice(0, budget).filter((index) => !software || Math.abs(index - middle) < (innerHeight / TILE) * 0.5 + 1.2);
+    for (const [index, tile] of tiles) if (!wanted.includes(index)) { for (const canvas of [tile.canvas, tile.wave]) if (canvas) { canvas.width = 0; canvas.remove(); } tiles.delete(index); }
+    let drawn = 0;
+    for (const index of wanted) {
+      if (tiles.has(index)) continue;
+      if (drawn >= most) return true;
+      makeTile(index);
+      drawn++;
+    }
+    return drawn > 0;
+  }
+
+  const waterMargin = () => Math.min(420, Math.round(innerHeight * 0.4));
+  const waterTall = () => Math.min(height, innerHeight + waterMargin() * 2);
+  function sizeWater(tall) {
+    const { canvas } = water;
+    const across = Math.round(width * waterScale);
+    const down = Math.round(tall * waterScale);
+    if (canvas.width !== across || canvas.height !== down) { canvas.width = across; canvas.height = down; }
+    return [across, down];
+  }
+  function drawWater(time, top, tall) {
+    const { gl, at } = water;
+    const [across, down] = sizeWater(tall);
+    for (const [name, list, most, reach] of [["uCalm", calms, 8, BOX_REACH], ["uKeep", keeps, 8, BOX_REACH], ["uRow", rows, 4, BOX_REACH], ["uPool", pools, 8, 220]]) giveBoxes(water, name, list, top, tall, most, reach);
+    const calm = quiet();
+    const now = performance.now();
+    gl.uniform1f(at("uT"), time);
+    gl.uniform1f(at("uSwash"), (wide.matches ? 18 : 6) * (calm ? 0.35 : 1));
+    gl.uniform1f(at("uScroll"), scrollY);
+    gl.uniform1f(at("uView"), innerHeight);
+    gl.uniform1f(at("uLean"), calm ? 0 : wide.matches ? 40 : 14);
+    const tideOn = tideFrom !== null && ending && !calm;
+    gl.uniform4fv(at("uTide"), tideOn ? ending : [0, 0, 0, 0]);
+    if (tideOn) {
+      // It lies over the whole sand, rests a moment, then goes out.
+      const part = tideFrom < 0 ? 0 : Math.min(1, Math.max(0, now - tideFrom - 400) / 5200);
+      const gone = part * part * (3 - 2 * part);
+      gl.uniform1f(at("uTideX"), width * 1.12 * (1 - gone) - (width * 0.35 + 260) * gone);
+      if (part === 1) tideFrom = null;
+    }
+    gl.viewport(0, 0, across, down);
+    gl.uniform4f(at("uRect"), 0, top, width, tall);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  // The moving sheet is a little taller than the window and moves only when half its margin is used up, so it scrolls with the page in between.
+  function moveWater(now) {
+    const margin = waterMargin();
+    const tall = waterTall();
+    const top = Math.max(0, Math.min(height - tall, Math.round(scrollY - margin)));
+    // At the end of the page it always moves, or the last lines would stay without water.
+    const atEnd = top === height - tall && top !== waterTop;
+    if (waterTop < 0 || waterHeight !== tall || atEnd || Math.abs(top - waterTop) > margin / 2) {
+      waterTop = top;
+      waterHeight = tall;
+      waterCanvas.style.cssText = `width:${width}px;height:${tall}px;transform:translateY(${top}px)`;
+    }
+    drawWater(STILL_TIME + (now - started) / 1000, waterTop, tall);
+  }
+
+  // The graphics chip can take its surface back at any time (sleep, a driver restart), and what is drawn after that is black.
+  // So the plain beach shows at once, and the drawn one starts anew on fresh surfaces, twice at most.
+  let alive = false;
+  let restarts = 0;
+  function lose() {
+    if (!alive) return;
+    alive = false;
+    root.classList.remove("live");
+    for (const tile of tiles.values()) { tile.canvas.remove(); tile.wave?.remove(); }
+    tiles.clear();
+    tideFrom = null;
+    const fresh = waterCanvas.cloneNode();
+    fresh.hidden = true;
+    waterCanvas.replaceWith(fresh);
+    waterCanvas = fresh;
+    if (restarts++ < 2) setTimeout(start, 1500);
+  }
+  const isLost = () => sand.gl.isContextLost() || water.gl.isContextLost();
+
+  let queued = false;
+  let dirty = true;
+  function ask() { if (!queued) { queued = true; requestAnimationFrame(tick); } }
+  function tick(now) {
+    queued = false;
+    if (!alive || document.hidden) return;
+    if (isLost()) return lose();
+    const busy = keepTiles(1);
+    // About 30 pictures a second is enough for slow water and halves the work.
+    if (quiet()) {
+      if (busy) ask();
+      return;
+    }
+    if (dirty || now - lastDraw > 30) {
+      const gap = now - lastDraw;
+      lastDraw = now;
+      moveWater(now);
+      if (!dirty && !busy) {
+        slowFrames = gap > 60 ? slowFrames + 1 : Math.max(0, slowFrames - 0.25);
+        if (slowFrames > 12) {
+          slowFrames = 0;
+          if (waterScale > 0.5) waterScale = Math.max(0.5, waterScale * 0.75);
+          else { software = true; measure(); }
+        }
+      }
+      dirty = false;
+    }
+    ask();
+  }
+  const redraw = () => { if (alive) { dirty = true; ask(); } };
+  const again = () => { if (alive && isLost()) lose(); if (alive) { measure(); redraw(); } };
+
+  let listening = false;
+  function start() {
+    try {
+      sand = makeStage(document.createElement("canvas"), SAND_FRAG, { alpha: false, antialias: false, preserveDrawingBuffer: true });
+      water = sand && makeStage(waterCanvas, WATER_FRAG, { alpha: true, premultipliedAlpha: true, antialias: false });
+      if (!water) return;
+      for (const { canvas } of [sand, water]) canvas.addEventListener("webglcontextlost", lose);
+      const chip = sand.gl.getExtension("WEBGL_debug_renderer_info");
+      software = /swiftshader|llvmpipe|software|basic render/i.test(chip ? sand.gl.getParameter(chip.UNMASKED_RENDERER_WEBGL) : "");
+      waterScale = software ? 0.8 : Math.min(devicePixelRatio || 1, wide.matches ? 1.25 : 1.75);
+      measure();
+      // Sized before any sand is drawn, for the same reason: changing the size waits for the chip.
+      if (!quiet()) sizeWater(waterTall());
+      keepTiles(Math.ceil(innerHeight / TILE));
+      if (!quiet()) moveWater(performance.now());
+    } catch (problem) {
+      console.error("The drawn beach did not start; the plain one stays.", problem);
+      return;
+    }
+    // Lost while starting: the pictures made so far may be black.
+    alive = true;
+    if (isLost()) return lose();
+    root.classList.add("live");
+    dirty = true;
+    ask();
+    if (listening) return;
+    listening = true;
+
+    let waiting = 0;
+    let seen = `${page.offsetWidth}x${page.offsetHeight}`;
+    new ResizeObserver(() => {
+      const next = `${page.offsetWidth}x${page.offsetHeight}`;
+      if (next === seen) return;
+      seen = next;
+      clearTimeout(waiting);
+      waiting = setTimeout(again, 120);
+    }).observe(page);
+    addEventListener("scroll", redraw, { passive: true });
+    document.addEventListener("visibilitychange", redraw);
+    still.addEventListener("change", again);
+    night.addEventListener("change", again);
+  }
+
+  window.beach = {
+    moving: () => root.classList.contains("live") && !quiet(),
+    // The last wave: "in" lets it lie over the ending, "out" lets it go, "off" takes it away.
+    tide(what) { tideFrom = what === "in" ? -1 : what === "out" ? performance.now() : null; if (alive) ask(); },
+  };
+  // Words and buttons are on the screen before any of this starts.
+  let begun = false;
+  const begin = () => { if (!begun) { begun = true; setTimeout(start, 0); } };
+  try { new PerformanceObserver(begin).observe({ type: "paint", buffered: true }); } catch { begin(); }
+  setTimeout(begin, 1200);
+})();
+</script>
+<script>
+// The path plays until an agent has a question, and goes on only when somebody answers it.
+(() => {
+  const root = document.documentElement;
+  root.classList.add("js");
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  const find = (name) => document.querySelector(name);
+  // The buttons give way to one line in their place, and whoever pressed one is taken along to it.
+  const settle = (card) => { card.classList.add("answered"); card.querySelector(".back").focus({ preventScroll: true }); };
+
+  const stage = find(".stage");
+  const lists = [".steps li", ".where li"].map((name) => [...document.querySelectorAll(name)]);
+  const tickets = [...stage.querySelectorAll(".ticket")];
+  const answers = [...stage.querySelectorAll(".answers button")];
+  const card = stage.querySelector(".ask");
+  const heard = find(".heard");
+  const again = find(".again");
+  const stepOf = { decide: 0, plan: 1, build: 2, ask: 2, resume: 2, review: 3, proven: 3, merge: 4 };
+  const words = { build: "Working", ask: "Working", resume: "Working", review: "In review", proven: "Proven", merge: "Merged" };
+  const ofRefund = { ask: "Has a question", resume: "Back to work" };
+  let timer = 0;
+  let proofs = [];
+  let begun = false;
+  function show(at) {
+    stage.dataset.at = at;
+    for (const list of lists) list.forEach((step, place) => { step.classList.toggle("on", place === stepOf[at]); step.classList.toggle("past", place < stepOf[at]); });
+    tickets.forEach((ticket, place) => {
+      const say = () => {
+        ticket.classList.toggle("good", at === "proven" || at === "merge");
+        ticket.querySelector(".now span").textContent = (ticket.matches(".refund") && ofRefund[at]) || (words[at] ?? "");
+      };
+      // One proof after the other: this is the moment the page is about.
+      if (at === "proven") proofs.push(setTimeout(say, 250 + place * 450)); else say();
+    });
+    if (at === "ask" && begun) heard.textContent = "Refund has a question: Refund the shipping too?";
+    if (at === "merge") heard.textContent = "Reviewed, proven and merged.";
+    // The box leaves with the ticket, and so does whoever stood in it.
+    if (stepOf[at] > 2 && card.contains(document.activeElement)) stage.querySelector(".refund").focus({ preventScroll: true });
+  }
+  function run(list) {
+    clearTimeout(timer);
+    proofs.forEach(clearTimeout);
+    proofs = [];
+    const [[at, stay], ...rest] = list;
+    show(at);
+    if (rest.length) timer = setTimeout(run, stay, rest);
+  }
+  const begin = () => { begun = true; stage.classList.remove("fresh"); };
+  const play = () => { begin(); card.classList.remove("answered"); heard.textContent = ""; run([["decide", 1900], ["plan", 2100], ["build", 1900], ["ask", 0]]); };
+  for (const button of answers) {
+    button.addEventListener("click", () => {
+      if (stage.dataset.at !== "ask") return;
+      begin();
+      settle(card);
+      if (calm.matches) show("merge");
+      else run([["resume", 1700], ["review", 2000], ["proven", 3000], ["merge", 0]]);
+    });
+  }
+  // Somebody who comes by keyboard is at the question already: it stays open under their fingers.
+  stage.querySelector(".answers").addEventListener("focusin", () => { if (!begun) { begin(); run([["ask", 0]]); } });
+  again.hidden = false;
+  again.addEventListener("click", () => {
+    if (calm.matches) { card.classList.remove("answered"); show("ask"); } else play();
+  });
+  if (calm.matches) show("ask");
+  else {
+    stage.classList.add("fresh");
+    show("decide");
+    const come = new IntersectionObserver(([entry]) => {
+      if (entry.intersectionRatio < 0.6) return;
+      come.disconnect();
+      if (!begun) play();
+    }, { threshold: 0.6 });
+    come.observe(stage);
+  }
+
+  // The phone on the sofa and the computer on the desk show one and the same agent.
+  const agent = find(".agent-state");
+  for (const button of document.querySelectorAll(".taps button")) {
+    button.disabled = false;
+    button.addEventListener("click", () => {
+      settle(button.closest(".card"));
+      agent.textContent = "Back to work";
+      agent.parentElement.classList.remove("waiting");
+    });
+  }
+
+  const copy = find(".prompt button");
+  const label = copy.querySelector("span");
+  copy.hidden = false;
+  copy.addEventListener("click", async () => {
+    const words = find(".prompt p");
+    try {
+      await navigator.clipboard.writeText(words.textContent);
+      label.textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren(words);
+      label.textContent = "Selected";
+    }
+  });
+  copy.addEventListener("blur", () => { label.textContent = "Copy"; });
+
+  // The water already lies over the ending when it comes into view. Then the tide goes out, once.
+  // Whoever stops halfway doesn't have to wait for it. Without moving water the sand is simply dry.
+  const meaning = find(".meaning");
+  let patience = 0;
+  const near = new IntersectionObserver(([entry]) => { if (window.beach?.moving()) window.beach.tide(entry.isIntersecting ? "in" : "off"); }, { rootMargin: "0px 0px 30% 0px" });
+  const leave = () => {
+    clearTimeout(patience);
+    near.disconnect();
+    reached.disconnect();
+    window.beach.tide("out");
+  };
+  const reached = new IntersectionObserver(([entry]) => {
+    clearTimeout(patience);
+    if (!window.beach?.moving() || !entry.isIntersecting) return;
+    if (entry.intersectionRatio >= 0.6) leave();
+    else patience = setTimeout(leave, 900);
+  }, { threshold: [0.1, 0.6] });
+  near.observe(find(".story"));
+  reached.observe(meaning);
+})();
+</script>
+</body>
+</html>
