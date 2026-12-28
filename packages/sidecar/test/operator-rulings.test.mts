@@ -476,6 +476,18 @@ void test("a key in a clear's words or in the reason for no message ID is neithe
   }
 });
 
+void test("a clear whose words hold a key says once that they are not stored", async context => {
+  const { store } = await sourced(context);
+  for (const [id, given] of [["plain", {}], ["sourced", { source }]] as const) {
+    store.mutate({ action: "add", entry: ruling(id, { kind: "temporary", until }) }, creator);
+    const cleared = resultKind(store.mutate(
+      { action: "clear", id, setAt: now, clearedAt: later, words: `drop ${KEY}`, ...given }, closer), "entry");
+    assert.equal(cleared.notes?.length, 1, id);
+    assert.match(cleared.notes![0]!, /^The words that end it: .*hold a key/u, id);
+    assert.equal(JSON.stringify(cleared).includes(KEY), false, id);
+  }
+});
+
 void test("a repeated request changes neither the entry nor its receipts", async context => {
   const { store, says } = await sourced(context);
   const request = { action: "add", entry: ruling("again"), ...both } as const;

@@ -308,7 +308,10 @@ function editedReceipts(
     if (operation.action === "retire" || words === undefined) return ended === undefined ? receipts : { ...receipts, ended };
     // The entry has no place for the words of a clear, so they stand here.
     const kept = ended ?? NOT_CHECKED;
-    return { ...receipts, ended: holdsKey(words) ? kept : { ...kept, words } };
+    if (!holdsKey(words)) return { ...receipts, ended: { ...kept, words } };
+    // With a stored source, the check has already refused these words and said why.
+    if (ended?.source === undefined) notes.push("The words that end it: not stored, they hold a key");
+    return { ...receipts, ended: kept };
   }
   const confirmed = keptReceipt(check, operation.source, operation.confirmed?.words, "The yes to the card", notes);
   if (entry.legacy) return receipts;

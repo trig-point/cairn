@@ -1,6 +1,6 @@
 import type { DesignDecisionReceipt, OperatorRulingResultMessage, ReceiptCheck, ReceiptSource } from "@cairn/contract";
 import type { OverrideEntry } from "@cairn/contract/operator-ruling";
-import type { checkReceipt } from "./receipt-check.ts";
+import { sourceTexts, type checkReceipt } from "./receipt-check.ts";
 import { holdsKey } from "./sender-identity.ts";
 
 export type CheckWords = (source: DesignDecisionReceipt, words: string) => ReturnType<typeof checkReceipt>;
@@ -40,12 +40,8 @@ export function keptReceipt(
 }
 
 /** The message beside a result, read now, so a key pattern added since it was stored still withholds it. */
-function sourceTexts(check: CheckWords, { source }: Kept, words: string | undefined): ReceiptSource {
-  if (source === undefined || words === undefined) return {};
-  const now = check(source, words);
-  if ("refused" in now) return {};
-  const { text, textLength, question } = now;
-  return Object.fromEntries(Object.entries({ text, textLength, question }).filter(([, value]) => value !== undefined)) as ReceiptSource;
+function messageBeside(check: CheckWords, { source }: Kept, words: string | undefined): ReceiptSource | undefined {
+  return source === undefined || words === undefined ? undefined : sourceTexts(check(source, words));
 }
 
 /** Results alone, unless a check is given to read the messages with. */
@@ -54,7 +50,7 @@ function shown(kept: Kept = NOT_CHECKED, words: string | undefined, check: Check
   const bare = { result, ...(how === undefined ? {} : { how }), ...(reason === undefined ? {} : { reason }) };
   if (check === undefined) return bare;
   const said = kept.words === undefined || holdsKey(kept.words) ? {} : { words: kept.words };
-  return { ...bare, ...sourceTexts(check, kept, words), ...said };
+  return { ...bare, ...messageBeside(check, kept, words), ...said };
 }
 
 /** One result for each of the operator's texts the entry has; a text with nothing stored is "not checked". */

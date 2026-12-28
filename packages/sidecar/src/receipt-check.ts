@@ -124,12 +124,17 @@ export function briefSource(check: CheckedDesignDecision["check"] & ReceiptSourc
   };
 }
 
+/** What an answer shows of the source itself; undefined when the source was refused. */
+export function sourceTexts(answer: ReturnType<typeof checkReceipt>): ReceiptSource | undefined {
+  if ("refused" in answer) return undefined;
+  const { text, textLength, question } = answer;
+  return Object.fromEntries(Object.entries({ text, textLength, question }).filter(([, value]) => value !== undefined)) as ReceiptSource;
+}
+
 /** The entry with the whole message beside it, read from its row; no second copy is kept. */
 export function withSource(options: ReceiptCheckOptions, decision: CheckedDesignDecision): CheckedDesignDecision & { check: CheckedDesignDecision["check"] & ReceiptSource } {
-  const now = checkReceipt(options, decision.entry.receipt, decision.entry.words);
-  if ("refused" in now) return decision;
-  const source = Object.fromEntries(Object.entries({ text: now.text, textLength: now.textLength, question: now.question })
-    .filter(([, value]) => value !== undefined)) as ReceiptSource;
+  const source = sourceTexts(checkReceipt(options, decision.entry.receipt, decision.entry.words));
+  if (source === undefined) return decision;
   return { ...decision, check: { ...decision.check, ...source } };
 }
 
