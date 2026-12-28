@@ -2711,6 +2711,15 @@ export const agentStateSchema = zod.object({
   "cairnAgentIdStatus": zod.enum(["bound", "unproven", "none", "store-unreadable"]).optional(),
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "livePermissionMode": zod.enum(["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"]).optional(),
+  "lastTurn": zod.object({
+    "id": zod.string().min(1),
+    "at": zod.string().min(1),
+    "error": zod.object({
+      "curable": zod.boolean(),
+      "code": zod.string().min(1),
+      "message": zod.string(),
+    }).strip().optional(),
+  }).strip().optional(),
   "geminiRoute": zod.enum(["gateway"]).optional(),
   "paidKey": zod.string().min(1).optional(),
   "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
