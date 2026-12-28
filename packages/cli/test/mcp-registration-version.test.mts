@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rename, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -87,5 +87,22 @@ void test("old, empty, malformed and failed version probes refuse before any reg
       assert.deepEqual((await sample.calls()).map(call => call.args), [["--version"]]);
     }
     await assert.rejects(claudeWriter(sample.environment, "claude"), /executable must be absolute/u);
+  } finally { await sample.cleanup(); }
+});
+
+void test("the stand-in Claude writes nothing without a plan, and never a variable's value", options, async () => {
+  const sample = await fixture();
+  try {
+    const home = join(sample.home, "empty-home");
+    await mkdir(home);
+    const start = () => assert.rejects(claudeWriter({ HOME: home }, sample.executable), /Claude Code unknown found/u);
+    await start();
+    assert.deepEqual(await readdir(home), []);
+    // The same start with a plan does write, so the empty folder above is not a program that never ran.
+    await writeFile(join(home, "fake-plan.json"), "[]");
+    await start();
+    const recorded = await readFile(join(home, "fake-claude.jsonl"), "utf8");
+    assert.match(recorded, /"HOME"/u);
+    assert.ok(!recorded.includes(home));
   } finally { await sample.cleanup(); }
 });
