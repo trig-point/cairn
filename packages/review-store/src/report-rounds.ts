@@ -7,7 +7,6 @@ import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } fr
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
-import { reviewPanelRoster } from "@cairn/critic-harness";
 import { canonicalReviewSeatId } from "./round/payload.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
@@ -105,22 +104,23 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
 type StoredPayload = {
   selectedSeatIds?: string[];
   neonVotes?: boolean;
-  census?: { seatId: string; outcome: Record<string, unknown> }[];
+  census?: { seatId: string; outcome: Record<string, unknown>; voteWeight?: number }[];
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
 /** Starts the seat ID of the caller's own review, which is no panel seat. */
 const callerSeat = "caller:";
 const neonSeat = "neon-agy";
-const nonVoting = new Set(reviewPanelRoster.filter((seat) => seat.voteWeight === 0).map((seat) => seat.id));
+// Terra votes only where its company is alone, so only a round that marks it counts it.
+const markedVoteSeat = "codex-gpt-6.1-terra";
 
-function reportSeat(seatId: string, outcome: Record<string, unknown>, neonVotes: boolean): ReportSeat {
+function reportSeat(seatId: string, { outcome, voteWeight }: NonNullable<StoredPayload["census"]>[number], neonVotes: boolean): ReportSeat {
   const status = String(outcome.status);
   return {
     reviewed: status === "reviewed",
     reason: status === "quota_exhausted" ? "quota" : typeof outcome.reason === "string" ? outcome.reason : status,
     // Rounds stored before this seat had a vote carry no mark and keep their count.
-    votes: !nonVoting.has(seatId) && (seatId !== neonSeat || neonVotes),
+    votes: voteWeight === undefined ? seatId !== markedVoteSeat && (seatId !== neonSeat || neonVotes) : voteWeight === 1,
     vote: roundVerdicts.has(outcome.verdict) ? outcome.verdict as RoundVerdict : null,
   };
 }
@@ -143,7 +143,7 @@ function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, jud
   return {
     selected,
     runs: tokenRuns(payload, selected, judges),
-    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(canonicalReviewSeatId(entry.seatId), entry.outcome, payload.neonVotes === true)])),
+    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(canonicalReviewSeatId(entry.seatId), entry, payload.neonVotes === true)])),
     findings: (payload.findings ?? []).map((finding) => ({
       seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
       assessment: finding.assessment ?? "unadjudicated",
