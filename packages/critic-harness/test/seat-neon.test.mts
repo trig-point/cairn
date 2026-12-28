@@ -67,7 +67,7 @@ function neonFixture(context: TestContext, origin: string | undefined) {
     { home: string; route: string[]; args: string[]; input: string; cwd: string; env: string[]; files: string[]; hooks: boolean; uses: string; patch: string;
       settings: { modelProvider: string; useG1Credits: boolean; toolPermission: string; permissions: object } };
   const geminiRoute = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
-  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; prompt?: string; noRoute?: boolean; gitCommand?: string; exclusion?: { paths: string[]; files: string[] } } = {}) => {
+  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; prompt?: string; noRoute?: boolean; gitCommand?: string; model?: string; exclusion?: { paths: string[]; files: string[] } } = {}) => {
     writeFileSync(join(state, "mode"), mode);
     return launchNeonReviewSeat({ repo, head, baseRef: base, prompt: "Review fixture", ...(noRoute ? {} : { geminiRoute }), ...extra });
   };
@@ -241,6 +241,32 @@ void test("the Neon seat reviews a checkout of any owner, or with no remote, and
   const { outcome } = await fixture.launch("answer", { noRoute: true });
   assert.deepEqual(outcome, { status: "unavailable", reason: "This machine's config has no Gemini gateway route" });
   assert.equal(fixture.started(), false);
+});
+
+void test("the Hydrogen row asks agy for Hydrogen and names itself at the limit", neonSkip, async context => {
+  const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
+  assert.deepEqual((await fixture.launch("limit", { model: "gemini-4-hydrogen" })).outcome,
+    { status: "unavailable", reason: "The Hydrogen account is at its usage limit" });
+  const { args } = fixture.seen();
+  assert.equal(args[args.indexOf("--model") + 1], "gemini-4-hydrogen-medium");
+  const late = captureNeonOutput("/work/review-patch.diff", undefined, undefined, 900_000, "gemini-4-hydrogen");
+  late.record(JSON.stringify({ result: { status: "SUCCESS", finished_reason: "print_timeout" } }));
+  assert.deepEqual(late.finish({ code: 0, diagnostic: "", droppedRow: false }),
+    { status: "unavailable", reason: "The Hydrogen seat passed its time limit of 900 s" });
+});
+
+void test("each Gemini row refuses an answer from the other one's model", () => {
+  const status = (row: string, answered: string) => {
+    const capture = captureNeonOutput("/work/review-patch.diff", undefined, undefined, undefined, row);
+    capture.record(JSON.stringify({ init: { model: answered } }));
+    capture.record(JSON.stringify({ step_update: { step_type: "tool", state: "DONE", tool_name: "read_file",
+      tool_info: { parameters: { Path: "/work/review-patch.diff" } } } }));
+    capture.record(JSON.stringify({ result: { status: "SUCCESS", response: "No finding: use.ts:1 calls the beacon that fixture.ts:1 declares.\nVERDICT: SHIP" } }));
+    return capture.finish({ code: 0, diagnostic: "", droppedRow: false }).status;
+  };
+  const rows = ["gemini-4-neon", "gemini-4-hydrogen"];
+  assert.deepEqual(rows.flatMap(row => rows.map(answered => status(row, `${answered}-medium`))),
+    ["reviewed", "harness_error", "harness_error", "reviewed"]);
 });
 
 void test("the Neon seat uses the git the panel found when its own search finds none", neonSkip, async context => {

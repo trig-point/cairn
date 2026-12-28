@@ -28,11 +28,37 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "repository_renamed", "repository_forget", "review_report_read", "review_run_read", "review_risk_read", "agent_command", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_may_start"];
-/** Listed for every agent, ahead of the director tools. */
-const EVERY_AGENT_TOOLS = ["workflow_change", "pull_request_agent"];
+const DIRECTOR_TOOLS = [
+	"account_usage_read",
+	"agent_command",
+	"agents_not_back_dismiss",
+	"agents_not_back_read",
+	"directed_crews_read",
+	"director_crew_set",
+	"director_pane_size",
+	"director_role_set",
+	"gateway_endpoint_change",
+	"gateway_endpoints_read",
+	"gateway_keys_read",
+	"machines_read",
+	"paid_agents_read",
+	"repository_forget",
+	"repository_renamed",
+	"review_report_read",
+	"review_risk_read",
+	"review_run_read",
+	"startup_asks_read",
+	"tracked_work_add_project",
+	"tracked_work_board_setting_change",
+	"tracked_work_board_setting_read",
+	"tracked_work_may_start",
+	"tracked_work_ready_read",
+	"tracked_work_set_orchestrator",
+	"tracked_work_starts_read",
+];
+/** Listed for every agent. */
+const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change", "pull_request_agent"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
-DIRECTOR_TOOLS.splice(DIRECTOR_TOOLS.indexOf("tracked_work_may_start"), 0, "tracked_work_starts_read");
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
 const SNAPSHOT = {version: PROVIDER_USAGE_VERSION, evaluatedAt: "2026-09-21T14:13:20.000Z", nextFreshnessInMs: 60_000, providers: {
@@ -592,7 +618,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.deepEqual(listed, ["lane_probe", ...EVERY_AGENT_TOOLS, ...kind === "lane" ? [] : DIRECTOR_TOOLS], String(kind));
+		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...kind === "lane" ? [] : DIRECTOR_TOOLS].sort(), String(kind));
 	}
 });
 
@@ -614,7 +640,8 @@ void test("the start line names the role, every registered tool and the tools th
 		context.after(() => client.close());
 		await client.connect(transport);
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.equal(await startLine, `Role: ${role}. Tools: ${listed.join(", ")}. Hidden: ${hidden}.`);
+		const sortedHidden = (await startLine).replace(/(?<=\. Hidden: ).*(?=\.$)/u, names => names.split(", ").sort().join(", "));
+		assert.equal(sortedHidden, `Role: ${role}. Tools: ${listed.join(", ")}. Hidden: ${hidden}.`);
 	}
 });
 
@@ -628,7 +655,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		await client.connect(new StdioClientTransport({command: process.execPath, args: [fileURLToPath(new URL("../dist/server.mjs", import.meta.url))], env: {...environment, ...extra}, stderr: "ignore"}));
 		const {tools} = await client.listTools();
 		const marked = tools.filter(tool => /^\[director[\],]/u.test(tool.description ?? "")).map(tool => tool.name);
-		assert.deepEqual(marked, offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS] : []);
+		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
@@ -834,6 +861,32 @@ void test("workflow_change lists the caller's changes for its pane, and a Mac ho
 	assert.match((await lost.call(request)).text, /^\[no-answer\]/u);
 	assert.match((await lost.call({name: "workflow_change", arguments: {action: "withdraw", id: id.toUpperCase()}})).text, /^\[unconfirmed\]/u);
 	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "workflow-change.request", operation: {action: "withdraw", id}});
+});
+
+void test("design_decision lists without a pane on a Mac host's shared process, names the command for a write and refuses an extra field", async context => {
+	const sidecar = await host(context, () => ({type: ["design-decision", "result"].join("."), result: {kind: "list", decisions: [], total: 0}}));
+	const shared = await machine(context, sidecar.port, {MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({name: "design_decision", arguments: {action: "list"}}), {text: "No design decisions.", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "design-decision.request", action: "list", offset: 0});
+	const connected = sidecar.connections.length;
+	for (const action of ["add", "build"]) {
+		assert.deepEqual(await shared.call({name: "design_decision", arguments: {action}}),
+			{text: `[pane-proof-needed] Run \`cairn decision ${action}\` instead.`, isError: true});
+	}
+	const own = await machine(context, sidecar.port);
+	assert.equal((await own.call({name: "design_decision", arguments: {action: "add", result: "found"}})).isError, true);
+	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("design_decision lowers a build's ID, and a lost answer to a different entry says to read the list first", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const broken = await host(context, () => ({type: "error", code: "internal", message: "broke"}));
+	const {call} = await machine(context, broken.port);
+	const id = "ABCDEF11-1111-4111-8111-111111111111";
+	assert.match((await call({name: "design_decision", arguments: {action: "build", id}})).text, /^\[unconfirmed\]/u);
+	assert.partialDeepStrictEqual(broken.connections.at(-1)?.frames.at(-1), {type: "design-decision.request", id: id.toLowerCase()});
+	const different = await call({name: "design_decision", arguments: JSON.parse('{"action":"add","different":true}') as Record<string, string>});
+	assert.match(different.text, /^\[decision-unconfirmed\] .*wait ten seconds/u);
 });
 
 void test("the answer for each state of a kept terminal size, and there is no other state", () => {

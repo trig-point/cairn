@@ -14,6 +14,7 @@ import {
   HERDR_SESSION_NAME_PATTERN,
   herdrSessionSocketMismatch,
 } from "./herdr-session.ts";
+import { REVIEW_COMPANIES } from "./review-panel.ts";
 import { MAX_PROCESS_OBSERVATION_PIDS } from "./process-observation.ts";
 import { REVIEW_ROUND_TOKEN_DIRECTORY_RULE, reviewRoundTokenDirectoryAllowed } from "./review-round-token-directory.ts";
 import { isGatewayKeyNodeId } from "./fleet/gateway-keys.ts";
@@ -960,6 +961,8 @@ export const configSchemaForHome = (home?: string) => zod
       databasePath: zod.string().refine(isReviewHistoryDatabasePath, "Must be an absolute local path").optional(),
       serveOnDataHost: zod.boolean().optional(),
       judgeWrites: zod.boolean().optional(),
+      /** Companies that must have read every file for a review to count; none by default. */
+      requiredCompanies: zod.array(zod.enum(REVIEW_COMPANIES)).optional(),
       subscriptionJudge: zod.strictObject({
         command: zod.string().refine(isAbsoluteLocalFilePath),
         fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u).optional(),

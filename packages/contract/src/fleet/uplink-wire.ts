@@ -494,6 +494,8 @@ export const UPLINK_REFUSAL_CODES = [
   "prompt-delivery-setting-changed",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
+  // the turn a retry was meant for is no longer the last one, or did not fail.
+  "failed-turn-changed",
   "prompt-image-draft-held",
   // or the pane's agent or screen could not be read.
   "prompt-pane-unread",
@@ -655,6 +657,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "Could not send GitHub lane shell setup.",
   "GitHub lane shell did not confirm setup.",
   "Lane shell processes unavailable.",
+  "Could not reset the pane's terminal.",
   "Claude resume could not be verified.",
   "Claude route settings cannot be composed.",
   "Claude settings directory is not private",
@@ -669,7 +672,12 @@ const START_REFUSAL_CAUSES = Object.freeze([
 /** The one cause with a name in it: the paid key a resume has to be given. */
 export const paidConversationCause = (name: string) => `This conversation runs on paid key ${name}.` as const;
 
-export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause>;
+/** A resume refused because a running agy may hold the conversation, which cannot be read on Windows. */
+export const mayBeOpenCause = (agent: string) => `May be open in ${agent}.` as const;
+const MAY_BE_OPEN_PATTERN = /^May be open in [A-Za-z0-9._:-]{1,64}\.$/u;
+export const isMayBeOpenCause = (cause: string): boolean => MAY_BE_OPEN_PATTERN.test(cause);
+
+export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause> | ReturnType<typeof mayBeOpenCause>;
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
@@ -695,7 +703,7 @@ export function paidModelCause(name: string, answer: "not-served" | "unreadable"
 }
 
 export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
-  return allowedStartRefusalCauses.has(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
+  return allowedStartRefusalCauses.has(cause) || isMayBeOpenCause(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
     || /^Paid key [a-z0-9-]{1,32} (?:does not serve that model|could not be asked for its models)\.$/u.test(cause);
 }
 
@@ -1236,6 +1244,11 @@ export type PromptInputActionPayload = Readonly<{
   inputLineCheck?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
   requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
+  /**
+   * Type only while this Claude or Codex session still shows this failed turn as its last, idle, over an empty
+   * input line. A `refused` reply means nothing was typed; `unknown` means it may have been.
+   */
+  requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
   verifySubmission?: true;
   /** Optional mid-turn delivery choice; absent keeps the historical plain-Enter send. */
@@ -3382,9 +3395,11 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     ? undefined
     : requiredMember(payload, "delivery", PROMPT_DELIVERY_WAYS, "Uplink agent.prompt payload");
   const idleEmpty = payload.requireIdleEmpty === undefined ? undefined : asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty");
+  const failed = payload.requireFailedTurn === undefined ? undefined : asRecord(payload.requireFailedTurn, "Uplink agent.prompt requireFailedTurn");
   const base = {
     paneId: requiredString(payload, "paneId"),
     text: requiredText(payload, "text"),
+    ...(failed === undefined ? {} : { requireFailedTurn: { sessionId: requiredString(failed, "sessionId"), turnId: requiredString(failed, "turnId") } }),
     ...(payload.composerGuard === true ? { composerGuard: true as const } : {}),
     ...(idleEmpty === undefined ? {} : { requireIdleEmpty: {
       claudeSessionId: requiredString(idleEmpty, "claudeSessionId"),

@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { askGatewaysMoving, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
-import { createCredentialDirectory, credentialOwnerRoot, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
+import { createCredentialDirectory, credentialOwnerRoot, pausedSeatIds, reviewPanelRoster, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
   type GeminiGatewayRoute, type ReviewPanelSeat, type ReviewSetUpVariable, type SeatProviderRoute } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
 
@@ -87,13 +87,34 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "g
   // A review gateway in the config is set up, even when this run was given none of its settings.
   if (seat.kind === "gateway" && login.reviewGateway) return undefined;
   if (seat.kind === "gateway" || seat.kind === "direct") return routeNotSetUp(seat.kind, env);
-  if (seat.kind === "neon" || seat.kind === "gemini") return login.gemini === undefined ? "This machine's config has no Gemini gateway route" : undefined;
+  if (seat.kind === "neon" || seat.kind === "gemini") return login.gemini === undefined
+    ? "This machine's config has no Gemini gateway route; to add one, on the host: cairn setup --add-gateway" : undefined;
   const program = seat.kind === "codex" || seat.kind === "muse" ? seat.kind : "claude";
   // A pool seat signs in through the gateway, so the pool setting alone sets it up.
   if (cliWasSetUp(program, env, home) || (login.kind === "pool" && program !== "muse")) return undefined;
   // Whether the program is found picks the words only, never the answer.
   return (program === "codex" && codexCommand !== undefined) || installed(program, env.PATH)
     ? `Nobody has signed in to ${program} on this machine` : `${program} is not installed`;
+}
+
+/** What this computer can say about each of these reviewers, by the same check that names one as not set up. */
+export function reviewersSetUp(seats: readonly ReviewPanelSeat[], config: ReviewConfig, codexCommand?: string) {
+  const login = readSeatLogin(seats, config);
+  return seats.map(seat => ({ seatId: seat.id, state: login.kind === "unreadable" ? "unknown" as const
+    : seatNotSetUp(seat, login, codexCommand) === undefined ? "set-up" as const : "not-set-up" as const }));
+}
+
+function company(seat: ReviewPanelSeat): string {
+  if (seat.kind === "gateway") return seat.provider;
+  if (usesClaude(seat)) return "anthropic";
+  return seat.kind === "codex" ? "openai" : seat.kind === "muse" ? "meta" : "google";
+}
+
+/** True when no reviewer of another company is set up here. One that cannot be told counts as set up. */
+export function companyIsAlone(seat: ReviewPanelSeat, login: SeatLogin, codexCommand?: string,
+  env: NodeJS.ProcessEnv = process.env, home: string = homedir()): boolean {
+  return reviewPanelRoster.every(other => company(other) === company(seat) || pausedSeatIds.includes(other.callerId)
+    || seatNotSetUp(other, login, codexCommand, env, home) !== undefined);
 }
 
 /** The one read of this machine's config that a round makes. */

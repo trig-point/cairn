@@ -10,6 +10,7 @@ import { inTransaction, openWalStore } from "./director-inbox.ts";
 import type { AttributedAgentStateMessage, FeedConsumer } from "./feed/index.ts";
 import type { LookUpPullRequest } from "./github-pull-request-lookup.ts";
 import { isCurrentLane } from "./operator-asks.ts";
+import { filedAddress, storedRepositoryNames, type RepositoryNames } from "./repository-names.ts";
 import type { RouterHandlerContext, RouterDispositionTable } from "./router/router.ts";
 import { displayNameOf } from "./sender-identity.ts";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
@@ -53,6 +54,8 @@ const schema = `CREATE TABLE IF NOT EXISTS pull_request_agents (
 const refuse = (code: Refusal["code"], detail: string): Refusal => ({ kind: "error", code, detail });
 /** GitHub's names ignore case. */
 const oneCase = (repository: string): string => repository.toLowerCase();
+/** A renamed repository's entries are kept under its present name. */
+const keptUnder = ({ repository, number }: Pull, names: RepositoryNames): Pull => ({ repository: names.linkOf(repository)?.present ?? repository, number });
 const DOUBTS: Readonly<Record<LaneDoubt, string>> = {
   "lanes-not-read": "the agents were not read",
   "machine-list-not-current": "a connected machine's agent list is not current",
@@ -145,18 +148,21 @@ export class PullRequestAgents {
   async #answer(pull: Pull): Promise<PullRequestAgentAnswer> {
     const github = (await this.#options.lookUp(pull))();
     const fleet = this.#options.fleet();
-    const entry = this.#entry(pull);
-    const { keys, shown } = this.#tickets(pull, github);
+    const names = this.#names();
+    this.#moveRenamed(names);
+    const kept = keptUnder(pull, names);
+    const entry = this.#entry(kept);
+    const { keys, shown } = this.#tickets(pull, github, names);
     const answer = (state: PullRequestAgentAnswer["state"], agents: Found[] = [], reason?: string): PullRequestAgentAnswer =>
-      ({ kind: "answer", repository: shown ?? entry?.shown ?? pull.repository, state, agents, ...reason === undefined ? {} : { reason } });
+      ({ kind: "answer", repository: names.linkOf(pull.repository)?.present ?? shown ?? entry?.shown ?? pull.repository, state, agents, ...reason === undefined ? {} : { reason } });
 
     if (isOver(github)) {
       // Nothing is removed because a read failed, so only GitHub's own word removes an entry.
-      if (entry !== undefined) this.#forgetIfNewer(pull, entry, github);
+      if (entry !== undefined) this.#forgetIfNewer(kept, entry, github);
       return answer("not-open");
     }
     const named = entry === undefined ? undefined : listed(entry, fleet.roster);
-    if (named !== undefined) this.#remember(pull, seenAs(entry!, named));
+    if (named !== undefined) this.#remember(kept, seenAs(entry!, named));
     const lanes = [
       ...named !== undefined && roleOf(named) === "lane" ? [found(named)] : [],
       ...fleet.roster.flatMap((agent) => {
@@ -173,20 +179,20 @@ export class PullRequestAgents {
   }
 
   /** The ticket keys in the branch and title, and of every ticket whose stored links hold the pull request. */
-  #tickets(pull: Pull, github: GitHubPullRequestResponse): Readonly<{ keys: ReadonlySet<string>; shown: string | undefined }> {
+  #tickets(pull: Pull, github: GitHubPullRequestResponse, names: RepositoryNames): Readonly<{ keys: ReadonlySet<string>; shown: string | undefined }> {
     const text = github.outcome === "read" ? `${github.pullRequest.headBranch ?? ""} ${github.pullRequest.title}` : "";
     const keys = new Set((text.match(TICKET_KEYS) ?? []).map((key) => key.toUpperCase()));
     let shown: string | undefined;
     const store = this.#options.tracked()?.store();
     if (store === undefined) return { keys, shown };
-    const wanted = `${oneCase(pull.repository)}#${pull.number}`;
+    const wanted = oneCase(filedAddress(`${pull.repository}#${pull.number}`, names));
     store.withObservationRows(() => {
       for (const { projectRef } of store.listItems()) {
         const members = confirmedMembers({ project: store.listObservations("project", projectRef), membership: store.listObservations("membership", projectRef) });
         for (const { issueRef, identifier } of members ?? []) {
           // A completed ticket keeps its pull requests under "links".
           const match = [...store.listObservations("open-links", issueRef), ...store.listObservations("links", issueRef)]
-            .flatMap(({ confirmed }) => confirmed?.snapshot?.links ?? []).find(({ prRef }) => oneCase(prRef.externalId) === wanted);
+            .flatMap(({ confirmed }) => confirmed?.snapshot?.links ?? []).find(({ prRef }) => oneCase(filedAddress(prRef.externalId, names)) === wanted);
           if (match === undefined) continue;
           keys.add(identifier.toUpperCase());
           shown = match.prRef.externalId.slice(0, match.prRef.externalId.lastIndexOf("#"));
@@ -228,14 +234,17 @@ export class PullRequestAgents {
     if (!("nodeId" in target)) return target;
     const keys = keysOf(target);
     if (!hasKey(keys)) return notStarted(target);
-    const entry = this.#entry(pull);
+    const names = this.#names();
+    this.#moveRenamed(names);
+    const kept = keptUnder(pull, names);
+    const entry = this.#entry(kept);
     const current = entry === undefined ? undefined : listed(entry, roster);
     const same = current !== undefined && sameAgent(current, target);
     // A late report from gh never undoes a handover.
     if (operation.action === "opened" && entry !== undefined && !same) return refuse("already-named", `${entry.name} is already named for this pull request`);
     const problem = caller === undefined ? null : this.#mayName(caller, target, operation.action, { entry, current, same, fleet });
     if (problem !== null) return refuse("refused", problem);
-    return this.#keep(pull, target, { action: operation.action, caller, entry, same });
+    return this.#keep(kept, target, { action: operation.action, caller, entry, same });
   }
 
   #target(operation: Exclude<Operation, { action: "read" }>, caller: Agent | undefined, fleet: FleetReading): Agent | Refusal {
@@ -294,6 +303,7 @@ export class PullRequestAgents {
     if (this.#closed || this.#database === undefined) return;
     try {
       const { roster, notReporting } = this.#options.fleet();
+      this.#moveRenamed(this.#names());
       const changed: [Pull, Entry][] = [];
       const gone: [Pull, Entry][] = [];
       for (const row of this.#database.prepare("SELECT * FROM pull_request_agents").all()) {
@@ -334,6 +344,33 @@ export class PullRequestAgents {
     return this.#database ??= openWalStore(this.#options.path, "pull request agents", schema);
   }
 
+  /** Parses the whole stored review answer, so read once for each question or agent list. */
+  #names(): RepositoryNames {
+    return storedRepositoryNames(this.#options.tracked()?.store());
+  }
+
+  /** Runs on every agent list too, so no row stays under a name that `cairn repository forget` gives up later. */
+  #moveRenamed(names: RepositoryNames): void {
+    const database = this.#store();
+    const former = database.prepare("SELECT * FROM pull_request_agents").all().flatMap((row) => {
+      const from = { repository: String(row.repository), number: Number(row.number) };
+      const to = keptUnder(from, names);
+      return oneCase(to.repository) === from.repository ? [] : [{ from, to, entry: { ...entryOf(row), shown: to.repository } }];
+    });
+    if (former.length === 0) return;
+    inTransaction(database, () => {
+      for (const { from, to, entry } of former) {
+        const standing = this.#entry(to);
+        if (standing === undefined || standing.since < entry.since) this.#write(to, entry);
+        this.#delete(from);
+      }
+    });
+  }
+
+  #delete({ repository, number }: Pull): void {
+    this.#store().prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
+  }
+
   #entry({ repository, number }: Pull): Entry | undefined {
     const row = this.#store().prepare("SELECT * FROM pull_request_agents WHERE repository = ? AND number = ?").get(oneCase(repository), number);
     return row === undefined ? undefined : entryOf(row);
@@ -351,9 +388,9 @@ export class PullRequestAgents {
   }
 
   /** A kept answer from before the agent was named says nothing about that naming. */
-  #forgetIfNewer({ repository, number }: Pull, entry: Entry, github: GitHubPullRequestResponse): void {
+  #forgetIfNewer(pull: Pull, entry: Entry, github: GitHubPullRequestResponse): void {
     if (github.outcome !== "read" || !isOver(github) || Date.parse(github.readAt) <= Date.parse(entry.since)) return;
-    this.#store().prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
+    this.#delete(pull);
   }
 }
 

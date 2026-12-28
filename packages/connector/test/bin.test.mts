@@ -2638,6 +2638,45 @@ void test("a gateway Gemini ACP child gets the route's flags ahead of the subcom
   assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), ["acp", "--cli_dir_name=cairn-acp"]);
 });
 
+void test("a Gemini list client reads from Cairn's own agy folder, with no route and no key", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-list-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const started: (readonly string[])[] = [];
+  const environments: NodeJS.ProcessEnv[] = [];
+  const inherited = { HOME: root, GOOGLE_API_KEY: "a-key-of-this-shell", GEMINI_API_KEY: "another-key-of-this-shell", HTTPS_PROXY: "http://127.0.0.1:8" };
+  const client = await createGeminiAcpClient(root, () => {}, inherited, undefined, { listing: true,
+    readHelp: () => Promise.resolve("--cli_dir_name"),
+    startChild: (args, env) => { started.push(args); environments.push(env); throw new Error("no child in this test"); } });
+  await assert.rejects(client.call({ method: "session/list", params: {}, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+    signal: context.signal }));
+  await client.stopAndWaitForExit();
+  assert.deepEqual(started, [["acp", "--cli_dir_name=cairn-acp"]]);
+  assert.deepEqual(environments, [{ HOME: root, GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:9", GEMINI_API_KEY: "cairn-gateway-placeholder",
+    NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" }]);
+});
+
+void test("a Gemini list on Windows runs the installed agy a gateway call runs", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-acp-win-list-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const installed = join(root, "AppData", "Local", "agy", "bin", "agy.exe");
+  await mkdir(dirname(installed), { recursive: true });
+  await copyFile(process.execPath, installed);
+  const started: string[] = [];
+  const client = await createGeminiAcpClient(root, () => {}, { HOME: root, USERPROFILE: root }, undefined, { listing: true, platform: "win32",
+    resolveAgy: () => Promise.resolve(installed), readHelp: () => Promise.resolve("--cli_dir_name"),
+    windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) },
+    startChild: (_args, _env, executable) => { started.push(executable); throw new Error("no child in this test"); } });
+  await assert.rejects(client.call({ method: "initialize", params: {}, signal: context.signal, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }));
+  await client.stopAndWaitForExit();
+  assert.deepEqual(started, [await realpath(installed)]);
+});
+
+void test("agy's help probe ends when the list it runs for is aborted", async () => {
+  await assert.rejects(readAgyAcpHelp(process.execPath, {}, AbortSignal.abort()), { name: "AbortError" });
+});
+
 void test("Gemini ACP preserves the route change refusal before creating a child", {
   skip: process.platform !== "darwin" && process.platform !== "linux",
 }, async () => {
