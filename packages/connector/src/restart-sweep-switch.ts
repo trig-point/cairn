@@ -316,14 +316,14 @@ export class SwitchStarts {
   private async end(saved: SavedSwitch, state: "stopped" | "closed", reason: NonNullable<SavedSwitch["reason"]>, detail?: string): Promise<void> {
     // Start on the row begins with a fresh count.
     this.progress.delete(saved.id);
-    let closed = false;
+    let ended = false;
     await this.sweep.switches.update(saved.id, (current) => {
       // Cancelled or moved on since it was judged.
       if (current.state !== saved.state) return undefined;
-      closed = state === "closed";
+      ended = true;
       return { ...without(current, "detail"), state, reason, ...(detail === undefined ? {} : { detail }) };
     });
-    if (closed) this.sweep.log(`switch ${saved.id}: closed (${reason})`);
+    if (ended) this.sweep.log(`switch ${saved.id}: ${state} (${reason})`);
   }
 
   private pause(progress: Progress): void {

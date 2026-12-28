@@ -1660,6 +1660,7 @@ void test("five passing refusals in a row stop the switch", async (context) => {
   made.state.answer = refusal("busy");
   for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
   assert.deepEqual([made.state.started.length, await made.standing()], [5, ["stopped", "start-refused", "start refused"]]);
+  assert.equal(made.state.lines.filter((line) => /^switch \S+: stopped \(start-refused\)$/u.test(line)).length, 1);
 });
 
 void test("a switch left starting by a crash before the first key is only looked for", async (context) => {
