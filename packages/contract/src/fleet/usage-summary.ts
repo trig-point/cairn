@@ -5,7 +5,9 @@ type UsageAccount = Extract<UsageProviderState, { status: "fresh" }>["accounts"]
 type FormatTime = (instant: number) => string;
 
 const NO_GATEWAY = "No shared accounts in use";
-const NOT_SHARING = { "sign-in-required": "needs a sign-in", refused: "refused", off: "turned off" } as const;
+const NOT_SHARING: Record<Exclude<UsageAccount["accountState"], "active" | "unknown">, string> = {
+  "sign-in-required": "needs a sign-in", refused: "refused", off: "turned off",
+};
 
 /** What the account has left in percent, or null when it cannot be told. Codex accounts can report a week and no five-hour window. */
 export function accountRoom({ accountState, fiveHour, weekly }: UsageAccount): number | null {
@@ -32,9 +34,16 @@ function timeFormat(now: number, timeZone: string | undefined): FormatTime {
 const resetTime = (window: PlaneUsageWindow): number | undefined =>
   window.status === "available" && window.resetAt !== null ? Date.parse(window.resetAt) : undefined;
 
+// A current week at 100 percent is full whatever an old 5-hour reading says, which the judge's `accountRoom` leaves unknown.
+const summaryRoom = (account: UsageAccount): number | null => {
+  const { accountState, weekly } = account;
+  return accountState === "active" && weekly.status === "available" && !weekly.stale && Math.round(weekly.percentUsed) >= 100
+    ? 0 : accountRoom(account);
+};
+
 /** When a full account has room again: the later reset of its full windows. */
 function freeAt({ fiveHour, weekly }: UsageAccount): number | undefined {
-  const resets = [fiveHour, weekly].filter(window => window.status === "available" && Math.round(window.percentUsed) >= 100).map(resetTime);
+  const resets = [fiveHour, weekly].filter(window => window.status === "available" && !window.stale && Math.round(window.percentUsed) >= 100).map(resetTime);
   return resets.every(reset => reset !== undefined) ? Math.max(...resets) : undefined;
 }
 
@@ -46,7 +55,7 @@ function firstAfter(now: number, instants: readonly (number | undefined)[]): num
 function poolSummary(name: string, accounts: readonly UsageAccount[], now: number, format: FormatTime): string {
   const sharing = accounts.filter(({ accountState }) => accountState === "active" || accountState === "unknown");
   if (sharing.length === 0) return `${name}: no account is sharing the work`;
-  const rooms = sharing.map(account => ({ account, room: accountRoom(account) }));
+  const rooms = sharing.map(account => ({ account, room: summaryRoom(account) }));
   const free = rooms.filter(({ room }) => room !== null && room > 0).length;
   const unknown = rooms.filter(({ room }) => room === null).length;
   const parts = [`${name}: ${free} of ${sharing.length} accounts can take requests.`];

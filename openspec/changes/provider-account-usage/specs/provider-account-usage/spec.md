@@ -169,7 +169,7 @@ The plane SHALL offer a read-only usage request to authenticated operators and a
 #### Scenario: Web and CLI read the current snapshot
 
 - **WHEN** authorized clients request the same unchanged plane snapshot
-- **THEN** the browser and CLI report the same labels, windows, timestamps and availability states
+- **THEN** the browser and `cairn usage --json` report the same labels, windows, timestamps and availability states
 
 #### Scenario: An orchestrator reads a pool with one account full
 

@@ -108,6 +108,10 @@ void test("the usage summary counts the accounts that can take requests and give
     ["Gemini with no keys", [weekOnly], weekOnlyLines, geminiRead(["active"]),
       ["Gemini: 1 of 1 accounts active", "  Gemini 1  active · requests not read"]],
     ["Gemini with no accounts or keys", [weekOnly], weekOnlyLines, geminiRead([]), ["Gemini: no accounts or keys"]],
+    ["week full, old 5-hour reading", [account(null, used(100, "2027-01-05T00:00:00.000Z", true), used(100, "2027-01-02T08:00:00.000Z")), weekOnly], [
+      "Claude: 1 of 2 accounts can take requests. Week used: 23% to 100%. Next one free: Jan 2, 8:00 AM",
+      "  Claude 1  5 hours old reading · week 100%, resets Jan 2, 8:00 AM",
+      "  Claude 2  5 hours not reported · week 23%, resets Jan 3, 7:12 PM"]],
     ["Gemini states not known", [weekOnly], weekOnlyLines, geminiRead(["active", null, "disabled"], ["unknown", null]), [
       "Gemini: 1 of 3 accounts active (1 not known), state of 2 keys not known",
       "  Gemini 1      active · requests not read",
