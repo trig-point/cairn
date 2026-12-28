@@ -103,6 +103,7 @@
         "src/review-tool-input.ts",
         "src/review-report.ts",
         "src/architecture.ts", // The host and the web app import the model check by this subpath.
+        "src/guides.ts", // The CLI and the MCP server import it by this subpath.
         "src/tracked-work.ts",
         "src/tracked-work-page.ts",
         "src/tracked-work-page.testing.ts", // Sample data for web stories and tests.
