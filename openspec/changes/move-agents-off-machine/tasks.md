@@ -31,7 +31,7 @@ Version 1, as the operator approved it on Dec 25, 2026. Nothing here is built be
   - Reviews and approach checks only: ask the mode when queued work is about to start, also for rounds started on the machine itself (`packages/cli/src/review-panel/command.ts:467`).
   - Light refuses them without waiting for CAI-4216. What runs is finished and shown, so that the operator sees when the machine is free.
 - [ ] 1.5a CAI-7105 Heavy test runs leave a machine alone that is light or off (depends on: 1.3)
-  - First name the program that really starts a heavy test run on a member machine. The push-check reader only lists entries (`packages/connector/src/push-checks.ts:58`).
+  - First name the program that really starts a heavy test run on a member machine. The connector no longer reads the task ledger (CAI-7626).
   - That program asks for the mode before it gives out the slot, and says the reason and the end time.
 - [ ] 1.5b CAI-7106 Our CI runner takes no new job while its machine is light or off (depends on: 1.3)
   - Our CI runner takes no new job while its machine is light or off. The job in progress is finished; a waiting job is not reported as failed.

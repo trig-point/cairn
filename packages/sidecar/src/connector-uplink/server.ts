@@ -10,7 +10,7 @@ import { isProviderUsageFrame, parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME,
 import type { ProviderUsageReadings } from "./provider-usage.ts";
 import { ReviewHistoryRouter, type ReviewHistoryControlLeg } from "./review-history.ts";
 import type { ManagedRoutes } from "@cairn/contract/fleet";
-import { MODEL_BALANCER_IDS, type ModelBalancerId, type GatewayHealth, type LaneCredentials, type ReviewCredentials, type MachineLoadSample, type PushCheckObservation } from "@cairn/contract/fleet";
+import { MODEL_BALANCER_IDS, type ModelBalancerId, type GatewayHealth, type LaneCredentials, type ReviewCredentials, type MachineLoadSample } from "@cairn/contract/fleet";
 import { LaneCalibrationReadings, type LaneCalibrationReading } from "./lane-calibration.ts";
 import { disconnectedReviewCapacity, reviewCapacityClock, ReviewCapacityReadings, visibleReviewCalibration, type ReviewCapacityClock, type ReviewCapacityReading } from "./review-capacity.ts";
 import { FleetAgentProfiles, type AgentProfileAuthorizationStore, type ApprovedAgentProfileReader } from "./agent-profile.ts";
@@ -448,7 +448,6 @@ type AdmittedLeg = {
     versions?: MemberLaunchVersions | undefined;
   };
   machineLoad?: Readonly<{ sample: MachineLoadSample; sessionId: string; receivedAt: number }>;
-  pushChecks?: PushCheckObservation;
   laneCalibration?: LaneCalibrationReadings;
   laneCalibrationNegotiated?: boolean;
   reviewCapacity?: ReviewCapacityReadings;
@@ -1189,11 +1188,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   public machineLoadFor(nodeId: string, credentialGeneration: number) {
     const leg = this.connections.get(nodeId)?.leg;
     return leg?.credentialGeneration === credentialGeneration ? leg.machineLoad : undefined;
-  }
-
-  public pushCheckReadings() {
-    return [...this.connections].flatMap(([nodeId, { leg }]) => leg.pushChecks === undefined
-      ? [] : [[nodeId, leg.pushChecks] as const]);
   }
 
   public laneCalibrationFor(nodeId: string, credentialGeneration?: number): LaneCalibrationReading {
@@ -2595,9 +2589,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   ): void {
     if (currentControl && frame.machineLoad !== undefined && frame.machineLoad.sequence > (leg.machineLoad?.sample.sequence ?? 0)) {
       leg.machineLoad = { sessionId: leg.id, sample: frame.machineLoad, receivedAt: performance.now() };
-    }
-    if (currentControl && frame.pushChecks !== undefined && frame.pushChecks.sequence > (leg.pushChecks?.sample.sequence ?? 0)) {
-      leg.pushChecks = { sessionId: leg.id, sample: frame.pushChecks, receivedAt: performance.now() };
     }
     const laneCalibrationReceipt = currentControl && leg.laneCalibrationNegotiated === true
       ? leg.laneCalibration?.receive(leg.nodeId, frame.nonce, frame.laneCalibration) : undefined;

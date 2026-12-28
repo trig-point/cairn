@@ -35,11 +35,7 @@ An operator-authorized maintenance window SHALL permit bounded trials on at most
 - **AND** if no compatible valid measurement exists, the associated limit is unknown
 
 ### Requirement: Fleet observations retain their source and freshness
-The sidecar SHALL report each node's live lanes, live agents, active agents, idle lanes, CPU and RAM, running review panels, research fan-outs, Actions runners and jobs, GitHub CI and push checks using the sources in the design. Each source SHALL independently distinguish verified zero from unknown. Within the current publisher session for a node and source, an older or duplicate observation MUST NOT replace a newer accepted observation. A newly admitted publisher session starts a new ordering sequence and superseded publishers cannot send observations. GitHub jobs outside the Cairn fleet SHALL appear only as fleet-level CI activity.
-
-#### Scenario: A local source fails while the fleet feed is current
-- **WHEN** the live lane inventory answers completely and the push-check ledger cannot be read
-- **THEN** the lane count remains known and the push-check count is unknown with a reason
+The sidecar SHALL report each node's live lanes, live agents, active agents, idle lanes, CPU and RAM, running review panels, research fan-outs, Actions runners and jobs, and GitHub CI using the sources in the design. Each source SHALL independently distinguish verified zero from unknown. Within the current publisher session for a node and source, an older or duplicate observation MUST NOT replace a newer accepted observation. A newly admitted publisher session starts a new ordering sequence and superseded publishers cannot send observations. GitHub jobs outside the Cairn fleet SHALL appear only as fleet-level CI activity.
 
 #### Scenario: A connector reconnects before its first full inventory
 - **WHEN** the previous connector session ends and the new session has yet to deliver a complete inventory

@@ -13,8 +13,8 @@
 
 ## 2. Report other workloads
 
-- [ ] 2.1 Report running push checks from the task ledger
-  Use the existing ledger reader. Distinguish a known zero from an unavailable read.
+- ~~2.1 Report running push checks from the task ledger~~
+  Struck (CAI-7626): the build before a push is removed (CAI-7625), so there is no push check to count.
 - [ ] 2.6 Define the per-node review capacity contract
   Own the authenticated wire format, separate freshness bounds for calibration and activity, and sidecar receiver fixture. CAI-4182 waits for this contract.
 - [ ] 2.2 Report review capacity from the review service

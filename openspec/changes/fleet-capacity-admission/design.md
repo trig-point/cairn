@@ -26,7 +26,6 @@ The connector reads local sources and publishes observations through the fleet c
 | CPU and RAM use, admission load | The host sidecar and remote connectors read their own OS. Report load average, CPU use and free and total RAM independently. CAI-3144 owns heavy-command accounting and can consume these readings. Admission applies its own load decision. |
 | Review panels | CAI-4172 supplies the measured panel limit and current active panel count where its service covers the node. |
 | Research fan-outs | The research service supplies a complete live-run inventory scoped to its executing node. Reuse its run lifecycle. Its settled-run store and the retired Cairn research wire cannot supply live node counts. A missing publisher or missing attribution is unknown. |
-| Push checks | Existing machine-local task ledger and its liveness rules. Reuse its read path, including known empty, unavailable, and registered running work. |
 | Actions runners, runner jobs and GitHub CI | GitHub Actions runner and workflow-job APIs plus the configured mapping of runner IDs to nodes. Keep cloud jobs in a fleet-level view. A partial page, unresolvable runner attribution or API failure cannot prove an empty node. |
 
 CAI-2130 is already in the Fleet machine ledger project and remains the task-queue watch scope, including waiters and stuck-slot history. The fleet view reads running tasks. CAI-2130 owns the queue history. CAI-1646 is already in the same project and supplies contention evidence. Its admission replacement already shipped under CAI-1766. CAI-2130, CAI-1646
