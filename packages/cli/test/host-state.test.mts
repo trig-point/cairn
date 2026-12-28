@@ -576,6 +576,8 @@ cases.push(suite.test("a restore names the agents that started after the save, a
   assert.ok(["Started after the save: new-agent. Their model and effort are no longer known.", "claude's MCP servers cannot be read (SyntaxError).", "The update's install record cannot be read (Error). Tasks it added stay."]
     .every((line) => lines.includes(line)) && lines.some((line) => /^terminals: .+not a database/u.test(line)), lines.join("\n"));
   assert.deepEqual(lines.filter((line) => line.includes("is gone from")), ["Cairn's MCP server is gone from gemini. Run cairn setup to add it."]);
+  writeFileSync(gemini, JSON.stringify({ mcpServers: { "cairn-corpus": { disabled: true } } }));
+  assert.ok(!(await saved.system.registeredAgents()).found.includes("gemini"));
 }));
 
 cases.push(suite.test("a restore names every program that still runs and changes nothing, and goes on once they are stopped", async (context) => {

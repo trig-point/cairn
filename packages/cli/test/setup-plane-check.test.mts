@@ -537,15 +537,19 @@ for (const [name, node, corpusTools, asked, proof, notice] of [
   ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools not tried: claude (not registered)."],
   ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools not tried: claude (not reported)."],
   ["Gemini with the tool", "member", { gemini: "registered" }, undefined, "calls-not-recognized", "Cairn's tools not tried: gemini."],
+  ["Gemini whose registration is reported during the check", "member", { gemini: "missing" }, undefined, "calls-not-recognized", "Cairn's tools not tried: gemini."],
 ] as const) {
   void test(`the check says what it proved for ${name}`, SOCKET, async () => {
     const clock = new SteppedClock();
-    const plane = await startFakePlane({ statuses: [status(node, { agentCliPresence: { [name.startsWith("Gemini") ? "gemini" : "claude"]: "present" }, ...GEMINI_GATEWAY, ...(corpusTools === undefined ? {} : { corpusTools }) })] });
+    const told = (reported: typeof corpusTools | { gemini: "registered" }) => status(node, { agentCliPresence: { [name.startsWith("Gemini") ? "gemini" : "claude"]: "present" }, ...GEMINI_GATEWAY, ...(reported === undefined ? {} : { corpusTools: reported }) });
+    const statuses = [told(corpusTools)];
+    const plane = await startFakePlane({ statuses });
     const tools: (boolean | undefined)[] = [];
+    let waits = 0;
     try {
-      const result = await checkSetupPlane(["host"], {}, signal(), { only: node, readGeminiUsage, loadEndpoint: () => Promise.resolve(plane.endpoint), clock, pause: () => { clock.advance(SETUP_TOOL_REPORT_WAIT_MS); return Promise.resolve(); },
-        checkAgent: (input, environment, ports) => { tools.push(input.tool); return success(input, environment, ports); } });
-      assert.deepEqual([result.ok, tools, result.results[0]?.tools, result.notices], [true, [asked], proof, [notice]]);
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: node, readGeminiUsage, toolsWait: () => { waits += 1; }, loadEndpoint: () => Promise.resolve(plane.endpoint), clock, pause: () => { clock.advance(SETUP_TOOL_REPORT_WAIT_MS); return Promise.resolve(); },
+        checkAgent: (input, environment, ports) => { tools.push(input.tool); if (input.kind === "gemini") statuses[0] = told({ gemini: "registered" }); return success(input, environment, ports); } });
+      assert.deepEqual([result.ok, tools, result.results[0]?.tools, result.notices, waits], [true, [asked], proof, [notice], name === "a machine without the tool" ? 1 : 0], result.failure?.reason);
     } finally { await plane.close(); }
   });
 }

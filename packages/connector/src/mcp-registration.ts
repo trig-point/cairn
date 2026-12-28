@@ -33,6 +33,11 @@ export async function registeredEntry(cli: McpAgent, file: string): Promise<unkn
   }
 }
 
+/** agy starts no server that is switched off. */
+export function switchedOff(cli: McpAgent, entry: unknown): boolean {
+  return cli === "gemini" && field(entry, "disabled") === true;
+}
+
 function entryIn(cli: McpAgent, text: string): unknown {
   // agy takes an empty file as one without servers.
   if (cli === "gemini" && text.trim() === "") return undefined;
@@ -59,8 +64,7 @@ function fileReader(cli: "claude" | "gemini", file: string, onDiagnostic?: (mess
     let unread: string | undefined;
     try {
       const entry = entryIn(cli, readFileSync(file, "utf8"));
-      // agy starts no server that is switched off.
-      state = entry === undefined || cli === "gemini" && field(entry, "disabled") === true ? "missing" : "registered";
+      state = entry === undefined || switchedOff(cli, entry) ? "missing" : "registered";
     } catch (error) {
       // A parse error quotes the file, which holds keys, so only a code is named.
       const code = error instanceof Error && "code" in error ? String(error.code) : "not JSON";

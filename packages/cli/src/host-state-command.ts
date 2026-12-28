@@ -10,7 +10,7 @@ import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "./host-state.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
-import { configFile, registeredEntry } from "./mcp-registration-record.ts";
+import { configFile, registeredEntry, switchedOff } from "./mcp-registration-record.ts";
 import { setupAgents } from "./setup-agent-types.ts";
 import { flipReleaseLink, readReleaseLink, releaseLinkMode, releaseLinkStopped, requireReleaseLinkTarget } from "./release-link.ts";
 import type { Output } from "./tracked-work-rollback.ts";
@@ -81,8 +81,10 @@ function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Con
 export async function registeredAgents(environment: NodeJS.ProcessEnv): ReturnType<HostSystem["registeredAgents"]> {
   const found: string[] = [], unread: { agent: string; reason: string }[] = [];
   for (const agent of setupAgents) {
-    try { if (await registeredEntry(agent, configFile(agent, environment, environment.USERPROFILE ?? homedir())) !== undefined) found.push(agent); }
-    catch (error) { unread.push({ agent, reason: (error as Error).name }); }
+    try {
+      const entry = await registeredEntry(agent, configFile(agent, environment, environment.USERPROFILE ?? homedir()));
+      if (entry !== undefined && !switchedOff(agent, entry)) found.push(agent);
+    } catch (error) { unread.push({ agent, reason: (error as Error).name }); }
   }
   return { found, unread };
 }

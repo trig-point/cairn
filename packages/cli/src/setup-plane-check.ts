@@ -14,7 +14,7 @@ import { readProtectedText } from "./admission-files.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { listenForStdinCancel } from "./setup-stdin-cancel.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, TOOL_REPORT_POLL_MILLISECONDS, SETUP_TOOL_REPORT_WAIT_MS, readExpectation, SETUP_FINAL_AGENTS, type SetupCheckExpectation, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress, type SetupToolProof } from "./setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, TOOL_REPORT_POLL_MILLISECONDS, SETUP_TOOL_REPORT_WAIT_MS, readExpectation, type SetupCheckExpectation, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress, type SetupToolProof } from "./setup-final-types.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { SetupCheckFailure } from "./setup-check-fault.ts";
 import { checkPlaneAgent, fallbackCode, planeAgentCheckName, type PlaneAgentCheckInput, type PlaneAgentCheckResult } from "./setup-plane-agent.ts";
@@ -205,8 +205,10 @@ function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInv
 /** A kind must answer with Cairn's tool only where the machine says a start gets the server. */
 function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAgent): "required" | "not-registered" | "not-reported" | "calls-not-recognized" {
   const reported = status?.corpusTools?.[kind];
-  if (reported === "registered") return TOOL_CALL_AGENTS.includes(kind) ? "required" : "calls-not-recognized";
-  return reported === undefined ? "not-reported" : "not-registered";
+  if (reported === undefined) return "not-reported";
+  // Its "missing" can be from before setup registered the tools.
+  if (!TOOL_CALL_AGENTS.includes(kind)) return "calls-not-recognized";
+  return reported === "registered" ? "required" : "not-registered";
 }
 
 function toolNotices(results: SetupPlaneReport["results"]): string[] {
@@ -247,7 +249,8 @@ function requireUnchanged(machines: SetupPlaneReport["machines"], before: Map<st
       visit(nodeId);
       throw new SetupCheckFailure("uncertain", "machine-offline", "The machine went offline during the check.");
     }
-    const said = (status: AgentFeedStatusMessage | undefined) => JSON.stringify([status?.build, ...SETUP_FINAL_AGENTS.map(kind => status?.corpusTools?.[kind])]);
+    // Only a tool the check tries: Gemini's report can still follow its registration here.
+    const said = (status: AgentFeedStatusMessage | undefined) => JSON.stringify([status?.build, ...TOOL_CALL_AGENTS.map(kind => status?.corpusTools?.[kind])]);
     if (said(before.get(nodeId)) === said(after.get(nodeId))) continue;
     visit(nodeId);
     throw new SetupCheckFailure("uncertain", "build-changed", "The machine's build or tools changed during the check.");

@@ -40,7 +40,7 @@
       "name": "Agent CLIs",
       "technology": "Claude Code, Codex, Gemini, Muse",
       "description": "The coding agents themselves, each in a herdr pane, on its own login or the gateway.",
-      "details": "Cairn starts Claude Code, Codex, Gemini and Muse as ordinary programs inside herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's and Codex's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel starts its seats as CLI processes.",
+      "details": "Cairn starts Claude Code, Codex, Gemini and Muse as ordinary programs inside herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's, Codex's and Gemini's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel starts its seats as CLI processes.",
       "parent": null,
       "pointers": [
         {

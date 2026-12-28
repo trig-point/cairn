@@ -16,7 +16,8 @@ export function installCommandResult(outcome: InstallOutcome | CheckedHostInstal
     const line = outcome.reasonCode === undefined ? `cairn: ${outcome.reason}` : codedReason(outcome.reasonCode, `cairn: ${outcome.reason}`);
     return { exitCode: outcome.usage === true ? 2 : 1, stdout: "", stderr: `${line}\n${notice}${resumes}` };
   }
-  const agents = outcome.failedAgents?.map(agent => agent === "claude" ? "Claude" : SETUP_AGENTS[agent].name).join(" and ") ?? "corpus";
+  const failed = outcome.failedAgents?.map(agent => agent === "claude" ? "Claude" : SETUP_AGENTS[agent].name);
+  const agents = failed === undefined ? "corpus" : new Intl.ListFormat("en-GB").format(failed);
   if (outcome.claudeRegistrationFailed === true) return { exitCode: retry === undefined ? 4 : 3, stdout: "",
     stderr: `Install written; ${agents} registration failed.\n${notice}${resumes}` };
   if (retry !== undefined) return { exitCode: 3, stdout: "", stderr: `Plane applied and ready. ${notice}${resumes}` };

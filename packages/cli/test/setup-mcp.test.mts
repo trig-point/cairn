@@ -412,6 +412,7 @@ void test("an upgrade says nothing about an agent CLI that is not installed, and
     ["not installed, entry under CODEX_HOME", undefined, false, '[mcp_servers.cairn-corpus]\ncommand = "node"\n', absent, "elsewhere"],
     ["not installed, config unreadable", undefined, false, 'key = "synthetic-secret\n', absent],
     ["registered but its CLI is not found", undefined, true, undefined, []],
+    ["Gemini's earlier entry without agy", undefined, false, undefined, [/^gemini MCP registration skipped: gemini MCP add failed: .*did not find agy\nIt still names the earlier release\./u]],
     ["installed and unreadable", "process.exit(1);", false, undefined, [new RegExp(`^${unread}codex MCP read-back failed \\(exit 1\\)`, "u")]],
     ["lookup failed", undefined, false, undefined, [new RegExp(`^${unread}.*lookup failed \\(exit 3\\)`, "u")]],
   ] as const) {
@@ -426,6 +427,12 @@ void test("an upgrade says nothing about an agent CLI that is not installed, and
       await mkdir(join(sample.home, codexHome || ".codex"));
       await writeFile(join(sample.home, codexHome || ".codex", "config.toml"), codexConfig);
     }
+    const geminiFile = join(sample.home, ".gemini", "config", "mcp_config.json");
+    const geminiEntry = label.startsWith("Gemini") ? JSON.stringify({ mcpServers: { "cairn-corpus": { command: NEW_POSIX.nodePath, args: ["/old/release/packages/mcp/dist/server.mjs"], env: environment } } }) : undefined;
+    if (geminiEntry !== undefined) {
+      await mkdir(dirname(geminiFile), { recursive: true });
+      await writeFile(geminiFile, geminiEntry);
+    }
     const scoped = { ...selected, environment: { ...selected.environment, ...agent.environment, CODEX_HOME: codexHome && join(sample.home, codexHome) } };
     const printed: string[] = [];
     const work = repointStaleMcpRegistrations(scoped, signal, undefined, line => { printed.push(line); });
@@ -433,6 +440,7 @@ void test("an upgrade says nothing about an agent CLI that is not installed, and
     else assert.deepEqual(await work, [], label);
     assert.equal(printed.length, printedLines.length, label);
     printedLines.forEach((line, index) => assert.match(printed[index]!, line, label));
+    if (geminiEntry !== undefined) assert.equal(await readFile(geminiFile, "utf8"), geminiEntry);
     assert.doesNotMatch(printed.join("\n"), /synthetic-secret/u, label);
   }
 });
@@ -571,17 +579,16 @@ async function geminiFixture(content?: string) {
 const OTHER_SERVER = { command: "/usr/bin/true", env: { MADE_UP_KEY: "made-up-value" }, unknownField: 1 };
 
 void test("setup gives a chosen Gemini the tools once, repoints an earlier release's entry and writes no receipt line that the release before can't read", options, async context => {
-  const remove = ["mcp", "remove", "cairn-corpus"];
-  for (const [before, writes] of [["no file", ["add"]], ["an empty file", ["add"]], ["another server", ["add"]], ["an earlier release", ["remove", "add"]], ["an upgrade", ["remove", "add"]]] as const) {
+  for (const before of ["no file", "an empty file", "another server", "an earlier release", "an upgrade"]) {
     const world = await geminiFixture(before === "an empty file" ? "" : undefined);
     context.after(world.sample.cleanup);
     const earlier = { ...world.launch, args: [join(dirname(world.sample.home), "old", "packages", "mcp", "dist", "server.mjs")] };
     const others = before === "no file" || before === "an empty file" ? {} : { other: OTHER_SERVER };
     if (before === "another server") await writeFile(world.file, JSON.stringify({ mcpServers: others, topLevel: 1 }));
-    if (writes.length === 2) await writeFile(world.file, JSON.stringify({ mcpServers: { ...others, "cairn-corpus": earlier }, topLevel: 1 }));
+    if (before === "an earlier release" || before === "an upgrade") await writeFile(world.file, JSON.stringify({ mcpServers: { ...others, "cairn-corpus": earlier }, topLevel: 1 }));
     if (before === "an upgrade") assert.deepEqual(await repointStaleMcpRegistrations(world.context, signal, world.run, line => world.lines.push(line)), ["gemini"]);
     for (let attempt = 0; attempt < 2; attempt++) assert.equal((await world.setup()).exitCode, 0, world.lines.join("\n"));
-    assert.deepEqual(world.calls, writes.map(write => write === "add" ? world.add : remove), before);
+    assert.deepEqual(world.calls, [world.add], before);
     assert.deepEqual(JSON.parse(await readFile(world.file, "utf8")), { mcpServers: { ...others, "cairn-corpus": world.launch }, ...(others.other === undefined ? {} : { topLevel: 1 }) });
     const receipt = await readReceipt(receiptPath(world.context.environment, world.context.platform)!);
     assert.deepEqual(receipt?.entries.filter(entry => entry.kind === "mcp") ?? [], [], before);
@@ -594,6 +601,7 @@ void test("setup changes nothing in a Gemini file whose entry is not its own, is
     ["switched off", "gemini MCP cairn-corpus is switched off in <file>. Switch it on with: agy mcp enable cairn-corpus"],
     ['{\n  // made-up-value\n  "mcpServers": {}\n}', "Cannot read gemini MCP cairn-corpus in <file>. It must be JSON without comments."],
     ['{ "mcpServers": { "other": "made-up-value', "Cannot read gemini MCP cairn-corpus in <file>. It must be JSON without comments."],
+    ['{ "mcpServers": ["made-up-value"] }', "Cannot read gemini MCP cairn-corpus in <file>."],
   ] as const) {
     const world = await geminiFixture();
     context.after(world.sample.cleanup);
