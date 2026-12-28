@@ -402,6 +402,7 @@ export class FeedLeaseRouterController {
       "director.role.request": { kind: "unsupported" },
       "director.pane-size.request": { kind: "unsupported" },
       "director.crew.request": { kind: "unsupported" },
+      "repository.rename.request": { kind: "unsupported" },
       "fleet.health.get": { kind: "unsupported" },
       "tracked-work.page.get": { kind: "unsupported" },
       "tracked-work.summary.get": { kind: "unsupported" },

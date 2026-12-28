@@ -47,7 +47,7 @@ import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
-import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
+import { createAgentRolesDisposition, SenderIdentityStore, resumeRolesLookup, storedRoleLookup } from "./sender-identity.ts";
 import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
@@ -116,6 +116,7 @@ import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
 import { directorRoleDisposition, directorStarts } from "./director-role.ts";
 import { crewHolders, directorCrewDisposition } from "./director-crew.ts";
+import { repositoryLinkDisposition } from "./repository-link.ts";
 import { knownCrewRepositories } from "./crew-repositories.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
@@ -2050,6 +2051,8 @@ async function composeStartedSidecar(
         sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
         crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew, onError: error => diagnostics(error) }),
+      "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory,
+        stopping: lookupsStopping.signal, onError: error => diagnostics(error) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         readAsks: asks.readStartupAskWords,
@@ -3053,6 +3056,7 @@ function composedSpawnHandler(options: Readonly<{
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(options.senderIdentity, options.diagnostics),
+    resumeRolesFor: resumeRolesLookup(options.senderIdentity, options.diagnostics),
     conditionalCloseFor: (nodeId) => uplink?.conditionalPaneCloseFor(nodeId) === true,
     openSessionFor: (nodeId, sessionId) => {
       const open = options.consumer.getRoster().find((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId);

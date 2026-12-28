@@ -52,6 +52,11 @@ with it, the architecture map wins.
 - [Architecture](architecture.md): the packages, the three protocols, and diagrams of spawn
   (from the browser or `cairn lane start`), typing, prompts and corpus reads and writes across
   machines.
+- [What the extras need](what-you-need.md): the accounts and programs behind each extra, and
+  which computers can run agents.
+- [Reviews](reviews.md): start a review of your branch, watch it and read the result.
+- [Updates](updates.md): get a new version onto each computer, what stops meanwhile, and how to go
+  back.
 - [Install Cairn](onboarding.md): start here to install, then follow the page for your
   operating system and the pages for Cloudflare, the corpus, signing and the final check. Day two,
   troubleshooting and backup have their own pages.

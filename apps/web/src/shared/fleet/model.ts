@@ -124,6 +124,8 @@ export interface AgentRow {
   identityRef?: FleetParentRef;
   parentLabel?: string;
   role?: AgentRole;
+  /** The role the running session was started with; absent is unknown. */
+  startedRole?: AgentRole;
   agentKind?: SupportedAgentKind;
   slashCommands?: readonly NonNullable<AgentStateMessage["slashCommands"]>[number][];
   /**
