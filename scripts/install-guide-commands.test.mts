@@ -56,14 +56,17 @@ function guideCommandFindings(markdown: string, pinned: string, goingBack = fals
     if (/^(?:install|uninstall|revoke|admit|setup)\s+--/u.test(command)) {
       findings.push({ line, command, reason: "a Cairn command starts with cairn" });
     }
-    // Going back runs the old release's own install; the launcher runs the release that is installed now.
-    const oldRelease = goingBack && command.startsWith("& $node packages\\cli\\dist\\bin.js install ");
-    if (!oldRelease && /packages[/\\]cli[/\\]dist[/\\]bin\.js/u.test(command)) {
+    // After an update that died, the installed cairn can still be the old release's, which may not know the restore.
+    const newRelease = goingBack && command === '& $node "$new\\packages\\cli\\dist\\bin.js" host-state restore $backup';
+    if (goingBack && !newRelease && /host-state restore/u.test(command)) {
+      findings.push({ line, command, reason: "going back restores with the new release's own command" });
+    }
+    if (!newRelease && /packages[/\\]cli[/\\]dist[/\\]bin\.js/u.test(command)) {
       findings.push({ line, command, reason: "the CLI runs through the cairn launcher" });
     }
-    // Without the flag, restoring replaces what was written after the backup, without a word.
-    if (goingBack && /tracked-work restore/u.test(command) && !command.includes("--if-unchanged")) {
-      findings.push({ line, command, reason: "going back restores only with --if-unchanged" });
+    // It restores one part of the backup and, without a flag, replaces what was written since without a word.
+    if (goingBack && /tracked-work restore/u.test(command)) {
+      findings.push({ line, command, reason: "going back restores with host-state restore" });
     }
     for (const match of command.matchAll(/node-v(\d+\.\d+\.\d+)/gu)) {
       if (match[1] !== pinned) findings.push({ line, command, reason: `the bootstrap's Node is ${pinned}, not ${match[1]}` });

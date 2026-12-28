@@ -31,6 +31,7 @@ const entrySchema = z.strictObject({
   /** Open: neither machine starts. Started: the new machine may start, and the move can no longer go back. */
   outcome: z.enum(["open", "started", "done", "went-back"]),
 }).refine((entry) => entry.how !== "setup" || entry.outcome === "done", "a setup entry is done at once");
+export const hostRecordEntrySchema = entrySchema;
 const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
   .refine(({ entries }) => entries.every((entry, index) => {
     const later = entries.slice(index + 1).filter(({ role }) => role === entry.role);

@@ -59,7 +59,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["design_decision", "workflow_change", "pull_request_agent"];
+const EVERY_AGENT_TOOLS = ["design_decision", "receipt_check", "workflow_change", "pull_request_agent"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -288,12 +288,14 @@ void test("behind the shared process of a Mac host the pane is not checked, and 
 	assert.deepEqual(checked, [PANE]);
 });
 
-void test("the usage read sends no pane ID and returns a snapshot with an unread provider whole", async context => {
+void test("the usage read sends no pane ID and returns the summary, then the snapshot whole", async context => {
 	const sidecar = await host(context, () => usageReply(JSON.stringify(SNAPSHOT)));
-	const {call} = await machine(context, sidecar.port, {});
+	const {call} = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "orchestrator"});
 	const answer = await call(USAGE);
 	assert.equal(answer.isError, false);
-	assert.deepEqual(JSON.parse(answer.text), SNAPSHOT);
+	const lines = answer.text.split("\n");
+	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
+	assert.deepEqual(JSON.parse(lines.at(-1)!), SNAPSHOT);
 	const request = sidecar.connections[0]?.frames.at(-1);
 	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
@@ -680,6 +682,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool/u);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
@@ -906,6 +909,14 @@ void test("design_decision lists without a pane on a Mac host's shared process, 
 	const own = await machine(context, sidecar.port);
 	assert.equal((await own.call({name: "design_decision", arguments: {action: "add", result: "found"}})).isError, true);
 	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("receipt_check asks the host without a pane and shows the result with the whole message", async context => {
+	const sidecar = await host(context, () => ({type: ["receipt-check", "result"].join("."), result: {kind: "checked", check: {result: "found", how: "chosen", text: "Yes"}}}));
+	const shared = await machine(context, sidecar.port, {MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call({name: "receipt_check", arguments: {words: "Yes", ask: "one"}}),
+		{text: "found (chosen, not said)\n  Whole message: \"Yes\"", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "receipt-check.request", words: "Yes", ask: "one"});
 });
 
 void test("design_decision lowers a build's ID, and a lost answer to a different entry says to read the list first", async context => {
