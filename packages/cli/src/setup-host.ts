@@ -7,7 +7,7 @@ import { gatewayCeiling, hasLocalGateway, installCeiling } from "./setup-restart
 import { HERDR_RESTORE_CEILING_MILLISECONDS } from "./member-herdr-restore.ts";
 import { createSetupHostRuntime, HOST_NAME_WAIT_MILLISECONDS } from "./setup-host-runtime.ts";
 import { SetupStepFailed, setupCommandName } from "./setup-types.ts";
-import { createGatewayRefusals, recordFirst, type SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
+import { createGatewayRefusals, type SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
 import { HumanStepRequired, type SetupHandoffs } from "./setup-handoffs.ts";
 import { createSetupReadinessSteps, setupReadinessSelection } from "./setup-readiness.ts";
 import { installPhases } from "./install-progress.ts";
@@ -51,7 +51,7 @@ export function setupWebhookRouteRequest(answers: SetupAnswers): HostInstallRequ
 }
 
 export function setupGatewayReadinessSteps(): SetupStep<SetupAnswers>[] {
-  return createSetupReadinessSteps<SetupAnswers>(setupReadinessSelection).map(recordFirst);
+  return createSetupReadinessSteps<SetupAnswers>(setupReadinessSelection);
 }
 
 type SetupHostStepOptions = {

@@ -1,7 +1,7 @@
 import { probeBalancerPort } from "@cairn/connector";
 import { MODEL_BALANCER_IDS, resolveConfigFilePath, type ModelBalancerId } from "@cairn/contract/config";
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
-import { readGatewayMoveRefusal, readGatewayStanding } from "@cairn/contract/host-record";
+import { readGatewayMoveRefusal, readGatewayStanding, readGatewayUnreadable } from "@cairn/contract/host-record";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
@@ -131,7 +131,7 @@ async function stopOne(run: StopRun, agreed: boolean, { only, first }: Readonly<
 }
 
 async function printGoAhead(context: GatewayStopContext, inWsl: boolean, failed: boolean): Promise<number> {
-  const unread = failed ? undefined : await unreadLine(context);
+  const unread = await readGatewayUnreadable(context.environment);
   if (unread !== undefined) context.print(unread);
   if (failed || unread !== undefined) {
     context.print(STOP_UNKNOWN);
@@ -183,11 +183,6 @@ const endedBadly = (state: ServerState) => state.outOfMemory || state.exitCode !
 const staysDown = async ({ environment }: GatewayStopContext) => await readGatewayMoveRefusal(environment) !== undefined;
 
 const closedHere = async ({ environment }: GatewayStopContext) => (await readGatewayStanding(environment)).kind === "closed";
-
-/** Why the record, the stop file or the config can't be read, which leaves no go-ahead. */
-async function unreadLine({ environment }: GatewayStopContext): Promise<string | undefined> {
-  return (await readGatewayStanding(environment)).kind === "unreadable" ? readGatewayMoveRefusal(environment) : undefined;
-}
 
 /** Docker starts an `always` container again after a restart of the computer, even a stopped one. */
 export async function blockRestart(run: StopRun, { id, name }: Readonly<{ id: string; name: string }>): Promise<void> {
@@ -296,7 +291,7 @@ async function allowStoppingWsl(run: StopRun, servers: readonly Server[]): Promi
     run.goAhead.inWsl ||= inWsl;
     return undefined;
   }
-  const unread = await unreadLine(run.context);
+  const unread = await readGatewayUnreadable(run.context.environment);
   if (unread !== undefined) {
     print(unread);
     print(STOP_UNKNOWN);

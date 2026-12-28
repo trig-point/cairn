@@ -4054,7 +4054,7 @@ function earlierTeamClaude(t: TestContext, directory: string) {
   return { pin, adapter, server, record };
 }
 
-for (const [label, state] of [["running", {}], ["stopped", { running: false }], ["on the old restart policy", { restart: "unless-stopped" }]] as const) {
+for (const [label, state] of [["running", {}], ["stopped", { running: false }], ["on the old restart policy", { restart: "unless-stopped" }], ["blocked by a stop", { restart: "no" }]] as const) {
   void test(`an install leaves a TeamClaude ${label} on an earlier pin alone with the registry unreachable`, async (t) => withTemporaryDirectory(async (directory) => {
     const { pin, adapter, server, record } = earlierTeamClaude(t, directory);
     Object.assign(server, state);
@@ -4067,6 +4067,7 @@ for (const [label, state] of [["running", {}], ["stopped", { running: false }], 
     assert.ok(output.includes(`TeamClaude runs 1.0.0; this Cairn has ${MODEL_GATEWAY_IMAGES.claude.reference.split(":").at(-1)}. Update with: cairn model-gateway update`), output.join("\n"));
     assert.equal(output.some((line) => line.startsWith("Ready: none. Not checked: Claude.")), true);
     assert.equal(savedImage(record), pin.reference);
+    assert.equal(output.includes("teamclaude doesn't start with the computer. Run: cairn model-gateway start"), label === "blocked by a stop", output.join("\n"));
   }));
 }
 
@@ -6146,6 +6147,18 @@ void test("gateway stop on the machine the gateways left reaches the containers 
   assert.deepEqual(gateway.adapter.calls.filter((call) => call.argumentsList[1] === "start"), []);
 });
 
+for (const broken of ["record", "stop file"] as const) void test(`gateway stop names an unreadable ${broken} that another answer would hide`, async (t) => {
+  const gateway = await stoppable(t);
+  const { recordPath, gatewayFaultPath } = resolveHostRecordPaths(gateway.context.environment);
+  await recordMovedGateways(gateway.context.environment, "old");
+  if (broken === "record") await writeFile(gatewayFaultPath, JSON.stringify({ version: 1, machine: "new", number: 1, at: new Date(0).toISOString() }), { mode: 0o600 });
+  await writeFile(broken === "record" ? recordPath : gatewayFaultPath, "{", { mode: 0o600 });
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1, gateway.output.join("\n"));
+  const named = `Can't read ${broken === "record" ? recordPath : gatewayFaultPath}: `;
+  assert.ok(gateway.output.some((line) => line.startsWith(named)), gateway.output.join("\n"));
+  assert.deepEqual(gateway.output.filter((line) => line.includes("stop WSL")), ["Do not stop WSL."]);
+});
+
 void test("gateway start puts back the restart policy a closed stop took, on Cairn's containers only", async (t) => {
   const gateway = await stoppable(t);
   const { claude, codex, gemini } = gateway;
@@ -6419,7 +6432,7 @@ for (const role of ["member", "host"] as const) void test(`a ${role} install ask
     await recordDoneMove(fixture.context.environment);
     const docker = Object.assign(new FakeDockerAdapter(), { run: () => assert.fail("Docker was asked") });
     const request = role === "member" ? { ...memberRequest, modelGateway: true }
-      : { role, nodeId: "old", overwrite: false, modelGatewayMachine: "old", relayHostname: "relay.example.test" };
+      : { role, nodeId: "old", overwrite: false, modelGatewayMachine: "old", relayHostname: ["relay", "example", "test"].join(".") };
     const outcome = await runInstall(request, { ...fixture.context, docker });
     assert.equal(outcome.status === "refused" ? outcome.reason : outcome.status, "new runs the gateways. Nothing was written.");
   } finally { await fixture.close(); }

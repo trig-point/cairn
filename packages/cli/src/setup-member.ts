@@ -11,7 +11,7 @@ import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import { OLD_HERDR_NOT_RESTARTED } from "./member-install-services.ts";
 import type { InstallOutcome } from "./install-types.ts";
 import { createSetupMemberRuntime, type SetupMemberRuntime } from "./setup-member-runtime.ts";
-import { createGatewayRefusals, recordFirst, type SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
+import { createGatewayRefusals, type SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
 import { HumanStepRequired, type SetupHandoffs } from "./setup-handoffs.ts";
 import { SetupStepFailed, setupCommandName, setupInstallFailure } from "./setup-types.ts";
 
@@ -94,7 +94,7 @@ export function setupMemberSteps(options: {
     },
   };
   const readiness = createSetupReadinessSteps<SetupAnswers>(setupReadinessSelection)
-    .map(recordFirst).map(step => ({ ...step, applies: (context: SetupContext<SetupAnswers>) => applies(context) && step.applies(context) }));
+    .map(step => ({ ...step, applies: (context: SetupContext<SetupAnswers>) => applies(context) && step.applies(context) }));
   // A check runs again after the action, so each named line prints once per setup run.
   const printed = new Set<string>();
   const once = (line: string) => { if (!printed.has(line)) { printed.add(line); options.print(line); } };

@@ -501,6 +501,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   });
   if ("reason" in preflight) return preflight.reason;
   printEarlierPins(inputs, plan);
+  await printBlockedEarlierPins(inputs, plan, preflight);
   for (const resource of inputs.record.modelGateway?.resources ?? []) {
     if (resource.kind === "container" && MODEL_BALANCER_IDS.some((kind) => !(removing && kind === "gemini") && !balancers.includes(kind)
       && findGatewayPin(kind, resource.image) !== undefined)) inputs.print(`Left Docker container ${resource.name} unchanged.`);
@@ -2396,6 +2397,19 @@ function printEarlierPins(inputs: Pick<ModelGatewayResourceInputs, "print">, pla
   for (const container of selectedContainers(plan)) {
     const line = earlierGatewayPinLine(BALANCER_OF[container.kind], container.image);
     if (line !== undefined) inputs.print(line);
+  }
+}
+
+/** An earlier pin keeps its settings, the `no` a stop left among them, so the person is told how to undo it. */
+async function printBlockedEarlierPins(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, { existingContainers }: ModelGatewayInstallPreflight): Promise<void> {
+  for (const container of selectedContainers(plan)) {
+    const existing = existingContainers.get(container.name);
+    if (!existing?.exists || earlierGatewayPinLine(BALANCER_OF[container.kind], container.image) === undefined
+      || !containerWasCreatedByCairn(inputs.record, container.name, existing.id)) continue;
+    const current = await inspectContainerById(inputs.adapter, container, existing.id);
+    if (!("reason" in current) && current.exists && current.settings.restart === "no") {
+      inputs.print(`${container.name} doesn't start with the computer. Run: cairn model-gateway start`);
+    }
   }
 }
 

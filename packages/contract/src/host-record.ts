@@ -274,6 +274,17 @@ export async function readGatewayMoveRefusal(environment: ConfigEnvironment = pr
   return standing.kind === "closed" ? gatewaysRunOn(standing.machine) : undefined;
 }
 
+/** The first of the record, the stop file and the config that can't be read, with its cause. No answer may hide another. */
+export async function readGatewayUnreadable(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  const entries = await readGatewayEntries(environment);
+  if (entries instanceof UnreadableHostFile) return entries.message;
+  const saved = await readHostFile(resolveHostRecordPaths(environment).gatewayFaultPath, faultSchema).catch(asUnreadable);
+  if (saved instanceof UnreadableHostFile) return saved.message;
+  if (entries.length === 0) return undefined;
+  try { await configuredNodeId(environment); } catch (error) { return asUnreadable(error).message; }
+  return undefined;
+}
+
 /**
  * For a start gate, which can't wait: true only when an open gateways move was read. A record that can't be read stops
  * no start, the host's word still does.

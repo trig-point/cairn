@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { legacyCorpusHostname } from "../src/corpus-older-install.ts";
+import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { buildHostInstallConfig, buildInstallConfig, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { withWindowsFixturePowerShell, writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
@@ -103,6 +104,22 @@ await test("CAI-3910 a failed or cancelled run leaves its parts unrecorded, even
     const hostInstall = setup.step("install", "host-install", () => cancelled ? Promise.resolve(controller.abort()) : Promise.reject(new Error("install failed")));
     assert.equal(await setup.run(argumentsList, [setup.step("connect", "tunnel"), hostInstall, setup.step("connect", "reachability"), setup.step("agents", "mcp")], controller.signal), cancelled ? 130 : 1);
     assert.deepEqual([setup.ran, await setup.parts()], [ran, kept]);
+  }
+}));
+
+await test("setup on a machine the record closes ends before any check or step, in the whole setup and in connect", options, async context => withWindowsFixturePowerShell(async () => {
+  const closed: SetupAnswers = { ...host, gatewayKinds: ["claude"], destination: { ...host.destination, modelGatewayMachine: host.nodeId },
+    cloudflare: { ...host.cloudflare!, relayHostname: `relay.${recorded.zone.name}` } };
+  for (const argumentsList of [[], ["connect"]]) {
+    const setup = await machine(context, closed, seeded("install"));
+    const move = { role: "gateways", number: 1, machine: "new", previousMachine: host.nodeId, by: "operator", how: "button" } as const;
+    await recordOpenMove(move, setup.environment);
+    await recordMoveOutcome(move, "started", setup.environment);
+    await recordMoveOutcome(move, "done", setup.environment);
+    const before = await setup.tree();
+    const docker = new Proxy({}, { get: () => assert.fail("Docker was asked") }) as never;
+    assert.equal(await setup.run(argumentsList, undefined, undefined, { docker }), 1, setup.lines.join("\n"));
+    assert.deepEqual([setup.lines.at(-1), setup.ran, await setup.tree()], ["new runs the gateways.", [], before]);
   }
 }));
 
