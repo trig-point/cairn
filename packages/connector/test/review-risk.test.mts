@@ -480,7 +480,7 @@ void test("no panel is stored only with the switch on, and only for the text cha
     scoreVersion: 1, rulesVersion: RISK_RULES.version, ...more });
   let sent = 0;
   const store = async (host: ReturnType<typeof setup>, more: object = {}, operationId = `no-panel-${++sent}`) => {
-    const reply = await host.send({ name: "review_no_panel_record", operationId, arguments: change(more) as Record<string, string> });
+    const reply = await host.send({ name: "review_no_panel_record", operationId, arguments: change(more) });
     assert.ok(reply.outcome === "tool-result", JSON.stringify(reply));
     const { status, code, message } = JSON.parse((reply.result.content[0] as unknown as { text: string }).text) as Record<string, string>;
     return status ?? `${code}: ${message}`;

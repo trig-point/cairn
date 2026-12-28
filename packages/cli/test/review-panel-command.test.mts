@@ -3099,7 +3099,7 @@ void test("--panel auto runs the panel the risk level names, and code whose leve
   assert.match(none.said, /no panel needed, only text changed/u);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "auto-none-text")), false);
   assert.deepEqual(asked, [question]);
-  const cases: [string, object, string[], object | undefined][] = [
+  const cases: [string, object, readonly string[], object | undefined][] = [
     ["auto-none-code", { level: "none", reasons: ["very-low-score"] }, quickSeats, { panel: "quick", level: "none" }],
     ["auto-quick", {}, quickSeats, { panel: "quick", level: "quick" }],
     ["auto-full", { level: "full", reasons: ["auth-place"] }, full, { panel: "full", level: "full" }],
@@ -3113,7 +3113,7 @@ void test("--panel auto runs the panel the risk level names, and code whose leve
     const ran = await (says(answer), auto(id));
     assert.deepEqual([ran.status, ran.seats], ["passed", seats], `${id}: ${ran.said}`);
     assert.deepEqual(asked, [question], id);
-    const stored = sent[0]!.arguments.panelChoice;
+    const stored: (typeof sent)[number]["arguments"]["panelChoice"] = sent[0]!.arguments.panelChoice;
     assert.deepEqual(stored && { panel: stored.panel, level: stored.level }, choice, id);
   }
 });
