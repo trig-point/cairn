@@ -201,13 +201,15 @@ function launchObservations(
   const model = live?.model ?? start.model;
   const startEffort = live?.effortUnnamed === true || start.effort === UNRECORDED_LAUNCH_VALUE ? undefined : start.effort;
   const effort = live?.effort ?? startEffort;
-  const effortSource = live?.unconfirmed === true ? "unconfirmed" : live?.effort === undefined ? "at-start" : "live";
+  // A switch of model can move the effort with it.
+  const switching = live?.switching === true;
+  const effortSource = live?.unconfirmed === true || switching ? "unconfirmed" : live?.effort === undefined ? "at-start" : "live";
   return {
     // The start's effort is no longer what the session runs on.
     ...(live?.effortUnnamed === true ? { effort: UNRECORDED_LAUNCH_VALUE } : {}),
     // A start alias such as `opus[1m]` is not a model name the field accepts.
     ...(model === undefined || model === UNRECORDED_LAUNCH_VALUE || !modelPattern.test(model) ? {}
-      : { modelObservation: { value: model, source: live?.model === undefined ? "at-start" : "live" } }),
+      : { modelObservation: { value: model, source: switching ? "unconfirmed" : live?.model === undefined ? "at-start" : "live" } }),
     ...(effort === undefined ? {} : { effortObservation: { value: effort, source: effortSource } }),
   };
 }

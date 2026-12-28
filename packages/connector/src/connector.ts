@@ -466,6 +466,8 @@ export type FleetConnectorOptions = Readonly<{
   releaseBuild?: string;
   /** Read at every control hello and heartbeat; absent reports nothing. */
   corpusTools?: () => CorpusToolsReport;
+  /** Reads an agent's default model around a model switch. */
+  defaultModel?: ActionExecutorOptions["defaultModel"];
   /**
    * The vendor readers transcript.read serves from, with the configured clip and reply frame
    * bytes. The hello advertises transcript.read only while at least one reader is registered.
@@ -838,6 +840,8 @@ export class FleetConnector {
           githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           onEffortKey: (paneId) => options.launchReadback?.effortKeySent(paneId),
+          defaultModel: options.defaultModel,
+          onModelSwitch: (paneId, sessionId, at) => options.launchReadback?.modelSwitched(paneId, sessionId, at),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,

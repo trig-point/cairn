@@ -1,5 +1,6 @@
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
+import { MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
@@ -425,6 +426,10 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   /** Keys go out through the host's connector, but its agents are read here, so this process has to hear of them. */
   public effortKeySent(paneId: string): void {
     this.#paneReaders?.launchReadback.effortKeySent(paneId);
+  }
+
+  public modelSwitched(paneId: string, sessionId: string, at: number): void {
+    this.#paneReaders?.launchReadback.modelSwitched(paneId, sessionId, at);
   }
 
   #stampTickets(event: RawFeedEvent): RawFeedEvent {
@@ -2674,10 +2679,13 @@ function composedInputPort(options: Readonly<{
   });
 }
 
-/** Tells the host's own readings about an effort key that reached one of its panes. */
+/** A switch these end still happened. */
+const SWITCHED_NOTICES: ReadonlySet<string> = new Set([MODEL_SWITCH_NOTICES["default-changed"], MODEL_SWITCH_NOTICES["default-unchecked"]]);
+
+/** Tells the host's own readings about an effort key or a model switch that reached one of its panes. */
 export function hearingEffortKeys(
   localNodeId: string,
-  local: Readonly<{ effortKeySent: (paneId: string) => void }>,
+  local: Readonly<{ effortKeySent: (paneId: string) => void; modelSwitched: (paneId: string, sessionId: string, at: number) => void }>,
   port: DaemonInputPort,
 ): DaemonInputPort {
   const send = port.sendKeys.bind(port);
@@ -2686,8 +2694,23 @@ export function hearingEffortKeys(
     if (nodeId === localNodeId && keys.some(key => key === "shift+up" || key === "shift+down")) local.effortKeySent(paneId);
     return note;
   };
+  const prompt = port.submitPrompt.bind(port);
+  const submitPrompt: DaemonInputPort["submitPrompt"] = async (...call) => {
+    const [nodeId, paneId, text] = call;
+    const sessionId = nodeId === localNodeId && modelSwitchTarget(text) !== undefined ? call[6]?.requireIdleEmpty?.claudeSessionId : undefined;
+    const calledAt = Date.now();
+    const heard = (): void => { if (sessionId !== undefined) local.modelSwitched(call[3].expectedTerminalId ?? paneId, sessionId, calledAt); };
+    try {
+      const sent = await prompt(...call);
+      heard();
+      return sent;
+    } catch (error: unknown) {
+      if (error instanceof Error && SWITCHED_NOTICES.has(error.message)) heard();
+      throw error;
+    }
+  };
   // Replaced on the port itself: a copy would lose the methods its class holds.
-  return Object.assign(port, { sendKeys });
+  return Object.assign(port, { sendKeys, submitPrompt });
 }
 
 function composedInputObserver(options: Readonly<{
