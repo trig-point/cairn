@@ -52,7 +52,7 @@ async function fixture(context: TestContext) {
   return { run, root, storePath, asksPath, statePath, folder: join(root, "backup"), live: () => [sha256(storePath), sha256(asksPath)] };
 }
 
-void test("the restore exclusion list contains only the fourteen approved refresh entries", () => {
+void test("the restore exclusion list contains only the fifteen approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
     "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "notice_hours", "observations", "outside_tickets", "ready_waits", "refresh_counter", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
   ]);

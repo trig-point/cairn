@@ -249,6 +249,8 @@ export class KeelNotices {
   readonly #pending = new Map<string, number>();
   /** The messages that are queued or being written, one per crew and recipient. */
   readonly #waiting = new Set<string>();
+  /** By listener, beside the stored time, so that the hour holds when the store cannot be written. */
+  readonly #toldAt = new Map<string, string>();
   readonly #candidates = new WeakMap<KeelNoticePass, Candidate[]>();
   /** Projects whose tickets could not be read, logged once until they can. */
   readonly #unread = new Set<string>();
@@ -426,8 +428,21 @@ export class KeelNotices {
     for (const { message, text } of ready) {
       if (this.#waiting.size >= KEEL_NOTICES_IN_FLIGHT) return;
       // Asked at each send: an earlier one of this round may have taken the listener's hour.
-      const toldAt = this.#rows.noticeToldAt(message.listener) ?? null;
-      if (!this.#waiting.has(message.listener) && past(toldAt, KEEL_NOTICE_GAP_MS, message.parts[0]!.candidate.input.evaluatedAt)) this.#send(message, text);
+      if (!this.#waiting.has(message.listener) && this.#hourOver(message.listener, message.parts[0]!.candidate.input.evaluatedAt)) this.#send(message, text);
+    }
+  }
+
+  #hourOver(listener: string, now: number): boolean {
+    return [this.#toldAt.get(listener), this.#rows.noticeToldAt(listener)].every((at) => past(at ?? null, KEEL_NOTICE_GAP_MS, now));
+  }
+
+  #saveToldAt(listener: string): void {
+    const at = new Date(this.#now()).toISOString();
+    this.#toldAt.set(listener, at);
+    try {
+      if (this.#rows.saveNoticeToldAt(listener, at).kind === "busy") this.#diagnostics("Tracked work: the time of a ticket notice was not stored: the store was busy.");
+    } catch (error) {
+      this.#diagnostics(`Tracked work: the time of a ticket notice was not stored: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -681,6 +696,8 @@ export class KeelNotices {
     const unchanged = ({ row, key, title, priority }: NoticeTicket) => ready.some((ticket) => sameSubject(ticket.row, row) && ticket.key === key && ticket.title === title && ticket.priority === priority);
     if (!named.every(unchanged)) return false;
     const reading = this.#crewOf(now, pass);
+    // The lanes can name another orchestrator that has no session yet, which gives no recipient to compare.
+    if (queued.audience.to === "crew" && reading?.crew != null && reading.crew.name !== queued.audience.crew.name) return false;
     // Needs no lane list: the director only receives notices for directed projects.
     if (queued.audience.to === "director" && !this.#directed(item, now.evidence, reading?.crew ?? queued.audience.of)) return false;
     const current = reading === undefined ? undefined : this.#recipients(now, pass, reading);
@@ -691,7 +708,7 @@ export class KeelNotices {
     const { audience, target } = parts[0]!.recipient;
     const record = (typed: boolean) => {
       if (this.#stopped) return;
-      if (this.#rows.saveNoticeToldAt(listener, new Date(this.#now()).toISOString()).kind === "busy") this.#diagnostics("Tracked work: the time of a ticket notice was not stored: the store was busy.");
+      this.#saveToldAt(listener);
       for (const { candidate, recipient, tickets } of parts) this.#record(candidate.input.item.itemId, recipient.audience, tickets, typed);
     };
     if (this.#logOnly) {
@@ -722,20 +739,19 @@ export class KeelNotices {
       }
       if (outcome === "possibly-written") record(false);
     };
-    let queued = false;
     try {
       sendKeelNotice(this.#options.reports, target, text, {
         wanted: () => {
-          withdrawn = !parts.every(({ candidate, recipient, tickets }) => this.#stillFor(candidate.input, recipient, tickets));
+          // A late receipt of an earlier send can have started the listener's hour.
+          withdrawn = !this.#hourOver(listener, this.#now()) || !parts.every(({ candidate, recipient, tickets }) => this.#stillFor(candidate.input, recipient, tickets));
           return !withdrawn;
         },
         written: this.#guarded(() => record(true)),
         settled: this.#guarded(settled),
       });
-      queued = true;
-    } finally {
-      // The throw goes on to the sweep, which logs it.
-      if (!queued) release();
+    } catch (error) {
+      release();
+      this.#diagnostics(`Tracked work: a ticket notice was not queued: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

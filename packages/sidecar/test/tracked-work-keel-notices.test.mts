@@ -486,15 +486,45 @@ void test("CAI-7294: a queued message is withdrawn when the project got another 
   assert.equal(run.sent[0]!.receipts.wanted!(), true);
   assert.equal(store.setOrchestratorName(items[0]!, "other-orch").kind, "saved");
   assert.equal(run.sent[0]!.receipts.wanted!(), false);
+  // The same for the orchestrator that only the lanes name.
+  const lanes = oneOutside(context);
+  lanes.run.evaluate();
+  lanes.run.state.fleet = { ...lanes.run.state.fleet, roster: [{ ...starting, message: { ...starting.message, sessionId: null } },
+    withOccurrence(agent({ id: "builder", ticket: "CAI-1", parent: "other-orch" }), "occ-builder")] };
+  assert.equal(lanes.run.sent[0]!.receipts.wanted!(), false);
 });
 
-void test("CAI-7294: a send that throws leaves the next round free to send", (context) => {
-  const { run } = crewOf(context, { "project-1": "CAI-2" }, [ORCH]);
-  run.sent.push = () => { throw new Error("no pane"); };
-  assert.throws(() => run.evaluate(), /no pane/u);
-  Reflect.deleteProperty(run.sent, "push");
+void test("CAI-7294: a send that throws is logged, and the round goes on with the other crews", (context) => {
+  const { store, run } = crewOf(context, { "project-1": "CAI-2" }, [ORCH, BOSS]);
+  register(store, "project-2");
+  observe(store, "project-2", { members: [member("CAI-1", "started"), member("CAI-9")], keel: [] });
+  run.state.fleet = { ...run.state.fleet, roster: [ORCH, BOSS, BUILDER] };
+  run.sent.push = () => { Reflect.deleteProperty(run.sent, "push"); throw new Error("no pane"); };
+  run.evaluate();
+  assert.deepEqual([run.sent.length, run.diagnostics], [1, ["Tracked work: a ticket notice was not queued: no pane"]]);
   run.round(READY + MINUTE);
+  assert.equal(run.sent.length, 2);
+});
+
+void test("CAI-7294: an hour that cannot be stored still holds, and the ticket rows are written", (context) => {
+  const { store, items, run } = crewOf(context, { "project-1": "CAI-2" }, [ORCH]);
+  store.saveNoticeToldAt = () => { throw new Error("disk full"); };
+  run.evaluate();
+  run.deliver();
+  assert.deepEqual(recorded(store, items[0]!), ["id-CAI-2"]);
+  observe(store, "project-1", { members: [member("CAI-2"), member("CAI-3")], keel: [], readAt: NOW + MINUTE });
+  run.evaluate(READY + HOUR - 1);
   assert.equal(run.sent.length, 1);
+});
+
+void test("CAI-7294: a queued message is not typed once a late receipt has started the hour", (context) => {
+  const { run } = crewOf(context, { "project-1": "CAI-2" }, [ORCH]);
+  run.evaluate();
+  run.sent[0]!.receipts.settled("not-written");
+  run.round(READY + INTERVAL);
+  assert.equal(run.sent[1]!.receipts.wanted!(), true);
+  run.sent[0]!.receipts.written();
+  assert.equal(run.sent[1]!.receipts.wanted!(), false);
 });
 
 void test("CAI-6840: a crew hears of a ticket after six hours ready, once more a day after it was told, and then no more", (context) => {
@@ -821,7 +851,8 @@ void test("CAI-6167: after stop nothing is sent and a late written receipt recor
   live.evaluate();
   store.close();
   assert.doesNotThrow(() => live.deliver());
-  assert.equal(live.diagnostics.length, 1);
+  // The hour and the rows are two writes, and each failure is logged.
+  assert.equal(live.diagnostics.length, 2);
 });
 
 void test("CAI-6167: the board's outside-keel count equals the confirmed set, triage included, and a sibling that cannot be trusted hides no ticket", async (context) => {

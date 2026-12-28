@@ -55,7 +55,7 @@ A task with a ticket reads **Ready** only when the plan's order, the ticket's Li
 
 Cairn types a message into an orchestrator's pane about ready tickets that have no lane and no open pull request. It starts with "Automated notice:". A crew gets one message for all of its projects, with or without a plan.
 
-- **Off at first.** `sidecar.readyTicketNotices` in the host's config is `log` until you change it. With `log`, no crew or director is told about any ticket: the host's log records what would be sent and to whom. Set it to `send` and restart the host.
+- **Off at first.** `sidecar.readyTicketNotices` in the host's config is unset at first, which counts as `log`. With `log`, no crew or director is told about any ticket: the host's log records what would be sent and to whom. Set it to `send` and restart the host.
 - **When.** After 6 hours of the time that the page shows, and once more a day later. A crew gets at most one message an hour, and so does the director about one crew.
 - **What it names.** The 3 tickets with the highest priority, and one number for the rest. Tickets with Low or no priority are only in that number. The number counts all of the crew's other tickets that wait with nobody on them, told before or not. When no other ticket is due, nothing is sent.
 - **What counts as told.** Only a ticket named in a typed message. When Cairn cannot tell whether it was typed, it sends the message again a day later. A refused or expired message is tried again after the next refresh.
