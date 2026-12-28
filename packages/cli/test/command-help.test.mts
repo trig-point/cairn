@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS } from "@cairn/contract/command-help";
+import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_COMMANDS_WITHOUT_OPERANDS } from "@cairn/contract/command-help";
 
 /** A place in the program that compares the word it was given: the file, the pattern, and the function to stay in. */
 type Place = readonly [file: string, pattern: RegExp, within?: string];
@@ -79,4 +79,8 @@ void test("every command the program answers has a help row, and every row is a 
     const parent = path.split(" ").slice(0, -1).join(" ");
     assert.ok(parent === "" || (rows.has(parent) && parent in DISPATCHERS), path);
   }
+});
+
+void test("every command listed as taking flags only is a command or a group of the table", () => {
+  assert.deepEqual([...CAIRN_COMMANDS_WITHOUT_OPERANDS].filter((path) => !CAIRN_COMMANDS.has(path) && !CAIRN_COMMAND_GROUPS.has(path)), []);
 });

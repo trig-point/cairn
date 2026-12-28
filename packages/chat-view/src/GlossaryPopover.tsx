@@ -2,7 +2,7 @@ import { Popover as PopoverPrimitive } from "radix-ui";
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import type { GlossaryAnswer, GlossarySource } from "./glossarySource.ts";
-import { POPOVER_MOTION_CLASSES, PopoverContainerContext, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
+import { POPOVER_MOTION_CLASSES, PopoverContainerContext, selectingText, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
 
 const SEARCH_LABEL = "Search the web";
 
@@ -79,7 +79,7 @@ export function GlossaryTerm({ source, term, context, element: Element = "code",
     });
   };
 
-  const { open, trigger, content, openedByHover, show, move, out, contentProps } = useHoverPopover<HTMLElement>({ clock: source.clock, onOpen: lookUp, focusInside });
+  const { open, trigger, content, openedByHover, show, move, out, contentProps } = useHoverPopover<HTMLElement>({ clock: source.clock, onOpen: lookUp, focusInside, heldBack: selectingText });
 
   // A reply that arrives while focus is on the popover moves focus to the link.
   useEffect(() => {
@@ -99,11 +99,12 @@ export function GlossaryTerm({ source, term, context, element: Element = "code",
         <Element
           aria-expanded={open}
           aria-haspopup="dialog"
-          aria-label={`Define ${term}`}
+          // A label replaces the content for a screen reader, so only a term that is the whole text gets one.
+          aria-label={children === term ? `Define ${term}` : undefined}
           className="cursor-help underline decoration-dotted underline-offset-2"
           data-glossary-term={term}
           // Releasing the button after selecting the text also clicks, and must not open a box over it.
-          onClick={() => { if (window.getSelection()?.isCollapsed !== false) show(false); }}
+          onClick={() => { if (!selectingText()) show(false); }}
           onKeyDown={press}
           onPointerLeave={out}
           onPointerMove={move}

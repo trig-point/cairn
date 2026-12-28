@@ -18,11 +18,10 @@ export function cairnCommandTerm(text: string): string | undefined {
   return term.slice(0, term.lastIndexOf(" ", GLOSSARY_TERM_MAX_CHARS));
 }
 
-/** Agent text with every Cairn command that carries a flag cut back to its command words. */
-export function withoutCairnArguments(text: string): string {
-  const programs = CAIRN_PROGRAMS.join("|");
-  return text.replace(/\\\r?\n/gu, " ").replace(new RegExp(String.raw`(?<![\w-])(?:${programs}) [^\r\n]*`, "gu"),
-    (line) => /\s-/u.test(line) ? cairnCommandWords(line)?.join(" ") ?? "" : line);
+/** Whether text near a term could hold a Cairn command line, whose values may be a credential. */
+export function mentionsCairn(text: string): boolean {
+  const lower = text.toLowerCase();
+  return CAIRN_PROGRAMS.some((program) => lower.includes(program));
 }
 
 /** True when a code span reads like a name, command, acronym or error code in one or two words. */

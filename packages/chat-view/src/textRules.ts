@@ -1,6 +1,6 @@
 import { GLOSSARY_CONTEXT_MAX_CHARS, GLOSSARY_TERM_MAX_CHARS } from "@cairn/contract";
 
-import { cairnCommandTerm, codeSpanAddress, isGlossaryTerm, withoutCairnArguments } from "./codeSpans.ts";
+import { cairnCommandTerm, codeSpanAddress, isGlossaryTerm, mentionsCairn } from "./codeSpans.ts";
 
 export interface TreeNode {
   type: string;
@@ -42,13 +42,6 @@ function textOf(node: TreeNode): string {
   return node.type === "text" || node.type === "raw" ? node.value ?? "" : (node.children ?? []).map(textOf).join("");
 }
 
-/** What of a node's text may leave the page: a Cairn command in it keeps its command words only. */
-function contextText(node: TreeNode): string {
-  if (node.type === "text" || node.type === "raw") return withoutCairnArguments(node.value ?? "");
-  const command = node.tagName === "code" ? cairnCommandTerm(textOf(node).trim()) : undefined;
-  return command ?? (node.children ?? []).map(contextText).join("");
-}
-
 /** The block's text before `target`, so the context is centred on the marked span rather than the term's first match. */
 function textBefore(node: TreeNode, target: TreeNode): string | undefined {
   if (node === target) return "";
@@ -57,7 +50,7 @@ function textBefore(node: TreeNode, target: TreeNode): string | undefined {
   for (const child of node.children ?? []) {
     const inner = textBefore(child, target);
     if (inner !== undefined) return before + inner;
-    before += contextText(child);
+    before += textOf(child);
   }
   return undefined;
 }
@@ -95,8 +88,9 @@ export const DEFINITION: TextRule = {
     const command = cairnCommandTerm(text);
     if (command === undefined && !isGlossaryTerm(text)) return undefined;
     const term = command ?? clipTerm(text);
-    // A command is its own context: the rest of its line stays on the page.
-    const context = command !== undefined || block === undefined ? term : glossaryContext(contextText(block), term, textBefore(block, code) ?? "");
+    // Near a mention of Cairn the term travels alone, so no value of a command line beside it leaves the page.
+    const around = command !== undefined || block === undefined ? "" : textOf(block);
+    const context = around === "" || mentionsCairn(around) ? term : glossaryContext(around, term, textBefore(block!, code) ?? "");
     return { ...code, data: { ...code.data, glossary: { term, context } } };
   },
 };
