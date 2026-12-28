@@ -10,7 +10,9 @@ const AVAILABILITY_CODES: readonly string[] = [
 
 /** The refusal line of a corpus reply when it is about availability, safe to hand on in full. */
 export function corpusAvailabilityLine(text: string): string | undefined {
-  return text.split("\n").find((line) => AVAILABILITY_CODES.includes(/^\[([\w-]+)\]/u.exec(line)?.[1] ?? ""));
+  // Only the first line: a later one can be text the error quotes.
+  const line = text.split("\n").find((candidate) => !candidate.startsWith("build: "));
+  return AVAILABILITY_CODES.includes(/^\[([\w-]+)\]/u.exec(line ?? "")?.[1] ?? "") ? line : undefined;
 }
 
 const UNREACHABLE_CAUSES = {
