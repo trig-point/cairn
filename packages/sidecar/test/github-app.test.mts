@@ -1,0 +1,394 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, verify } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { after } from "node:test";
+import { inspect } from "node:util";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, githubAppListSchema } from "@cairn/contract";
+import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
+import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
+import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes } from "../src/github-app.ts";
+import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
+
+const directory = await mkdtemp(join(tmpdir(), "cairn-github-app-test-"));
+after(() => rm(directory, { recursive: true, force: true }));
+
+const { privateKey: pem, publicKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" },
+});
+const CODE = "planted-code-4f1c9a";
+const SHORT_KEY = "ghs_planted-short-lived-key";
+const SECRETS = [CODE, SHORT_KEY, ...pem.split("\n").filter(line => line.length > 40)];
+const ACCOUNT = 4242;
+
+const conversion = (owner = ACCOUNT) => ({ id: 77, name: "Tidewaiter trig-point ab12", client_id: "Iv1.client", pem, owner: { id: owner }, webhook_secret: null, client_secret: "not-stored" });
+
+/** The fields of an answer that these tests read. */
+type Body = { error?: string; action?: string; manifest?: unknown; app?: unknown; apps?: { appId?: number; kind?: string }[]; statuses?: { status: string }[] };
+
+/** GitHub as these routes see it; each test changes what a call answers. */
+function fakeGitHub() {
+  const calls: { method: string; path: string; authorization: string | null; type: string | null; body: string }[] = [];
+  const answers = {
+    account: () => Response.json({ id: ACCOUNT, type: "Organization" }),
+    conversion: ((): Response => Response.json(conversion(), { status: 201 })) as (signal: AbortSignal) => Response | Promise<Response>,
+    installations: ((): Response => Response.json([])) as (page: string) => Response,
+    token: () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories: [{ name: "cairn" }], permissions: { checks: "write", metadata: "read" } }, { status: 201 }),
+  };
+  const request: typeof fetch = async (input, options) => {
+    const url = input as URL;
+    calls.push({ method: options?.method ?? "GET", path: url.pathname, authorization: new Headers(options?.headers).get("authorization"), type: new Headers(options?.headers).get("content-type"), body: typeof options?.body === "string" ? options.body : "" });
+    if (url.pathname.startsWith("/users/")) return answers.account();
+    if (url.pathname.startsWith("/app-manifests/")) return answers.conversion(options!.signal!);
+    if (url.pathname === "/app/installations") return answers.installations(url.searchParams.get("page")!);
+    if (url.pathname.endsWith("/installation")) return Response.json({ id: 9 });
+    return answers.token();
+  };
+  return { calls, answers, request };
+}
+
+const memoryVault = () => {
+  const state = { value: undefined as string | undefined, writes: [] as string[], failures: 0 };
+  const lockDirectory = join(directory, `lock-${Math.random().toString(36).slice(2)}`);
+  const vault: CredentialVault = {
+    label: "GitHub app",
+    read: () => Promise.resolve(state.value),
+    takeWriteLock: () => takeVaultWriteLock(lockDirectory, "GitHub app"),
+    write: (value) => {
+      if (state.failures > 0) { state.failures--; return Promise.reject(new Error(`refused ${value}`)); }
+      state.writes.push(value);
+      state.value = value === "[]" ? undefined : value;
+      return Promise.resolve();
+    },
+  };
+  return { state, vault };
+};
+
+async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleHttp"]>[2]; vault?: ReturnType<typeof memoryVault> } = {}) {
+  const github = fakeGitHub();
+  const saved = options.vault ?? memoryVault();
+  const probe = memoryVault();
+  const clock = { now: 1_000_000 };
+  const logged: string[] = [];
+  const deadlines: AbortController[] = [];
+  const config = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN, UNTRUSTED_ORIGIN] };
+  const routes = new GitHubAppRoutes(config, saved.vault, probe.vault, {
+    fetch: github.request, now: () => clock.now, diagnostics: (message) => logged.push(message),
+    deadline: () => { const controller = new AbortController(); deadlines.push(controller); return controller.signal; },
+  });
+  const closed: PromiseWithResolvers<void>[] = [];
+  const server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    const gone = Promise.withResolvers<void>();
+    closed.push(gone);
+    response.once("close", gone.resolve);
+    assert.equal(routes.handleHttp(request, response, options.verifier), true);
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const answers: string[] = [];
+  const send = async (body: object | undefined, extra: { path?: string; origin?: string; signal?: AbortSignal } = {}) => {
+    const response = await fetch(base + (extra.path ?? GITHUB_APPS_PATH), {
+      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+      headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: extra.origin ?? ALLOWED_ORIGIN, "content-type": "application/json" },
+      ...(extra.signal === undefined ? {} : { signal: extra.signal }),
+    });
+    const text = await response.text();
+    answers.push(text);
+    return { status: response.status, body: (text === "" ? {} : JSON.parse(text)) as Body };
+  };
+  const begin = async (owner = "Trig-Point") => {
+    const answer = await send({ operation: "begin", kind: "checks", owner });
+    assert.equal(answer.status, 200);
+    return new URL(answer.body.action as string).searchParams.get("state")!;
+  };
+  const finish = (state: string, extra?: Parameters<typeof send>[1]) => send({ operation: "finish", state, code: CODE }, extra);
+  const exchanges = () => github.calls.filter(call => call.path.startsWith("/app-manifests/")).length;
+  const close = () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); });
+  return { github, saved, probe, clock, logged, deadlines, closed, answers, send, begin, finish, exchanges, close };
+}
+
+async function using(options: Parameters<typeof harness>[0], body: (use: Awaited<ReturnType<typeof harness>>) => Promise<void>) {
+  const use = await harness(options);
+  try { await body(use); } finally { await use.close(); }
+}
+
+void test("GitHub app begin answers GitHub's address and a private form with every right and no webhook", () => using({}, async ({ send, probe, saved }) => {
+  const answer = await send({ operation: "begin", kind: "checks", owner: "Trig-Point" });
+  const action = new URL(answer.body.action as string);
+  assert.equal(action.origin + action.pathname, `${GITHUB_WEB_ORIGIN}/organizations/trig-point/settings/apps/new`);
+  const manifest = answer.body.manifest as Record<string, unknown>;
+  assert.match(manifest.name as string, /^Tidewaiter trig-point [a-z0-9]{4}$/u);
+  assert.deepEqual({ ...manifest, name: "" }, {
+    name: "", url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, public: false, redirect_url: `${ALLOWED_ORIGIN}/settings`, default_events: [], hook_attributes: { url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, active: false },
+    default_permissions: { checks: "write", statuses: "write", metadata: "read", pull_requests: "read", contents: "read", actions: "read" },
+  });
+  assert.equal(probe.state.writes.length, 2);
+  assert.equal(probe.state.writes[1], "[]");
+  assert.deepEqual(saved.state.writes, []);
+}));
+
+void test("GitHub app begin uses a person's address and keeps the longest name within 34 characters", () => using({}, async ({ send, github }) => {
+  github.answers.account = () => Response.json({ id: ACCOUNT, type: "User" });
+  const answer = await send({ operation: "begin", kind: "checks", owner: "a".repeat(39) });
+  assert.equal(new URL(answer.body.action as string).pathname, "/settings/apps/new");
+  assert.equal((answer.body.manifest as { name: string }).name.length, 34);
+}));
+
+void test("GitHub app begin without a kind is refused", () => using({}, async ({ send, github }) => {
+  assert.equal((await send({ operation: "begin", owner: "trig-point" })).status, 400);
+  assert.deepEqual(github.calls, []);
+}));
+
+void test("GitHub app finish saves only the app's number, name, client id and key in its vault", () => using({}, async ({ begin, finish, saved }) => {
+  const answer = await finish(await begin());
+  assert.deepEqual(answer.body, { app: { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" } });
+  assert.deepEqual(JSON.parse(saved.state.value!), [{ kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", privateKey: pem }]);
+}));
+
+void test("GitHub app finish refuses a wrong, old or used mark and another page's address", () => using({}, async ({ begin, finish, clock, exchanges }) => {
+  const state = await begin();
+  assert.equal((await finish("wrong")).status, 409);
+  assert.equal((await finish(state, { origin: UNTRUSTED_ORIGIN })).status, 409);
+  clock.now += GITHUB_APP_MARK_LIFETIME_MS;
+  assert.equal((await finish(state)).status, 409);
+  assert.equal(exchanges(), 0);
+  const fresh = await begin();
+  assert.equal((await finish(fresh)).status, 200);
+  assert.equal((await finish(fresh)).status, 409);
+  assert.equal(exchanges(), 1);
+}));
+
+void test("GitHub app finish saves nothing for another account's app", () => using({}, async ({ begin, finish, github, saved }) => {
+  github.answers.conversion = () => Response.json(conversion(ACCOUNT + 1), { status: 201 });
+  const answer = await finish(await begin());
+  assert.deepEqual([answer.status, answer.body], [409, { error: "GitHub made this app for another account" }]);
+  assert.deepEqual(saved.state.writes, []);
+}));
+
+void test("GitHub app routes refuse the host's token where a sign-in is set up", () => using(
+  { verifier: { verify: () => Promise.resolve({ kind: "refused" }) } as never },
+  async ({ send, github }) => {
+    for (const body of [{ operation: "begin", kind: "checks", owner: "trig-point" }, { operation: "finish", state: "s", code: CODE }, { operation: "remove", appId: 1 }, undefined]) {
+      assert.equal((await send(body)).status, 403);
+    }
+    assert.deepEqual(github.calls, []);
+  }));
+
+void test("GitHub app finish saves one app after the browser goes away during the exchange", () => using({}, async ({ begin, finish, github, saved, closed }) => {
+  const state = await begin();
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), wrote = Promise.withResolvers<void>();
+  github.answers.conversion = async (signal) => {
+    entered.resolve();
+    await release.promise;
+    signal.throwIfAborted();
+    return Response.json(conversion(), { status: 201 });
+  };
+  const write = saved.vault.write;
+  Object.assign(saved.vault, { write: async (value: string) => { await write(value); wrote.resolve(); } });
+  const client = new AbortController();
+  const leaving = finish(state, { signal: client.signal });
+  await entered.promise;
+  client.abort();
+  await assert.rejects(leaving);
+  await closed.at(-1)!.promise;
+  release.resolve();
+  await wrote.promise;
+  assert.equal((JSON.parse(saved.state.value!) as unknown[]).length, 1);
+}));
+
+void test("GitHub app finish tries the same code again after a 5xx or a time-out, a few times", () => using({}, async ({ begin, finish, github, deadlines, exchanges }) => {
+  const state = await begin();
+  github.answers.conversion = () => new Response("down", { status: 502 });
+  assert.equal((await finish(state)).status, 503);
+  github.answers.conversion = (signal) => {
+    deadlines.at(-1)!.abort(new DOMException("late", "TimeoutError"));
+    return Promise.reject(signal.reason as Error);
+  };
+  assert.equal((await finish(state)).status, 503);
+  github.answers.conversion = () => Response.json(conversion(), { status: 201 });
+  assert.equal((await finish(state)).status, 200);
+
+  github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
+  const second = await begin("other-owner");
+  github.answers.conversion = () => new Response("down", { status: 500 });
+  for (let attempt = 0; attempt < GITHUB_APP_EXCHANGE_ATTEMPTS; attempt++) await finish(second);
+  assert.equal((await finish(second)).status, 409);
+  assert.equal(exchanges(), 3 + GITHUB_APP_EXCHANGE_ATTEMPTS);
+}));
+
+void test("GitHub app finish uses up the mark on a 4xx from GitHub", () => using({}, async ({ begin, finish, github, exchanges }) => {
+  const state = await begin();
+  github.answers.conversion = () => new Response("{}", { status: 404 });
+  assert.equal((await finish(state)).status, 409);
+  github.answers.conversion = () => Response.json(conversion(), { status: 201 });
+  assert.equal((await finish(state)).status, 409);
+  assert.equal(exchanges(), 1);
+}));
+
+void test("GitHub app finish keeps the mark after a 403 or a 429, which can be the request limit", () => using({}, async ({ begin, finish, github }) => {
+  const state = await begin();
+  for (const status of [403, 429]) {
+    github.answers.conversion = () => new Response("{}", { status });
+    assert.equal((await finish(state)).status, 503);
+  }
+  github.answers.conversion = () => Response.json(conversion(), { status: 201 });
+  assert.equal((await finish(state)).status, 200);
+}));
+
+void test("GitHub app finish saves the key it still holds after a failed save, with one exchange", () => using({}, async ({ begin, finish, saved, exchanges }) => {
+  const state = await begin();
+  saved.state.failures = 1;
+  assert.equal((await finish(state)).status, 200);
+  await using({}, async (use) => {
+    const held = await use.begin();
+    use.saved.state.failures = 3;
+    assert.equal((await use.finish(held)).status, 503);
+    assert.equal((await use.finish(held)).status, 200);
+    assert.equal(use.exchanges(), 1);
+  });
+  assert.equal(exchanges(), 1);
+}));
+
+void test("GitHub app begin refuses a second app for a saved account and a store that cannot hold one more", () => using({}, async ({ begin, finish, send, probe, saved }) => {
+  await finish(await begin());
+  const before = saved.state.value;
+  assert.deepEqual((await send({ operation: "begin", kind: "checks", owner: "trig-point" })).body, { error: "An app for this account is already saved" });
+  await using({}, async (use) => {
+    use.probe.state.failures = 1;
+    assert.equal((await use.send({ operation: "begin", kind: "checks", owner: "trig-point" })).status, 503);
+    assert.deepEqual(use.saved.state.writes, []);
+  });
+  assert.equal(saved.state.value, before);
+  assert.equal(probe.state.value, undefined);
+}));
+
+void test("GitHub app remove deletes the named app's key only", () => using({}, async ({ begin, finish, send, github, saved }) => {
+  await finish(await begin());
+  github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
+  github.answers.conversion = () => Response.json({ ...conversion(ACCOUNT + 1), id: 78 }, { status: 201 });
+  await finish(await begin("other-owner"));
+  assert.equal((await send({ operation: "remove", appId: 1 })).status, 409);
+  assert.deepEqual((await send({ operation: "remove", appId: 77 })).body.apps!.map(app => app.appId), [78]);
+  assert.deepEqual((JSON.parse(saved.state.value!) as { appId: number }[]).map(row => row.appId), [78]);
+}));
+
+void test("GitHub app list names saved apps without asking GitHub, and status reads each installation", () => using({}, async ({ begin, finish, send, github, deadlines }) => {
+  await finish(await begin());
+  const before = github.calls.length;
+  assert.deepEqual(githubAppListSchema.parse((await send(undefined)).body).apps.map(app => app.appId), [77]);
+  assert.equal(github.calls.length, before);
+  assert.equal((await send(undefined)).body.apps![0]!.kind, "checks");
+
+  const status = async () => (await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses![0]!.status;
+  const installation = (changes: object) => () => Response.json([{ account: { id: ACCOUNT }, repository_selection: "all", suspended_at: null, ...changes }]);
+  const more = { headers: { link: `<${GITHUB_API_ORIGIN}/app/installations?page=2>; rel="next"` } };
+  for (const [answer, expected] of [
+    [() => Response.json([]), "not-installed"],
+    [installation({}), "all"],
+    [installation({ repository_selection: "selected" }), "selected"],
+    [installation({ suspended_at: "2026-12-01T00:00:00Z" }), "suspended"],
+    [installation({ account: { id: ACCOUNT + 1 } }), "not-installed"],
+    [() => new Response("", { status: 500 }), "unverified"],
+    [() => Response.json([], more), "unverified"],
+    [() => { deadlines.at(-1)!.abort(); throw deadlines.at(-1)!.signal.reason; }, "unverified"],
+  ] as const) {
+    github.answers.installations = answer;
+    assert.equal(await status(), expected);
+  }
+  github.answers.installations = (page) => page === "1" ? Response.json([], more) : installation({})();
+  assert.equal(await status(), "all");
+
+  const [header, payload, signature] = github.calls.at(-1)!.authorization!.slice("Bearer ".length).split(".") as [string, string, string];
+  assert.equal(verify("RSA-SHA256", Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, "base64url")), true);
+  assert.equal((JSON.parse(Buffer.from(payload, "base64url").toString()) as { iss: string }).iss, "Iv1.client");
+}));
+
+void test("a short-lived key names one repository and its rights, and nothing is kept", () => using({}, async ({ begin, finish, github, saved }) => {
+  await finish(await begin());
+  const before = saved.state.writes.length;
+  const dependencies = { fetch: github.request, now: () => 1_000_000, deadline: () => new AbortController().signal, diagnostics: () => undefined };
+  assert.deepEqual(await createRepositoryToken(saved.vault, "Trig-Point/cairn", { checks: "write" }, dependencies),
+    { kind: "token", token: SHORT_KEY, expiresAt: "2030-01-01T00:00:00Z" });
+  const sent = github.calls.at(-1)!;
+  assert.deepEqual([sent.method, sent.path], ["POST", "/app/installations/9/access_tokens"]);
+  assert.deepEqual(JSON.parse(github.calls.at(-1)!.body), { repositories: ["cairn"], permissions: { checks: "write" } });
+  github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
+  assert.deepEqual(await createRepositoryToken(saved.vault, "someone/else", { checks: "write" }, dependencies), { kind: "no-app" });
+  const unreadable = { ...saved.vault, read: () => Promise.reject(new Error("unreadable")) };
+  assert.deepEqual(await createRepositoryToken(unreadable, "trig-point/cairn", { checks: "write" }, dependencies), { kind: "unverified" });
+  assert.equal(saved.state.writes.length, before);
+}));
+
+const keyDependencies = (request: typeof fetch) => ({ fetch: request, now: () => 1_000_000, deadline: () => new AbortController().signal, diagnostics: () => undefined });
+
+void test("a short-lived key request says its body is JSON", () => using({}, async ({ begin, finish, github, saved }) => {
+  await finish(await begin());
+  await createRepositoryToken(saved.vault, "trig-point/cairn", { checks: "write" }, keyDependencies(github.request));
+  assert.equal(github.calls.at(-1)!.type, "application/json");
+}));
+
+void test("a short-lived key is refused when GitHub did not limit it to chosen repositories", () => using({}, async ({ begin, finish, github, saved }) => {
+  await finish(await begin());
+  const asked = { checks: "write" } as const;
+  const one = [{ name: "cairn" }];
+  for (const [repositories, permissions, request] of [
+    [undefined, asked, asked],
+    [[...one, { name: "other" }], asked, asked],
+    [[{ name: "other" }], asked, asked],
+    [one, { ...asked, contents: "write" }, asked],
+    [one, { checks: "write", statuses: "write", contents: "read" }, {}],
+  ] as const) {
+    github.answers.token = () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories, permissions }, { status: 201 });
+    assert.deepEqual(await createRepositoryToken(saved.vault, "trig-point/cairn", request, keyDependencies(github.request)), { kind: "unverified" });
+  }
+}));
+
+void test("GitHub app begin says GitHub did not answer when the account lookup fails", () => using({}, async ({ send, github, logged, probe }) => {
+  for (const account of [() => { throw new TypeError("offline"); }, () => Response.json({ unexpected: true })]) {
+    github.answers.account = account;
+    const answer = await send({ operation: "begin", kind: "checks", owner: "trig-point" });
+    assert.deepEqual([answer.status, answer.body], [503, { error: "GitHub did not answer. Try again" }]);
+  }
+  assert.equal(logged.length, 2);
+  assert.deepEqual(probe.state.writes, []);
+}));
+
+void test("a short-lived key finds the app of a renamed account by its number", () => using({}, async ({ begin, finish, github, saved }) => {
+  await finish(await begin());
+  const dependencies = keyDependencies(github.request);
+  assert.equal((await createRepositoryToken(saved.vault, "new-name/cairn", { checks: "write" }, dependencies)).kind, "token");
+  assert.equal(github.calls.some(call => call.path === "/users/new-name"), true);
+
+  github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
+  github.answers.conversion = () => Response.json({ ...conversion(ACCOUNT + 1), id: 78, client_id: "Iv1.second" }, { status: 201 });
+  await finish(await begin());
+  await createRepositoryToken(saved.vault, "trig-point/cairn", { checks: "write" }, dependencies);
+  const payload = github.calls.at(-1)!.authorization!.split(".")[1]!;
+  assert.equal((JSON.parse(Buffer.from(payload, "base64url").toString()) as { iss: string }).iss, "Iv1.second");
+}));
+
+void test("a planted key, code and short-lived key appear in no answer, log or error", () => using({}, async ({ begin, finish, send, github, saved, answers, logged }) => {
+  const quoting = () => Promise.reject(new Error(`${CODE} ${SHORT_KEY} ${pem}`));
+  const state = await begin();
+  github.answers.conversion = quoting;
+  await finish(state);
+  github.answers.conversion = () => Response.json({ ...conversion(), id: "bad" }, { status: 201 });
+  await finish(state);
+  github.answers.conversion = () => Response.json(conversion(), { status: 201 });
+  const next = await begin();
+  saved.state.failures = 3;
+  await finish(next);
+  await finish(next);
+  github.answers.installations = () => { throw new Error(pem); };
+  await send(undefined);
+  await send(undefined, { path: GITHUB_APP_STATUS_PATH });
+  const dependencies = { fetch: quoting, now: () => 1_000_000, deadline: () => new AbortController().signal, diagnostics: (message: string) => logged.push(message) };
+  const refused = await createRepositoryToken(saved.vault, "trig-point/cairn", {}, dependencies);
+  await send({ operation: "remove", appId: 77 });
+  const seen = inspect([answers, logged, refused], { depth: 10, maxStringLength: null, maxArrayLength: null });
+  assert.ok(logged.length >= 4, "the failures were logged");
+  assert.equal(SECRETS.some(secret => seen.includes(secret)), false);
+}));

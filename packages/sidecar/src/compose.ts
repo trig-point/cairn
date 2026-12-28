@@ -4,10 +4,11 @@ import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
+import { GitHubAppRoutes } from "./github-app.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
-import { githubAccessVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
+import { githubAccessVault, githubAppsProbeVault, githubAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
 import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
@@ -917,6 +918,12 @@ function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | 
     configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname));
   uplink?.useGitHubAccess(owner => routes.readToken(owner), admittedGeneration);
   return routes;
+}
+
+function createGitHubAppRoutes(config: CairnConfig, stateDirectory: string, diagnostics: (message: string) => void): GitHubAppRoutes | undefined {
+  const vault = githubAppsVault(stateDirectory);
+  const probe = githubAppsProbeVault(stateDirectory);
+  return vault === undefined || probe === undefined ? undefined : new GitHubAppRoutes(config.sidecar, vault, probe, { diagnostics });
 }
 
 export async function composeSidecar(
@@ -2213,6 +2220,7 @@ async function composeStartedSidecar(
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       githubAccess,
+      githubApps: createGitHubAppRoutes(config, cairnStateDirectory, diagnostics),
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
       providerAccounts: {
