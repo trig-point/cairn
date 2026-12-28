@@ -48,11 +48,11 @@ void test("the key is saved with the listed revision by the run's operator, and 
     return Promise.resolve(init?.method === "POST" ? Response.json({ rows: [{ owner: "trig-point", status: saved }] }, { status })
       : Response.json({ rows: [] }, { headers: { [GITHUB_ACCESS_REVISION_HEADER]: "listed" } }));
   };
-  const save = { url: "http://127.0.0.1:1", origin: "https://cairn.example", assertion: "made-up-assertion", key, signal: new AbortController().signal };
+  const save = { url: "http://127.0.0.1:1", origin: "http://127.0.0.1:2", assertion: "made-up-assertion", key, signal: new AbortController().signal };
   await saveGitHubKey(save, answer(200));
   const headers = sent[1]!.init.headers as Record<string, string>;
   assert.deepEqual([headers.origin, headers["cf-access-jwt-assertion"], sent[1]!.init.body],
-    ["https://cairn.example", "made-up-assertion", JSON.stringify({ operation: "add", owner: "trig-point", token: key })]);
+    ["http://127.0.0.1:2", "made-up-assertion", JSON.stringify({ operation: "add", owner: "trig-point", token: key })]);
   assert.ok(Object.values(headers).includes("listed"));
   for (const [send, reason] of [[answer(403), "Settings did not save GitHub access (HTTP 403)"], [answer(200, "denied"), "The saved GitHub access is denied"]] as const) {
     await assert.rejects(saveGitHubKey(save, send), { message: reason });
