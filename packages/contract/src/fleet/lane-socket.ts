@@ -43,6 +43,8 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   // Each agent reaches only its own changes; the host takes the owner from the pane.
   "workflow-change.request",
   "design-decision.request",
+  // Anybody may ask; it only reads.
+  "receipt-check.request",
   // Anybody may read; the host works out from the pane who may name whom.
   "pull-request-agent.find",
   "pull-request-agent.request",

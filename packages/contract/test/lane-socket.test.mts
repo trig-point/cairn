@@ -36,6 +36,7 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
     "profile.read",
     "pull-request-agent.find",
     "pull-request-agent.request",
+    "receipt-check.request",
     "report.status.get",
     "repository.rename.request",
     "session.prompt",
