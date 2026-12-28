@@ -23,6 +23,7 @@ export const SIDE_SUFFIXES = ["-journal", "-wal", "-shm"] as const;
 export const stagedPath = (store: Readonly<{ livePath: string }>): string => `${store.livePath}.restore`;
 export const ORIGINAL_SUFFIX = ".original";
 export const RESTORE_CHANGED_EXIT_CODE = 2;
+const [SQLITE_CORRUPT, SQLITE_NOTADB] = [11, 26];
 
 export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
   board_commits: "The same write keeps each new last commit of an open pull request. A restore puts back the backup's commits, and the next pass adds those that show again.",
@@ -90,7 +91,7 @@ function inspect(path: string): Seen {
 }
 
 function checkedVersion(database: DatabaseSync, path: string): number {
-  if (database.prepare("PRAGMA quick_check").all().map((row) => row.quick_check).join() !== "ok") throw new Error(`${path} failed its integrity check.`);
+  if (database.prepare("PRAGMA quick_check").all().map((row) => row.quick_check).join() !== "ok") throw Object.assign(new Error(`${path} failed its integrity check.`), { errcode: SQLITE_CORRUPT });
   return Number(database.prepare("PRAGMA user_version").get()?.user_version);
 }
 
@@ -272,6 +273,17 @@ function compareSaved(live: DatabaseSync, savedPath: string, liveVersion: number
   } finally { live.exec("DETACH DATABASE saved"); }
 }
 
+/** SQLite says of the live file itself that it is damaged. A busy file, or a problem with the saved one, is not this. */
+class DamagedStoreError extends Error {}
+
+function liveVersionOf(live: DatabaseSync, path: string): number {
+  try { return checkedVersion(live, path); }
+  catch (error) {
+    if (![SQLITE_CORRUPT, SQLITE_NOTADB].includes(((error as { errcode?: number }).errcode ?? 0) % 256)) throw error;
+    throw new DamagedStoreError(oneLine(error), { cause: error });
+  }
+}
+
 function compareStore(store: Store, folder: string, scratch: string, copies: Map<string, RestoreCopy>, backedUp: boolean): string | undefined {
   const source = join(folder, store.name);
   if (!liveStoreExists(store.livePath)) {
@@ -283,7 +295,7 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
   // Writable: a journal that a killed sidecar left is rolled back in this copy.
   const live = new DatabaseSync(livePath);
   try {
-    const liveVersion = checkedVersion(live, livePath);
+    const liveVersion = liveVersionOf(live, store.livePath);
     if (!backedUp) return tableDefinitions(live, "main").keys().next().value;
     const scratchState = join(scratch, "saved");
     const savedPath = store.name === "operator-rulings" ? operatorRulingsPath(scratchState) : join(scratch, store.name);
@@ -299,27 +311,33 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
   } finally { live.close(); }
 }
 
-export function checkUnchanged(stores: readonly Store[], folder: string, output: Output, copies = new Map<string, RestoreCopy>()): number {
+type StoreChange = Store & Readonly<{ table: string } | { problem: string; damaged: boolean }>;
+
+/** Each store that is not as it was saved, or that gives no answer. Compares the next one only when it is asked for. */
+export function* storeChanges(stores: readonly Store[], folder: string, copies = new Map<string, RestoreCopy>()): Generator<StoreChange> {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-restore-"));
   try {
     for (const store of stores) {
       const backedUp = existsSync(join(folder, store.name));
-      let table: string | undefined;
-      try { table = compareStore(store, folder, scratch, copies, backedUp); }
-      catch (error) {
-        output.warn(`Cannot compare the ${store.name} store: ${oneLine(error)}`);
-        return 1;
-      }
-      if (table !== undefined) {
-        output.warn(`Restore blocked by changes in ${store.name}.${table.replaceAll(/[\r\n]/gu, " ")}.`);
-        return RESTORE_CHANGED_EXIT_CODE;
-      }
+      let change: StoreChange | undefined;
+      try {
+        const table = compareStore(store, folder, scratch, copies, backedUp);
+        if (table !== undefined) change = { ...store, table: table.replaceAll(/[\r\n]/gu, " ") };
+      } catch (error) { change = { ...store, problem: oneLine(error), damaged: error instanceof DamagedStoreError }; }
+      if (change !== undefined) yield change;
     }
-    return 0;
   } finally {
     try { rmSync(scratch, { force: true, recursive: true, maxRetries: 3, retryDelay: 100 }); }
     catch (error) { process.emitWarning(`Cannot remove restore scratch folder: ${oneLine(error)}`); }
   }
+}
+
+export function checkUnchanged(stores: readonly Store[], folder: string, output: Output, copies = new Map<string, RestoreCopy>()): number {
+  for (const change of storeChanges(stores, folder, copies)) {
+    output.warn("table" in change ? `Restore blocked by changes in ${change.name}.${change.table}.` : `Cannot compare the ${change.name} store: ${change.problem}`);
+    return "table" in change ? RESTORE_CHANGED_EXIT_CODE : 1;
+  }
+  return 0;
 }
 
 export async function restoreStores(
