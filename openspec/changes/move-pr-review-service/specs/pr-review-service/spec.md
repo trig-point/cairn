@@ -16,7 +16,7 @@ Cairn SHALL open the existing configured review database on its data host and pr
 - **THEN** cutover is refused and the current service remains selected
 
 ### Requirement: The data host writes durable history receipts
-The data host SHALL write the operation receipt in the same SQLite transaction as the affected history row. Later mutations SHALL preserve earlier receipts.
+The data host SHALL write the operation receipt in the same SQLite transaction as the affected history row. Later mutations SHALL preserve earlier receipts. A derived answer, such as the recorded risk answer for a commit, SHALL need no operation receipt.
 
 #### Scenario: A committed write loses its acknowledgement
 - **WHEN** a write commits, the data host restarts after losing the reply, and a later operation changes the same row

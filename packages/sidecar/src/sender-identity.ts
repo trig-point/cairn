@@ -12,6 +12,7 @@ import {
 import { NUMBERS_WINDOW_DAYS, type DirectorWait } from "@cairn/contract/tracked-work-page";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { toolsReconnectedItemId } from "@cairn/connector";
+import { hasJwt, SECRET_PATTERNS } from "@cairn/corpus-core/secret-shapes";
 import { isLiveOperator } from "./access/index.ts";
 import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
@@ -22,7 +23,13 @@ import type { DeliveryClaim, DeliveryRecord, KeptDelivery, SentImageRow } from "
 import { boundCairnAgentId, type IdentityRead, type StoredRoleRead } from "./start-placement.ts";
 import type { UncheckedTranscriptItem } from "./transcript/index.ts";
 
+/** One text for the index and the age delete, because SQLite uses a partial index only for its own condition. */
+const CAN_EXPIRE = "json_extract(sender_json, '$.kind') <> 'operator'";
 export type AgentRoleRef = AgentParentLink["ref"];
+/** The operator's words under one message ID, or why the host has none. */
+export type KeptWords = Readonly<{ sender: PromptSender; recordedAt: number }> & (
+  | Readonly<{ text: string; source: "sent" | "filled" }>
+  | Readonly<{ missing: "key" | "unconfirmed-sender" | "before-version" | "answer" | "not-operator-message" }>);
 export type AgentRoleEntry = AgentRolesSnapshotMessage["entries"][number];
 export type TranscriptPageItem = TranscriptPageMessage["items"][number];
 export type TranscriptPageDirection = TranscriptReadMessage["direction"];
@@ -122,13 +129,14 @@ function openDatabase(path: string): DatabaseSync {
       + "CREATE TABLE IF NOT EXISTS director_starts (node_id TEXT NOT NULL, cairn_agent_id TEXT NOT NULL, director_json TEXT NOT NULL, started_at TEXT NOT NULL, PRIMARY KEY (node_id, cairn_agent_id));"
       + "CREATE TABLE IF NOT EXISTS prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL);"
       + "CREATE INDEX IF NOT EXISTS prompt_deliveries_recorded_at ON prompt_deliveries (recorded_at);"
+      + `CREATE INDEX IF NOT EXISTS prompt_deliveries_expiring ON prompt_deliveries (recorded_at) WHERE ${CAN_EXPIRE};`
       + "CREATE TABLE IF NOT EXISTS agent_commands (request_id TEXT PRIMARY KEY, sender_json TEXT NOT NULL, command TEXT NOT NULL, node_id TEXT NOT NULL, occurrence_id TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, entry_id TEXT, recorded_at INTEGER NOT NULL);"
       + "CREATE TABLE IF NOT EXISTS agent_command_notices (request_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, delivery_id TEXT);"
       + "CREATE TABLE IF NOT EXISTS sent_images (delivery_id TEXT NOT NULL, number INTEGER NOT NULL, type TEXT NOT NULL, size_bytes INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('kept', 'gone', 'not-kept')), PRIMARY KEY (delivery_id, number));",
     );
     // A store from an earlier release holds rows, so the columns are added to it.
     const columns = new Set(db.prepare("PRAGMA table_info(prompt_deliveries)").all().map(column => column.name));
-    for (const column of ["asker_ref", "director_wait"]) {
+    for (const column of ["asker_ref", "director_wait", "operator_text", "text_source", "text_missing"]) {
       if (!columns.has(column)) db.exec(`ALTER TABLE prompt_deliveries ADD COLUMN ${column} TEXT`);
     }
     if (!db.prepare("PRAGMA table_info(agent_roles)").all().some(column => column.name === "set_by")) {
@@ -139,6 +147,17 @@ function openDatabase(path: string): DatabaseSync {
     db.close();
     throw error;
   }
+}
+
+const isFromWebPage = (sender: PromptSender): boolean => sender.kind === "operator" && sender.via === "web";
+
+/** The three text columns of a new row. A web page row that arrives without words was not confirmed as the operator's. */
+function textColumns({ sender, operatorText }: DeliveryRecord): [text: string | null, source: "sent" | null, missing: string | null] {
+  if (!isFromWebPage(sender)) return [null, null, null];
+  if (operatorText === undefined) return [null, null, "unconfirmed-sender"];
+  // The list's own JWT expression can stall on a long hyphenated word; hasJwt is the bounded form.
+  if (SECRET_PATTERNS.some(({ kind, re }) => kind !== "JWT" && re.test(operatorText)) || hasJwt(operatorText)) return [null, null, "key"];
+  return [operatorText, "sent", null];
 }
 
 function inTransaction(db: DatabaseSync, write: () => void): void {
@@ -276,6 +295,17 @@ export class SenderIdentityStore {
     if (explicitOnly) return undefined;
     const designated = this.#readDesignatedDirector?.();
     return designated !== null && designated !== undefined && refKeyOf(designated.ref) === key ? "director" : undefined;
+  }
+
+  /** Every role on a machine that is stored under a Cairn ID, the board's director included. */
+  public cairnRoles(nodeId: string, kind: string, sessionId: string): Readonly<Record<string, AgentRole>> {
+    const designated = this.#readDesignatedDirector?.();
+    const stored = [...(designated === null || designated === undefined ? [] : [{ ref: designated.ref, role: "director" as const }]), ...this.listRoles()];
+    const conversation = refKeyOf({ kind: "session", node: nodeId, value: JSON.stringify([kind, sessionId]) });
+    // The operator's choice for this conversation outranks a director's role under a Cairn ID.
+    const operatorChose = stored.some(row => !("setByDirector" in row) && refKeyOf(row.ref) === conversation);
+    return Object.fromEntries(stored.filter(row => row.ref.kind === "cairn" && row.ref.node === nodeId
+      && !(operatorChose && "setByDirector" in row)).map(({ ref, role }) => [ref.value, role]));
   }
 
   public effectiveRoleForAgent(agent: FleetResolvableAgent): AgentRole {
@@ -615,20 +645,20 @@ export class SenderIdentityStore {
       let claimed = false;
       const peer = this.#directorPeers.get(record.sender);
       inTransaction(db, () => {
-        claimed = Number(db.prepare("INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at, asker_ref, director_wait) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (delivery_id) DO NOTHING")
+        claimed = Number(db.prepare("INSERT INTO prompt_deliveries (delivery_id, node_id, session_id, sender_json, recorded_at, asker_ref, director_wait, operator_text, text_source, text_missing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (delivery_id) DO NOTHING")
           .run(record.deliveryId, record.nodeId, record.sessionId, JSON.stringify(record.sender), recordedAt,
-            peer?.askerRef ?? null, directorWaitOf(peer, record.expectsReply)).changes) > 0;
+            peer?.askerRef ?? null, directorWaitOf(peer, record.expectsReply), ...textColumns(record)).changes) > 0;
         // Claimed with the delivery, so it is told once: a crash before typing loses it and never repeats it.
         if (claimed) {
           db.prepare("UPDATE agent_command_notices SET delivery_id = ? WHERE delivery_id IS NULL AND node_id = ? AND session_id = ?")
             .run(record.deliveryId, record.nodeId, record.sessionId);
         }
-        // A record outlives the limit while its images are kept, or removed to make room, which the page must still report.
-        const expired = recordedAt - DELIVERY_RETENTION_MS;
-        db.prepare("DELETE FROM sent_images WHERE state = 'not-kept' AND delivery_id IN (SELECT delivery_id FROM prompt_deliveries WHERE recorded_at < ?)").run(expired);
-        // The records before it in its session stay too: an agent can merge both prompts into one turn, which is named from its first line on.
-        db.prepare("WITH newest AS MATERIALIZED (SELECT node_id, session_id, MAX(prompt_deliveries.rowid) AS last FROM sent_images JOIN prompt_deliveries USING (delivery_id) GROUP BY node_id, session_id) "
-          + "DELETE FROM prompt_deliveries WHERE recorded_at < ? AND rowid > COALESCE((SELECT last FROM newest WHERE newest.node_id = prompt_deliveries.node_id AND newest.session_id = prompt_deliveries.session_id), 0)").run(expired);
+        // The operator's rows stay for good. Others stay too up to the last image in their session: an agent can
+        // merge both prompts into one turn, which is named from its first line on.
+        db.prepare("WITH newest AS MATERIALIZED (SELECT node_id, session_id, MAX(prompt_deliveries.rowid) AS last FROM sent_images JOIN prompt_deliveries USING (delivery_id) WHERE state <> 'not-kept' GROUP BY node_id, session_id) "
+          + `DELETE FROM prompt_deliveries WHERE recorded_at < ? AND ${CAN_EXPIRE} `
+          + "AND rowid > COALESCE((SELECT last FROM newest WHERE newest.node_id = prompt_deliveries.node_id AND newest.session_id = prompt_deliveries.session_id), 0)")
+          .run(recordedAt - DELIVERY_RETENTION_MS);
       });
       this.#loggedFailure = false;
       return claimed ? "recorded" : "taken";
@@ -636,6 +666,21 @@ export class SenderIdentityStore {
       this.#logStoreFailure("record prompt delivery", error);
       return "failed";
     }
+  }
+
+  /** Undefined means no row has that ID. A store that cannot be read throws. */
+  public keptWords(deliveryId: string): KeptWords | undefined {
+    if (this.#closed) throw new Error("Sender identity store is closed");
+    const row = this.#store().prepare("SELECT sender_json, recorded_at, operator_text, text_source, text_missing FROM prompt_deliveries WHERE delivery_id = ?")
+      .get(deliveryId);
+    if (row === undefined) return undefined;
+    const sender = JSON.parse(String(row.sender_json)) as PromptSender;
+    const kept = { sender, recordedAt: Number(row.recorded_at) };
+    if (typeof row.operator_text === "string") return { ...kept, text: row.operator_text, source: row.text_source as "sent" | "filled" };
+    // An answer's words are stored with its question, not here.
+    if (sender.kind === "operator" && sender.via === "ask") return { ...kept, missing: "answer" };
+    if (!isFromWebPage(sender)) return { ...kept, missing: "not-operator-message" };
+    return { ...kept, missing: (row.text_missing ?? "before-version") as "key" | "unconfirmed-sender" | "before-version" };
   }
 
   public recordImages(deliveryId: string, images: readonly SentImageRow[]): boolean {
@@ -742,6 +787,19 @@ export function storedRoleLookup(store: SenderIdentityStore, diagnostics: (messa
       const detail = error instanceof Error ? error.message : "store error";
       diagnostics(`Sender identity store failed to read the role for ${kind} session ${sessionId}: ${detail}`);
       return "unreadable";
+    }
+  };
+}
+
+/** A resume knows only its conversation; the machine's connector finds the Cairn ID and picks from these. */
+export function resumeRolesLookup(store: SenderIdentityStore, diagnostics: (message: string) => void) {
+  return (nodeId: string, kind: string, sessionId: string): Readonly<Record<string, AgentRole>> | undefined => {
+    try {
+      return store.cairnRoles(nodeId, kind, sessionId);
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : "store error";
+      diagnostics(`Sender identity store failed to read the roles for a resume on ${nodeId}: ${detail}`);
+      return undefined;
     }
   };
 }

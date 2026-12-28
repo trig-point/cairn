@@ -179,6 +179,7 @@ A keel task whose ticket has no known status is **Not read** or **Not found** in
 | Reason | What it means | What to do |
 | --- | --- | --- |
 | Not read yet | Cairn has not asked Linear for this ticket. | Wait for the next refresh. |
+| Two tasks name this ticket | The plan gives the same ticket to two tasks. | Keep the ticket on one task in the plan. |
 | Project not read | A project on the board should hold the ticket, and no read of that project settles it. | Refresh that project. |
 | Connection doesn't read this team | The Linear connection of the plan's project does not see the ticket's team, or was removed. | Give the connection access to the team, add it again, or correct the key. |
 | Linear's hourly limit reached | The read was held back or refused by the hourly limit. | Wait for a later refresh. |

@@ -705,3 +705,7 @@ void test("carries a gateway Gemini lane's route to the agent row and adds no ke
   assert.equal(gateway.geminiRoute, "gateway");
   assert.equal("geminiRoute" in own, false);
 });
+
+void test("carries the start role to the agent row", () => {
+  assert.equal(mapAgentStateMessage({ ...agentState("machine-a", "started"), startedRole: "lane" }, "live").startedRole, "lane");
+});

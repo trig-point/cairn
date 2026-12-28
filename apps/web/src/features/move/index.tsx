@@ -14,9 +14,9 @@ type Agent = MovePlan["agents"][number];
 type Given = Extract<MoveView, { kind: "given" }>;
 
 const words = {
-  host: { ready: "Ready to move the host", moving: "Moving the host", moved: "Host moved", stayed: "Host not moved", pull: "Pull to move the host",
+  host: { ready: "Ready to move the host", moving: "Moving the host", moved: "Host moved", stayed: "Host not moved", pull: "Pull to move the host", risk: "May already be the host",
     now: (name: string) => `${name} is the host now`, still: (name: string) => `${name} is still the host` },
-  gateways: { ready: "Ready to move the gateways", moving: "Moving the gateways", moved: "Gateways moved", stayed: "Gateways not moved", pull: "Pull to move the gateways",
+  gateways: { ready: "Ready to move the gateways", moving: "Moving the gateways", moved: "Gateways moved", stayed: "Gateways not moved", pull: "Pull to move the gateways", risk: "May already run the gateways",
     now: (name: string) => `The gateways run on ${name} now`, still: (name: string) => `The gateways still run on ${name}` },
 };
 const stepMarks = {
@@ -41,14 +41,16 @@ function Row({ name, children }: Readonly<{ name: string; children: React.ReactN
   );
 }
 
-function Group({ name, summary, entries }: Readonly<{ name: string; summary: string; entries: readonly string[] }>): React.JSX.Element {
+/** With a `warning` it is open from the start, so nobody has to look for it. */
+function Group({ name, summary, entries, warning }: Readonly<{ name: string; summary: string; entries: readonly string[]; warning?: string }>): React.JSX.Element {
   if (entries.length === 0) return <dl className="m-0"><Row name={name}>{summary}</Row></dl>;
   return (
-    <details className="border-b border-border">
+    <details className="border-b border-border" open={warning !== undefined}>
       <summary className="flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-x-4 py-2.5">
         <span className="text-ink-2">{name}</span><span className="font-medium underline underline-offset-4">{summary}</span>
       </summary>
       <ul className="m-0 grid list-none gap-1 p-0 pb-3 font-mono text-step--1 break-words text-ink-2">{entries.map((entry, index) => <li key={index}>{entry}</li>)}</ul>
+      {warning === undefined ? null : <p className="m-0 pb-3 text-needs-human">{warning}</p>}
     </details>
   );
 }
@@ -72,6 +74,8 @@ function Plan({ plan }: Readonly<{ plan: MovePlan }>): React.JSX.Element {
       <Group name="Busy" summary={countAgents(busy)} entries={busy.map(place)} />
       <Group name="Unsaved work" summary={unknown === 0 ? counted : `${counted === "none" ? "" : `${counted}, `}${String(unknown)} not known`} entries={unsaved.map(agent => `${place(agent)}, ${describeFiles(agent)}`)} />
       <Group name="Deletes" summary={plan.leftovers.length === 0 ? "nothing" : count(plan.leftovers.length, "leftover")} entries={plan.leftovers} />
+      {plan.notReported.length === 0 ? null : <Group name="Not heard from" summary={count(plan.notReported.length, "machine")} entries={plan.notReported.map(({ name }) => name)}
+        warning={`${words[plan.role].risk}. Turn ${plan.notReported.length === 1 ? "it" : "them"} on first.`} />}
       <dl className="m-0">
         <Row name="Model calls">{plan.modelCalls === "go-on" ? "go on" : "stop"}</Row>
         <Row name="Way back">{plan.wayBack}</Row>
@@ -106,7 +110,7 @@ function Progress({ view }: Readonly<{ view: Given }>): React.JSX.Element {
 
 const refusals = {
   changed: "New plan, look again", "already-given": "Yes already given",
-  "program-silent": "Waiting for the move program", "time-over": "Checking the plan again",
+  "program-silent": "Waiting for the move program", "time-over": "Checking the plan again", "check-failed": "Yes not counted",
 };
 
 function describeOutage(view: MoveView | undefined, error: Error): string {
@@ -122,7 +126,7 @@ function statusLine(view: MoveView | undefined, error: Error | null): string | u
   if (error !== null) return describeOutage(view, error);
   if (view === undefined) return "Loading";
   if (view.kind === "none") return "No move is ready";
-  if (view.kind === "waiting") return refusals[view.reason];
+  if (view.kind === "waiting") return view.reason === "check-failed" ? `Not ready: ${view.because ?? "the plan can't be checked"}` : refusals[view.reason];
   if (view.kind === "ready") return undefined;
   return view.programSilent || view.progress === undefined ? refusals["program-silent"] : undefined;
 }

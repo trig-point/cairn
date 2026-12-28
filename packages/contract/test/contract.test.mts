@@ -93,6 +93,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "gateway.move.agents.request", // The lists cover every machine.
   "director.role.request", // The target machine is inside the operation.
   "director.crew.request", // A crew is a name, on whichever machine it runs.
+  "repository.rename.request", // A repository belongs to no machine.
   "agent.restarts.request", // No nodeId asks every machine of the fleet.
   "fleet.rail-groups.request",
   // The record names the machine of a terminal, so none of these carries one.
@@ -714,6 +715,7 @@ void test("the action capability list is exactly the connector actions the sidec
   "balancer.gatewayEndpoints",
   "balancer.providerKeys",
     "terminal.run",
+    "terminal.run.read",
   ];
   const actionCapabilitiesField =
     wireMessageTable["agent.feed.status"].fields.actionCapabilities;
@@ -1115,6 +1117,7 @@ void test("every refused switch step has its fixed words", () => {
     unnamed: "Give it a name first",
     folder: "Folder unread",
     process: "Process unread",
+    paneUnread: "Pane unread",
     processChanged: "Process changed",
     folderUnavailable: "Folder unavailable",
     nameTaken: "Agent name is taken",

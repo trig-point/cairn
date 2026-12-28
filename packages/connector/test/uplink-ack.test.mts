@@ -1,5 +1,6 @@
 import { answerCodexVersionProbe, answerWindowsCodexVersionProbe } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -105,6 +106,7 @@ const NOT_OFFERED_HERE: readonly string[] = [
   "balancer.accounts",
   "balancer.gatewayEndpoints",
   "balancer.providerKeys",
+  "lane.copy",
   ...CANONICAL_ONLY_ACTIONS,
   ...PROCESS_TABLE_ACTIONS,
   ...TRANSCRIPT_ACTIONS,
@@ -446,7 +448,7 @@ void test("an installed executor advertises directory.list with a configured roo
     if (hello.type === "connector.hello") {
       assert.equal(hello.terminals, true);
       assert.equal(hello.terminalClose, true);
-      assert.equal(hello.terminalRun, true);
+      assert.equal(hello.terminalRun, process.platform === "win32" || existsSync("/bin/zsh") ? true : undefined);
       assert.deepEqual(
         hello.capabilities,
         UPLINK_ACTION_NAMES.filter((actionName) => !NOT_OFFERED_HERE.includes(actionName)),
