@@ -170,7 +170,7 @@ void test("CAI-6971: the closed stops line is written out for every mix of stops
     [[], true, damaged, "none seen (100% recorded, 1 cannot be read, last read failed)"],
   ];
   assert.deepEqual(rows.map(([stops, failed, change]) => boardStopsText({ ...list, stops, ...change }, failed)?.line), rows.map((row) => `Stops, 7 days: ${row[3]}`));
-  const notRead = { line: "Stops, 7 days: not read", detail: null };
+  const notRead = { line: "Stops, 7 days: not read", detail: null, notRead: true as const };
   assert.deepEqual([boardStopsText(null, true), boardStopsText({ ...list, unreadable: ["projects"], projects: [] }, false), boardStopsText(null, false),
     boardStopsText({ ...list, projects: [{ itemId: "muse", name: "Muse", named: false, overLimit: false }] }, false)], [notRead, notRead, null, null]);
   assert.deepEqual(boardStopsText({ ...list, stops: both, ...skipped }, false)?.detail,
@@ -182,9 +182,9 @@ void test("CAI-6971: the closed stops line is written out for every mix of stops
 });
 
 void test("CAI-7813: the numbers start folded, count what was not read, and open again where they were left open", (context) => {
-  const stops = { line: "Stops, 7 days: not read", detail: null };
-  const markup = () => renderToStaticMarkup(createElement(NumberLines, { numbers: undefined, stops }));
-  assert.match(markup(), /aria-expanded="false"[^>]*>Numbers, 1 not read<\/button><ul[^>]*hidden=""/u);
+  const stops = { line: "Stops, 7 days: not read", detail: null, notRead: true as const };
+  const markup = () => renderToStaticMarkup(createElement(NumberLines, { numbers: { directorWait: { state: "not-read" } }, stops }));
+  assert.match(markup(), /aria-expanded="false"[^>]*>Numbers, 2 not read<\/button><ul[^>]*hidden=""/u);
   context.after(() => { Reflect.deleteProperty(globalThis, "window"); });
   Object.assign(globalThis, { window: { localStorage: { getItem: (key: string) => (key === "cairn.trackedWork.numbersOpen" ? "1" : null), setItem: () => {} } } });
   assert.match(markup(), /aria-expanded="true"/u);

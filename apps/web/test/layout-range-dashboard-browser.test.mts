@@ -53,29 +53,37 @@ function unevenKeel(): ProjectDetail {
   return { ...selected(trackedWorkSamplePage("antigravity")), keel: { sections: [{ section: 1, title: "Build" }], criticalPath: [], openCriticalPath: [], tasks: [task("1.1", 1, "Start", []), ...long] } };
 }
 
-for (const [name, viewport] of [["wide screen", { width: 1920, height: 1080 }], ["phone", { width: 412, height: 915 }]] as const) {
-  void test(`CAI-7813: on a ${name} each map box is as tall as its own text, and no title or task is cut`, ceiling, async () => {
-    await withBrowser(async (browser) => {
-      const page = await openDashboardPage(browser, viewport, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: unevenKeel() });
-      await page.getByRole("tab", { name: "Map" }).click();
-      const cards = page.locator(".react-flow__node .diagram-card");
-      await cards.nth(1).waitFor();
-      const reading = await page.evaluate(() => {
-        const drawn = [...document.querySelectorAll<HTMLElement>(".react-flow__node .diagram-card")];
-        const texts = [...document.querySelectorAll<HTMLElement>(".react-flow__node :is(.diagram-card, .diagram-card-title, .diagram-card-line)")];
-        const boxes = drawn.map((card) => card.getBoundingClientRect()).sort((left, right) => left.height - right.height);
-        return {
-          cut: texts.filter((text) => text.scrollHeight > text.clientHeight + 1 || text.scrollWidth > text.clientWidth + 1).map((text) => text.textContent),
-          heights: drawn.map((card) => card.offsetHeight).sort((left, right) => left - right),
-          below: boxes[1]!.top >= boxes[0]!.bottom,
-          mapTop: document.querySelector(".tracked-map__canvas")!.getBoundingClientRect().top,
-        };
-      });
-      assert.deepEqual(reading.cut, []);
-      assert.ok(reading.heights[1]! > reading.heights[0]! * 2, `the boxes are ${reading.heights.join(" and ")} tall`);
-      if (name === "phone") assert.ok(reading.below, "the second box stands under the first");
-      else assert.ok(reading.mapTop <= viewport.height / 4, `the map starts at ${String(reading.mapTop)}`);
-      await closeDashboardPage(page);
+/** Opens the map at this size and reads what is cut, how tall the boxes are, and where the map and the boxes stand. */
+async function readUnevenMap(viewport: { readonly width: number; readonly height: number }) {
+  let reading!: Readonly<{ cut: (string | null)[]; heights: number[]; below: boolean; mapTop: number }>;
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, viewport, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: unevenKeel() });
+    await page.getByRole("tab", { name: "Map" }).click();
+    await page.locator(".react-flow__node .diagram-card").nth(1).waitFor();
+    reading = await page.evaluate(() => {
+      const drawn = [...document.querySelectorAll<HTMLElement>(".react-flow__node .diagram-card")];
+      const texts = [...document.querySelectorAll<HTMLElement>(".react-flow__node :is(.diagram-card, .diagram-card-title, .diagram-card-line)")];
+      const boxes = drawn.map((card) => card.getBoundingClientRect()).sort((left, right) => left.height - right.height);
+      return {
+        cut: texts.filter((text) => text.scrollHeight > text.clientHeight + 1 || text.scrollWidth > text.clientWidth + 1).map((text) => text.textContent),
+        heights: drawn.map((card) => card.offsetHeight).sort((left, right) => left - right),
+        below: boxes[1]!.top >= boxes[0]!.bottom,
+        mapTop: document.querySelector(".tracked-map__canvas")!.getBoundingClientRect().top,
+      };
     });
+    await closeDashboardPage(page);
   });
+  assert.deepEqual(reading.cut, []);
+  assert.ok(reading.heights[1]! > reading.heights[0]! * 2, `the boxes are ${reading.heights.join(" and ")} tall`);
+  return reading;
 }
+
+void test("CAI-7813: on a wide screen the map starts high, each box is as tall as its own text, and nothing is cut", ceiling, async () => {
+  const { mapTop } = await readUnevenMap({ width: 1920, height: 1080 });
+  assert.ok(mapTop <= 270, `the map starts at ${String(mapTop)}`);
+});
+
+void test("CAI-7813: on a phone the boxes are stacked, each as tall as its own text, and nothing is cut", ceiling, async () => {
+  const { below } = await readUnevenMap({ width: 412, height: 915 });
+  assert.ok(below, "the second box stands under the first");
+});

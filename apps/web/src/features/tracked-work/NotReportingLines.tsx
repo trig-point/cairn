@@ -23,6 +23,7 @@ export function NotReportingLines({ machines }: { readonly machines: TrackedWork
 
 interface NumberLine {
   readonly line: string;
+  readonly notRead?: true;
   /** Null for a line with nothing to open. */
   readonly detail: ReactNode;
   /** Stands beside the line, so it shows while the line is closed. */
@@ -39,7 +40,7 @@ export function NumberLines({ numbers, stops }: { readonly numbers: TrackedWorkP
   const lines: readonly NumberLine[] = [...boardNumberLines(numbers, formatEastern), ...(stops ? [stops] : [])];
   if (lines.length === 0) return null;
   // Folding must not hide a failed read.
-  const unread = lines.filter(({ line }) => line.endsWith(": not read")).length;
+  const unread = lines.filter(({ notRead }) => notRead === true).length;
   return (
     <div className="tracked-work__numbers">
       <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => { writeStoredInteger(NUMBERS_OPEN_KEY, open ? 0 : 1); setOpen(!open); }}>
@@ -65,6 +66,7 @@ export function BoardNumberLines({ numbers, readBoard, enabled }: { readonly num
   const text = reading === undefined ? null : boardStopsText(reading.list, reading.failed);
   const stops = text === null ? null : {
     line: text.line,
+    ...(text.notRead === undefined ? {} : { notRead: text.notRead }),
     detail: text.detail === null ? null : <>{text.detail.map((line) => <div key={line}>{line}</div>)}<div>{BOARD_RECORD_LIMITS_TEXT}</div></>,
     ...(reading?.failed || text.detail === null ? { action: retry } : {}),
   };
