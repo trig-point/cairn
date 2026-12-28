@@ -251,6 +251,8 @@ async function switchEndFixture(context: test.TestContext, options: {
   sessionsUnread?: boolean;
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
+  /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
+  agy?: { box?: string; stays?: boolean };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -261,8 +263,11 @@ async function switchEndFixture(context: test.TestContext, options: {
     ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
-    agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } };
-  const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv: ["claude.exe"] }] };
+    agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
+    ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:agy", kind: "id", value: sessionId } }) };
+  const info = { shell_pid: 10, foreground_process_group_id: 11,
+    foreground_processes: [{ pid: 11, argv: [options.agy === undefined ? "claude.exe" : "agy.exe"] }] };
+  const sent: string[] = [];
   let reply = Promise.withResolvers<ConnectorActionReplyFrame>();
   const link = { send: (text: string) => {
     const frame = parseConnectorFrame(text);
@@ -277,6 +282,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     platform: options.platform ?? "win32", nodeId: NODE_ID, maxBudgetMilliseconds: 60_000, maxOutstandingActions: 1,
     isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs),
     processAlive: () => {
+      if (options.agy !== undefined) return options.agy.stays === true || !keys.includes("enter");
       if (options.leaves === true) return keys.length < 2;
       if (options.alive !== undefined) return options.alive();
       return !(options.diesAtFirstKey === true && keys.length > 0);
@@ -290,6 +296,15 @@ async function switchEndFixture(context: test.TestContext, options: {
         return Promise.resolve({ agent: other ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed });
       }
       if (method === "pane.get") return Promise.resolve({ pane: listed });
+      if (method === "pane.send_text") {
+        sent.push((params as { text: string }).text);
+        return Promise.resolve({});
+      }
+      if (method === "pane.read" && options.agy !== undefined) {
+        const rule = "─".repeat(40);
+        const box = sent.length === 0 ? "" : ` ${options.agy.box ?? sent[0]!}`;
+        return Promise.resolve({ read: { text: `  done\n${rule}\n>${box}\n${rule}\n? for shortcuts          Gemini 4 · high` } });
+      }
       if (method === "pane.read") {
         clock.advance(2_000);
         if (keys.length >= 2) clock.advance(options.lookTakesMs ?? 0);
@@ -310,6 +325,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
     seedTrust: () => Promise.resolve("already-trusted"),
+    switchGeminiConversation: () => Promise.resolve(sessionId),
     sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present" }),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
@@ -357,7 +373,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   };
   return { executor, saved, first, end: () => ask({ step: "end", switchId: wish.switchId }),
     cancel: () => ask({ step: "cancel", switchId: wish.switchId }), saveAgain: () => ask({ ...wish, switchId: "switch-two" }),
-    calls, diagnostics, reads, keys, clock };
+    calls, diagnostics, reads, keys, sent, clock };
 }
 
 // From the first key on the answer is never a refusal, and the mark keeps Cancel off until the process has had its time.
@@ -2318,4 +2334,21 @@ void test("a Windows launch saved without its Herdr is refused until its starter
     assert.equal(attempts.geminiGatewayLane(WINDOWS_PANE, "windows:5:5000")?.currentDaemon, true, row);
     assert.equal(attempts.geminiGatewayLane(WINDOWS_PANE, "windows:9:9000"), undefined, row);
   }
+});
+
+void test("a POSIX end of a Gemini switch reads agy's screen last and sends one SIGTERM", async (context) => {
+  const signal = context.mock.method(process, "kill", () => true);
+  const { end, reads, sent } = await switchEndFixture(context, { platform: "darwin", agy: {} });
+  assert.equal((await end()).outcome, "ok");
+  assert.deepEqual(reads.slice(-2), ["agent.get", "pane.read"]);
+  assert.deepEqual([signal.mock.calls.map(({ arguments: args }) => args), sent], [[[11, "SIGTERM"]], []]);
+});
+
+void test("a Windows end types /exit to agy and presses Enter only when the box is read holding it", async (context) => {
+  const left = await switchEndFixture(context, { agy: {} });
+  assert.equal((await left.end()).outcome, "ok");
+  assert.deepEqual([left.sent, left.keys], [["/exit"], ["enter"]]);
+  const other = await switchEndFixture(context, { agy: { box: "half a thought /exit", stays: true } });
+  assert.equal((await other.end()).outcome, "unknown");
+  assert.deepEqual([other.sent, other.keys, other.calls], [["/exit"], [], []]);
 });

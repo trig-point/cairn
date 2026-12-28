@@ -2324,3 +2324,17 @@ void test("a switch that can start nowhere is not timed while the gateways move"
   await made.list([shellPane()]);
   assert.equal((await made.standing())[0], "stopped");
 });
+
+void test("a Gemini switch is started once as agy, in its mode, with its route left to the conversation's record", async (context) => {
+  const session = sessionOf(1);
+  const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:agy", kind: "id", value: session } });
+  const route = { label: "Gemini gateway", revision: "e".repeat(64) } as const;
+  const made = await switchRig(context, goneSwitch({ expectedRoute: route, permissionMode: "default" }), {}, [gemini]);
+  await made.list([shellPane()]);
+  await made.list([shellPane()]);
+  const [first, ...more] = made.state.started as [LocalResume, ...LocalResume[]];
+  const target = Object.fromEntries(Object.entries(first).filter(([key]) => key !== "readyLine"));
+  assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "gemini", unasked: true, switchId: "switch-1", name: "lane-1",
+    paneId: "w1:p1", terminalId: "new-1", cwd: FOLDER, sessionId: session, permissionMode: "default", paidKey: null }, 0]);
+});
