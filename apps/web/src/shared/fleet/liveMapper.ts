@@ -194,6 +194,7 @@ export function mapAgentStateMessage(
     parentId: message.parentAgentId,
     ...parentRefField(message.parentRef),
     ...(message.role === undefined ? {} : { role: message.role }),
+    ...(message.startedRole === undefined ? {} : { startedRole: message.startedRole }),
     ...(message.agentKind === undefined ? {} : { agentKind: message.agentKind }),
     ...(message.harness === undefined ? {} : { harness: message.harness }),
     ...launchValueFields(message),

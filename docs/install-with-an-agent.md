@@ -42,6 +42,7 @@ Setup checks each step before and after it acts, so you can run the same command
 - 3 when a person has to do something. The last line names the step and what to do.
 - 1 when a step failed. The last line names the step and why.
 - 130 when it was cancelled.
+- 5 when setup finished but some agents need a manual resume or another run. The output says which.
 
 ## The members
 
