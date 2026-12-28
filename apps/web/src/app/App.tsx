@@ -4,7 +4,7 @@ import { RailGroupsContext } from "../features/fleet/state/useRailGroups.ts";
 import { RailGroupsStore } from "../features/fleet/state/railGroupsStore.ts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ParentContext, ParentStateStore, type ParentTransport } from "../features/parent/index.ts";
 import { transportReporter, useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
@@ -534,7 +534,7 @@ function AppContent({
   const activeCorpusStore = corpusStore ?? fallbackCorpusStore;
   const fallbackPaneRecentStore = useMemo(() => new PaneRecentStore(), []);
   const activePaneRecentStore = paneRecentStore ?? fallbackPaneRecentStore;
-  const forgetToken = useCallback((notice?: string): void => {
+  const clearSession = useCallback((): void => {
     transportReporter.signOut();
     closeSocket?.();
     resetAppSessionState({
@@ -551,7 +551,6 @@ function AppContent({
     });
     activeCorpusStore.clear();
     activeForgetStore.reset();
-    auth.forgetToken?.(notice);
   }, [
     activeForgetStore,
     activeKillStore,
@@ -562,10 +561,21 @@ function AppContent({
     activeSendStore,
     activeKeyboardStore,
     activeSpawnStore,
-    auth,
     closeSocket,
     resetFleetSource,
   ]);
+  const forgetToken = useCallback((notice?: string): void => {
+    clearSession();
+    auth.forgetToken?.(notice);
+  }, [auth, clearSession]);
+  // The host or another tab can end the sign-in too, and neither calls forgetToken.
+  const { localSignIn } = auth;
+  const heldSignIn = useRef(localSignIn);
+  useEffect(() => {
+    const ended = heldSignIn.current !== undefined && localSignIn === undefined;
+    heldSignIn.current = localSignIn;
+    if (ended) clearSession();
+  }, [clearSession, localSignIn]);
   const contentAuth = useMemo<AuthContext>(() => ({
     ...auth,
     forgetToken,

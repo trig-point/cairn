@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH } from "@cairn/contract";
+import { LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
 import { chromium, type Page } from "playwright";
 import { startSignIn } from "../src/app/startSignIn.ts";
 import { USE_REPORT_INTERVAL_MS, endLocalSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse, signedFetch, takeSignInCode } from "../src/features/transport/localSignIn.ts";
@@ -128,9 +128,10 @@ async function browserAtHost(context: TestContext) {
   context.after(() => browser.close());
   const session = await browser.newContext();
   session.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-  const codes = new Set(["one-time"]);
+  const codes = new Set(["one-time", "second"]);
   let live = false;
   let silent = false;
+  let versionHeld = false;
   const requests: { path: string; signIn: string | undefined; authorization: string | undefined }[] = [];
   const sockets: string[][] = [];
   await session.routeWebSocket(/./u, (socket) => { sockets.push(socket.protocols()); });
@@ -152,6 +153,7 @@ async function browserAtHost(context: TestContext) {
     if (signIn !== undefined && !live) return route.fulfill({ status: 401, json: { error: "Signed out" } });
     if (at === `GET ${LOCAL_SIGN_IN_PATH}`) return route.fulfill({ json: { mode: "local", person: signIn !== undefined } });
     if (at === `POST ${LOCAL_SIGN_IN_END_PATH}`) live = false;
+    if (path === SIDECAR_HEALTHZ_PATH) return versionHeld ? undefined : route.fulfill({ json: { version: "1.2.3" } });
     return route.fulfill({ json: {} });
   });
   /** The host stops answering, or answers again without the sign-in. */
@@ -159,8 +161,14 @@ async function browserAtHost(context: TestContext) {
     silent = to === "silent";
     live = false;
   };
-  return { tab: () => session.newPage(), change, requests, sockets, sent: (path: string) => requests.filter((request) => request.path === path).length };
+  return { tab: () => session.newPage(), change, holdVersion: () => { versionHeld = true; }, requests, sockets, sent: (path: string) => requests.filter((request) => request.path === path).length };
 }
+/** A refused socket: a played one can't send the error event that the browser sends then. */
+const REFUSED_SOCKET = { content: `window.WebSocket = class {
+  constructor() { queueMicrotask(() => { this.onerror(new Event("error")); this.onclose(new CloseEvent("close")); }); }
+  close() {}
+};` };
+const signedOut = (tab: Page) => tab.getByRole("alert").getByText("Signed out. Run cairn open.");
 const menu = (tab: Page) => tab.getByRole("button", { name: "Menu" });
 
 void test("the code signs this browser in, every sender carries the sign-in, and Sign out ends it in every tab", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
@@ -186,7 +194,7 @@ void test("the code signs this browser in, every sender carries the sign-in, and
 
   await tab.getByRole("menuitem", { name: "Sign out" }).click();
   for (const page of [tab, other]) {
-    await page.getByRole("alert").getByText("Signed out. Run cairn open.").waitFor();
+    await signedOut(page).waitFor();
     assert.equal(await page.evaluate(() => localStorage.length === 0 || localStorage.getItem("cairn.sign-in") === null), true);
   }
   assert.equal(sent(`POST ${LOCAL_SIGN_IN_END_PATH}`), 1);
@@ -200,11 +208,7 @@ void test("an outage signs nobody out; the host's 401 does, and says how to come
   const { tab: newTab, change, requests, sent } = await browserAtHost(context);
   const tab = await newTab();
   await tab.clock.install();
-  // A refused socket: a played one can't send the error event that the browser sends then.
-  await tab.addInitScript({ content: `window.WebSocket = class {
-    constructor() { queueMicrotask(() => { this.onerror(new Event("error")); this.onclose(new CloseEvent("close")); }); }
-    close() {}
-  };` });
+  await tab.addInitScript(REFUSED_SOCKET);
   await tab.goto(`${ORIGIN}/signin#code=one-time`);
   await menu(tab).waitFor();
   let unanswered = 0;
@@ -213,9 +217,49 @@ void test("an outage signs nobody out; the host's 401 does, and says how to come
   while (unanswered < 2) await tab.clock.runFor(1_000);
   assert.deepEqual([await menu(tab).isVisible(), await tab.evaluate(() => localStorage.getItem("cairn.sign-in"))], [true, SIGN_IN]);
   change("ended");
-  const alert = tab.getByRole("alert").getByText("Signed out. Run cairn open.");
-  while (!await alert.isVisible()) await tab.clock.runFor(1_000);
+  while (!await signedOut(tab).isVisible()) await tab.clock.runFor(1_000);
   assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), null);
   assert.equal(sent(`POST ${LOCAL_SIGN_IN_END_PATH}`), 0, "the page only learned it");
   assert.equal(requests.some(({ authorization }) => authorization !== undefined), false);
+});
+
+/** Reads the host's version in Settings, lets `end` end the sign-in, and signs in again without a reload. Returns how often Settings still shows the version, which the host now keeps back. */
+async function versionsKept(context: TestContext, end: (host: Awaited<ReturnType<typeof browserAtHost>>, tab: Page) => Promise<void>, socket?: typeof REFUSED_SOCKET): Promise<number> {
+  const played = await browserAtHost(context);
+  const tab = await played.tab();
+  await tab.clock.install();
+  if (socket !== undefined) await tab.addInitScript(socket);
+  const openSettings = async () => {
+    await menu(tab).click();
+    await tab.getByRole("menuitem", { name: "Settings" }).click();
+    await tab.getByRole("heading", { name: "GitHub access" }).waitFor();
+  };
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await openSettings();
+  const version = tab.getByText("v1.2.3");
+  await version.waitFor();
+  played.holdVersion();
+  await end(played, tab);
+  await signedOut(tab).waitFor();
+  await tab.getByLabel("Code").fill("second");
+  await tab.getByRole("button", { name: "Sign in", exact: true }).first().click();
+  await openSettings();
+  return version.count();
+}
+
+void test("a sign-in that the host ended takes along what the page had read", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const end: Parameters<typeof versionsKept>[1] = async ({ change }, tab) => {
+    change("ended");
+    while (!await signedOut(tab).isVisible()) await tab.clock.runFor(1_000);
+  };
+  assert.equal(await versionsKept(context, end, REFUSED_SOCKET), 0);
+});
+
+void test("a sign-out in another tab takes along what this page had read", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  assert.equal(await versionsKept(context, async ({ tab: newTab }) => {
+    const other = await newTab();
+    await other.goto(`${ORIGIN}/`);
+    await menu(other).click();
+    await other.getByRole("menuitem", { name: "Sign out" }).click();
+  }), 0);
 });
