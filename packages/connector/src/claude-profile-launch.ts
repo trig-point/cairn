@@ -201,7 +201,7 @@ export function claudeProfileLaunchSettings(
   return skillOverrides === undefined ? blocking : { ...blocking, skillOverrides };
 }
 
-export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<StartClaude> {
+export async function prepareClaudeProfileLaunch(target: LaunchTarget, readPolicy = claudeLaunchPolicy): Promise<StartClaude> {
   if (target.permissionMode !== "default" && target.permissionMode !== "bypass") {
     throw new Error("Claude permission mode is unqualified.");
   }
@@ -224,7 +224,7 @@ export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<
     ? await verifyStagedClaudeProfile(request, identity) : await verifyHistoricalClaudeProfile(request, approved);
   // Seed after checking the historical pin, before launch policy reads the trust file.
   await resume?.seedTrust?.(cwd, env);
-  const policy = await claudeLaunchPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
+  const policy = await readPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
   const node = await fingerprintNativeExecutable(process.execPath, signal);
   if (pin.dispatcherPath === undefined || pin.policies.length !== 1 || pin.policies[0]?.handler !== CLAUDE_PROFILE_BLOCKING_HANDLER) {
     throw new Error("Claude blocking hook policy is unqualified.");
@@ -260,7 +260,7 @@ export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<
         const rechecked = latestApproval === undefined
           ? await verifyStagedClaudeProfile(request, identity) : await verifyHistoricalClaudeProfile(request, latestApproval);
         const runtime = await fingerprintNativeExecutable(node.path, signal);
-        const latestPolicy = await claudeLaunchPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
+        const latestPolicy = await readPolicy(cwd, env, pin.namespace, pin.rulesDirectory, signal);
         if (rechecked.rulesDirectory !== pin.rulesDirectory || rechecked.executable !== pin.executable ||
           rechecked.executableDigest !== pin.executableDigest ||
           runtime.sha256 !== node.sha256 || JSON.stringify(latestPolicy) !== JSON.stringify(policy)) {
