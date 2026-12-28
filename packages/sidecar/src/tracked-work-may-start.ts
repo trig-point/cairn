@@ -6,6 +6,7 @@ import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, KeelLink, ProjectLinkReads, TicketProject, TicketRead } from "./linear-ticket-lookup.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { keelFilePath, type GitHubMergeReader } from "./tracked-work-github.ts";
+import { keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { descriptionWaitOf, judgeReadiness, type ReadinessFacts, type ReadinessVerdict } from "./tracked-work-readiness.ts";
@@ -96,37 +97,39 @@ async function answerFromPlans({ store, github }: MayStartOptions, key: string, 
   const { category } = read.ticket.status;
   const board = meter(() => boardOf(store(), scope.holder, read.project));
   if (board === undefined) return mayStartNotRead("Tracked work is not available");
-  const { own, others } = board;
+  const { own, ownItem, others } = board;
   // The board judges a ticket without a row only when its project is on the board.
   const judgedAlone = own === "not-on-board" ? undefined : facts;
-  if (judgedAlone !== undefined) {
-    const verdict = judgeReadiness({ planTasks: [], planEvents: [], earlierTaskUnread: true, ...judgedAlone });
-    if (verdict.kind === "held") known.hold = heldAnswer(verdict);
-  }
+  if (judgedAlone !== undefined) keepHold(known, judgedAlone);
   if (github === undefined || !readsOutsideTickets(reader) || !readsProjectLinks(reader)) return mayStartNotRead("Plans are not read on this host");
   if (own === "unknown") return mayStartNotRead("The project's Keel link names no plan");
   const keys = new Set([key, read.ticket.key, ...read.earlierKeys]);
   const judge: Judge = (plan) => {
     const [held, second] = plan.tasks.filter(({ ticket }) => ticket !== null && keys.has(ticket));
     if (second !== undefined) return Promise.resolve(mayStartNotRead(`Tasks ${held!.task} and ${second.task} both name this ticket`));
+    // A plan row is judged in a project off the board too.
+    if (held !== undefined && facts !== undefined) keepHold(known, facts);
     return held === undefined ? undefined : judgeTask(plan, held, { identifier: held.ticket!, category }, facts, reader, meter, signal);
   };
   const readPlans = (plans: readonly PlacedPlan[], found?: MayStartAnswer) => judgePlans(plans, github, judge, meter, signal, found);
-  const ownPlans = typeof own === "object" ? [{ project: read.ticket.project ?? "", plan: own }] : [];
+  const ownPlans = typeof own === "object" ? [{ project: read.ticket.project ?? "", plan: own, item: ownItem }] : [];
   const first = await readPlans(ownPlans);
   if (first.found !== undefined && isHold(first.found)) return first.found;
-  if (first.found === undefined && first.unread[0] !== undefined) return mayStartNotRead(first.unread[0].reason);
   const placed = await placeOthers(others, own, reader, signal);
   const { found, unread } = await readPlans(placed.filter(isPlaced), first.found);
+  // The board keeps a deleted project's last plan, so it casts doubt like an unread one, but only on a ticket it named.
+  const deleted = meter(() => placed.filter(({ plan, item }) => plan === "deleted" && item !== undefined && namedBefore(store(), item, keys)))
+    .map(({ project, item }) => ({ reason: `Plan of ${project}: the project is deleted in Linear`, item }));
+  const unreadPlans = [...first.unread, ...unread, ...deleted];
   const unplaced = placed.filter(({ plan }) => plan === "unknown")
     .map(({ project, item }) => ({ reason: `Plan of ${project}: its Keel link is not read or names no plan`, item }));
   if (found !== undefined) {
     // As on the board, an unread plan can hide a hold only when its last good read named the ticket.
-    const hiding = found.kind === "ready" ? meter(() => [...unread, ...unplaced].find(({ item }) => item !== undefined && namedBefore(store(), item, keys))) : undefined;
+    const hiding = found.kind === "ready" ? meter(() => [...unreadPlans, ...unplaced].find(({ item }) => item !== undefined && namedBefore(store(), item, keys))) : undefined;
     return hiding === undefined ? found : mayStartNotRead(hiding.reason);
   }
   // The reason names the plan to repair: while it is unread, no ticket on this connection can be told it is in no plan.
-  const [repair] = [...unread, ...unplaced];
+  const [repair] = [...unreadPlans, ...unplaced];
   if (repair !== undefined) return mayStartNotRead(repair.reason);
   return noPlanAnswer(key, own, read.project, judgedAlone);
 }
@@ -137,6 +140,12 @@ function noPlanAnswer(key: string, own: Exclude<Address, "unknown"> | "not-on-bo
   if (typeof own === "object") return { kind: "not-in-plan", repository: own.repository, ref: own.ref ?? null, file: keelFilePath(own) };
   if (own === "none") return { kind: "project-has-no-plan" };
   return { kind: project === null ? "no-project" : "project-not-on-board" };
+}
+
+/** Keeps what the ticket itself says it waits for, for a way out that could not read something. */
+function keepHold(known: Known, facts: NonNullable<OwnFacts>): void {
+  const verdict = judgeReadiness({ planTasks: [], planEvents: [], earlierTaskUnread: true, ...facts });
+  if (verdict.kind === "held") known.hold = heldAnswer(verdict);
 }
 
 type Judge = (plan: Plan) => Promise<MayStartAnswer> | undefined;
@@ -167,9 +176,9 @@ async function judgePlans(plans: readonly PlacedPlan[], github: Pick<GitHubMerge
   return { found, unread };
 }
 
-/** Whether the last good read of the project's plan named the ticket. */
+/** Whether the last good read of the plan at the project's current address named the ticket. */
 function namedBefore(store: TrackedWorkStore | undefined, item: TrackedItem, keys: ReadonlySet<string>): boolean {
-  const stored = store && newestConfirmed(store.listObservations("keel", item.projectRef))?.snapshot;
+  const stored = store && keelSnapshot(item, { project: store.listObservations("project", item.projectRef), keel: store.listObservations("keel", item.projectRef) });
   return stored?.tasks.some(({ ticket }) => ticket !== null && keys.has(ticket)) ?? false;
 }
 
@@ -178,9 +187,9 @@ const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"k
 
 /** `none` is a project without a plan; `unknown` is one whose Keel link was not read or names no plan. */
 type Address = KeelSource | "none" | "unknown";
-type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none">; item?: TrackedItem }>;
-type PlacedPlan = Readonly<{ project: string; plan: KeelSource; item?: TrackedItem }>;
-const isPlaced = (other: OtherPlan): other is PlacedPlan => other.plan !== "unknown";
+type OtherPlan = Readonly<{ project: string; plan: Exclude<Address, "none"> | "deleted"; item: TrackedItem | undefined }>;
+type PlacedPlan = Readonly<{ project: string; plan: KeelSource; item: TrackedItem | undefined }>;
+const isPlaced = (other: OtherPlan): other is PlacedPlan => typeof other.plan === "object";
 
 type OtherProject = Readonly<{ project: string; item: TrackedItem; id: string }>;
 type ProjectLinkReader = Readonly<{ readProjectLinks(projectIds: readonly string[], signal: AbortSignal): Promise<ProjectLinkReads> }>;
@@ -199,8 +208,8 @@ async function placeOthers(others: readonly OtherProject[], own: Address | "not-
   const placed = new Map<string, OtherPlan>();
   for (const { project, item, id } of others) {
     const read = reads.get(id);
-    const plan = read?.kind === "answered" && read.link === null ? "none" : addressOf(item, read?.kind === "answered" ? read.link : null);
-    if (plan !== "none") placed.set(plan === "unknown" ? id : idOf(plan), { project, plan, item });
+    const plan = read?.kind === "answered" && read.link === null ? "deleted" : addressOf(item, read?.kind === "answered" ? read.link : null);
+    if (plan !== "none") placed.set(typeof plan === "object" ? idOf(plan) : id, { project, plan, item });
   }
   if (typeof own === "object") placed.delete(idOf(own));
   return [...placed.values()];
@@ -210,7 +219,7 @@ async function placeOthers(others: readonly OtherProject[], own: Address | "not-
  * Where the ticket's own project keeps its plan, from the link that came with the ticket, and the connection's other
  * projects. An abandoned project's plan holds no ticket, as on the board.
  */
-function boardOf(store: TrackedWorkStore | undefined, connectionId: string, project: TicketProject | null): Readonly<{ own: Address | "not-on-board"; others: readonly OtherProject[] }> | undefined {
+function boardOf(store: TrackedWorkStore | undefined, connectionId: string, project: TicketProject | null): Readonly<{ own: Address | "not-on-board"; ownItem: TrackedItem | undefined; others: readonly OtherProject[] }> | undefined {
   if (store === undefined) return undefined;
   const items = store.listItems().filter((item) => item.projectRef.connectionId === connectionId);
   const isOwn = ({ canonicalProjectId, projectRef: { externalId } }: TrackedItem) => project !== null
@@ -219,7 +228,7 @@ function boardOf(store: TrackedWorkStore | undefined, connectionId: string, proj
   const own = ownItem === undefined ? "not-on-board" : addressOf(ownItem, project!.link);
   const others = items.filter((item) => !isOwn(item) && item.abandonment === null).map((item): OtherProject => ({
     project: newestConfirmed(store.listObservations("project", item.projectRef))?.snapshot?.name ?? item.words, item, id: item.canonicalProjectId ?? item.projectRef.externalId }));
-  return { own, others };
+  return { own, ownItem, others };
 }
 
 const idOf = (source: KeelSource): string => scopeKey({ role: "keel", ...source });
