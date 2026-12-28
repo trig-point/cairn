@@ -373,12 +373,12 @@ export class AgentRestartHandler {
   }
 }
 
-export type SwitchAnswer =
+type SwitchAnswer =
   | Readonly<{ kind: "saved" | "unsent-text" | "wrap-up-timeout" | "operator-required" | "gone" }>
   | Readonly<{ kind: "unavailable"; words: string }>;
 
 /** What the run came to, as the page is told: the saved switch's row carries the rest. */
-export function switchAnswer(outcome: SavedSwitchOutcome): SwitchAnswer {
+function switchAnswer(outcome: SavedSwitchOutcome): SwitchAnswer {
   if (outcome.kind === "end-requested") return { kind: "saved" };
   switch (outcome.reason) {
     // The machine may have ended it, or the agent left first: only the saved switch can tell.
