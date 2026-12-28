@@ -724,7 +724,7 @@ void test("a save through the connector takes a hand-started agent's mode from i
   const path = join(directory, "agent-identities.json");
   const argv = ["claude", "--dangerously-skip-permissions"];
   const made = connectorLists(path, { allowBypass: true,
-    livePermissionMode: new LivePermissionModeReader({ readClaude: () => Promise.resolve("auto"), codex: undefined, onDiagnostic: () => undefined }),
+    livePermissionMode: new LivePermissionModeReader({ readClaude: () => Promise.resolve({ permissionMode: "auto" }), codex: undefined, onDiagnostic: () => undefined }),
     daemonClient: { request: (_node: string, method: string) => Promise.resolve(method === "agent.list"
       ? { type: "agent_list", agents: [{ ...listedOn("session-1"), pane_id: "w1:p1" }] }
       : { type: "pane_process_info", process_info: { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv }] } }) } as unknown as NonNullable<FleetConnectorOptions["daemonClient"]> });

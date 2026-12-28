@@ -1673,6 +1673,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       if (record.snapshot.pane_id === paneId && record.away !== true) {
         const snapshot = { ...withoutSessionStamp(record.snapshot), agent_status: agentStatus };
         if (record.sessionId !== undefined) delete snapshot.interactive_ready;
+        // A turn that began ends the old one, though no list may show the agent working.
+        if (agentStatus === "working") delete snapshot.last_turn;
         this.applyAgentSnapshot(machine, agentId, snapshot, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)), false, false);
         return;
       }
@@ -2768,6 +2770,7 @@ export function sameAgentState(
     && previousMessage.cairnAgentIdStatus === currentMessage.cairnAgentIdStatus
     && previousMessage.permissionMode === currentMessage.permissionMode
     && previousMessage.livePermissionMode === currentMessage.livePermissionMode
+    && JSON.stringify(previousMessage.lastTurn) === JSON.stringify(currentMessage.lastTurn)
     && previousMessage.geminiRoute === currentMessage.geminiRoute
     && JSON.stringify(previousMessage.agentSwitch) === JSON.stringify(currentMessage.agentSwitch)
     && previousMessage.away === currentMessage.away

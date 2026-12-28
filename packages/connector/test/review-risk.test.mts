@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
 import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryOperation } from "@cairn/contract/fleet";
-import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts } from "@cairn/review-store";
+import { createReviewHistory, openReviewHistory, openReviewRoundWriter } from "@cairn/review-store";
 import { RISK_RULES, type StoredRiskAnswer } from "@cairn/review-store/risk";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
 
-const ddl = readFileSync(new URL("../../review-store/test/fixtures/revision-5-a22f0896.sql", import.meta.url), "utf8");
 const commit = (letter: string) => letter.repeat(40);
 const mergeBase = commit("c");
 const note = "recording only, this is no permission to skip a panel";
@@ -25,10 +24,7 @@ function setup(context: TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   const databasePath = join(directory, "history.sqlite");
-  const database = new DatabaseSync(databasePath);
-  database.exec(`BEGIN; ${ddl}; COMMIT`);
-  database.close();
-  provisionReviewReceipts({ databasePath, environment: {} });
+  createReviewHistory(databasePath);
   const github = { away: false, held: false, workflows: false, loads: 0, unloadable: 0, asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];

@@ -1056,6 +1056,12 @@ const spawnedFields = {
   },
   // Gemini only: the route the lane was really started on.
   route: { kind: "enum", values: ["gateway", "own-login"], optional: true },
+  // The lane's own Git worktree, or the line that says why it has none.
+  ownCopy: { kind: "object", optional: true, fields: {
+    folder: nonEmptyStringField, branch: nonEmptyStringField, mainCheckout: nonEmptyStringField,
+    others: { kind: "array", items: nonEmptyStringField },
+  } },
+  ownCopyLine: { kind: "string", minLength: 1, optional: true },
   occurrenceId: occurrenceIdField,
   // The Cairn agent ID minted for this spawn, carried at once whatever the record outcome;
   // agent.state carries it only once a complete list binds it (CAI-2034).
@@ -3241,6 +3247,20 @@ export const wireMessageTable = {
       // The mode the agent's launch record asked for; the feed sends it only for bypass (CAI-2458).
       permissionMode: { ...permissionModeField, optional: true },
       livePermissionMode: { kind: "enum", values: LIVE_PERMISSION_MODES, optional: true },
+      // How the newest turn ended; absent means not known, as while a turn runs.
+      lastTurn: {
+        kind: "object",
+        optional: true,
+        fields: {
+          id: nonEmptyStringField,
+          at: nonEmptyStringField,
+          error: {
+            kind: "object",
+            optional: true,
+            fields: { curable: { kind: "boolean" }, code: nonEmptyStringField, message: { kind: "string" } },
+          },
+        },
+      },
       // Sent only for a Gemini lane on the gateway, which cannot switch permissions.
       geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
       // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.
