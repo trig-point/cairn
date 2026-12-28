@@ -74,3 +74,5 @@
 - 2026-12-27 | 6.61 | added | split | Split from 6.60.
 - 2026-12-27 | 9.39 | added | operator | The owner asked for it.
 - 2026-12-27 | 4.8 | dependency | operator | The host's notices are switched on after they cover tickets without a row.
+- 2026-12-27 | 6.64, 6.65 | added | operator | The board called running checks failed, and showed no lane on tickets that had one.
+- 2026-12-27 | 9.40, 9.41 | added | missed | Both are merged and never had a row.
