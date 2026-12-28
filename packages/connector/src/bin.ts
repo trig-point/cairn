@@ -1158,6 +1158,10 @@ export function shutdownConnector(options: Readonly<{
   } };
 }
 
+function laneRelayRoute(port: number | undefined, access: string | undefined): Readonly<{ port: number; access: string }> | undefined {
+  return port === undefined || access === undefined ? undefined : { port, access };
+}
+
 async function runConnector(
   config: CairnConfig,
   nodeLockProvider?: ConnectorNodeLockProvider,
@@ -1246,7 +1250,7 @@ async function runConnector(
       const closeOthers = closeLocalListeners;
       const relay = await startConnectorGitHubRelay(listenerConfig.paths.stateRoot, githubGit, writeDiagnostic);
       closeGitHubRelay = relay?.close;
-      githubRelayRoute = relay?.port === undefined || githubGit === undefined ? undefined : { port: relay.port, access: githubGit.access.lane };
+      githubRelayRoute = laneRelayRoute(relay?.port, githubGit?.access.lane);
       windowsGitHubReady = windows && relay?.ready === true && githubGit?.failureSignal.aborted === false;
       closeLocalListeners = async () => { await Promise.all([closeGitHubRelay?.(), closeOthers()]); };
     }

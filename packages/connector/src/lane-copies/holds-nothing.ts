@@ -5,7 +5,7 @@ import type { CopyGit } from "./git.ts";
 
 const OPERATIONS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"];
 
-export const HOLDS_CHANGES = "It holds changes or files.";
+const HOLDS_CHANGES = "It holds changes or files.";
 const NO_HISTORY = "Its history cannot be read.";
 
 /**

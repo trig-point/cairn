@@ -25,7 +25,7 @@ export type MakeCopyRequest = Readonly<{ attemptId: string; lane: string; ticket
 export type MakeCopyResult = Readonly<{ kind: "copy"; copy: LaneCopy } | { kind: "as-today"; line: string }>;
 export type RemoveCopyResult = Readonly<{ removed: true } | { removed: false; kept: string }>;
 /** Why a folder may not be taken away just now; asked right before it would be. */
-export type InUse = (root: string) => Promise<string | undefined>;
+type InUse = (root: string) => Promise<string | undefined>;
 type Options = Readonly<{
   git: CopyGit; store: LaneCopyStore; spawnRoot: string | undefined; windows: boolean; fetchBase: FetchBase;
 }>;
@@ -262,31 +262,34 @@ export class LaneCopies {
     return undefined;
   }
 
+  /** How the folder goes, or why it stays. */
+  private async folderRemoval(record: LaneCopy, git: CopyGit): Promise<string | (() => Promise<unknown>)> {
+    const halfMade = record.phase === "adding";
+    if (!await exists(record.root)) {
+      const away = halfMade ? undefined : await this.keptWhileAway(record, git);
+      return away ?? (() => Promise.resolve());
+    }
+    const copies = join(await realpath(this.options.spawnRoot!), COPIES_FOLDER);
+    const real = await realpath(record.root);
+    if (!isSameDirectory(real, record.root) || !isInsideRoot(copies, real)) return "Its folder is not where it was made.";
+    if (!await exists(join(real, ".git"))) {
+      // Git here would answer for a repository above it, so only an empty folder goes.
+      if (!halfMade || (await readdir(real)).length > 0) return "Its folder is no longer a checkout.";
+      return () => rmdir(real);
+    }
+    // A cut-off add can end before the marker is written.
+    if (!halfMade && await this.markedId(real, git) !== record.id) return "Its folder holds another checkout.";
+    const kept = await keptForContents(git, real, record.commit, record.branch, halfMade);
+    if (kept !== undefined) return kept;
+    const force = halfMade ? ["--force", "--force"] : [];
+    return () => git(record.mainCheckout, ["worktree", "remove", ...force, real]);
+  }
+
   private async discard(record: LaneCopy, inUse: InUse, git: CopyGit): Promise<RemoveCopyResult> {
     const { store } = this.options;
-    const halfMade = record.phase === "adding";
     try {
-      let takeFolder: () => Promise<unknown> = () => Promise.resolve();
-      if (!halfMade && !await exists(record.root)) {
-        const away = await this.keptWhileAway(record, git);
-        if (away !== undefined) return this.keep(record, away);
-      }
-      if (await exists(record.root)) {
-        const copies = join(await realpath(this.options.spawnRoot!), COPIES_FOLDER);
-        const real = await realpath(record.root);
-        if (!isSameDirectory(real, record.root) || !isInsideRoot(copies, real)) return this.keep(record, "Its folder is not where it was made.");
-        if (!await exists(join(real, ".git"))) {
-          // Git here would answer for a repository above it, so only an empty folder goes.
-          if (!halfMade || (await readdir(real)).length > 0) return this.keep(record, "Its folder is no longer a checkout.");
-          takeFolder = () => rmdir(real);
-        } else {
-          // A cut-off add can end before the marker is written.
-          if (!halfMade && await this.markedId(real, git) !== record.id) return this.keep(record, "Its folder holds another checkout.");
-          const kept = await keptForContents(git, real, record.commit, record.branch, halfMade);
-          if (kept !== undefined) return this.keep(record, kept);
-          takeFolder = () => git(record.mainCheckout, ["worktree", "remove", ...(halfMade ? ["--force", "--force"] : []), real]);
-        }
-      }
+      const takeFolder = await this.folderRemoval(record, git);
+      if (typeof takeFolder === "string") return this.keep(record, takeFolder);
       // Asked last: everything above takes time, in which an agent can arrive or the host can give up.
       const reason = await inUse(record.root);
       if (reason !== undefined) return this.keep(record, reason);
