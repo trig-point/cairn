@@ -23,11 +23,12 @@
 - 2026-12-27 | 5.2 | dependency | split | It needs the real app, which 5.6 creates and no longer 5.5.
 - 2026-12-27 | 8.7 | added | split | How instructions reach an agent doesn't depend on reviews, and three other texts wait for it.
 - 2026-12-27 | 8.4 | dependency | split | It adds its text to what 8.7 delivers.
-- 2026-12-27 | 8.8 | added | operator | One login has to be enough, also when it is Codex; the rule asks for two models and only one Codex model has a vote.
-- 2026-12-27 | 8.9 | added | operator | The same for Gemini.
 - 2026-12-27 | 8.10 | added | operator | With Gemini alone on Windows there would be no reviewer at all.
-- 2026-12-27 | 9.1 | added | other | The parent ticket had no row, so the board counted it as outside the plan.
 - 2026-12-27 | 2.2 | dependency | other | Linear had it waiting for CAI-7365 on the board's plan; the plan didn't say so.
-- 2026-12-27 | 4.7 | dependency | other | The same wait.
 - 2026-12-27 | 5.4 | dependency | other | It also waits for the trial of the workflow button, CAI-7574.
-- 2026-12-27 | 9.1 | dependency | other | The parent ends with the last tasks, so it isn't offered as ready before them.
+- 2026-12-27 | 3.4 | removed | operator | It goes into 4.5: both change agent-config's scripts and fit in one pull request.
+- 2026-12-27 | 4.5 | dependency | operator | It takes in 3.4 and needs the switch for starts.
+- 2026-12-27 | 4.7 | removed | operator | It goes into 4.6: both change the same rows of the board.
+- 2026-12-27 | 4.6 | dependency | operator | It takes in 4.7 and with it the wait for CAI-7365.
+- 2026-12-27 | 5.3 | removed | operator | It goes into 5.2, which handles the app's keys anyway.
+- 2026-12-27 | 7.1 | removed | operator | It goes into 2.2, whose proof already ran old merges through the same rules.

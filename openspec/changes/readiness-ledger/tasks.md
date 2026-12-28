@@ -12,7 +12,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 ## 2. Checks and fresh reads
 
 - [ ] 2.1 CAI-7434: the host reads which checks a branch requires, and from which app (learning-orch)
-- [ ] 2.2 CAI-7437: each required check is judged by name, on its newest run for the exact commit, without the ledger's own (learning-orch)
+- [ ] 2.2 CAI-7437: each required check is judged by name, on its newest run for the exact commit, without the ledger's own. The last 200 merges run through it once, and every stop is sorted by hand into right or wrong (learning-orch)
 - [ ] 2.3 CAI-7440: the host reads one pull request fresh when asked, and says when each fact was read (learning-orch)
 
 ## 3. Starts
@@ -20,7 +20,6 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 3.1 CAI-7435: the host asks "may this ticket start?" at every start and records what it would have refused (lanes-orch)
 - [ ] 3.2 CAI-7438, after the first version: the web's start form can name a ticket and shows the host's answer (lanes-orch)
 - [ ] 3.3 CAI-7526: the operator's switch for starts in Settings: with it on, the host refuses a start that has to wait and names what is missing (lanes-orch). It is used under the same condition as 5.4
-- [ ] 3.4 CAI-7527, before that switch is used: agent-config's lane check leaves to the host what the host now decides, or it would still refuse a start the operator has let through. It keeps the rules for model and effort (lanes-orch)
 
 ## 4. May this merge?
 
@@ -28,16 +27,14 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 4.2 CAI-7521: the answer takes the review level from the review service (the answer of CAI-5069) and checks that this much review is stored
 - [ ] 4.3 CAI-7522: the board shows the answer with its reasons, including without Linear and for pull requests without a ticket, and says for each repository whether GitHub requires the ledger's check. The list of covered repositories and their open pull requests comes from 4.1 (learning-orch)
 - [ ] 4.4 CAI-7528: a Cairn command merges one pull request: it asks the ledger right before and, where the stops are on, merges only with "may merge". Where GitHub's plan can't require a check, the operator switches the stops on for that repository in Cairn
-- [ ] 4.5 CAI-7529: agent-config's merge script calls that command
-- [ ] 4.6 CAI-7533: the operator lifts a stop beside the pull request on the board (learning-orch)
-- [ ] 4.7 CAI-7534: wherever the stops are on, the board's step to merge follows the ledger's answer (learning-orch)
+- [ ] 4.5 CAI-7529: agent-config's merge script calls that command, and its lane check leaves to the host what the host decides about a start. Until then the switch of 3.3 stays off on our machines, or the lane check would still refuse a start the operator has let through
+- [ ] 4.6 CAI-7533: on the board, the step to merge follows the ledger's answer wherever the stops are on, and the operator lifts a stop beside the pull request (learning-orch)
 
 ## 5. GitHub
 
 - [ ] 5.1 CAI-7503: the host creates Cairn's own GitHub app from GitHub's prepared form, and keeps its key
-- [ ] 5.2 CAI-7523: the app sets the answer as one check on the exact commit, for every open pull request of a covered branch, with or without a ticket; while the ledger only watches, the check has another name and says what it would have stopped. It reads through the app's own GitHub limit and names how often
-- [ ] 5.3 CAI-7530: the readers of checks use the app in private repositories
-- [ ] 5.4 CAI-7531, OPS (no PR): the operator makes the ledger's check required on GitHub, one repository at a time, a private one only after 5.3 and only where GitHub's plan offers it. Done when GitHub itself refuses a planted mistake under the login the lanes use, lets a clear pull request without a ticket through, and when a host with a broken ledger was brought back once with the rule still on
+- [ ] 5.2 CAI-7523: the app sets the answer as one check on the exact commit, for every open pull request of a covered branch, with or without a ticket; while the ledger only watches, the check has another name and says what it would have stopped. It reads through the app's own GitHub limit and names how often. The readers of checks use the app too, so checks in private repositories can be read by name
+- [ ] 5.4 CAI-7531, OPS (no PR): the operator makes the ledger's check required on GitHub, one repository at a time, a private one only where GitHub's plan offers it. Done when GitHub itself refuses a planted mistake under the login the lanes use, lets a clear pull request without a ticket through, and when a host with a broken ledger was brought back once with the rule still on
 - [ ] 5.5 CAI-7536: the operator creates, installs and removes that app from Settings. Done when the real form reached GitHub from a real host; GitHub making the app is 5.6
 - [ ] 5.6 CAI-7578, OPS (no PR): the operator creates the real app once in Settings, and an agent proves its key on a throwaway repository right after
 
@@ -49,25 +46,18 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 7. The trial
 
-- [ ] 7.1 CAI-7524, OPS (no PR): the last 200 merges run through the part about required checks. Done when every stop is sorted into right or wrong by hand and the numbers are on the project's ticket
 - [ ] 7.2 CAI-7525: once a day a throwaway pull request in a test repository goes through the ledger without its review and is closed again, and the page counts would-be stops, wrong ones and missed mistakes over the last 200 merges against the operator's condition
 
 ## 8. One computer, one login
 
-- [ ] 8.1 CAI-7472: Claude Opus reviews pull requests where no other company's reviewer is set up. The operator said yes on Dec 27 (review-service-orch)
+- [ ] 8.1 CAI-7472: where only one company is set up, a second model of that company reviews: Claude Opus, a second Codex model or a second Gemini model. The operator said yes on Dec 27 (review-service-orch). Setup with Gemini alone is CAI-7192 and CAI-7194, in the project for setup
 - [ ] 8.2 CAI-7471: a reviewer that isn't set up is named as such and doesn't count as a missing vote (review-service-orch)
 - [ ] 8.3 CAI-7459: after setup reviews are active, and setup asks for the Claude Code version that reviews need (install-ops-orch)
 - [ ] 8.4 CAI-7473: Cairn brings the instructions an agent needs to start a review and record its findings (review-service-orch). The line about asking the ledger comes with 4.4
 - [ ] 8.5 CAI-7502: a new host keeps its own review database from setup on, so the answers are stored (install-ops-orch)
 - [ ] 8.6 CAI-7532: one plain line says that only one company reviews and what to add, at the end of setup, at a review's result and beside the ledger's answer, until a second company is set up
 - [ ] 8.7 CAI-7550: setup brings short instructions for each kind of agent, and the first one says how to ask the person a question (review-service-orch). Split from 8.4, which adds its own text to them
-- [ ] 8.8 CAI-7595: a second Codex model reviews pull requests where only Codex is set up (review-service-orch)
-- [ ] 8.9 CAI-7596: a second Gemini model reviews pull requests where only Gemini is set up (review-service-orch). Setup with Gemini alone is CAI-7192 and CAI-7194, in the project for setup
 - [ ] 8.10 CAI-7189: the Gemini reviewers run on Windows (review-service-orch)
-
-## 9. The parent ticket
-
-- [ ] 9.1 CAI-4138, OPS (no PR): holds the decisions and questions about the whole ledger. Done when every other task here is done
 
 ## Keel
 
@@ -87,24 +77,20 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "3.1", "ticket": "CAI-7435", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-7438", "noPr": null, "dependsOn": ["3.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-7526", "noPr": null, "dependsOn": ["3.1", "6.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "3.4", "ticket": "CAI-7527", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-7520", "noPr": null, "dependsOn": ["1.5", "2.3", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-7521", "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the review service says for a change whether it needs no review, a quick one or a full one (CAI-5069)" },
     { "task": "4.3", "ticket": "CAI-7522", "noPr": null, "dependsOn": ["4.1", "8.6"], "complexity": "standard", "gate": "none" },
     { "task": "4.4", "ticket": "CAI-7528", "noPr": null, "dependsOn": ["4.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.5", "ticket": "CAI-7529", "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none", "waitsFor": "every machine runs a Cairn version that has the merge command" },
-    { "task": "4.6", "ticket": "CAI-7533", "noPr": null, "dependsOn": ["4.3", "6.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.7", "ticket": "CAI-7534", "noPr": null, "dependsOn": ["4.3"], "complexity": "judgment", "gate": "none", "waitsFor": "the board says clear to merge once a passed review's findings are repaired and the checks are green (CAI-7365)" },
+    { "task": "4.5", "ticket": "CAI-7529", "noPr": null, "dependsOn": ["3.3", "4.4"], "complexity": "standard", "gate": "none", "waitsFor": "every machine runs a Cairn version that has the merge command and the switch for starts" },
+    { "task": "4.6", "ticket": "CAI-7533", "noPr": null, "dependsOn": ["4.3", "6.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the board says clear to merge once a passed review's findings are repaired and the checks are green (CAI-7365)" },
     { "task": "5.1", "ticket": "CAI-7503", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": "CAI-7523", "noPr": null, "dependsOn": ["4.1", "5.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.3", "ticket": "CAI-7530", "noPr": null, "dependsOn": ["2.2", "5.1"], "complexity": "standard", "gate": "none" },
-    { "task": "5.4", "ticket": "CAI-7531", "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.5", "4.6", "4.7", "5.2", "7.1", "7.2"], "complexity": "judgment", "gate": "none", "waitsFor": "200 watched merges in a row, at most two wrong stops, every planted mistake caught, the operator's yes, no admin login on lane machines (CAI-4804), and the workflow button passed its trial (CAI-7574)" },
+    { "task": "5.4", "ticket": "CAI-7531", "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.5", "4.6", "5.2", "7.2"], "complexity": "judgment", "gate": "none", "waitsFor": "200 watched merges in a row, at most two wrong stops, every planted mistake caught, the operator's yes, no admin login on lane machines (CAI-4804), and the workflow button passed its trial (CAI-7574)" },
     { "task": "5.5", "ticket": "CAI-7536", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-7578", "noPr": "OPS", "dependsOn": ["5.5"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-7519", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": null, "noPr": null, "dependsOn": ["4.6", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.3", "ticket": null, "noPr": null, "dependsOn": ["6.2"], "complexity": "standard", "gate": "none" },
-    { "task": "7.1", "ticket": "CAI-7524", "noPr": "OPS", "dependsOn": ["2.2"], "complexity": "standard", "gate": "none" },
     { "task": "7.2", "ticket": "CAI-7525", "noPr": null, "dependsOn": ["4.3", "5.2"], "complexity": "standard", "gate": "none" },
     { "task": "8.1", "ticket": "CAI-7472", "noPr": null, "dependsOn": ["8.2"], "complexity": "standard", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-7471", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -113,10 +99,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "8.5", "ticket": "CAI-7502", "noPr": null, "dependsOn": ["8.3"], "complexity": "standard", "gate": "none" },
     { "task": "8.6", "ticket": "CAI-7532", "noPr": null, "dependsOn": ["1.2"], "complexity": "standard", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-7550", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "8.8", "ticket": "CAI-7595", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "none" },
-    { "task": "8.9", "ticket": "CAI-7596", "noPr": null, "dependsOn": ["8.1"], "complexity": "standard", "gate": "none" },
-    { "task": "8.10", "ticket": "CAI-7189", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "9.1", "ticket": "CAI-4138", "noPr": "OPS", "dependsOn": ["1.3", "3.2", "3.4", "5.3", "5.4", "6.3", "8.4", "8.8", "8.9", "8.10"], "complexity": "standard", "gate": "none" }
+    { "task": "8.10", "ticket": "CAI-7189", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
