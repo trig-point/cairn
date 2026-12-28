@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as checkpoint } from "node:timers/promises";
-import { captureNeonOutput, launchNeonReviewSeat } from "../src/seat-neon.ts";
+import { captureNeonOutput, launchNeonReviewSeat, neonEnvironment } from "../src/seat-neon.ts";
+import { reviewSeatScratchRoot } from "../src/seat-signed-in.ts";
+import { runSeatCli, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { checkout } from "./fixtures/unpacked-git.mts";
 
 // Answers as agy's stream-json does. Its HOME is removed with the round, so the test steers and observes it in a folder of its own.
 const neonAgy = (state: string) => `#!${process.execPath}
 const fs = require("node:fs");
 const home = ${JSON.stringify(state)}, mode = fs.readFileSync(home + "/mode", "utf8");
-fs.writeFileSync(home + "/seen.json", JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env),
+fs.writeFileSync(home + "/seen.json", JSON.stringify({ args: process.argv.slice(2), input: fs.readFileSync(0, "utf8"), cwd: process.cwd(), env: Object.keys(process.env),
   home: process.env["HOME"], route: [process.env["GOOGLE_GEMINI_BASE_URL"], process.env["GEMINI_API_KEY"]],
   files: fs.readdirSync(process.cwd()), hooks: fs.existsSync(".agents/hooks.json"),
   settings: JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--settings") + 1], "utf8")), uses: fs.readFileSync("review-uses.txt", "utf8") }));
@@ -62,25 +64,29 @@ function neonFixture(context: TestContext, origin: string | undefined) {
   symlinkSync("/usr/bin/git", join(bin, "git"));
   Object.assign(process.env, { PATH: bin, GEMINI_API_KEY: "paid-key", HTTPS_PROXY: "http://127.0.0.1:9" });
   const seen = () => JSON.parse(readFileSync(join(state, "seen.json"), "utf8")) as
-    { home: string; route: string[]; args: string[]; cwd: string; env: string[]; files: string[]; hooks: boolean; uses: string;
+    { home: string; route: string[]; args: string[]; input: string; cwd: string; env: string[]; files: string[]; hooks: boolean; uses: string;
       settings: { modelProvider: string; useG1Credits: boolean; toolPermission: string; permissions: object } };
   const geminiRoute = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
-  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; noRoute?: boolean; model?: string; exclusion?: { paths: string[]; files: string[] } } = {}) => {
+  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; prompt?: string; noRoute?: boolean; gitCommand?: string; model?: string; exclusion?: { paths: string[]; files: string[] } } = {}) => {
     writeFileSync(join(state, "mode"), mode);
     return launchNeonReviewSeat({ repo, head, baseRef: base, prompt: "Review fixture", ...(noRoute ? {} : { geminiRoute }), ...extra });
   };
-  return { repo, state, launch, seen, started: () => existsSync(join(state, "seen.json")) };
+  return { repo, bin, state, launch, seen, started: () => existsSync(join(state, "seen.json")) };
 }
 
 const neonGithub = `https://${["github", "com"].join(".")}`;
 const neonSkip = { skip: process.platform === "win32" };
+type Turn = { input: string; exit: number; output: string[] };
+const turns = JSON.parse(readFileSync(new URL("./fixtures/agy-1.6.4-stdin-turns.json", import.meta.url), "utf8")) as { answered: Turn; failed: Turn; timedOut: Turn };
+type Message = { event: string; message: { role: string; content: string } };
+const sentPrompt = (input: string) => (JSON.parse(input) as Message).message.content;
 
 void test("the Neon seat reviews at medium with only read access, no paid key, and removes its folder", neonSkip, async context => {
   const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
   const { outcome } = await fixture.launch("answer", { exclusion: { paths: ["GEMINI.md"], files: ["GEMINI.md"] } });
   assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
   assert.equal((outcome as { observedModel?: string }).observedModel, "gemini-4-neon-medium");
-  const { args, cwd, env, files, hooks, settings, uses, home, route } = fixture.seen();
+  const { args, input, cwd, env, files, hooks, settings, uses, home, route } = fixture.seen();
   assert.equal(args[args.indexOf("--agent") + 1], "neon-seat");
   assert.deepEqual([settings.useG1Credits, settings.modelProvider, settings.toolPermission], [false, "gemini", "request-review"]);
   assert.deepEqual(settings.permissions, { allow: [`read_file(${cwd})`],
@@ -93,9 +99,10 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
   const printed = Number.parseInt(args[args.indexOf("--print-timeout") + 1] ?? "", 10);
   assert.ok(printed > 600 && printed <= 890, args.join(" "));
   // The read tool refuses a relative path, so the prompt has to say where the files are.
-  assert.ok(args.at(-1)?.includes(join(cwd, "review-patch.diff")), args.at(-1));
-  assert.match(args.at(-1)!, /left out of the patch: 1\..*\n"GEMINI\.md"/u);
-  assert.doesNotMatch(args.at(-1)!, /whole patch|complete/u);
+  const prompt = sentPrompt(input);
+  assert.ok(prompt.includes(join(cwd, "review-patch.diff")), prompt);
+  assert.match(prompt, /left out of the patch: 1\..*\n"GEMINI\.md"/u);
+  assert.doesNotMatch(prompt, /whole patch|complete/u);
   // Only the route's two variables: not the parent's paid key, not its proxy.
   assert.deepEqual(env.filter(name => /GEMINI|GOOGLE|PROXY/iu.test(name)).sort(), ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]);
   assert.deepEqual(route, ["http://127.0.0.1:1", "cairn-gateway-placeholder"]);
@@ -103,6 +110,122 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
   assert.deepEqual(files.sort(), [".agents", "fixture.ts", "review-files.txt", "review-patch.diff", "review-uses.txt", "use.ts"]);
   assert.match(uses, /^use\.ts:1: beacon\(\);$/mu);
   assert.equal(existsSync(cwd), false);
+});
+
+void test("a Neon prompt longer than an argument can hold goes in over stdin as one message", neonSkip, async context => {
+  const fixture = neonFixture(context, undefined);
+  const long = `Review fixture\n${"focus \"line\"\n".repeat(20_000)}`;
+  const { outcome } = await fixture.launch("answer", { prompt: long });
+  assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
+  const { args, input } = fixture.seen();
+  assert.equal(args[args.indexOf("--input-format") + 1], "stream-json");
+  assert.ok(args.every(argument => !argument.includes("Review fixture")));
+  // One newline, at the end: agy runs a turn for each line.
+  assert.equal(input.indexOf("\n"), input.length - 1);
+  assert.ok(sentPrompt(input).includes(long));
+  const captured = JSON.parse(turns.answered.input) as Message;
+  assert.deepEqual({ ...JSON.parse(input) as Message, message: { role: "user", content: "" } }, { ...captured, message: { ...captured.message, content: "" } });
+});
+
+void test("a captured stdin turn is read, and a turn that ended in an error is no review though agy exits 0", () => {
+  const read = ({ output, exit }: Turn, response?: string) => {
+    const asked = output.map(line => JSON.parse(line) as { step_update?: { tool_info?: { parameters?: { Path?: string } } }; result?: object });
+    const patch = asked.find(row => row.step_update?.tool_info)?.step_update?.tool_info?.parameters?.Path ?? "/work/review-patch.diff";
+    const capture = captureNeonOutput(patch);
+    for (const row of asked) capture.record(JSON.stringify(row.result && response !== undefined ? { ...row, result: { ...row.result, response } } : row));
+    return capture.finish({ code: exit, diagnostic: "", droppedRow: false });
+  };
+  const review = "No findings: the change adds one function and its one caller still holds.\nVERDICT: SHIP";
+  assert.equal(read(turns.answered, review).status, "reviewed");
+  assert.deepEqual([turns.failed.exit, read(turns.failed).status], [0, "no_output"]);
+  const partial = { ...turns.answered, output: turns.answered.output.map(line => line.replace('"status":"SUCCESS"', '"status":"ERROR"')) };
+  assert.equal(read(partial, review).status, "no_output");
+});
+
+void test("a turn agy ended at its print timeout names the seat's time limit, even with part of an answer or an earlier gateway error", context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-neon-limit-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const log = join(folder, "agy.log");
+  writeFileSync(log, "I1226 16:36:58.028559     587 machine_generate.go:599] Run: attempt 1 failed (Error 503, Message: probe, Status: X)\n");
+  const outcome = (response: string, gatewayFailed = false) => {
+    const capture = captureNeonOutput("/work/review-patch.diff", log, "linux", 45_000);
+    capture.record(JSON.stringify({ step_update: { step_type: "tool", state: "DONE", tool_name: "read_file", tool_info: { parameters: { Path: "/work/review-patch.diff" } } } }));
+    if (gatewayFailed) capture.record(JSON.stringify({ step_update: { step_type: "error_message", state: "DONE" } }));
+    for (const row of turns.timedOut.output) capture.record(row.replace('"response":""', `"response":${JSON.stringify(response)}`));
+    return [capture.finish({ code: turns.timedOut.exit, diagnostic: "", droppedRow: false }), capture.printTimedOut()];
+  };
+  const limit = [{ status: "unavailable", reason: "The Neon seat passed its time limit of 45 s" }, true];
+  assert.deepEqual(outcome(""), limit);
+  assert.deepEqual(outcome("", true), limit);
+  assert.deepEqual(outcome("No findings so far: the change adds one function and its one caller still holds.\nVERDICT: SHIP"), limit);
+});
+
+void test("agy's Windows environment holds the route and system names only, all folders inside the seat's own", () => {
+  const home = "C:\\seat\\home";
+  const route = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
+  const machine = { SystemRoot: "C:\\Windows", SystemDrive: "C:", WINDIR: "C:\\Windows", ProgramData: "C:\\ProgramData", ProgramFiles: "C:\\Program Files",
+    APPDATA: "D:\\person\\AppData\\Roaming", LOCALAPPDATA: "D:\\person\\AppData\\Local", USERPROFILE: "D:\\person",
+    HOMEDRIVE: "D:", HOMEPATH: "\\person", USERNAME: "person", USERDOMAIN: "person", LOGONSERVER: "person", USER: "person",
+    PATH: "D:\\person\\bin", GEMINI_API_KEY: "paid-key", GOOGLE_API_KEY: "paid-key", GOOGLE_APPLICATION_CREDENTIALS: "C:\\key.json",
+    HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9" };
+  assert.deepEqual(JSON.parse(JSON.stringify(neonEnvironment(home, route, machine, "win32"))), {
+    ...route.env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: home, TMP: home,
+    HOMEDRIVE: "C:", HOMEPATH: "\\seat\\home", USERNAME: "neon-seat", USERDOMAIN: "neon-seat", LOGONSERVER: "neon-seat", PATH: "C:\\Windows\\System32",
+    SystemRoot: "C:\\Windows", SystemDrive: "C:", WINDIR: "C:\\Windows", ProgramData: "C:\\ProgramData", ProgramFiles: "C:\\Program Files",
+    NoDefaultCurrentDirectoryInExePath: "1", LANG: "en_US.UTF-8", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true", AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
+});
+
+void test("on Windows the program a Neon seat starts gets exactly the listed variables, none that Node adds", { skip: process.platform !== "win32" }, async context => {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-neon-environment-")));
+  context.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
+  const env = neonEnvironment(home, { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } });
+  const lines: string[] = [];
+  const gate: SeatProcessGate = action => Promise.resolve(action(() => {}));
+  await runSeatCli({ command: process.execPath, args: ["-e", "console.log(JSON.stringify(process.env))"], cwd: home, env, windowsDeadline: Date.now() + 60_000 },
+    context.signal, { record: line => { lines.push(line); }, finish: () => ({ status: "no_output", reason: "fixture", usage: null }) }, gate);
+  const received = JSON.parse(lines.join("")) as Record<string, string>;
+  assert.deepEqual(Object.keys(received).map(name => name.toUpperCase()).sort(), ["AGY_CLI_DISABLE_AUTO_UPDATE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "APPDATA",
+    "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "HOME", "HOMEDRIVE", "HOMEPATH", "LANG", "LOCALAPPDATA", "LOGONSERVER", "NODEFAULTCURRENTDIRECTORYINEXEPATH", "PATH",
+    "PROGRAMDATA", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"]);
+  assert.deepEqual(received, JSON.parse(JSON.stringify(env)));
+});
+
+void test("on Windows a patch read under another spelling of its path counts as read", () => {
+  const patch = "C:\\seat\\view\\review-patch.diff";
+  const reason = (path: string, platform: NodeJS.Platform) => {
+    const capture = captureNeonOutput(patch, undefined, platform);
+    capture.record(JSON.stringify({ init: { model: "gemini-4-neon-medium" } }));
+    capture.record(JSON.stringify({ step_update: { step_type: "tool", state: "DONE", tool_name: "read_file", tool_info: { parameters: { Path: path } } } }));
+    capture.record(JSON.stringify({ result: { status: "SUCCESS", response: "VERDICT: SHIP" } }));
+    return (capture.finish({ code: 0, diagnostic: "", droppedRow: false }) as { reason: string }).reason;
+  };
+  const read = "Review body is below the substantive minimum", unread = "agy answered without reading the patch";
+  assert.deepEqual([reason("c:/seat/view/review-patch.diff", "win32"), reason("C:\\seat\\view\\use.ts", "win32"), reason("c:/seat/view/review-patch.diff", "linux")],
+    [read, unread, unread]);
+});
+
+void test("on Windows the Neon seat runs agy.exe in an admitted job and removes its folder", { skip: process.platform !== "win32" }, async context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-neon-windows-")));
+  const prior = { PATH: process.env.PATH, USERPROFILE: process.env.USERPROFILE };
+  context.after(() => { Object.assign(process.env, prior); rmSync(root, { recursive: true, force: true, maxRetries: 3 }); });
+  const repo = join(root, "repo"), bin = join(root, "bin"), home = join(root, "home");
+  // Admission makes the state folder on a real machine.
+  for (const directory of [bin, join(home, ".local", "state", "cairn")]) mkdirSync(directory, { recursive: true });
+  const base = checkout(repo, [["use.ts", "beacon();\n", "100644"]]);
+  const head = checkout(repo, [["use.ts", "beacon(1);\n", "100644"], [".agents/hooks.json", "{}\n", "100644"]], base);
+  // A copied node.exe refuses agy's first flag with exit code 9, which only a program that ran can answer.
+  copyFileSync(process.execPath, join(bin, "agy.exe"));
+  Object.assign(process.env, { PATH: [bin, prior.PATH].join(";"), USERPROFILE: home });
+  const pids: Array<number | undefined> = [];
+  const processGate: SeatProcessGate = action => Promise.resolve(action(pid => { pids.push(pid); }));
+  const unverifiedDrain = () => assert.fail("Job did not drain");
+  const preparationGate = Object.assign(((action) => Promise.resolve(action(() => {}))) satisfies SeatProcessGate,
+    { windowsPreparation: { deadline: Date.now() + 60_000, unverifiedDrain } });
+  const { outcome } = await launchNeonReviewSeat({ repo, head, baseRef: base, prompt: "Review fixture", timeoutMs: 60_000, processGate, preparationGate,
+    unverifiedDrain, geminiRoute: { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } } });
+  assert.deepEqual([outcome.status, (outcome as { reason: string }).reason], ["no_output", "agy exit 9 without an answer, 0 unreadable lines"]);
+  assert.ok(pids.length === 1 && pids[0] && pids[0] !== process.pid);
+  assert.deepEqual(readdirSync(reviewSeatScratchRoot()), []);
 });
 
 void test("the Neon seat reviews a checkout of any owner, or with no remote, and needs a gateway route", neonSkip, async context => {
@@ -123,11 +246,15 @@ void test("the Hydrogen row asks agy for Hydrogen and names itself at the limit"
     { status: "unavailable", reason: "The Hydrogen account is at its usage limit" });
   const { args } = fixture.seen();
   assert.equal(args[args.indexOf("--model") + 1], "gemini-4-hydrogen-medium");
+  const late = captureNeonOutput("/work/review-patch.diff", undefined, undefined, 900_000, "gemini-4-hydrogen");
+  late.record(JSON.stringify({ result: { status: "SUCCESS", finished_reason: "print_timeout" } }));
+  assert.deepEqual(late.finish({ code: 0, diagnostic: "", droppedRow: false }),
+    { status: "unavailable", reason: "The Hydrogen seat passed its time limit of 900 s" });
 });
 
 void test("each Gemini row refuses an answer from the other one's model", () => {
   const status = (row: string, answered: string) => {
-    const capture = captureNeonOutput("/work/review-patch.diff", undefined, row);
+    const capture = captureNeonOutput("/work/review-patch.diff", undefined, undefined, undefined, row);
     capture.record(JSON.stringify({ init: { model: answered } }));
     capture.record(JSON.stringify({ step_update: { step_type: "tool", state: "DONE", tool_name: "read_file",
       tool_info: { parameters: { Path: "/work/review-patch.diff" } } } }));
@@ -137,6 +264,14 @@ void test("each Gemini row refuses an answer from the other one's model", () => 
   const rows = ["gemini-4-neon", "gemini-4-hydrogen"];
   assert.deepEqual(rows.flatMap(row => rows.map(answered => status(row, `${answered}-medium`))),
     ["reviewed", "harness_error", "harness_error", "reviewed"]);
+});
+
+void test("the Neon seat uses the git the panel found when its own search finds none", neonSkip, async context => {
+  const fixture = neonFixture(context, undefined);
+  rmSync(join(fixture.bin, "git"));
+  assert.deepEqual((await fixture.launch("answer")).outcome, { status: "unavailable", reason: "Git is unavailable for the Neon seat" });
+  const { outcome } = await fixture.launch("answer", { gitCommand: "/usr/bin/git" });
+  assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
 });
 
 void test("a Git that fails is named by the Neon seat, which starts nothing", neonSkip, async context => {
