@@ -10,6 +10,9 @@ if (!pr && process.env.CAIRN_TEST_SELECTION !== "nightly") {
 const selection = process.env.CAIRN_JOURNEY_TAG ?? "all", installed = process.env.CAIRN_INSTALLED_JOURNEY === "1", installedOutput = process.env.CAIRN_INSTALLED_PRIVATE_OUTPUT;
 const jsonOutput = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
 const jsonReporter: [string, { outputFile: string }][] = jsonOutput ? [["json", { outputFile: jsonOutput }]] : [];
+// CI saves this folder for Mergify's Test Engine, as scripts/test-file-junit.mts does for Node's tests.
+const runnerTemp = process.env.RUNNER_TEMP;
+const junitReporter: [string, { outputFile: string }][] = pr && runnerTemp ? [["junit", { outputFile: `${runnerTemp}/test-reports/playwright.xml` }]] : [];
 if (installed && !installedOutput) throw new Error("Installed journeys require private output");
 
 export default defineConfig({
@@ -24,7 +27,7 @@ export default defineConfig({
   retries: 0,
   timeout: pr ? HANG_CEILING_MS : 0,
   outputDir: installed && installedOutput ? installedOutput : `reports/journeys/results/${selection}`,
-  reporter: installed ? [["line"]] : [["line"], ["html", { outputFolder: `reports/journeys/html/${selection}`, open: "never" }], ...jsonReporter],
+  reporter: installed ? [["line"]] : [["line"], ["html", { outputFolder: `reports/journeys/html/${selection}`, open: "never" }], ...jsonReporter, ...junitReporter],
   use: { browserName: "chromium", actionTimeout: 0, navigationTimeout: 0, ...(installed ? { trace: "off", video: "off", screenshot: "off" } : { trace: "retain-on-failure" }),
     ...(pr ? { serviceWorkers: "block" } : {}),
   },

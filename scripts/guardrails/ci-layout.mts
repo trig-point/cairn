@@ -6,7 +6,7 @@ import { parse } from "yaml";
 import { emitHelperRun } from "../../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "../main-module.mts";
 
-type GuardrailStep = { id?: string; name?: string; uses?: string; with?: Record<string, unknown>; run?: string; "timeout-minutes"?: number };
+type GuardrailStep = { id?: string; name?: string; uses?: string; with?: Record<string, unknown>; run?: string; "timeout-minutes"?: number; "continue-on-error"?: unknown };
 type TimingTargets = { prMinutes: Record<string, number>; setupMinutes: Record<string, number> };
 const targetsPath = "ci/targets.json";
 const nightlyPath = ".github/workflows/nightly.yml";
@@ -16,7 +16,10 @@ export const NIGHTLY_LEG_TARGET_MINUTES = 10;
 export const NIGHTLY_LEG_LIMIT_MINUTES = 15;
 const NIGHTLY_LEG_SETUP_MINUTES = 3;
 
-function validCoverageTiming(target: number | undefined, setup: number | undefined): boolean {
+/** Jobs that only report on the others, so no result may depend on them. */
+const REPORT_JOBS = ["coverage", "test-results"] as const;
+
+function validReportTiming(target: number | undefined, setup: number | undefined): boolean {
   return target !== undefined && setup !== undefined && Number.isSafeInteger(target) && Number.isSafeInteger(setup)
     && target > 0 && target <= 10 && setup >= 0 && setup <= 2 && setup < target;
 }
@@ -31,12 +34,13 @@ export function checkTargetEdits(previousSource: string, proposedSource: string)
     return;
   }
 
-  const target = proposed.prMinutes?.coverage, setup = proposed.setupMinutes?.coverage;
-  const allowed = { ...previous, prMinutes: { ...previous.prMinutes, coverage: target }, setupMinutes: { ...previous.setupMinutes, coverage: setup } };
-  if (Object.hasOwn(previous.prMinutes, "coverage") || Object.hasOwn(previous.setupMinutes, "coverage")
-    || !validCoverageTiming(target, setup) || !isDeepStrictEqual(proposed, allowed)) {
-    throw new Error("ci/targets.json may only add bounded coverage timing entries once");
-  }
+  const added = REPORT_JOBS.some((job) => {
+    const target = proposed.prMinutes?.[job], setup = proposed.setupMinutes?.[job];
+    const allowed = { ...previous, prMinutes: { ...previous.prMinutes, [job]: target }, setupMinutes: { ...previous.setupMinutes, [job]: setup } };
+    return !Object.hasOwn(previous.prMinutes, job) && !Object.hasOwn(previous.setupMinutes, job)
+      && validReportTiming(target, setup) && isDeepStrictEqual(proposed, allowed);
+  });
+  if (!added) throw new Error("ci/targets.json may only add bounded timing entries for one report job, once");
 }
 
 function checkTouchedNightlyStep(job: string, step: GuardrailStep): void {
@@ -123,7 +127,7 @@ function checkMainCiForm(event: MainCiEvent, jobs: Record<string, WorkflowJob>):
   }
 }
 
-type WorkflowJob = { name?: string; steps?: { if?: string }[]; needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean }; strategy?: { matrix?: Record<string, unknown> } };
+type WorkflowJob = { name?: string; steps?: { if?: string }[]; needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; permissions?: Record<string, string>; concurrency?: { group?: string; "cancel-in-progress"?: boolean }; strategy?: { matrix?: Record<string, unknown> } };
 
 const windowsGroup = "ci-windows-${{ github.event.pull_request.number || github.sha }}";
 
@@ -154,7 +158,7 @@ function checkCoverageJob(job: WorkflowJob | undefined, targets: TimingTargets):
     if (target !== undefined || setup !== undefined) throw new Error("Coverage timing entries require the coverage job");
     return;
   }
-  if (!validCoverageTiming(target, setup)) throw new Error("Invalid coverage time target or setup allowance");
+  if (!validReportTiming(target, setup)) throw new Error("Invalid coverage time target or setup allowance");
   if (job.if !== "${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.route.result == 'success' }}") throw new Error("coverage must run only on ready pull requests after routing");
   if (job["runs-on"] !== "ubuntu-latest") throw new Error("coverage must run on ubuntu-latest");
   if (!Array.isArray(job.needs) || !isDeepStrictEqual(job.needs.toSorted(), ["build-test-cli", "build-test-rest", "build-test-sidecar", "route"])) throw new Error("coverage must need route and all three coverage producers");
@@ -162,14 +166,25 @@ function checkCoverageJob(job: WorkflowJob | undefined, targets: TimingTargets):
   if (timeout === undefined || !Number.isSafeInteger(timeout) || timeout <= 0 || timeout > target!) throw new Error("coverage timeout must fit its PR time target");
 }
 
+/** The upload to Test Engine may not decide a result, and only its job, which runs no test code, may ask for an identity token. */
+function checkTestResults(workflow: { permissions?: Record<string, string>; jobs: Record<string, WorkflowJob> }): void {
+  if (workflow.permissions?.["id-token"] !== undefined) throw new Error("CI may not give every job an identity token");
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (name !== "test-results" && job.permissions?.["id-token"] !== undefined) throw new Error(`${name} runs code of the pull request and may not ask for an identity token`);
+    const steps = (job.steps ?? []) as GuardrailStep[];
+    if (name === "test-results" ? steps.some(isTestStep) : steps.some((step) => isTestStep(step) && "continue-on-error" in step)) throw new Error(`${name}: ${name === "test-results" ? "the upload job may not run tests" : "a test step decides its job's result, so it may not continue on error"}`);
+  }
+}
+
 export function checkCiLayout(source: string, guardrailsSource?: string, targetsSource = readFileSync(targetsPath, "utf8")): void {
   checkTestTimeouts(source, targetsSource);
-  const workflow = parse(source) as { jobs: Record<string, WorkflowJob>; concurrency: { group: unknown; "cancel-in-progress": unknown }; on: { pull_request: Record<string, unknown> } & Record<string, unknown> };
+  const workflow = parse(source) as { permissions?: Record<string, string>; jobs: Record<string, WorkflowJob>; concurrency: { group: unknown; "cancel-in-progress": unknown }; on: { pull_request: Record<string, unknown> } & Record<string, unknown> };
   const expected = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "storybook", "checks", "windows", "macos", "ci-result", "platform-result"];
-  if (Object.hasOwn(workflow.jobs, "coverage")) expected.push("coverage");
+  expected.push(...REPORT_JOBS.filter((job) => Object.hasOwn(workflow.jobs, job)));
   if (JSON.stringify(Object.keys(workflow.jobs).sort()) !== JSON.stringify(expected.sort())) throw new Error("Unexpected CI jobs");
   checkCoverageJob(workflow.jobs.coverage, JSON.parse(targetsSource) as TimingTargets);
-  if (Object.values(workflow.jobs).some(({ needs }) => needs === "coverage" || (Array.isArray(needs) && needs.includes("coverage")))) throw new Error("CI jobs must not depend on coverage");
+  for (const report of REPORT_JOBS) if (Object.values(workflow.jobs).some(({ needs }) => [needs ?? []].flat().includes(report))) throw new Error(`CI jobs must not depend on ${report}`);
+  checkTestResults(workflow);
   const form = mainCiForm(workflow.on);
   checkMainCiForm(form, workflow.jobs);
   const draftSkipping = (status: string) => `\${{ ${status} && (${draftCondition(form)}) }}`;

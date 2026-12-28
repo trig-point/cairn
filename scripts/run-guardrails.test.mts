@@ -108,7 +108,7 @@ const coverage = {
   "runs-on": "ubuntu-latest",
   needs: ["route", "build-test-cli", "build-test-sidecar", "build-test-rest"], "timeout-minutes": 5, steps: [],
 };
-const timing = (target?: number, setup?: number) => JSON.stringify({ prMinutes: { checks: 10, coverage: target }, setupMinutes: { checks: 2, coverage: setup } });
+const timing = (target?: number, setup?: number, job = "coverage") => JSON.stringify({ prMinutes: { checks: 10, [job]: target }, setupMinutes: { checks: 2, [job]: setup } });
 const windowsTiming = (target: number, setup = 2) => JSON.stringify({
   prMinutes: { windows: target, checks: 10, coverage: 5 },
   setupMinutes: { windows: setup, checks: 2, coverage: 1 },
@@ -142,6 +142,31 @@ void test("CI layout rejects coverage jobs and timings outside the allowed shape
   for (const consumer of ["ci-result", "checks"]) assert.throws(() => coverageLayout(coverage, consumer), /must not depend on coverage/u);
   for (const proposed of [timing(11, 2), timing(5, 3), timing(2, 2), timing(5.5, 0), timing(5), timing(5, 1).replace('"checks":10', '"checks":9')]) assert.throws(() => checkTargetEdits(timing(), proposed), /may only add bounded/u);
   assert.throws(() => checkTargetEdits(timing(5, 1), timing(5, 0)), /may only add bounded/u);
+});
+type UploadLayout = { permissions: Record<string, string>; jobs: Record<string, { needs?: string[]; permissions?: Record<string, string>; steps: Record<string, unknown>[] }> };
+/** Today's ci.yml with the upload job, then changed by `edit`. */
+function uploadLayout(edit: (workflow: UploadLayout) => void = () => undefined): void {
+  const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as UploadLayout;
+  const targets = JSON.parse(readFileSync("ci/targets.json", "utf8")) as { prMinutes: Record<string, number>; setupMinutes: Record<string, number> };
+  workflow.jobs["test-results"] = { needs: ["route", "checks"], permissions: { contents: "read", "id-token": "write" }, steps: [{ uses: "Mergifyio/gha-mergify-ci@v53", "continue-on-error": true }] };
+  edit(workflow);
+  checkCiLayout(stringify(workflow), undefined, JSON.stringify({ ...targets, prMinutes: { ...targets.prMinutes, "test-results": 10 }, setupMinutes: { ...targets.setupMinutes, "test-results": 2 } }));
+}
+void test("CI layout accepts the test-results upload job and its first timing entries", () => {
+  assert.doesNotThrow(() => uploadLayout());
+  assert.doesNotThrow(() => checkTargetEdits(timing(undefined, undefined, "test-results"), timing(10, 2, "test-results")));
+});
+void test("CI layout keeps the upload of test results apart from every result", () => {
+  const testStep = (workflow: UploadLayout, job: string) => workflow.jobs[job]!.steps.find((step) => step.name === "Root script tests")!;
+  const cases: [string, (workflow: UploadLayout) => void, RegExp][] = [
+    ["ci-result waits for it", ({ jobs }) => { jobs["ci-result"]!.needs!.push("test-results"); }, /must not depend on test-results/u],
+    ["a test step continues on error", (workflow) => { testStep(workflow, "checks")["continue-on-error"] = true; }, /may not continue on error/u],
+    ["a test job asks for the token", ({ jobs }) => { jobs.checks!.permissions = { contents: "read", "id-token": "write" }; }, /checks runs code of the pull request/u],
+    ["every job gets the token", ({ permissions }) => { permissions["id-token"] = "write"; }, /may not give every job/u],
+    ["the upload job runs tests", (workflow) => { workflow.jobs["test-results"]!.steps.push(testStep(workflow, "checks")); }, /may not run tests/u],
+  ];
+  for (const [name, edit, expected] of cases) assert.throws(() => uploadLayout(edit), expected, name);
+  assert.throws(() => checkTargetEdits(timing(10, 2, "test-results"), timing(9, 2, "test-results")), /may only add bounded/u);
 });
 void test("CI layout holds each nightly Windows leg to its limit", () => {
   const source = readFileSync(".github/workflows/nightly.yml", "utf8");
