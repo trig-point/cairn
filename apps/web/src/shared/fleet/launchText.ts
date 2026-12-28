@@ -82,9 +82,13 @@ const LAUNCH_SOURCE_TEXT = {
 export function launchTitleForRow(
   row: SourcedRow & Readonly<{ launchSource?: string }>,
 ): string {
-  const line = launchLineText(recordedLaunch(row));
-  const answered = row.modelSource === "live" || row.effortSource === "live";
-  const source = answered ? "from the last answer"
+  const launch = recordedLaunch(row);
+  const line = launchLineText(launch);
+  const shown = [[launch.model, row.modelSource], [launch.effort, row.effortSource]]
+    .filter(([value]) => launchDisplayText(value) !== LAUNCH_PLACEHOLDER);
+  const live = shown.filter(([, from]) => from === "live").length;
+  // A mix of the two has no one source to name.
+  const source = live > 0 ? (live === shown.length ? "from the last answer" : undefined)
     : row.launchSource === "requested" || row.launchSource === "observed" ? LAUNCH_SOURCE_TEXT[row.launchSource]
       : undefined;
   return source === undefined ? line : `${line} (${source})`;

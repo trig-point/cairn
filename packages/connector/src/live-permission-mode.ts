@@ -79,7 +79,16 @@ export async function codexRolloutPath(server: CodexAppServerClient, codexHome: 
   if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
   return path;
 }
-type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined };
+type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined };
+
+// What only the model writes. Codex records the turn's settings before it asks.
+function isModelReply(value: unknown): boolean {
+  const record = object(value);
+  if (record?.type !== "response_item") return false;
+  const payload = object(record.payload);
+  return payload?.type === "message" ? payload.role === "assistant"
+    : ["reasoning", "function_call", "custom_tool_call", "local_shell_call", "web_search_call"].includes(String(payload?.type));
+}
 
 export class CodexPermissionModeReader {
   readonly #server: CodexAppServerClient | undefined;
@@ -110,6 +119,10 @@ export class CodexPermissionModeReader {
       if (stat.size - start > MAX_READ_BYTES) {
         state.mode = undefined;
       }
+      if (reset || stat.size - start > MAX_READ_BYTES) {
+        state.launch = undefined;
+        state.pending = undefined;
+      }
       const boundedStart = Math.max(start, stat.size - MAX_READ_BYTES);
       const buffer = Buffer.alloc(stat.size - boundedStart);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, boundedStart);
@@ -121,9 +134,13 @@ export class CodexPermissionModeReader {
         for (const line of lines) {
           let record: unknown;
           try { record = JSON.parse(line); } catch { mode = undefined; continue; }
+          if (isModelReply(record)) {
+            state.launch = state.pending ?? state.launch;
+            state.pending = undefined;
+          }
           if (!isPermissionModeRecord("codex", record)) continue;
           mode = permissionModeFromRecord("codex", record);
-          state.launch = turnLaunch(record) ?? state.launch;
+          state.pending = turnLaunch(record);
         }
         state.offset = boundedStart + completeEnd + 1;
       } else if (reset || boundedStart > start) {
@@ -151,7 +168,7 @@ export class CodexPermissionModeReader {
     return path === undefined ? undefined : { path, identity: "", offset: 0, anchor: "", mode: undefined };
   }
 
-  /** The newest turn's model and effort, from the records `read` has followed. */
+  /** The newest answered turn's model and effort, from the records `read` has followed. */
   public launch(sessionId: string): RawLiveLaunch | undefined {
     return this.#states.get(sessionId)?.launch;
   }
