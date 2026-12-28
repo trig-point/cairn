@@ -7,6 +7,7 @@ import type { PullRequestAgentResultMessage } from "@cairn/contract";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
 import { createOpenPullRequestFind, findPullRequestAgent, type FindOpenPullRequest } from "../src/pull-request-head.ts";
+import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 
 type Row = { number: number; headRefOid: string; createdAt: string };
@@ -77,7 +78,7 @@ const lane = (name: string, ticket: string | undefined, more: object = {}) => ({
 async function ask(tracked: { store(): TrackedWorkStore | undefined } | undefined, lanes: ReturnType<typeof lane>[], { openedAt = at(-1), numbers = [5],
   answers = {} as Record<number, PullRequestAgentResultMessage["result"]> } = {}) {
   const result = await findPullRequestAgent({ tracked: () => tracked,
-    fleet: () => ({ roster: lanes as never, stamping: new Set(["m1"]), notReporting: new Map() }),
+    fleet: () => ({ roster: lanes as unknown as FleetReading["roster"], stamping: new Set(["m1"]), notReporting: new Map() }),
     find: () => Promise.resolve({ kind: "found", pulls: numbers.map((number) => ({ number, headOid: HEAD, openedAt })) }),
     agents: { dispatch: ({ number }) => Promise.resolve(answers[number] ?? nobody) } },
   { type: "pull-request-agent.find", requestId: "r", repository: REPOSITORY, headOid: HEAD, baseBranch: "main" }, "m1");

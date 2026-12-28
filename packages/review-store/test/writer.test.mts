@@ -2048,7 +2048,7 @@ void test("the day's report counts each run that started without knowing once, b
     const reader = openReviewHistory(options);
     try {
       for (const node of index === 0 ? ["one", "two"] : ["one"]) {
-        dispatchReviewHistoryTool({ name: "review_run_record", arguments: panelRun({ runId: `run-${index}`, ...more }), operationId: "op" } as ReviewHistoryOperation,
+        dispatchReviewHistoryTool({ name: "review_run_record", arguments: panelRun({ runId: `run-${index}`, ...more }), operationId: "op" },
           { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: node, operationId: `${node}-${index}` }, request) });
       }
     } finally { reader.close(); }

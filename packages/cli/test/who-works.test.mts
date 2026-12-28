@@ -41,7 +41,7 @@ void test("whatever keeps the answer away starts the round and says why", async 
   assert.deepEqual(await record(() => Promise.resolve({ kind: "error", code: "unavailable", detail: "Pull request agents unavailable" })),
     unknown("Pull request agents unavailable"));
   assert.deepEqual(await record(() => Promise.resolve(answer("not-known", { reason: "GitHub was not read (failed)" }))), unknown("GitHub was not read (failed)"));
-  assert.deepEqual(await record((_asked, signal) => Promise.reject(signal.reason), AbortSignal.abort()), unknown("the host did not answer in time"));
+  assert.deepEqual(await record((_asked, signal) => { signal.throwIfAborted(); return Promise.resolve(answer("nobody")); }, AbortSignal.abort()), unknown("the host did not answer in time"));
   assert.equal(unknownWorkerLine({ commit: "c", askedAt: "t", state: "not-known", reason: "m5 is not connected" }),
     "Review panel: who works on the pull request is not known: m5 is not connected");
   const agents = [{ name: "builder", node: "m1", ticket: "CAI-1" }];
