@@ -2017,6 +2017,14 @@
       {
         "className": "hostname",
         "values": [
+          "code\u002eclaude\u002ecom",
+          "developers\u002eopenai\u002ecom"
+        ],
+        "reason": "The table case writes both agents' install pages by hand\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
           "www\u002edocker\u002ecom",
           "github\u002ecom"
         ],

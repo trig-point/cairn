@@ -790,6 +790,24 @@ const directorInboxEntry: FieldDefinition = {
     wakeProblem: { kind: "string", pattern: `^[\\s\\S]{1,${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS}}$`, optional: true },
   },
 };
+const workflowChangeFileFields: FieldTable = {
+  path: { kind: "string" },
+  change: { kind: "enum", values: ["added", "changed", "deleted"] },
+};
+/** What a list shows: never a file's text. */
+const workflowChangeSummary: FieldDefinition = {
+  kind: "object",
+  fields: {
+    id: askIdField,
+    version: countField,
+    repository: nonEmptyStringField,
+    branch: nonEmptyStringField,
+    title: nonEmptyStringField,
+    files: { kind: "array", items: { kind: "object", fields: workflowChangeFileFields } },
+    state: { kind: "enum", values: ["open", "withdrawn"] },
+    updatedAt: utcMillisecondTimestampField,
+  },
+};
 // The host's authoring folder, read in place; there is no snapshot commit or fetch time to report.
 const corpusFolderSourceField = { kind: "literal", value: "host-folder" } as const;
 // Only durations cross machines: every age is measured on the clock of the machine that took it.
@@ -1389,6 +1407,52 @@ export const wireMessageTable = {
           error: {
             code: { kind: "enum", values: ["unauthenticated", "unauthorized", "invalid", "not-found", "conflict", "inbox-full", "unavailable"] },
             detail: { ...nonEmptyStringField, optional: true },
+          },
+        },
+      },
+    },
+  },
+  "workflow-change.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "workflow-change.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      // The limits are checked by the host's handler, so that each refusal says which one.
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          send: {
+            repository: { kind: "string" },
+            branch: { kind: "string" },
+            head: { kind: "string" },
+            title: { kind: "string" },
+            ticket: { kind: "string", optional: true },
+            reason: { kind: "string", optional: true },
+            files: { kind: "array", items: { kind: "object", fields: { ...workflowChangeFileFields, text: { kind: "string", optional: true } } } },
+          },
+          list: {},
+          withdraw: { id: askIdField },
+        },
+      },
+    },
+  },
+  "workflow-change.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "workflow-change.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          saved: { change: workflowChangeSummary },
+          list: { changes: { kind: "array", items: workflowChangeSummary } },
+          error: {
+            code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable"] },
+            detail: nonEmptyStringField,
           },
         },
       },
