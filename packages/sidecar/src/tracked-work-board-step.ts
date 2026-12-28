@@ -71,11 +71,11 @@ export const BOARD_STOPS = {
 } as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
 
 /** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
-export const BOARD_RULES_VERSION = 3;
+export const BOARD_RULES_VERSION = 4;
 
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
-type NotJudged = (typeof BOARD_STEPS)[StepKind][number] | "unconfirmed-start-or-message" | "question-without-ticket" | "may-need-no-pull-request" | "merges-main-only" | "silent-machines";
+type NotJudged = (typeof BOARD_STEPS)[StepKind][number] | "unconfirmed-start-or-message" | "question-without-ticket" | "may-need-no-pull-request" | "merges-main-only" | "commits-since-review" | "silent-machines";
 /** These come back in normal work, so a second one is no sign that the first was not cleared. */
 export const RETURNING_STOPS: ReadonlySet<string> = new Set(["lane-asks", "lane-blocked", "operator-question", "round-needs-operator", "step-needs-operator"]);
 type Lane = Readonly<{ node: string; name: string }>;
@@ -250,8 +250,12 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const about = { pullRequest: id, round: number, result, worst, touches };
     const gap = roundGap(round);
     if (gap !== null) return stop(gap, about, { commit });
-    // A result counts only for the commit it judged, so a SHIP never clears a later one.
-    if (commit !== head) return isSerious(round) ? startRound(pullRequest, number + 1) : stop("head-not-reviewed", about, { commit, head }, ["merges-main-only"]);
+    if (commit !== head) {
+      // Repairs after a passed round get no new round, whatever they touch; only a critical finding keeps it from passing.
+      // A short or named commit may be the head itself, so only a full ID is known to be an earlier one.
+      if (result === "SHIP" && worst !== "critical" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit)) return checked(pullRequest, lane, number, ["commits-since-review", "round-running"]);
+      return isSerious(round) ? startRound(pullRequest, number + 1) : stop("head-not-reviewed", about, { commit, head }, ["merges-main-only"]);
+    }
     if (needsFix(round)) return sendBack();
     return result === "HOLD" ? stop("hold-without-findings", about, { commit }) : checked(pullRequest, lane, number);
   }
@@ -264,14 +268,14 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     return lane === undefined ? stop(without, { pullRequest: id, ...what }, { head }) : step("send-findings-back", { pullRequest: id, commit: head, lane: laneRef(lane), ...what });
   }
 
-  function checked(pullRequest: PullRequest, lane: Lane | undefined, round: number): Judged {
+  function checked(pullRequest: PullRequest, lane: Lane | undefined, round: number, more: readonly NotJudged[] = []): Judged {
     const { id, head, checks } = pullRequest;
     switch (checks) {
       case "pending": return stop("checks-pending", { pullRequest: id }, { head });
       case "failed": return sendToLane("failed-checks-without-lane", pullRequest, lane, { checks });
       case "unknown": return stop("checks-not-read", { pullRequest: id }, { head });
       case "none": return stop("no-checks", { pullRequest: id, missing: "all" }, { head });
-      case "passed": return step("clear-to-merge", { pullRequest: id, commit: head, round });
+      case "passed": return step("clear-to-merge", { pullRequest: id, commit: head, round }, more);
     }
   }
 

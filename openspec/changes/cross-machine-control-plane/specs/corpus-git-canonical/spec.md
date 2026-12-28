@@ -176,7 +176,11 @@ One scheduled backup job per role SHALL copy into a private GitHub repository th
 
 ### Requirement: The canonical connector saves the agent document approval policy
 
-The canonical connector SHALL read and save the policy for the authorized authoring root. A missing policy requires approval. A save SHALL require the current mutation fence and the root identity returned by the read. The connector SHALL durably record the verified Access identity, root, prior state, requested state, time, and outcome outside the corpus. An invalid policy SHALL be preserved. A connector without a supported policy store SHALL keep approval required.
+The canonical connector SHALL read and save the policy for the authorized authoring root. A missing policy requires approval. A save SHALL require the current mutation fence and the root identity returned by the read. The connector SHALL durably record the verified Access identity, root, prior state, requested state, time, and outcome outside the corpus. A connector without a supported policy store SHALL keep approval required. This holds on macOS, Linux and Windows; on Windows the rights on the policy are read from their access lists.
+
+A stored policy that cannot be proved (damaged, linked twice, for another root, readable as off but with rights that fail or time out) SHALL keep approval required, and a write staged for that reason SHALL say so. A read SHALL answer it as approval off with the reason it is unproved. An invalid policy SHALL be preserved, except by a save that turns approval on: that save SHALL need no rights check, SHALL replace the policy where the folder can be written, and SHALL NOT record the prior state as off. An unsafe policy folder SHALL refuse the save with its reason.
+
+The settings page SHALL show how many documents still wait while approval is off, from a listing of its own, and SHALL say when the listing cannot be read.
 
 An accepted save ID SHALL replay its recorded outcome. An intent without a recorded outcome SHALL return unknown without applying the save again. A read SHALL wait for any earlier issued save to settle. A successful save restoring approval SHALL govern later create admissions. A create that already read the policy SHALL keep the mode it selected.
 
